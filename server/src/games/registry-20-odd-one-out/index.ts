@@ -279,6 +279,48 @@ export default class OddOneOutGame extends BaseGame {
     this.roundResolve = null;
   }
 
+  override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
+    if (!this.roundData) return;
+
+    if (this.roundData.oddPlayerIds.delete(oldId)) {
+      this.roundData.oddPlayerIds.add(newId);
+    }
+    if (this.roundData.votes.has(oldId)) {
+      const targetId = this.roundData.votes.get(oldId) ?? "";
+      this.roundData.votes.delete(oldId);
+      this.roundData.votes.set(newId, targetId === oldId ? newId : targetId);
+    }
+    if (this.roundData.voteTimestamps.has(oldId)) {
+      const timestamp = this.roundData.voteTimestamps.get(oldId) ?? 0;
+      this.roundData.voteTimestamps.delete(oldId);
+      this.roundData.voteTimestamps.set(newId, timestamp);
+    }
+    for (const [voterId, targetId] of [...this.roundData.votes.entries()]) {
+      if (targetId === oldId) {
+        this.roundData.votes.set(voterId, newId);
+      }
+    }
+  }
+
+  override onPlayerDropped(sessionId: string): void {
+    if (!this.roundData) return;
+
+    this.roundData.oddPlayerIds.delete(sessionId);
+    this.roundData.votes.delete(sessionId);
+    this.roundData.voteTimestamps.delete(sessionId);
+    for (const [voterId, targetId] of [...this.roundData.votes.entries()]) {
+      if (targetId === sessionId) {
+        this.roundData.votes.delete(voterId);
+        this.roundData.voteTimestamps.delete(voterId);
+      }
+    }
+
+    if (this._allVotesIn()) {
+      this.roundResolve?.();
+      this.roundResolve = null;
+    }
+  }
+
   // ── Input handlers ────────────────────────────────────────────────────────
 
   private _handleAcknowledgePrompt(client: Client): void {
@@ -314,10 +356,10 @@ export default class OddOneOutGame extends BaseGame {
 
     // Broadcast anonymous vote count update — only normal players count as voters
     const normalVoters = this._activePlayers().filter(
-      (p) => !this.roundData!.oddPlayerIds.has(p.id),
+      (p) => this.isPlayerBlockingWait(p) && !this.roundData!.oddPlayerIds.has(p.id),
     );
     this.broadcast("vote_count_update", {
-      votesIn: this.roundData.votes.size,
+      votesIn: this._votesInCount(),
       totalVoters: normalVoters.length,
     });
   }
@@ -355,10 +397,27 @@ export default class OddOneOutGame extends BaseGame {
   /** Check whether all normal (non-odd) players have voted. */
   private _allVotesIn(): boolean {
     if (!this.roundData) return true;
-    const normalVoters = this._activePlayers().filter(
-      (p) => !this.roundData!.oddPlayerIds.has(p.id),
+    const normalVoters = [...this.room.state.players.values()].filter(
+      (p) => this.isPlayerBlockingWait(p) && !this.roundData!.oddPlayerIds.has(p.id),
     );
     return normalVoters.every((p) => this.roundData!.votes.has(p.id));
+  }
+
+  private _votesInCount(): number {
+    if (!this.roundData) return 0;
+
+    const eligibleVoterIds = new Set(
+      [...this.room.state.players.values()]
+        .filter((p) => !this.roundData!.oddPlayerIds.has(p.id))
+        .filter((p) => this.isPlayerBlockingWait(p))
+        .map((p) => p.id),
+    );
+
+    let votesIn = 0;
+    for (const voterId of this.roundData.votes.keys()) {
+      if (eligibleVoterIds.has(voterId)) votesIn += 1;
+    }
+    return votesIn;
   }
 
   /** Compute results and per-player scores for the current round. */

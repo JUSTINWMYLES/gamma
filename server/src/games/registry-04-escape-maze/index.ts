@@ -41,6 +41,7 @@ import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
 import { buildBracket, advanceBracket, resolveHeat } from "../../utils/bracket";
 import { Heat } from "../../schema/BracketState";
+import { seededRng, seededShuffle } from "../../utils/rng";
 
 // ── Tile constants ────────────────────────────────────────────────────────────
 
@@ -76,8 +77,11 @@ const ROUND_DURATION_SECS = 60;
 /** Minimum time between accepted moves from one player/team (ms). */
 const MOVE_DEBOUNCE_MS = 100;
 
-/** How often to broadcast positions (ms). */
+/** How often to evaluate position sync broadcasts (ms). */
 const SYNC_TICK_MS = 200;
+
+/** Periodic full-sync heartbeat for idle position updates (ms). */
+const POSITION_HEARTBEAT_MS = 1000;
 
 /** How often to check for shake input in team mode (ms). */
 const SHAKE_TICK_MS = 150;
@@ -106,16 +110,6 @@ const DIR_OFFSETS: Record<Direction, { dx: number; dy: number }> = {
   left:  { dx: -1, dy: 0 },
   right: { dx: 1,  dy: 0 },
 };
-
-// ── Seeded RNG ────────────────────────────────────────────────────────────────
-
-function seededRng(seed: number): () => number {
-  let s = seed | 0;
-  return () => {
-    s = (s * 1664525 + 1013904223) | 0;
-    return (s >>> 0) / 0xffffffff;
-  };
-}
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -191,17 +185,29 @@ export default class EscapeMazeGame extends BaseGame {
   /** Round timer interval. */
   private timerInterval: ReturnType<typeof setInterval> | null = null;
 
+  /** True when positions changed since the last sync broadcast. */
+  private positionSyncDirty = false;
+
+  /** Timestamp of the last position/team-position broadcast. */
+  private lastPositionBroadcastAt = 0;
+
   /** Resolve to end the round early (all escaped). */
   private roundResolve: (() => void) | null = null;
 
-  /** Extra timers for cleanup. */
-  private _extraTimers: ReturnType<typeof setTimeout>[] = [];
+  /** Active timeout that force-ends the current round. */
+  private roundTimeout: ReturnType<typeof setTimeout> | null = null;
+
+  /** Monotonic token so stale round timers cannot end a newer round. */
+  private activeRoundToken = 0;
 
   /** Seed for maze generation. */
   private mazeSeed = 0;
 
   /** Seed for bracket randomization. */
   private bracketSeed = 0;
+
+  /** Seed for per-round randomness (maze layout, team shuffle). */
+  private roundSeed = 0;
 
   private configuredMode(): "individual" | "team" {
     return this.room.state.gameConfig.gameMode === "team" ? "team" : "individual";
@@ -371,12 +377,10 @@ export default class EscapeMazeGame extends BaseGame {
   }
 
   protected override async runRound(round: number): Promise<void> {
-    this.finishCount = 0;
-    this.roundStartMs = Date.now();
+    const roundToken = this._beginRound(round);
 
     // Generate a new maze for this round
-    const roundSeed = this.mazeSeed + round * 7919;
-    this._generateMaze(roundSeed);
+    this._generateMaze(this.roundSeed);
 
     // Set map data on room state (for TV rendering)
     this.room.state.mapTiles = JSON.stringify(this.mazeTiles);
@@ -385,13 +389,13 @@ export default class EscapeMazeGame extends BaseGame {
     this.room.state.roundDurationSecs = ROUND_DURATION_SECS;
 
     if (this.gameMode === "individual") {
-      await this._runIndividualRound(round);
+      await this._runIndividualRound(round, roundToken);
     } else {
-      await this._runTeamRound(round);
+      await this._runTeamRound(round, roundToken);
     }
 
     // Clean up intervals
-    this._clearIntervals();
+    this._clearRoundLifecycle(roundToken);
   }
 
   protected override scoreRound(_round: number): void {
@@ -434,9 +438,10 @@ export default class EscapeMazeGame extends BaseGame {
 
   override teardown(): void {
     super.teardown();
-    this._clearIntervals();
-    for (const t of this._extraTimers) clearTimeout(t);
-    this._extraTimers = [];
+    this.activeRoundToken++;
+    this._clearRoundLifecycle();
+    this.positionSyncDirty = false;
+    this.lastPositionBroadcastAt = 0;
     this.playerPositions.clear();
     this.teams = [];
     this.roundResolve = null;
@@ -699,7 +704,7 @@ export default class EscapeMazeGame extends BaseGame {
 
   // ── Individual mode ───────────────────────────────────────────────────────
 
-  private async _runIndividualRound(_round: number): Promise<void> {
+  private async _runIndividualRound(_round: number, roundToken: number): Promise<void> {
     const players = this._activePlayers();
 
     // Initialize player positions at start
@@ -728,19 +733,16 @@ export default class EscapeMazeGame extends BaseGame {
     }
 
     // Broadcast initial positions
-    this._broadcastPositions();
+    this._broadcastPositionSync(true);
 
     // Start sync and timer intervals
-    this.syncInterval = setInterval(() => this._broadcastPositions(), SYNC_TICK_MS);
+    this.syncInterval = setInterval(() => this._broadcastPositionSync(), SYNC_TICK_MS);
     this.timerInterval = setInterval(() => this._timerTick(), 250);
 
     // Wait for round to end (all escaped or time runs out)
     await new Promise<void>((resolve) => {
       this.roundResolve = resolve;
-      const timeout = setTimeout(() => {
-        this._endRound();
-      }, ROUND_DURATION_SECS * 1000);
-      this._extraTimers.push(timeout);
+      this._scheduleRoundTimeout(roundToken);
     });
   }
 
@@ -779,6 +781,8 @@ export default class EscapeMazeGame extends BaseGame {
       player.y = newY;
     }
 
+    this._markPositionSyncDirty();
+
     // Send move confirmation
     this.send(sessionId, "maze_move_ok", { x: newX, y: newY });
 
@@ -796,6 +800,7 @@ export default class EscapeMazeGame extends BaseGame {
     pos.escaped = true;
     pos.escapeOrder = this.finishCount;
     pos.escapeTimeMs = Date.now() - this.roundStartMs;
+    this._markPositionSyncDirty();
 
     const player = this.room.state.players.get(sessionId);
     this.broadcast("maze_player_escaped", {
@@ -838,12 +843,12 @@ export default class EscapeMazeGame extends BaseGame {
 
   // ── Team mode ─────────────────────────────────────────────────────────────
 
-  private async _runTeamRound(_round: number): Promise<void> {
+  private async _runTeamRound(_round: number, roundToken: number): Promise<void> {
     const players = this._motionReadyPlayers();
     const teamCount = Math.floor(players.length / 4);
 
     // Shuffle players and split into teams of 4
-    const shuffled = [...players].sort(() => Math.random() - 0.5);
+    const shuffled = seededShuffle(players, this.roundSeed ^ 0x51f15e5d);
     this.teams = [];
 
     const directions: Direction[] = ["up", "down", "left", "right"];
@@ -906,19 +911,16 @@ export default class EscapeMazeGame extends BaseGame {
     });
 
     // Broadcast initial positions
-    this._broadcastTeamPositions();
+    this._broadcastPositionSync(true);
 
     // Start sync interval
-    this.syncInterval = setInterval(() => this._broadcastTeamPositions(), SYNC_TICK_MS);
+    this.syncInterval = setInterval(() => this._broadcastPositionSync(), SYNC_TICK_MS);
     this.timerInterval = setInterval(() => this._timerTick(), 250);
 
     // Wait for round to end
     await new Promise<void>((resolve) => {
       this.roundResolve = resolve;
-      const timeout = setTimeout(() => {
-        this._endRound();
-      }, ROUND_DURATION_SECS * 1000);
-      this._extraTimers.push(timeout);
+      this._scheduleRoundTimeout(roundToken);
     });
   }
 
@@ -961,6 +963,7 @@ export default class EscapeMazeGame extends BaseGame {
     team.pos.x = newX;
     team.pos.y = newY;
     team.pos.lastMoveAt = now;
+    this._markPositionSyncDirty();
 
     // Broadcast to team
     for (const mid of team.memberIds) {
@@ -986,6 +989,7 @@ export default class EscapeMazeGame extends BaseGame {
     team.pos.escaped = true;
     team.pos.escapeOrder = this.finishCount;
     team.pos.escapeTimeMs = Date.now() - this.roundStartMs;
+    this._markPositionSyncDirty();
 
     const memberNames = team.memberIds.map((id) => {
       const p = this.room.state.players.get(id);
@@ -1034,6 +1038,26 @@ export default class EscapeMazeGame extends BaseGame {
 
   // ── Broadcasting ──────────────────────────────────────────────────────────
 
+  private _markPositionSyncDirty(): void {
+    this.positionSyncDirty = true;
+  }
+
+  private _broadcastPositionSync(force = false): void {
+    const now = Date.now();
+    if (!force && !this.positionSyncDirty && now - this.lastPositionBroadcastAt < POSITION_HEARTBEAT_MS) {
+      return;
+    }
+
+    if (this.gameMode === "individual") {
+      this._broadcastPositions();
+    } else {
+      this._broadcastTeamPositions();
+    }
+
+    this.positionSyncDirty = false;
+    this.lastPositionBroadcastAt = now;
+  }
+
   private _broadcastPositions(): void {
     const positions: Array<{
       id: string;
@@ -1080,12 +1104,25 @@ export default class EscapeMazeGame extends BaseGame {
 
   // ── Round end ─────────────────────────────────────────────────────────────
 
-  private _endRound(): void {
-    this._clearIntervals();
-    if (this.roundResolve) {
-      this.roundResolve();
-      this.roundResolve = null;
+  private _endRound(roundToken: number = this.activeRoundToken): void {
+    if (roundToken !== this.activeRoundToken) return;
+
+    const roundWasActive = !!(
+      this.syncInterval || this.timerInterval || this.roundTimeout || this.roundResolve
+    );
+    if (roundWasActive) {
+      this._broadcastPositionSync(true);
     }
+
+    this._clearIntervals();
+    if (this.roundTimeout) {
+      clearTimeout(this.roundTimeout);
+      this.roundTimeout = null;
+    }
+
+    const resolve = this.roundResolve;
+    this.roundResolve = null;
+    resolve?.();
   }
 
   // ── Utilities ─────────────────────────────────────────────────────────────
@@ -1135,6 +1172,39 @@ export default class EscapeMazeGame extends BaseGame {
     if (this.timerInterval) {
       clearInterval(this.timerInterval);
       this.timerInterval = null;
+    }
+  }
+
+  private _beginRound(round: number): number {
+    this._clearRoundLifecycle();
+    this.activeRoundToken += 1;
+    this.finishCount = 0;
+    this.roundStartMs = Date.now();
+    this.roundResolve = null;
+    this.positionSyncDirty = false;
+    this.lastPositionBroadcastAt = 0;
+    this.playerPositions.clear();
+    this.teams = [];
+    this.roundSeed = this.mazeSeed + round * 7919;
+    return this.activeRoundToken;
+  }
+
+  private _scheduleRoundTimeout(roundToken: number): void {
+    if (this.roundTimeout) {
+      clearTimeout(this.roundTimeout);
+    }
+
+    this.roundTimeout = setTimeout(() => {
+      this._endRound(roundToken);
+    }, ROUND_DURATION_SECS * 1000);
+  }
+
+  private _clearRoundLifecycle(roundToken?: number): void {
+    if (roundToken !== undefined && roundToken !== this.activeRoundToken) return;
+    this._clearIntervals();
+    if (this.roundTimeout) {
+      clearTimeout(this.roundTimeout);
+      this.roundTimeout = null;
     }
   }
 }

@@ -138,8 +138,11 @@ export default class MedicalStoryGame extends BaseGame {
   private pendingScores: Map<string, number> = new Map();
   private _extraTimers: ReturnType<typeof setTimeout>[] = [];
   private roleVoteTimeout: ReturnType<typeof setTimeout> | null = null;
+  private roleVoteInterval: ReturnType<typeof setInterval> | null = null;
   private submissionTimeout: ReturnType<typeof setTimeout> | null = null;
+  private submissionInterval: ReturnType<typeof setInterval> | null = null;
   private votingTimeout: ReturnType<typeof setTimeout> | null = null;
+  private votingInterval: ReturnType<typeof setInterval> | null = null;
 
   // Resolve callbacks for async phase waits
   private roleVoteResolve: (() => void) | null = null;
@@ -148,6 +151,7 @@ export default class MedicalStoryGame extends BaseGame {
   private expectedRoleVotePlayerIds: string[] = [];
   private expectedSubmissionPlayerIds: string[] = [];
   private expectedVotingPlayerIds: string[] = [];
+  private roundPlayerIds: string[] = [];
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -167,7 +171,7 @@ export default class MedicalStoryGame extends BaseGame {
       return;
     }
 
-    const playerIds = players.map((p) => p.id);
+    this.roundPlayerIds = players.map((p) => p.id);
 
     this.round = {
       roles: new Map(),
@@ -191,14 +195,15 @@ export default class MedicalStoryGame extends BaseGame {
       serverTimestamp: Date.now(),
     });
 
-    await this._waitForRoleVotes(playerIds);
+    await this._waitForRoleVotes(this._currentRoundPlayerIds());
 
     // Tally or assign randomly if not enough votes
     let roles: Map<string, Role>;
+    const roleVotePlayerIds = this._currentRoundPlayerIds();
     if (this.round.roleVotes.size > 0) {
-      roles = tallyRoleVotes(this.round.roleVotes, playerIds);
+      roles = tallyRoleVotes(this.round.roleVotes, roleVotePlayerIds);
     } else {
-      roles = assignRolesRandomly(playerIds);
+      roles = assignRolesRandomly(roleVotePlayerIds);
     }
     this.round.roles = roles;
 
@@ -248,8 +253,10 @@ export default class MedicalStoryGame extends BaseGame {
         scene3dPlaceholder: this._get3DPlaceholder(phase, "submission"),
       });
 
-      await this._waitForSubmissions(playerIds);
+      const phasePlayerIds = this._currentRoundPlayerIds();
+      await this._waitForSubmissions(phasePlayerIds);
 
+      const phasePlayerIdsAfterSubmission = this._currentRoundPlayerIds();
       const submissions = [...this.round.submissions.values()];
 
       if (submissions.length === 0) {
@@ -268,7 +275,7 @@ export default class MedicalStoryGame extends BaseGame {
         tests: s.tests,
       }));
 
-      const expectedVoterIds = playerIds.filter((playerId) => submissions.some((submission) => submission.playerId !== playerId));
+      const expectedVoterIds = phasePlayerIdsAfterSubmission.filter((playerId) => submissions.some((submission) => submission.playerId !== playerId));
 
       this.broadcast("ms_voting_phase", {
         phase,
@@ -282,9 +289,16 @@ export default class MedicalStoryGame extends BaseGame {
 
       await this._waitForVotes(expectedVoterIds);
 
+      const finalSubmissions = [...this.round.submissions.values()];
+      if (finalSubmissions.length === 0) {
+        this.round.phaseWinners.set(phase, null);
+        this.round.history.push({ phase, winner: null });
+        continue;
+      }
+
       // ── Tally and score ───────────────────────────────────────────────
-      const results = tallySubmissionVotes(submissions, this.round.phaseVotes, this._getVoteWeights(phase));
-      const points = computePhasePoints(results, playerIds.length);
+      const results = tallySubmissionVotes(finalSubmissions, this.round.phaseVotes, this._getVoteWeights(phase));
+      const points = computePhasePoints(results, phasePlayerIdsAfterSubmission.length);
 
       // Accumulate pending scores
       for (const [id, pts] of points.entries()) {
@@ -374,7 +388,99 @@ export default class MedicalStoryGame extends BaseGame {
     this.expectedRoleVotePlayerIds = [];
     this.expectedSubmissionPlayerIds = [];
     this.expectedVotingPlayerIds = [];
+    this.roundPlayerIds = [];
     this.pendingScores.clear();
+  }
+
+  override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
+    this.roundPlayerIds = this._replacePlayerId(this.roundPlayerIds, oldId, newId);
+    this.expectedRoleVotePlayerIds = this._replacePlayerId(this.expectedRoleVotePlayerIds, oldId, newId);
+    this.expectedSubmissionPlayerIds = this._replacePlayerId(this.expectedSubmissionPlayerIds, oldId, newId);
+    this.expectedVotingPlayerIds = this._replacePlayerId(this.expectedVotingPlayerIds, oldId, newId);
+
+    if (this.pendingScores.has(oldId)) {
+      const points = this.pendingScores.get(oldId) ?? 0;
+      this.pendingScores.delete(oldId);
+      this.pendingScores.set(newId, (this.pendingScores.get(newId) ?? 0) + points);
+    }
+
+    const rd = this.round;
+    if (!rd) return;
+
+    rd.roles = this._moveMapKey(rd.roles, oldId, newId);
+    rd.roleVotes = new Map(
+      [...rd.roleVotes.entries()].map(([voterId, vote]) => [
+        voterId === oldId ? newId : voterId,
+        {
+          patient: vote.patient === oldId ? newId : vote.patient,
+          doctor: vote.doctor === oldId ? newId : vote.doctor,
+          nurse: vote.nurse === oldId ? newId : vote.nurse,
+        },
+      ]),
+    );
+    rd.submissions = new Map(
+      [...rd.submissions.entries()].map(([playerId, submission]) => [
+        playerId === oldId ? newId : playerId,
+        {
+          ...submission,
+          playerId: submission.playerId === oldId ? newId : submission.playerId,
+        },
+      ]),
+    );
+    rd.phaseVotes = this._retargetMap(this._moveMapKey(rd.phaseVotes, oldId, newId), oldId, newId);
+    rd.submittedPlayers = this._moveSetValue(rd.submittedPlayers, oldId, newId);
+    rd.votedPlayers = this._moveSetValue(rd.votedPlayers, oldId, newId);
+    rd.phaseWinners = new Map(
+      [...rd.phaseWinners.entries()].map(([phase, winner]) => [
+        phase,
+        winner && winner.playerId === oldId ? { ...winner, playerId: newId } : winner,
+      ]),
+    );
+    rd.history = rd.history.map((entry) => ({
+      ...entry,
+      winner: entry.winner && entry.winner.playerId === oldId
+        ? { ...entry.winner, playerId: newId }
+        : entry.winner,
+    }));
+  }
+
+  override onPlayerDropped(sessionId: string): void {
+    this.roundPlayerIds = this.roundPlayerIds.filter((playerId) => playerId !== sessionId);
+    this.expectedRoleVotePlayerIds = this.expectedRoleVotePlayerIds.filter((playerId) => playerId !== sessionId);
+    this.expectedSubmissionPlayerIds = this.expectedSubmissionPlayerIds.filter((playerId) => playerId !== sessionId);
+    this.expectedVotingPlayerIds = this.expectedVotingPlayerIds.filter((playerId) => playerId !== sessionId);
+    this.pendingScores.delete(sessionId);
+
+    const rd = this.round;
+    if (!rd) return;
+
+    rd.roles.delete(sessionId);
+    rd.roleVotes = new Map(
+      [...rd.roleVotes.entries()].filter(([
+        voterId,
+        vote,
+      ]) => voterId !== sessionId && vote.patient !== sessionId && vote.doctor !== sessionId && vote.nurse !== sessionId),
+    );
+    rd.submissions.delete(sessionId);
+    rd.phaseVotes = new Map(
+      [...rd.phaseVotes.entries()].filter(([voterId, targetId]) => voterId !== sessionId && targetId !== sessionId),
+    );
+    rd.submittedPlayers.delete(sessionId);
+    rd.votedPlayers.delete(sessionId);
+    rd.phaseWinners = new Map(
+      [...rd.phaseWinners.entries()].map(([phase, winner]) => [
+        phase,
+        winner && winner.playerId === sessionId ? null : winner,
+      ]),
+    );
+    rd.history = rd.history.map((entry) => ({
+      ...entry,
+      winner: entry.winner && entry.winner.playerId === sessionId ? null : entry.winner,
+    }));
+
+    this._checkRoleVotesComplete(this.expectedRoleVotePlayerIds);
+    this._checkSubmissionsComplete(this.expectedSubmissionPlayerIds);
+    this._checkVotesComplete(this.expectedVotingPlayerIds);
   }
 
   // ── Phase wait helpers ────────────────────────────────────────────────────
@@ -383,18 +489,30 @@ export default class MedicalStoryGame extends BaseGame {
     if (!this.roleVoteTimeout) return;
     clearTimeout(this.roleVoteTimeout);
     this.roleVoteTimeout = null;
+    if (this.roleVoteInterval) {
+      clearInterval(this.roleVoteInterval);
+      this.roleVoteInterval = null;
+    }
   }
 
   private _clearSubmissionTimeout(): void {
     if (!this.submissionTimeout) return;
     clearTimeout(this.submissionTimeout);
     this.submissionTimeout = null;
+    if (this.submissionInterval) {
+      clearInterval(this.submissionInterval);
+      this.submissionInterval = null;
+    }
   }
 
   private _clearVotingTimeout(): void {
     if (!this.votingTimeout) return;
     clearTimeout(this.votingTimeout);
     this.votingTimeout = null;
+    if (this.votingInterval) {
+      clearInterval(this.votingInterval);
+      this.votingInterval = null;
+    }
   }
 
   private _waitForRoleVotes(playerIds: string[]): Promise<void> {
@@ -410,6 +528,12 @@ export default class MedicalStoryGame extends BaseGame {
 
       this.roleVoteResolve = finish;
 
+      const interval = setInterval(() => {
+        this._checkRoleVotesComplete(this.expectedRoleVotePlayerIds);
+      }, 200);
+      this.roleVoteInterval = interval;
+      this._extraTimers.push(interval as unknown as ReturnType<typeof setTimeout>);
+
       const timeout = setTimeout(finish, ROLE_VOTE_DURATION_SECS * 1000);
 
       this.roleVoteTimeout = timeout;
@@ -422,7 +546,7 @@ export default class MedicalStoryGame extends BaseGame {
     const rd = this.round;
     if (!rd || !this.roleVoteResolve) return;
 
-    if (haveAllExpectedPlayersResponded(playerIds, rd.roleVotes.keys())) {
+    if (haveAllExpectedPlayersResponded(this._waitBlockingPlayerIds(playerIds), rd.roleVotes.keys())) {
       this.roleVoteResolve();
     }
   }
@@ -440,6 +564,12 @@ export default class MedicalStoryGame extends BaseGame {
 
       this.submissionResolve = finish;
 
+      const interval = setInterval(() => {
+        this._checkSubmissionsComplete(this.expectedSubmissionPlayerIds);
+      }, 200);
+      this.submissionInterval = interval;
+      this._extraTimers.push(interval as unknown as ReturnType<typeof setTimeout>);
+
       const timeout = setTimeout(finish, SUBMISSION_DURATION_SECS * 1000);
 
       this.submissionTimeout = timeout;
@@ -452,7 +582,7 @@ export default class MedicalStoryGame extends BaseGame {
     const rd = this.round;
     if (!rd || !this.submissionResolve) return;
 
-    if (haveAllExpectedPlayersResponded(playerIds, rd.submittedPlayers)) {
+    if (haveAllExpectedPlayersResponded(this._waitBlockingPlayerIds(playerIds), rd.submittedPlayers)) {
       this.submissionResolve();
     }
   }
@@ -470,6 +600,12 @@ export default class MedicalStoryGame extends BaseGame {
 
       this.votingResolve = finish;
 
+      const interval = setInterval(() => {
+        this._checkVotesComplete(this.expectedVotingPlayerIds);
+      }, 200);
+      this.votingInterval = interval;
+      this._extraTimers.push(interval as unknown as ReturnType<typeof setTimeout>);
+
       const timeout = setTimeout(finish, VOTING_DURATION_SECS * 1000);
 
       this.votingTimeout = timeout;
@@ -482,7 +618,7 @@ export default class MedicalStoryGame extends BaseGame {
     const rd = this.round;
     if (!rd || !this.votingResolve) return;
 
-    if (haveAllExpectedPlayersResponded(playerIds, rd.votedPlayers)) {
+    if (haveAllExpectedPlayersResponded(this._currentVotingEligiblePlayerIds(playerIds), rd.votedPlayers)) {
       this.votingResolve();
     }
   }
@@ -685,6 +821,53 @@ export default class MedicalStoryGame extends BaseGame {
     return [...this.room.state.players.values()].filter(
       (p) => this.isPlayerActive(p),
     );
+  }
+
+  private _waitBlockingPlayerIds(playerIds: Iterable<string>): string[] {
+    const waitBlockingIds = new Set(this.getWaitBlockingPlayers().map((player) => player.id));
+    const result: string[] = [];
+    for (const playerId of playerIds) {
+      if (waitBlockingIds.has(playerId)) result.push(playerId);
+    }
+    return result;
+  }
+
+  private _currentRoundPlayerIds(): string[] {
+    return [...this.roundPlayerIds];
+  }
+
+  private _currentVotingEligiblePlayerIds(playerIds: Iterable<string>): string[] {
+    const submissions = new Set(this.round?.submissions.keys() ?? []);
+    return this._waitBlockingPlayerIds(playerIds).filter((playerId) => {
+      for (const submissionAuthorId of submissions.values()) {
+        if (submissionAuthorId !== playerId) return true;
+      }
+      return false;
+    });
+  }
+
+  private _replacePlayerId(playerIds: string[], oldId: string, newId: string): string[] {
+    return playerIds.map((playerId) => playerId === oldId ? newId : playerId);
+  }
+
+  private _moveMapKey<T>(map: Map<string, T>, oldId: string, newId: string): Map<string, T> {
+    return new Map(
+      [...map.entries()].map(([playerId, value]) => [playerId === oldId ? newId : playerId, value]),
+    );
+  }
+
+  private _retargetMap(map: Map<string, string>, oldId: string, newId: string): Map<string, string> {
+    return new Map(
+      [...map.entries()].map(([playerId, targetId]) => [playerId, targetId === oldId ? newId : targetId]),
+    );
+  }
+
+  private _moveSetValue(set: Set<string>, oldId: string, newId: string): Set<string> {
+    const next = new Set<string>();
+    for (const value of set.values()) {
+      next.add(value === oldId ? newId : value);
+    }
+    return next;
   }
 
   private _getVoteWeights(phase: GamePhase): Map<string, number> {

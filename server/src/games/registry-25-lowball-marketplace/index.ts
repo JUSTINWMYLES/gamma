@@ -1905,6 +1905,51 @@ export default class LowballMarketplaceGame extends BaseGame {
     this.fmRoundData = null;
   }
 
+  override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
+    if (this.roundData?.bids.has(oldId)) {
+      const bid = this.roundData.bids.get(oldId);
+      this.roundData.bids.delete(oldId);
+      if (bid) {
+        this.roundData.bids.set(newId, {
+          ...bid,
+          playerId: newId,
+          playerName: this.room.state.players.get(newId)?.name ?? bid.playerName,
+        });
+      }
+    }
+
+    if (!this.fmRoundData) return;
+
+    this._moveMapKey(this.fmRoundData.picks, oldId, newId);
+    this._moveMapKey(this.fmRoundData.entries, oldId, newId, (entry) => ({
+      ...entry,
+      playerId: newId,
+      playerName: this.room.state.players.get(newId)?.name ?? entry.playerName,
+    }));
+    this._moveMapKey(this.fmRoundData.votes, oldId, newId, (targetId) => targetId === oldId ? newId : targetId);
+
+    for (const [voterId, targetId] of [...this.fmRoundData.votes.entries()]) {
+      if (targetId === oldId) {
+        this.fmRoundData.votes.set(voterId, newId);
+      }
+    }
+  }
+
+  override onPlayerDropped(sessionId: string): void {
+    this.roundData?.bids.delete(sessionId);
+
+    if (!this.fmRoundData) return;
+
+    this.fmRoundData.picks.delete(sessionId);
+    this.fmRoundData.entries.delete(sessionId);
+    this.fmRoundData.votes.delete(sessionId);
+    for (const [voterId, targetId] of [...this.fmRoundData.votes.entries()]) {
+      if (targetId === sessionId) {
+        this.fmRoundData.votes.delete(voterId);
+      }
+    }
+  }
+
   // ═══════════════════════════════════════════════════════════════════════════
   // MODE 1: CLASSIC BIDDING
   // ═══════════════════════════════════════════════════════════════════════════
@@ -2022,7 +2067,7 @@ export default class LowballMarketplaceGame extends BaseGame {
 
     this.broadcast("bid_count_update", {
       bidsIn: this.roundData.bids.size,
-      totalBidders: this._activePlayers().length,
+      totalBidders: this.getWaitBlockingPlayers().length,
     });
   }
 
@@ -2031,8 +2076,8 @@ export default class LowballMarketplaceGame extends BaseGame {
   private async _waitForAllBidsOrTimeout(timeoutMs: number): Promise<void> {
     return new Promise<void>((resolve) => {
       const check = setInterval(() => {
-        const active = this._activePlayers();
-        const allBid = active.every((p) => this.roundData?.bids.has(p.id));
+        const blockingPlayers = this.getWaitBlockingPlayers();
+        const allBid = blockingPlayers.every((p) => this.roundData?.bids.has(p.id));
         if (allBid) {
           clearInterval(check);
           resolve();
@@ -2196,8 +2241,8 @@ export default class LowballMarketplaceGame extends BaseGame {
     // Wait for all messages to be submitted OR timeout
     await this._waitForConditionOrTimeout(
       () => {
-        const active = this._activePlayers();
-        return active.every((p) => this.fmRoundData?.entries.has(p.id));
+        const blockingPlayers = this.getWaitBlockingPlayers();
+        return blockingPlayers.every((p) => this.fmRoundData?.entries.has(p.id));
       },
       FM_BROWSE_WRITE_DURATION_MS + 2000,
     );
@@ -2247,7 +2292,7 @@ export default class LowballMarketplaceGame extends BaseGame {
       this.broadcast("fm_voting_start", {
         durationMs: FM_VOTING_DURATION_MS,
         serverTimestamp: Date.now(),
-        totalVoters: this._activePlayers().length,
+        totalVoters: this.getWaitBlockingPlayers().length,
         entries: entries.map((e) => ({
           playerId: e.playerId,
           playerName: e.playerName,
@@ -2258,8 +2303,8 @@ export default class LowballMarketplaceGame extends BaseGame {
 
       await this._waitForConditionOrTimeout(
         () => {
-          const active = this._activePlayers();
-          return active.every((p) => this.fmRoundData?.votes.has(p.id));
+          const blockingPlayers = this.getWaitBlockingPlayers();
+          return blockingPlayers.every((p) => this.fmRoundData?.votes.has(p.id));
         },
         FM_VOTING_DURATION_MS + 2000,
       );
@@ -2313,7 +2358,7 @@ export default class LowballMarketplaceGame extends BaseGame {
 
     this.broadcast("fm_pick_update", {
       picksIn: this.fmRoundData.picks.size,
-      totalPickers: this._activePlayers().length,
+      totalPickers: this.getWaitBlockingPlayers().length,
     });
 
     // Broadcast player status for TV dashboard
@@ -2354,7 +2399,7 @@ export default class LowballMarketplaceGame extends BaseGame {
 
     this.broadcast("fm_write_update", {
       writtenIn: this.fmRoundData.entries.size,
-      totalWriters: this._activePlayers().length,
+      totalWriters: this.getWaitBlockingPlayers().length,
     });
 
     // Broadcast player status for TV dashboard
@@ -2376,7 +2421,7 @@ export default class LowballMarketplaceGame extends BaseGame {
 
     this.broadcast("fm_vote_update", {
       votesIn: this.fmRoundData.votes.size,
-      totalVoters: this._activePlayers().length,
+      totalVoters: this.getWaitBlockingPlayers().length,
     });
   }
 
@@ -2484,5 +2529,19 @@ export default class LowballMarketplaceGame extends BaseGame {
         resolve();
       }, timeoutMs);
     });
+  }
+
+  private _moveMapKey<T>(
+    map: Map<string, T>,
+    oldId: string,
+    newId: string,
+    transform: (value: T) => T = (value) => value,
+  ): void {
+    if (!map.has(oldId)) return;
+    const value = map.get(oldId);
+    map.delete(oldId);
+    if (value !== undefined) {
+      map.set(newId, transform(value));
+    }
   }
 }

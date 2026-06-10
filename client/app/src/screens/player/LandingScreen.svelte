@@ -1,7 +1,26 @@
 <script lang="ts">
   import { createEventDispatcher } from "svelte";
   import GammaTitle from "../../components/GammaTitle.svelte";
-  const dispatch = createEventDispatcher<{ join: void; host: void }>();
+  import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import PlayerProfileEditor from "../../components/PlayerProfileEditor.svelte";
+  import { createProfilePreviewPlayer } from "../../lib/playerProfilePreview";
+
+  export let savedName = "";
+  export let savedDrawing = "";
+  export let cachedRoomCode = "";
+
+  const dispatch = createEventDispatcher<{
+    join: void;
+    host: void;
+    rejoin: void;
+    saveProfile: { name: string; drawing: string };
+  }>();
+
+  let showProfileEditor = false;
+
+  $: hasSavedProfile = !!savedName.trim();
+  $: canRejoin = !!savedName.trim() && !!cachedRoomCode.trim();
+  $: previewPlayer = createProfilePreviewPlayer(savedName, savedDrawing);
 </script>
 
 <div class="flex-1 flex flex-col min-h-screen bg-gray-950 text-white">
@@ -9,10 +28,53 @@
     <div class="flex flex-col items-center gap-4">
       <GammaTitle subtitle="Party games for your phone" size="md" />
     </div>
-    <div class="w-full max-w-xs space-y-3 mt-4">
-      <button class="w-full py-5 rounded-2xl text-xl font-black bg-indigo-600 hover:bg-indigo-500 active:scale-95 transition-all shadow-lg shadow-indigo-900/40" on:click={() => dispatch("join")} data-testid="landing-join-btn">Join a Room</button>
-      <button class="w-full py-5 rounded-2xl text-xl font-black bg-gray-800 hover:bg-gray-700 active:scale-95 transition-all border border-gray-700" on:click={() => dispatch("host")} data-testid="landing-host-btn">Create a Room</button>
-    </div>
+    {#if showProfileEditor}
+      <div class="w-full max-w-sm rounded-2xl border border-gray-800 bg-gray-900/80 p-4 shadow-xl">
+        <PlayerProfileEditor
+          name={savedName}
+          drawing={savedDrawing}
+          saveLabel="Save Profile"
+          on:save={(event) => {
+            dispatch("saveProfile", event.detail);
+            showProfileEditor = false;
+          }}
+          on:cancel={() => (showProfileEditor = false)}
+        />
+      </div>
+    {:else}
+      <div class="w-full max-w-xs rounded-2xl border border-gray-800 bg-gray-900/70 p-4 shadow-lg shadow-black/20">
+        <div class="flex items-center gap-3">
+          <PlayerIcon player={previewPlayer} size={48} />
+          <div class="min-w-0 flex-1">
+            <p class="text-xs uppercase tracking-[0.2em] text-gray-500">This phone</p>
+            <p class="truncate text-lg font-bold text-white">{savedName || "Set your player profile"}</p>
+            <p class="text-sm text-gray-400">Saved name and drawing will be reused automatically.</p>
+          </div>
+        </div>
+        <button
+          class="mt-4 w-full rounded-xl border border-gray-700 bg-gray-800 px-4 py-3 text-sm font-semibold text-gray-200 transition-colors active:bg-gray-700"
+          on:click={() => (showProfileEditor = true)}
+          data-testid="landing-edit-profile-btn"
+        >{hasSavedProfile ? "Edit Profile" : "Set Profile"}</button>
+      </div>
+
+      {#if canRejoin}
+        <button
+          class="w-full max-w-xs rounded-2xl border border-emerald-500/40 bg-emerald-600/15 px-5 py-4 text-left shadow-lg shadow-emerald-900/10 transition-colors active:bg-emerald-600/25"
+          on:click={() => dispatch("rejoin")}
+          data-testid="landing-rejoin-btn"
+        >
+          <p class="text-xs uppercase tracking-[0.2em] text-emerald-300">Quick rejoin</p>
+          <p class="mt-1 text-lg font-black text-white">Rejoin {savedName} in {cachedRoomCode}</p>
+        </button>
+      {/if}
+    {/if}
+    {#if !showProfileEditor}
+      <div class="w-full max-w-xs space-y-3 mt-4">
+        <button class="w-full py-5 rounded-2xl text-xl font-black bg-indigo-600 hover:bg-indigo-500 active:scale-95 transition-all shadow-lg shadow-indigo-900/40" on:click={() => dispatch("join")} data-testid="landing-join-btn">Join a Room</button>
+        <button class="w-full py-5 rounded-2xl text-xl font-black bg-gray-800 hover:bg-gray-700 active:scale-95 transition-all border border-gray-700" on:click={() => dispatch("host")} data-testid="landing-host-btn">Create a Room</button>
+      </div>
+    {/if}
     <div class="w-full max-w-xs mt-2 space-y-4 text-gray-400 text-sm text-center">
       <p>Use your phone as a controller. One person hosts on a TV or laptop — everyone else joins with a 4-letter code.</p>
     </div>

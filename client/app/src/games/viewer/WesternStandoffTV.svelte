@@ -42,7 +42,6 @@
   let countdownInterval: ReturnType<typeof setInterval> | null = null;
   let timerInterval: ReturnType<typeof setInterval> | null = null;
   let drawEndsAt = 0;
-  let music: HTMLAudioElement | null = null;
   let unsubs: Unsubscribe[] = [];
 
   function clearCountdown() {
@@ -56,16 +55,6 @@
     if (timerInterval) {
       clearInterval(timerInterval);
       timerInterval = null;
-    }
-  }
-
-  function syncMusic(shouldPlay: boolean) {
-    if (!music) return;
-    if (shouldPlay) {
-      music.play().catch(() => {});
-    } else {
-      music.pause();
-      music.currentTime = 0;
     }
   }
 
@@ -198,10 +187,6 @@
   }
 
   onMount(() => {
-    music = new Audio("/le_grand_chase.mp3");
-    music.loop = true;
-    music.volume = 0.22;
-
     unsubs = [
       room.onMessage("standoff_bracket_init", handleBracketInit),
       room.onMessage("standoff_match_preview", handlePreview),
@@ -218,19 +203,16 @@
 
   onDestroy(() => {
     clearAllTimers();
-    syncMusic(false);
     for (const unsub of unsubs) unsub();
     unsubs = [];
-    music = null;
   });
 
   $: sortedPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);
   $: player1 = state.players.get(player1Id);
   $: player2 = state.players.get(player2Id);
-  $: syncMusic(subPhase === "preview" || subPhase === "calibrating" || subPhase === "countdown" || subPhase === "draw");
 </script>
 
-<div class="flex flex-1 flex-col bg-[radial-gradient(circle_at_top,rgba(251,191,36,0.18),transparent_35%),linear-gradient(180deg,#1c0f07_0%,#09090b_100%)] p-10 text-white" data-testid="western-standoff-tv">
+<div class="western-standoff-theme flex flex-1 flex-col bg-[radial-gradient(circle_at_top,rgba(251,191,36,0.18),transparent_35%),linear-gradient(180deg,#1c0f07_0%,#09090b_100%)] p-10 text-white" data-testid="western-standoff-tv">
   <div class="mb-8 flex items-start justify-between">
     <div>
       <p class="text-sm uppercase tracking-[0.4em] text-amber-300">Western Standoff</p>

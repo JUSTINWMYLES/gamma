@@ -1,0 +1,118 @@
+/**
+ * @vitest-environment jsdom
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  applySavedPlayerDrawingToRoom,
+  clearSession,
+  loadSavedPlayerDrawing,
+  loadSavedPlayerProfile,
+  loadSession,
+  saveSavedPlayerDrawing,
+  saveSavedPlayerName,
+  saveSession,
+  sendPlayerDrawingToRoom,
+} from "./roomConnector";
+import { createEmptyIconDesign, serializeIconDesign } from "../../../shared/playerIconDesign";
+
+function createStorageMock() {
+  const values = new Map<string, string>();
+
+  return {
+    getItem(key: string) {
+      return values.has(key) ? values.get(key)! : null;
+    },
+    setItem(key: string, value: string) {
+      values.set(key, String(value));
+    },
+    removeItem(key: string) {
+      values.delete(key);
+    },
+    clear() {
+      values.clear();
+    },
+  };
+}
+
+describe("roomConnector storage", () => {
+  beforeEach(() => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    vi.stubGlobal("sessionStorage", createStorageMock());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("stores player profile in localStorage separately from the active session", () => {
+    const drawing = serializeIconDesign(createEmptyIconDesign("#22c55e"));
+
+    saveSavedPlayerName(" Monica ");
+    saveSavedPlayerDrawing(drawing);
+    saveSession({ roomCode: "ABCD", name: "Monica", role: "player" });
+
+    expect(loadSavedPlayerProfile()).toEqual({
+      name: "Monica",
+      drawing,
+    });
+    expect(loadSession()).toEqual({ roomCode: "ABCD", name: "Monica", role: "player" });
+  });
+
+  it("clears only the active session cache", () => {
+    const drawing = serializeIconDesign(createEmptyIconDesign("#6366f1"));
+
+    saveSavedPlayerName("Monica");
+    saveSavedPlayerDrawing(drawing);
+    saveSession({ roomCode: "WXYZ", name: "Monica", role: "player" });
+
+    clearSession();
+
+    expect(loadSession()).toBeNull();
+    expect(loadSavedPlayerProfile()).toEqual({
+      name: "Monica",
+      drawing,
+    });
+  });
+
+  it("drops invalid saved drawings instead of reusing them", () => {
+    localStorage.setItem("gamma-player-drawing", "not-json");
+
+    expect(loadSavedPlayerDrawing()).toBe("");
+    expect(localStorage.getItem("gamma-player-drawing")).toBeNull();
+  });
+});
+
+describe("roomConnector drawing sync", () => {
+  beforeEach(() => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    vi.stubGlobal("sessionStorage", createStorageMock());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("sends customize_player using a saved drawing", () => {
+    const send = vi.fn();
+    const room = { send } as unknown as Parameters<typeof applySavedPlayerDrawingToRoom>[0];
+    const drawing = serializeIconDesign(createEmptyIconDesign("#ec4899"));
+
+    saveSavedPlayerDrawing(drawing);
+
+    expect(applySavedPlayerDrawingToRoom(room)).toBe(true);
+    expect(send).toHaveBeenCalledWith("customize_player", {
+      iconEmoji: "",
+      iconText: "",
+      iconBgColor: "#ec4899",
+      iconDesign: drawing,
+    });
+  });
+
+  it("does not send customize_player when the drawing is invalid", () => {
+    const send = vi.fn();
+    const room = { send } as unknown as Parameters<typeof sendPlayerDrawingToRoom>[0];
+
+    expect(sendPlayerDrawingToRoom(room, "bad-data")).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+  });
+});

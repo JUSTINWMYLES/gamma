@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="920" viewBox="0 0 1440 920" role="img" aria-labelledby="title desc">
+  <title id="title">Sample 12-player tournament bracket</title>
+  <desc id="desc">A fixed left side and right side tournament bracket for 12 players. Each side opens with two 3-player heats that advance two players, then two 1v1 heats, then one side final, followed by a centered grand final.</desc>
+  <rect x="0" y="0" width="1440" height="920" fill="#ffffff"/>
+
+  <text x="720" y="36" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="24" font-weight="700" fill="#0f172a">Gamma tournament bracket sample</text>
+  <text x="720" y="62" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="14" fill="#475569">12 players · opening 3p→2 heats on both sides · centered grand final</text>
+
+  <text x="255" y="92" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="700" fill="#1e293b">left side</text>
+  <text x="1185" y="92" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="18" font-weight="700" fill="#1e293b">right side</text>
+
+  <text x="115" y="120" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="700" fill="#334155">Wave 1</text>
+  <text x="325" y="120" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="700" fill="#334155">Wave 2</text>
+  <text x="535" y="120" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="700" fill="#334155">Wave 3</text>
+  <text x="720" y="120" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="700" fill="#334155">Wave 4</text>
+  <text x="905" y="120" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="700" fill="#334155">Wave 3</text>
+  <text x="1115" y="120" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="700" fill="#334155">Wave 2</text>
+  <text x="1325" y="120" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="700" fill="#334155">Wave 1</text>
+
+  <path d="M 190 190 H 220 V 288 H 250" fill="none" stroke="#64748b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 190 610 H 220 V 488 H 250" fill="none" stroke="#64748b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 400 288 H 430 V 388 H 460" fill="none" stroke="#64748b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 400 488 H 430 V 388 H 460" fill="none" stroke="#64748b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 610 388 H 640" fill="none" stroke="#64748b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <path d="M 1250 190 H 1220 V 288 H 1190" fill="none" stroke="#64748b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 1250 610 H 1220 V 488 H 1190" fill="none" stroke="#64748b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 1040 288 H 1010 V 388 H 980" fill="none" stroke="#64748b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 1040 488 H 1010 V 388 H 980" fill="none" stroke="#64748b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 830 388 H 800" fill="none" stroke="#64748b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <g>
+    <rect x="40" y="140" width="150" height="100" rx="10" fill="#f8fbff" stroke="#3b82f6" stroke-width="2"/>
+    <rect x="41" y="141" width="148" height="24" fill="#dbeafe"/>
+    <line x1="40" y1="189" x2="190" y2="189" stroke="#cbd5e1" stroke-width="1"/>
+    <line x1="40" y1="214" x2="190" y2="214" stroke="#cbd5e1" stroke-width="1"/>
+    <text x="115" y="157" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#1e3a8a">L1A · 3p→2</text>
+    <text x="52" y="181" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">P1</text>
+    <text x="52" y="206" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">P2</text>
+    <text x="52" y="231" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">P3</text>
+  </g>
+
+  <g>
+    <rect x="40" y="560" width="150" height="100" rx="10" fill="#f8fbff" stroke="#3b82f6" stroke-width="2"/>
+    <rect x="41" y="561" width="148" height="24" fill="#dbeafe"/>
+    <line x1="40" y1="609" x2="190" y2="609" stroke="#cbd5e1" stroke-width="1"/>
+    <line x1="40" y1="634" x2="190" y2="634" stroke="#cbd5e1" stroke-width="1"/>
+    <text x="115" y="577" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#1e3a8a">L1B · 3p→2</text>
+    <text x="52" y="601" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">P4</text>
+    <text x="52" y="626" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">P5</text>
+    <text x="52" y="651" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">P6</text>
+  </g>
+
+  <g>
+    <rect x="250" y="250" width="150" height="76" rx="10" fill="#f8fafc" stroke="#64748b" stroke-width="2"/>
+    <rect x="251" y="251" width="148" height="24" fill="#e2e8f0"/>
+    <line x1="250" y1="301" x2="400" y2="301" stroke="#cbd5e1" stroke-width="1"/>
+    <text x="325" y="267" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#334155">L2A · 1v1→1</text>
+    <text x="262" y="294" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">L1A adv 1</text>
+    <text x="262" y="318" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">L1A adv 2</text>
+  </g>
+
+  <g>
+    <rect x="250" y="450" width="150" height="76" rx="10" fill="#f8fafc" stroke="#64748b" stroke-width="2"/>
+    <rect x="251" y="451" width="148" height="24" fill="#e2e8f0"/>
+    <line x1="250" y1="501" x2="400" y2="501" stroke="#cbd5e1" stroke-width="1"/>
+    <text x="325" y="467" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#334155">L2B · 1v1→1</text>
+    <text x="262" y="494" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">L1B adv 1</text>
+    <text x="262" y="518" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">L1B adv 2</text>
+  </g>
+
+  <g>
+    <rect x="460" y="350" width="150" height="76" rx="10" fill="#f8fafc" stroke="#64748b" stroke-width="2"/>
+    <rect x="461" y="351" width="148" height="24" fill="#e2e8f0"/>
+    <line x1="460" y1="401" x2="610" y2="401" stroke="#cbd5e1" stroke-width="1"/>
+    <text x="535" y="367" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#334155">left side final</text>
+    <text x="472" y="394" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">L2A winner</text>
+    <text x="472" y="418" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">L2B winner</text>
+  </g>
+
+  <g>
+    <rect x="640" y="350" width="160" height="76" rx="10" fill="#fff7db" stroke="#d97706" stroke-width="2"/>
+    <rect x="641" y="351" width="158" height="24" fill="#fde68a"/>
+    <line x1="640" y1="401" x2="800" y2="401" stroke="#f5d487" stroke-width="1"/>
+    <text x="720" y="367" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#92400e">grand final</text>
+    <text x="652" y="394" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">left side winner</text>
+    <text x="652" y="418" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">right side winner</text>
+  </g>
+
+  <g>
+    <rect x="830" y="350" width="150" height="76" rx="10" fill="#f8fafc" stroke="#64748b" stroke-width="2"/>
+    <rect x="831" y="351" width="148" height="24" fill="#e2e8f0"/>
+    <line x1="830" y1="401" x2="980" y2="401" stroke="#cbd5e1" stroke-width="1"/>
+    <text x="905" y="367" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#334155">right side final</text>
+    <text x="842" y="394" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">R2A winner</text>
+    <text x="842" y="418" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">R2B winner</text>
+  </g>
+
+  <g>
+    <rect x="1040" y="250" width="150" height="76" rx="10" fill="#f8fafc" stroke="#64748b" stroke-width="2"/>
+    <rect x="1041" y="251" width="148" height="24" fill="#e2e8f0"/>
+    <line x1="1040" y1="301" x2="1190" y2="301" stroke="#cbd5e1" stroke-width="1"/>
+    <text x="1115" y="267" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#334155">R2A · 1v1→1</text>
+    <text x="1052" y="294" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">R1A adv 1</text>
+    <text x="1052" y="318" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">R1A adv 2</text>
+  </g>
+
+  <g>
+    <rect x="1040" y="450" width="150" height="76" rx="10" fill="#f8fafc" stroke="#64748b" stroke-width="2"/>
+    <rect x="1041" y="451" width="148" height="24" fill="#e2e8f0"/>
+    <line x1="1040" y1="501" x2="1190" y2="501" stroke="#cbd5e1" stroke-width="1"/>
+    <text x="1115" y="467" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#334155">R2B · 1v1→1</text>
+    <text x="1052" y="494" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">R1B adv 1</text>
+    <text x="1052" y="518" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">R1B adv 2</text>
+  </g>
+
+  <g>
+    <rect x="1250" y="140" width="150" height="100" rx="10" fill="#f8fbff" stroke="#3b82f6" stroke-width="2"/>
+    <rect x="1251" y="141" width="148" height="24" fill="#dbeafe"/>
+    <line x1="1250" y1="189" x2="1400" y2="189" stroke="#cbd5e1" stroke-width="1"/>
+    <line x1="1250" y1="214" x2="1400" y2="214" stroke="#cbd5e1" stroke-width="1"/>
+    <text x="1325" y="157" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#1e3a8a">R1A · 3p→2</text>
+    <text x="1262" y="181" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">P7</text>
+    <text x="1262" y="206" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">P8</text>
+    <text x="1262" y="231" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">P9</text>
+  </g>
+
+  <g>
+    <rect x="1250" y="560" width="150" height="100" rx="10" fill="#f8fbff" stroke="#3b82f6" stroke-width="2"/>
+    <rect x="1251" y="561" width="148" height="24" fill="#dbeafe"/>
+    <line x1="1250" y1="609" x2="1400" y2="609" stroke="#cbd5e1" stroke-width="1"/>
+    <line x1="1250" y1="634" x2="1400" y2="634" stroke="#cbd5e1" stroke-width="1"/>
+    <text x="1325" y="577" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="700" fill="#1e3a8a">R1B · 3p→2</text>
+    <text x="1262" y="601" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">P10</text>
+    <text x="1262" y="626" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">P11</text>
+    <text x="1262" y="651" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#0f172a">P12</text>
+  </g>
+
+  <text x="720" y="874" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#475569">Representative layout only. Exact slot mapping can vary by seeding, but the fixed-wave shape stays the same.</text>
+  <text x="720" y="896" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="13" fill="#475569">Each side shows two opening 3p→2 heats, two Wave 2 1v1→1 heats, one side final, and the center grand final.</text>
+</svg>
