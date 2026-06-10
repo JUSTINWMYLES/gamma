@@ -373,9 +373,17 @@ export class GammaRoom extends Room<RoomState> {
    * and prevents stale entries from accumulating.
    */
   private _schedulePlayerSlotCleanup(sessionId: string): void {
+    const player = this.state.players.get(sessionId);
+    if (!player || player.isConnected) return;
+
+    const elapsedMs = player.disconnectedAt > 0
+      ? Math.max(0, Date.now() - player.disconnectedAt)
+      : RECONNECT_GRACE_MS;
+    const remainingMs = Math.max(0, RECONNECT_GRACE_MS - elapsedMs);
+
     setTimeout(() => {
       this._cleanupExpiredPlayerSlot(sessionId);
-    }, RECONNECT_GRACE_MS);
+    }, remainingMs);
   }
 
   /**
@@ -438,7 +446,7 @@ export class GammaRoom extends Room<RoomState> {
       if (p && this.state.phase === "lobby") p.isReady = false;
     });
 
-    /** Player customizes their icon/avatar (allowed during lobby). */
+    /** Player customizes their icon/avatar. */
     this.onMessage(
       "customize_player",
       (
@@ -452,8 +460,6 @@ export class GammaRoom extends Room<RoomState> {
       ) => {
         const p = this.state.players.get(client.sessionId);
         if (!p) return;
-        // Only allow customization during lobby phase
-        if (this.state.phase !== "lobby") return;
 
         // Validate and set emoji (max 4 chars to cover multi-codepoint emoji)
         if (typeof data.iconEmoji === "string") {

@@ -27,6 +27,10 @@
     viewerJoinRoom as doViewerJoin,
     onJoin as doJoin,
     onHost as doHost,
+    saveSavedPlayerName,
+    saveSavedPlayerDrawing,
+    loadSavedPlayerProfile,
+    applySavedPlayerDrawingToRoom,
   } from "./lib/roomConnector";
   import { MusicManager, type TrackId } from "./lib/musicManager";
 
@@ -79,10 +83,80 @@
   let leavingVoluntarily = false;
   let showLeaveConfirm = false;
   let viewerTrackOverride: TrackId | null | undefined = undefined;
+  let activeTrackAttribution = "";
+  let savedPlayerName = "";
+  let savedPlayerDrawing = "";
+  let cachedPlayerRoomCode = "";
+  let joinRoomCodePrefill = "";
 
   // ── Music manager ─────────────────────────────────────────────────
   const music = new MusicManager();
   let musicAudio: HTMLAudioElement | null = null;
+  const gamesWithViewerMusicOverrides = new Set([
+    "registry-26-audio-overlay",
+    "registry-45-news-broadcast",
+  ]);
+  const handleMusicInteraction = () => music.onUserInteraction();
+
+  function refreshSavedPlayerProfile() {
+    const savedProfile = loadSavedPlayerProfile();
+    savedPlayerName = savedProfile.name;
+    savedPlayerDrawing = savedProfile.drawing;
+  }
+
+  function rememberSavedPlayerProfile(name: string, drawing: string = savedPlayerDrawing) {
+    saveSavedPlayerName(name);
+    saveSavedPlayerDrawing(drawing);
+    refreshSavedPlayerProfile();
+  }
+
+  function rememberActivePlayerSession(roomCode: string, name: string) {
+    const normalizedRoomCode = roomCode.toUpperCase();
+    saveSavedPlayerName(name);
+    refreshSavedPlayerProfile();
+    cachedPlayerRoomCode = normalizedRoomCode;
+    joinRoomCodePrefill = normalizedRoomCode;
+    saveSession({ roomCode: normalizedRoomCode, name: name.trim(), role: "player" });
+  }
+
+  function maybeApplySavedDrawing(roomToCustomize: Room<RoomState>) {
+    if (roomToCustomize.state?.phase !== "lobby") return;
+    applySavedPlayerDrawingToRoom(roomToCustomize);
+  }
+
+  function cleanupConnectedRoom() {
+    leavingVoluntarily = true;
+    cleanupRoomListeners?.();
+    cleanupRoomListeners = null;
+    room?.leave();
+    room = null;
+    state = null;
+    phase = "lobby";
+    myId = "";
+    error = "";
+    connecting = false;
+    showLeaveConfirm = false;
+    joinError = "";
+    music.pause();
+    music.cleanup();
+    viewerTrackOverride = null;
+  }
+
+  function resetToPlayerLanding(options?: { clearSession?: boolean; clearCachedRoomCode?: boolean }) {
+    cleanupConnectedRoom();
+    role = "player";
+    playerView = "landing";
+    viewerView = "join_code";
+    refreshSavedPlayerProfile();
+
+    if (options?.clearSession !== false) {
+      clearSession();
+    }
+    if (options?.clearCachedRoomCode !== false) {
+      cachedPlayerRoomCode = "";
+      joinRoomCodePrefill = "";
+    }
+  }
 
   function onViewerMusicTrackChange(event: CustomEvent<{ trackId: TrackId | null }>) {
     viewerTrackOverride = event.detail.trackId;
@@ -120,6 +194,7 @@
   }
 
   function selectPlayer() {
+    refreshSavedPlayerProfile();
     role = "player";
     playerView = "landing";
   }
@@ -129,8 +204,11 @@
   async function onJoin(roomCode: string, name: string) {
     leavingVoluntarily = false;
     joinError = "";
+    error = "";
+    const trimmedName = name.trim();
+    const normalizedRoomCode = roomCode.toUpperCase();
     try {
-      const r = await doJoin(roomCode, name);
+      const r = await doJoin(normalizedRoomCode, trimmedName);
       cleanupRoomListeners = wireRoom(r, {
         onStateChange: (s, p) => { state = s; phase = p as Phase; },
         onError: (err) => { error = err; setTimeout(() => { if (error) resetToRoleSelect(); }, 4000); },
@@ -141,7 +219,8 @@
       state = r.state;
       phase = state.phase;
       playerView = "room";
-      saveSession({ roomCode: roomCode.toUpperCase(), name, role: "player" });
+      rememberActivePlayerSession(normalizedRoomCode, trimmedName);
+      maybeApplySavedDrawing(r);
     } catch (e) {
       const message = describeError(e);
       if (playerView === "join") {
@@ -155,8 +234,10 @@
 
   async function onHost(name: string) {
     leavingVoluntarily = false;
+    error = "";
+    const trimmedName = name.trim();
     try {
-      const r = await doHost(name);
+      const r = await doHost(trimmedName);
       cleanupRoomListeners = wireRoom(r, {
         onStateChange: (s, p) => { state = s; phase = p as Phase; },
         onError: (err) => { error = err; setTimeout(() => { if (error) resetToRoleSelect(); }, 4000); },
@@ -169,37 +250,49 @@
       playerView = "room";
       joinError = "";
       const roomCode = r.state?.roomCode ?? "";
+      rememberSavedPlayerProfile(trimmedName);
       if (roomCode) {
-        saveSession({ roomCode, name, role: "player" });
+        rememberActivePlayerSession(roomCode, trimmedName);
       }
+      maybeApplySavedDrawing(r);
     } catch (e) {
       error = describeError(e);
       playerView = "landing";
     }
   }
 
+  async function rejoinSavedPlayerSession() {
+    if (!cachedPlayerRoomCode || !savedPlayerName) {
+      playerView = "join";
+      return;
+    }
+
+    connecting = true;
+    playerView = "landing";
+    const failedRoomCode = cachedPlayerRoomCode;
+    try {
+      await onJoin(cachedPlayerRoomCode, savedPlayerName);
+    } catch {
+      clearSession();
+      resetToPlayerLanding({ clearSession: false, clearCachedRoomCode: true });
+      joinRoomCodePrefill = failedRoomCode;
+      playerView = "join";
+    } finally {
+      connecting = false;
+    }
+  }
+
   let cleanupRoomListeners: (() => void) | null = null;
 
   function resetToRoleSelect() {
-    leavingVoluntarily = true;
-    cleanupRoomListeners?.();
-    cleanupRoomListeners = null;
-    room?.leave();
-    room = null;
-    state = null;
-    phase = "lobby";
-    myId = "";
-    error = "";
-    connecting = false;
+    cleanupConnectedRoom();
     role = "none";
     playerView = "landing";
     viewerView = "join_code";
-    showLeaveConfirm = false;
-    joinError = "";
     clearSession();
-    music.pause();
-    music.cleanup();
-    viewerTrackOverride = null;
+    cachedPlayerRoomCode = "";
+    joinRoomCodePrefill = "";
+    refreshSavedPlayerProfile();
   }
 
   function endGameToLobby() {
@@ -211,22 +304,28 @@
   onMount(() => {
     music.bind(musicAudio);
 
-    window.addEventListener("pointerdown", music.onUserInteraction.bind(music));
-    window.addEventListener("keydown", music.onUserInteraction.bind(music));
-    window.addEventListener("touchstart", music.onUserInteraction.bind(music), { passive: true });
+    window.addEventListener("pointerdown", handleMusicInteraction);
+    window.addEventListener("keydown", handleMusicInteraction);
+    window.addEventListener("touchstart", handleMusicInteraction, { passive: true });
+
+    refreshSavedPlayerProfile();
 
     const saved = loadSession();
     if (saved) {
       if (saved.role === "player" && saved.roomCode && saved.name) {
+        const reconnectRoomCode = saved.roomCode.toUpperCase();
+        cachedPlayerRoomCode = saved.roomCode.toUpperCase();
+        joinRoomCodePrefill = cachedPlayerRoomCode;
+        rememberSavedPlayerProfile(saved.name);
         role = "player";
         connecting = true;
         onJoin(saved.roomCode, saved.name)
           .then(() => { connecting = false; })
           .catch(() => {
             clearSession();
-            connecting = false;
-            error = "";
-            playerView = "landing";
+            resetToPlayerLanding({ clearSession: false, clearCachedRoomCode: true });
+            joinRoomCodePrefill = reconnectRoomCode;
+            playerView = "join";
           });
       } else if (saved.role === "viewer" && saved.roomCode) {
         role = "viewer";
@@ -236,9 +335,9 @@
   });
 
   onDestroy(() => {
-    window.removeEventListener("pointerdown", music.onUserInteraction.bind(music));
-    window.removeEventListener("keydown", music.onUserInteraction.bind(music));
-    window.removeEventListener("touchstart", music.onUserInteraction.bind(music));
+    window.removeEventListener("pointerdown", handleMusicInteraction);
+    window.removeEventListener("keydown", handleMusicInteraction);
+    window.removeEventListener("touchstart", handleMusicInteraction);
     music.cleanup();
     leavingVoluntarily = true;
     cleanupRoomListeners?.();
@@ -259,7 +358,7 @@
   $: leaveButtonPositionClass = role === "viewer" ? "right-3" : "left-3";
   $: viewerChromeInsetClass = "";
 
-  $: if (state?.selectedGame !== "registry-26-audio-overlay" && viewerTrackOverride !== undefined) {
+  $: if (viewerTrackOverride !== undefined && !gamesWithViewerMusicOverrides.has(state?.selectedGame ?? "")) {
     viewerTrackOverride = undefined;
   }
 
@@ -272,7 +371,15 @@
     music.pause();
   }
 
-  $: activeTrackAttribution = music.attribution;
+  $: activeTrackAttribution = role === "viewer" && state
+    ? music.getAttribution(role, phase, state.selectedGame, viewerTrackOverride)
+    : "";
+
+  $: showViewerAttributionBanner = role === "viewer"
+    && viewerView === "room"
+    && !!state
+    && !error
+    && !!activeTrackAttribution;
 
   // Viewer room mode: lock to viewport height to prevent TV scrolling
   $: appRootClass = role === "viewer" && viewerView === "room" && state && !error
@@ -421,24 +528,32 @@
       </div>
     {:else if state}
       <div class={`flex-1 min-h-0 flex flex-col ${viewerChromeInsetClass}`}>
-        {#if phase === "lobby"}
-          <ViewerLobby room={typedRoom} state={typedState} />
-        {:else if phase === "game_loading"}
-          <div class="flex-1 flex items-center justify-center">
-            <p class="text-3xl animate-pulse">Loading game...</p>
+        <div class="flex-1 min-h-0 flex flex-col">
+          {#if phase === "lobby"}
+            <ViewerLobby room={typedRoom} state={typedState} />
+          {:else if phase === "game_loading"}
+            <div class="flex-1 flex items-center justify-center">
+              <p class="text-3xl animate-pulse">Loading game...</p>
+            </div>
+          {:else if phase === "instructions"}
+            <ViewerInstructions room={typedRoom} state={typedState} />
+          {:else if phase === "countdown"}
+            <ViewerCountdown state={typedState} />
+          {:else if phase === "in_round"}
+            <ViewerGame room={typedRoom} state={typedState} on:musictrackchange={onViewerMusicTrackChange} />
+          {:else if phase === "round_end"}
+            <ViewerRoundEnd state={typedState} {sortedPlayers} />
+          {:else if phase === "scoreboard"}
+            <ViewerScoreboard state={typedState} {sortedPlayers} />
+          {:else if phase === "game_over"}
+            <ViewerGameOver room={typedRoom} state={typedState} {sortedPlayers} />
+          {/if}
+        </div>
+
+        {#if showViewerAttributionBanner}
+          <div class="flex-shrink-0 px-3 py-2 text-[11px] text-gray-300/90 bg-black/30 border-t border-white/10 text-center">
+            {activeTrackAttribution} • https://creativecommons.org/licenses/by/4.0/ • Full credit: ATTRIBUTIONS.md
           </div>
-        {:else if phase === "instructions"}
-          <ViewerInstructions room={typedRoom} state={typedState} />
-        {:else if phase === "countdown"}
-          <ViewerCountdown state={typedState} />
-        {:else if phase === "in_round"}
-          <ViewerGame room={typedRoom} state={typedState} on:musictrackchange={onViewerMusicTrackChange} />
-        {:else if phase === "round_end"}
-          <ViewerRoundEnd state={typedState} {sortedPlayers} />
-        {:else if phase === "scoreboard"}
-          <ViewerScoreboard state={typedState} {sortedPlayers} />
-        {:else if phase === "game_over"}
-          <ViewerGameOver room={typedRoom} state={typedState} {sortedPlayers} />
         {/if}
       </div>
     {/if}
@@ -447,10 +562,22 @@
   <!-- PLAYER PATH                                                     -->
   <!-- ═══════════════════════════════════════════════════════════════ -->
   {:else if role === "player"}
-    {#if playerView === "landing"}
+    {#if connecting && playerView === "landing"}
+      <div class="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center">
+        <p class="text-xs uppercase tracking-[0.3em] text-gray-500">Player</p>
+        <p class="text-2xl font-black text-indigo-400 animate-pulse">Rejoining room…</p>
+        <p class="max-w-xs text-sm text-gray-400">Trying {savedPlayerName || "your saved profile"}{cachedPlayerRoomCode ? ` in ${cachedPlayerRoomCode}` : ""}.</p>
+      </div>
+
+    {:else if playerView === "landing"}
       <LandingScreen
-        on:join={() => { playerView = "join"; }}
-        on:host={() => { playerView = "host"; }}
+        savedName={savedPlayerName}
+        savedDrawing={savedPlayerDrawing}
+        cachedRoomCode={cachedPlayerRoomCode}
+        on:join={() => { playerView = "join"; error = ""; joinError = ""; }}
+        on:host={() => { playerView = "host"; error = ""; joinError = ""; }}
+        on:rejoin={rejoinSavedPlayerSession}
+        on:saveProfile={(event) => rememberSavedPlayerProfile(event.detail.name, event.detail.drawing)}
       />
       <div class="absolute top-4 left-4 z-50">
         <button
@@ -463,6 +590,8 @@
       <div class="flex flex-col flex-1">
         <JoinScreen
           error={joinError}
+          initialRoomCode={joinRoomCodePrefill}
+          initialName={savedPlayerName}
           on:join={(e) => onJoin(e.detail.roomCode, e.detail.name)}
         />
         <button
@@ -473,6 +602,7 @@
 
     {:else if playerView === "host"}
       <HostScreen
+        initialName={savedPlayerName}
         on:host={(e) => onHost(e.detail.name)}
         on:back={() => { playerView = "landing"; }}
       />
@@ -500,15 +630,4 @@
     {/if}
   {/if}
 
-  {#if role === "viewer"}
-    {#if activeTrackAttribution && (phase === "lobby" || phase === "instructions" || phase === "countdown" || phase === "in_round" || phase === "round_end" || phase === "scoreboard" || phase === "game_over")}
-      <div class="px-3 py-2 text-[11px] text-gray-300/90 bg-black/30 border-t border-white/10">
-        {activeTrackAttribution} • https://creativecommons.org/licenses/by/4.0/ • Full credit: ATTRIBUTIONS.md
-      </div>
-    {:else if phase === "lobby" && room && state}
-      <div class="px-3 py-2 text-[11px] text-gray-500 bg-black/20 border-t border-white/10 text-center">
-        Music: Kevin MacLeod (incompetech.com) — Licensed under CC BY 4.0
-      </div>
-    {/if}
-  {/if}
 </div>

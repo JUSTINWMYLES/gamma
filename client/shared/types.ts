@@ -232,7 +232,7 @@ export interface GameMeta {
   tags: string[];
   /** Estimated play time per round/session in minutes. */
   estimatedMinutes: number;
-  /** Viewer music track played during in_round phase. Empty = no music override. */
+  /** Viewer music track used by the shared viewer music system during game phases. Empty = no music override. */
   musicTrack: string;
 }
 
@@ -459,7 +459,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     maxPlayers: 16,
     tags: ["western", "bracket", "reaction", "sensor"],
     estimatedMinutes: 6,
-    musicTrack: "",
+    musicTrack: "le_grand_chase",
   },
   {
     id: "registry-45-news-broadcast",

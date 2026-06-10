@@ -1,0 +1,502 @@
+# Gamma — Bug / Gap Audit & Azure TTS + Cloudflare R2 Migration Plan
+
+**Date:** 2026-06-09
+**Branch audited:** `fix/multi-bug-roundup`
+**Scope:** Full repository — Svelte client, Colyseus/Node server, Go k8s operator, Go/Python TTS subsystem, deployment, CI/CD, tests, docs.
+
+> This document has two parts.
+> **Part 1** is a thorough catalogue of bugs, gaps, and issues found across every layer, with severity, file references, and suggested fixes.
+> **Part 2** is an implementation plan for adding Azure TTS synthesis writing to Cloudflare R2 (S3-compatible) storage, designed to stay on the free tier of both, with a robust file-pruning model (delete-after-use + scheduled sweep + storage-side lifecycle backstop).
+
+Severity legend: **🔴 Critical** · **🟠 High** · **🟡 Medium** · **🔵 Low** · **⚪ Info/positive**
+
+---
+
+## Part 1 — Bugs, Gaps & Issues
+
+### Table of contents
+1. [Client / UI](#1-client--ui)
+2. [Server game logic & rooms](#2-server-game-logic--rooms)
+3. [TTS subsystem](#3-tts-subsystem)
+4. [Deployment & infrastructure](#4-deployment--infrastructure)
+5. [Tests, types, build config & hygiene](#5-tests-types-build-config--hygiene)
+6. [Cross-cutting themes & prioritized fix list](#6-cross-cutting-themes--prioritized-fix-list)
+
+---
+
+### 1. Client / UI
+
+#### Audio / music
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| C1 | 🟠 High | **News Broadcast music never stops during broadcasts.** `NewsBroadcastTV` is rendered without an `on:musictrackchange` forwarder (unlike `AudioOverlayTV`), so the `dispatch("musictrackchange", {trackId: null})` it emits during presentation/voting/results is dropped and the celebration track loops over the actual broadcasts. Matches the user-reported bug. | `client/app/src/screens/viewer/GameScreen.svelte:241-242` (cf. working forwarder at `:264`); dispatch at `NewsBroadcastTV.svelte:445` |
+| C2 | 🔵 Low | Viewer music-override reset relies on Svelte reactive scheduling and on the `null` (stop) vs `undefined` (use default) distinction in `musicManager`. Works today but fragile; no test guards the distinction. | `App.svelte:361-369`, `lib/musicManager.ts:70-80` |
+
+#### Permissions / consent
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| C3 | 🟡 Medium | **Motion-consent re-prompt.** Mic consent is cached in `localStorage`, but iOS motion permission is tracked only in an in-memory `_motionPermissionGrantedThisSession` flag. A reload or auto-rejoin resets it, re-showing the consent overlay. A player who reconnects directly into an in-progress game has **no path** to (re)grant motion — the consent dialog only lives in the lobby. | `screens/player/LobbyScreen.svelte:316-355`, `lib/permissions.ts:64-91`, `GameScreen.svelte:129` |
+| C4 | 🔵 Low | Cached mic stream from the lobby is reused verbatim; if the OS ended the track (call/background on iOS) the game silently re-prompts. Never proactively refreshed. | `games/player/AudioOverlay.svelte:191-194`, `permissions.ts:29-50` |
+
+#### Ranking / trophies (ties) — client side
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| C5 | 🟡 Medium | **Podium still distinguishes tied players visually.** Badges/ordinals were made tie-aware, but the podium *bar color* and *label color* are still keyed off the fixed visual slot (gold-center / silver-left / bronze-right). Two players tied for 1st show one gold + one silver while both badges read "🥇 1st". | `screens/viewer/GameOverScreen.svelte:49-87` |
+| C6 | 🔵 Low | RoundEnd standings use `#{i+1}` directly — ignores ties entirely, inconsistent with the tie-aware `ScoreboardScreen.displayRank` / `GameOverScreen.rankNumber`. | `screens/viewer/RoundEndScreen.svelte:17-24` |
+
+#### TV layout / overflow
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| C7 | 🟡 Medium | **Player lists can overflow the locked TV viewport with full lobbies (up to 20).** The viewer lobby switches to a 2-column grid at ≥13 players but has no `max-height`/clamp; with 20 players plus the `text-8xl` room code and setup chips it can exceed the `h-screen overflow-hidden` root. In-game sidebar lists also render all players unbounded. Users were told no scroll/zoom should be needed. | `screens/viewer/LobbyScreen.svelte:28,31,72-90`; `screens/viewer/GameScreen.svelte:296` |
+
+#### Color match / Paint Match
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| C8 | 🟡 Medium | **Neon/saturated greens & cyans are unreachable** — confirmed root cause of the "neon green not achievable" report. The mixer uses subtractive **RYB** primaries; the RYB→RGB cube caps the green channel for yellow+blue blends at ~128, so `rgb(0,255,0)` literally cannot be produced. This is a gamut limitation, not a code defect. **Fix path:** add a green (and ideally cyan) primary, or offer an additive RGB-channel mode; ensure the server target generator only picks in-gamut colors otherwise. | `games/player/PaintMatch.svelte:64-118` + server `registry-40-paint-match/colorUtils.ts` |
+
+#### Memory / lifecycle
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| C9 | 🟡 Medium | **Game components never deregister `room.onMessage` handlers on destroy.** The unsubscribe fn returned by `room.onMessage` is discarded everywhere. In a multi-game playlist (no re-join between games), game-unique message types leave stale closures bound to torn-down component state; if the server re-emits one it runs against destroyed state. Only `wireRoom`'s `removeAllListeners` on full room-leave cleans up, which doesn't run between playlist games. | all `games/player/*.svelte` & `games/viewer/*.svelte` (e.g. `AudioOverlay.svelte:636-668`, `NewsBroadcast.svelte:708-741`, `PaintMatch.svelte:152-187`); cleanup at `roomConnector.ts:189-191` |
+| C10 | 🔵 Low | ShaveYak pointer listeners on the canvas are never removed and one is an un-removable inline closure — inconsistent with the careful Three.js disposal next to it. | `games/player/ShaveYak.svelte:662-668,695-714` |
+
+#### Cosmetic / a11y / theming
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| C11 | 🔵 Low | Leave-room button glyph is bottom-heavy (door + lower arrow in a 0-20 viewBox) — matches the "arrow part is too low, needs centering" report. | `App.svelte:421-424` |
+| C12 | 🟡 Medium | **Light-mode fragility is structural.** Several game surfaces are hardcoded dark (`bg-slate-950/90`, `bg-gray-950`); light mode "works" only because `global.css` enumerates `.light .bg-...` overrides. Any shade/opacity not in that list (e.g. `bg-slate-900/85`, inline `style="background:…"`) reintroduces dark-on-dark. This override-list approach is the recurring cause of "light mode is broken" reports. **Fix:** migrate game surfaces to the semantic CSS variables already defined (`--bg-surface`, `--text-primary`, …) so light mode is correct by construction. | `games/player/NewsBroadcast.svelte:756`, `WantedAd.svelte:318`, `PaintMatch.svelte:222`, `global.css` |
+
+#### ⚪ Verified already fixed (do not re-fix)
+Complex player-icon save (compact serialization + server sanitize), AudioOverlay mic re-prompt & auto-submit & music-during-gif-selection, News Broadcast "update headline" removal & gif submit button & logo in presentation & winners on TV, Wanted Ad vote-card scroll/centering/icon-size, Scoreboard ties, Medical Story sidebar alignment & music carry-over, and the no-`room.send()`-in-viewer rule (grep clean).
+
+---
+
+### 2. Server game logic & rooms
+
+#### Convention violation — `Math.random()` instead of seeded RNG
+`games/AGENTS.md` mandates the seeded `utils/rng.ts`. Violated in 8 games; some affect fairness, not just determinism.
+
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| S1 | 🟠 High | **Odd-One-Out** hidden-role assignment uses `[...players].sort(() => Math.random()-0.5)` — both a convention violation **and a statistically biased shuffle**, so some players are disproportionately "odd". | `registry-20-odd-one-out/index.ts:135` (also prompt pick `:392`) |
+| S2 | 🟡 Medium | **Tap-Speed** decides equal-tap winner with `Math.random()<0.5` (unauditable) + random match duration. | `registry-03-tap-speed/index.ts:686,454` |
+| S3 | 🟡 Medium | Hot-Potato holder selection. | `registry-07-hot-potato/index.ts:579,588` |
+| S4 | 🟡 Medium | Lowball-Marketplace auto-bid/shuffle/item pick. | `registry-25-lowball-marketplace/index.ts:2256,2275,2510` |
+| S5 | 🟡 Medium | Sound-Replication shuffle. | `registry-06-sound-replication/index.ts:215` |
+| S6 | 🔵 Low | Word-Build done-button assignment. | `registry-27-word-build/index.ts:149` |
+| S7 | 🔵 Low | Grid-Tap-Colors tap sequence. | `registry-10-grid-tap-colors/index.ts:524` |
+| S8 | 🔵 Low | Paint-Match `randomRGB` target generation. Note: several `*Logic.ts` helpers accept an injectable `rng` but callers pass nothing, falling back to `Math.random`. | `registry-40-paint-match/colorUtils.ts:290-292` |
+
+> Fix pattern: derive a per-round seed (e.g. `roomId + round + sorted playerIds`, as `audio-overlay` already does) and use `seededShuffle`/`seededRng`; wire it through the `*Logic.ts` helpers that already accept an `rng` param.
+
+#### Scoring / tie-ranking
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| S9 | 🟠 High | **Paint-Match assigns strict distinct ranks on ties** (`rank = i+1`). This is the canonical "ties produce distinct 1st/2nd trophies" bug from `docs/issues.md`. | `registry-40-paint-match/colorUtils.ts:250-256` |
+| S10 | 🟠 High | **Shave-the-Yak** leaderboard shares the same distinct-rank flaw. | `registry-19-shave-the-yak/shavedPercent.ts:241` + `index.ts:312` |
+| S11 | 🟡 Medium | **Don't-Get-Caught / Escape-Maze** bracket heat ranking ignores ties; because advancement is `ranked.slice(0, advanceCount)`, iteration order silently decides which tied player advances. | `registry-14-dont-get-caught/index.ts:1100`, `registry-04-escape-maze/index.ts:1164` |
+| S12 | 🟡 Medium | **Medical-Story** runner-up points go only to the *first* second-place player (`find(r => r.voteCount < maxVotes)`); other equally-voted runners-up get nothing. | `registry-43-medical-story/medicalStoryLogic.ts:439-445` |
+| S13 | 🔵 Low | **Audio-Overlay** winner bonus uses `if (vc > maxVotes)` so on a vote tie a single arbitrary player gets the bonus (Wanted-Ad & News-Broadcast handle this correctly via `=== highest`). | `registry-26-audio-overlay/index.ts:1056-1072` |
+
+> Fix pattern: standard-competition ranking — equal sort-key rows share a rank, the next rank skips by the count of ties; award shared bonuses to all entries matching the top/second count.
+
+#### Timers / leaks / phase races
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| S14 | 🟡 Medium | `GammaRoom._schedulePlayerSlotCleanup` uses an **untracked `setTimeout`** (up to `RECONNECT_GRACE_MS`) never cleared on dispose — fires against a torn-down room and keeps the room object alive. | `rooms/GammaRoom.ts:384-386` |
+| S15 | 🟡 Medium | **Odd-One-Out** voting `setInterval`(200ms) + `setTimeout`(20s) are local/untracked; teardown only nulls `roundData`. They keep firing against `roundData=null` after teardown. This game has no `_extraTimers` array. | `registry-20-odd-one-out/index.ts:226-236,276-279` |
+| S16 | 🔵 Low | Systemic: untracked wait-loop `setInterval`/`setTimeout` in async helpers, not cleared in teardown (self-guarded, bounded impact). | `registry-26-audio-overlay/index.ts:934,945,955,985,1008,1018`; `registry-25-lowball-marketplace/index.ts:2078,2086,2521,2527` |
+
+#### Player-count / lobby gating
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| S17 | 🟠 High | **No min/max player enforcement.** `_startGame` checks ready-state + `requiresTV` only — no per-game `minPlayers`/`maxPlayers` (no such field exists on `BaseGame`). A host can start with 1 player; games silently no-op round after round. **No upper bound** on `state.players.size` either, so a lobby can grow unbounded. | `rooms/GammaRoom.ts:730-815` |
+| S18 | 🔵 Low | Kick / host migration don't enforce any remaining-player minimum (combined with S17, a room can drop below playable size silently). | `rooms/GammaRoom.ts:512-531` |
+| S19 | 🔵 Low | `set_queue` has no length cap — an authed host can push an arbitrarily long array into replicated `gameQueue`. | `rooms/GammaRoom.ts:689-713` |
+
+#### Untrusted payload validation
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| S20 | 🟡 Medium | **Client media URLs are not scheme-validated.** News-Broadcast `previewUrl`/`playbackUrl`/`fallbackImageUrl` are only length-trimmed; a crafted submission can store `javascript:`/`data:` URLs rendered on TV/phone → stored-XSS surface. (Audio-overlay correctly restricts to server-vended `allowedGifUrls`.) | `registry-45-news-broadcast/newsBroadcastLogic.ts:256-279` |
+| S21 | 🔵 Low | `customize_player` is not phase-gated and `iconBgColor` accepts any ≤20-char string (no hex/preset allowlist), unlike the sanitized `iconDesign`. | `rooms/GammaRoom.ts:450-483` |
+| S22 | 🔵 Low | `audioOverlayObjectStore.storeClip` trusts caller bytes/content-type (bounded today by the caller's ~2.8 MB cap, but the store itself enforces nothing). | `utils/audioOverlayObjectStore.ts:200-218` |
+
+#### Reconnect / drop edges
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| S23 | 🔵 Low | Fast page-refresh reconnect: while a session is in `pendingReconnects`, same-name joins are rejected (4003) until the Colyseus grace window *fully expires*, producing a confusing reject loop. Name reclaim should cancel the pending Colyseus reconnection instead. | `rooms/GammaRoom.ts:163-209,337` |
+| S24 | 🔵 Low | `update_config` validates `gameMode` against a global union regardless of the selected game (e.g. `team` while a non-maze game is selected). | `rooms/GammaRoom.ts:610-621` |
+
+#### ⚪ Verified clean
+Seeded `rng.ts` correct; `generateRoomCode` uses `crypto.randomBytes`; no raw-client-across-`await` violations; single `"gamma_room"` type; `activeGameRunId` correctly guards stale game promises; external calls (TTS/Klipy) have `AbortController` timeouts and null-safe handling.
+
+---
+
+### 3. TTS subsystem
+
+#### Bugs / gaps
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| T1 | 🟠 High | **Content-hash dedup is computed but never used.** `ContentHash = sha256(text, voiceID, modelVersion)` is stored on every job but nothing reads it — no `hash→jobID` index, every create allocates a fresh UUID and enqueues a fresh synthesis. Identical scripts / reconnect re-creates trigger duplicate synthesis and duplicate object writes. **Directly relevant to free-tier cost.** | `tts/api-go/internal/app/server.go:201`, `redis_store.go:77-92` |
+| T2 | 🟡 Medium | If T1 dedup is added, it's **unsound while sampling is non-deterministic** (`do_sample=True`, no fixed seed). The hash omits sampling params/seed/locale. Enable dedup only with deterministic synthesis. | `tts/worker/settings.py:90-91,98`; `server.go:201` |
+| T3 | 🟡 Medium | **`ExpiresAt` fixed at creation, never extended.** Retention is "2h after creation," not "2h after room completion" (design intent). A job created early in a long game can be deleted by the cleanup loop before the reveal phase. Worker `mark_ready` never refreshes the `:expiries` ZSET. | `server.go:205`; worker `redis_store.py:89-123` |
+| T4 | 🟡 Medium | **Artifact streaming ignores errors after headers are sent.** `handleGetArtifact` writes `Content-Length` + 200, then `io.Copy` with error ignored — a delete-between-Stat-and-Copy or mid-read failure yields a 200 with a truncated body; the Node client treats it as success and plays corrupt audio. | `server.go:276-280` |
+| T5 | 🟠 High | **Cleanup deletes Redis state even when the object delete fails** → orphaned object-store files with no record to ever clean them again (a slow leak toward R2's 10 GB cap). Cleanup is capped at 200/tick on a 10-min interval with no failure metric/retry. | `server.go:332-341,411-418` |
+| T6 | 🔵 Low | `DeleteObject` treats NoSuchKey as an error; idempotent cleanup of never-synthesized jobs then "fails". (MinIO returns nil; R2/S3 differ.) | `minio_store.go:72-80` |
+| T7 | 🟡 Medium | Lease recovery uses **linear** backoff (`now + retryCount·1s`) while the worker uses **exponential** — two policies for one `RetryCount` field, which both components increment (double-counting). | `server.go:386` vs `worker.py:343-347` |
+| T8 | 🟡 Medium | Lease-expiry race: a slow-but-alive worker (CPU starvation) can have its job requeued and re-synthesized by a second worker; mid-generation lease loss isn't checked (only before/after upload). Wasted CPU; concurrent same-key writes (last-writer-wins, tolerable). | `server.go:346-388`; `worker.py:151-168,200,213` |
+| T9 | 🟠 High | **All TTS API endpoints are unauthenticated**, including `DELETE /tts/rooms/:roomId/artifacts` (roomIds are short and user-visible → anyone can wipe a room's audio mid-game) and `POST /tts/jobs` (CPU DoS / post-migration Azure quota exhaustion). `/metrics` is public. | `server.go:95-106` |
+| T10 | 🟡 Medium | **No request-size / text-length limit** on job creation. Combined with T9 this is a cheap DoS; post-Azure a single huge request can blow the entire F0 monthly free quota. | `server.go:158-219` |
+| T11 | 🔵 Low | Path-segment sanitizer allows `.`/`..` (only strips `[^a-zA-Z0-9._-]`), so `roomID=".."` survives and `filepath.Join` collapses it, escaping the `news-broadcast/` prefix and breaking room-scoped deletion. | `server.go:469-489` |
+| T12 | 🔵 Low | Encoder-availability failures (missing ffmpeg/lameenc) are mis-classified as **retryable** and burn all retries before `failed_final`. | `tts/worker/audio.py:30-44`; `worker.py:252-255` |
+| T13 | 🔵 Low | `runtime.synthesize` mutates shared `self.manifest[...]`/`self.rng` per call — safe under the single-job loop today, latent corruption if synthesis is ever made concurrent. Full waveforms held in memory (no streaming) → RSS spike on very long text. | `runtime/moss_tts_nano/runtime.py:590-598` |
+| T14 | 🟡 Medium | **Audio-overlay clip pruning is fragile.** Teardown does `void deleteAudioOverlayClips(...)` (fire-and-forget, only clips that reached `storedClipIds`). A crash between `putObject` and `storedClipIds.add`, or a killed process, orphans clips forever — **there is no backup cleanup loop and no bucket TTL for this bucket** (unlike TTS). | `utils/audioOverlayObjectStore.ts:252-273`; `registry-26-audio-overlay/index.ts:609-623,825-840` |
+| T15 | 🔵 Low | Node TTS client can't distinguish "pending" from "disabled/unreachable" — both return `null`. A transient 8s timeout permanently marks a submission `failed_final` with no retry, even though the POST may have succeeded server-side (non-idempotent). | `registry-45-news-broadcast/ttsApiClient.ts:57-65,89-103` |
+| T16 | 🔵 Low | `/readyz` does a **write+delete** to the object store on every probe (`EnsureBucket` + `PutFile` + `DeleteObject`). Frequent k8s probes consume R2 Class A write quota purely for health checks. | `minio_store.go:82-99`, `server.go:121` |
+
+> **Migration-readiness summary** for these items is in [Part 2](#part-2--azure-tts--cloudflare-r2-migration-plan). T5, T14, T16 are the pruning/cost items that the R2 plan resolves with a storage-side lifecycle backstop; T1/T2/T9/T10 are the quota-protection items to fix *before* going live on Azure F0.
+
+---
+
+### 4. Deployment & infrastructure
+
+#### Secrets & credentials
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| D1 | 🟠 High | **Default object-store creds baked into the operator binary** (`"gamma"`/`"gammalocal"`) used when no `secretRef` is given — and `secretRef` isn't required. A `GammaInstance` with TTS/audio-overlay enabled can deploy with publicly-known credentials. Same defaults in compose & `.env.example`. (Already noted as gap S3 in `docs/security.md`.) | `operator/api/v1alpha1/gammainstance_types.go:644,660` |
+| D2 | 🟠 High | **Redis has no authentication.** Generated `redis.conf` never sets `requirepass`; any namespace pod can read/write game state + the TTS queue. | `operator/internal/controller/redis.go:28-34` |
+| D3 | 🟡 Medium | TTS API has no auth and is reachable namespace-locally (also T9). | `operator/internal/controller/networking.go:88-99` |
+
+#### Docker
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| D4 | 🟠 High | **Server & client images run as root** (no `USER`). Only the TTS worker and operator drop privileges. | `server/Dockerfile`, `client/app/Dockerfile` |
+| D5 | 🟡 Medium | Base images not pinned to digests (floating `node:20-alpine`, `nginx:1.25-alpine`, etc.) → non-reproducible builds. | all Dockerfiles, `docker-compose.yml:17,30` |
+| D6 | 🔵 Low | `npm install` (not `npm ci`) in image builds → lockfile drift. | `server/Dockerfile:11,28`, `client/app/Dockerfile:23` |
+| D7 | 🔵 Low | SeaweedFS console/filer port (9333) exposed via Service and published to host in compose. | `operator/internal/controller/object_store.go:67-72`, `docker-compose.yml:37` |
+
+#### Kubernetes / operator-managed workloads
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| D8 | 🟠 High | **No `securityContext` on any managed pod/container** (`runAsNonRoot`, `readOnlyRootFilesystem`, `drop: [ALL]`, etc.). The operator's *own* pod is hardened but the workloads it creates are not — rejected by `restricted` PodSecurity, runs game pods as root. | `server.go:69`, `client.go:49`, `redis.go:66`, `object_store.go:103`, `tts.go:76,137` |
+| D9 | 🟡 Medium | **No guaranteed resource limits** on managed pods (defaults to empty; `basic.yaml` sets none) → no QoS, node OOM risk. | `server.go:83`, `client.go:62`, `redis.go:82`, `tts.go:83,146`, `object_store.go:125` |
+| D10 | 🟡 Medium | **SeaweedFS probe path likely wrong** — `HTTPGet /` on the S3 port (8333) typically returns 403/404, so the k8s probe fails and crash-loops the store. The whole TTS stack is gated on this deployment being ready. | `operator/internal/controller/object_store.go:129-148` |
+| D11 | 🟡 Medium | Operator **hard-fails (marks `Failed`) on transient errors**; the `replicas>1` permanent config error is returned as retriable → requeues forever with backoff instead of stopping. | `gammainstance_controller.go:54-60,196-213` |
+| D12 | 🟡 Medium | **Status-update race:** an early `Status().Update("Deploying")` plus a later `updateStatus`/`setFailedStatus` on a now-stale object can conflict; no `RetryOnConflict`/merge-patch. | `gammainstance_controller.go:62-68,184-187,216-234` |
+| D13 | 🔵 Low | No finalizer; Redis PVCs from `VolumeClaimTemplates` aren't owner-referenced and are left behind on instance deletion. | `gammainstance_controller.go` |
+| D14 | 🔵 Low | `removeCondition` filters a slice in place via `[:0]` aliasing — safe but fragile next to the multi-write status flow. | `gammainstance_controller.go:490-501` |
+| D15 | 🔵 Low | Replica-cap logic duplicated in 3 places (`server.go`, `autoscaling.go`, `Reconcile`) with inconsistent behavior (hard-Fail vs silent cap). | `server.go:40-48` vs `gammainstance_controller.go:54` |
+| D16 | 🔵 Low | ClusterRole grants `events` but the controller never emits any (no `EventRecorder`); no PDB RBAC. | `helm/.../clusterrole.yaml`, `gammainstance_controller.go:31-38` |
+| D17 | 🔵 Low | CRD duplicated in `k8s/crds/` and `helm/.../templates/crds/` (drift risk; templated CRDs re-apply on every upgrade and can fail on immutable-field changes). | both CRD copies |
+| D18 | 🔵 Low | Single-replica Redis/SeaweedFS with persistent data and **no PodDisruptionBudget** — a node drain takes them down ungracefully. | `redis.go:45`, `object_store.go:85` |
+
+#### docker-compose ↔ k8s drift
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| D19 | 🟡 Medium | **CORS/origin allow-all by default.** When `ALLOWED_ORIGINS` is unset, HTTP CORS defaults to `*` and WS origin validation is disabled. The operator exposes no first-class field for it (only generic `spec.server.env`), and no example sets it → prod defaults to allow-all. | `server/src/index.ts:38-42`, `config.ts:24-28`, `server.go:136-219` |
+| D20 | 🔵 Low | preStop drain (`sleep 15`) is shorter than `RECONNECT_GRACE_SECONDS` (up to 60) — sessions exceeding 15s of drain are killed on rolling updates. | `server.go:70,104-110` |
+| D21 | 🔵 Low | `.env.example` leaves `TTS_API_URL` empty with confusing guidance → silently-disabled TTS for non-compose runs. | `.env.example:11` |
+
+#### Runtime config & graceful shutdown
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| D22 | 🔵 Low | `/config.js` (runtime `serverUrl` injection) has no `Cache-Control: no-store` → a CDN/browser can cache a stale endpoint across redeploys. | `client/app/Dockerfile:43-44`, `docker/40-gamma-runtime-config.sh` |
+| D23 | 🔵 Low | Server handles `SIGTERM` but not `SIGINT`; `gracefullyShutdown()` isn't awaited and `process.exit` is never called; two independent SIGTERM handlers (server + telemetry) with no coordination. | `server/src/index.ts:163-165`, `telemetry.ts:98-99` |
+
+#### CI / CD
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| D24 | 🟠 High | **Release doesn't depend on CI passing.** `release.yml` triggers on push to main and builds/pushes images + cuts a GitHub release without `needs:` on `ci.yml` — a commit that fails lint/test/e2e still ships `:latest` and a public release. | `.github/workflows/release.yml:113-116` |
+| D25 | 🟡 Medium | No container image vulnerability scanning anywhere (no Trivy/Grype/Scout); `npm audit` only for server; no `govulncheck` for the two Go modules. | `.github/workflows/ci.yml`, `release.yml` |
+| D26 | 🟡 Medium | Release auto-bumps version + pushes images + tags on **every** main push (defaults to `patch` with no matching prefix), and **force-pushes** tags (`git push --force`) which can clobber existing releases. | `release.yml:79-81,110` |
+| D27 | 🟡 Medium | Mutable `:latest` re-tagged every push; operator/helm/examples default image refs to `:latest` with `pullPolicy: IfNotPresent` → nondeterministic running image. | `release.yml:148-164`, `values.yaml:13-14`, `gammainstance_types.go:166,189,213` |
+| D28 | 🔵 Low | Operator Docker image is never built in CI (only at release); envtest setup unverified so controller tests may silently skip. | `ci.yml:67-85` |
+| D29 | 🔵 Low | All CI jobs use `npm install` not `npm ci` (defeats lockfile determinism + `cache: npm`). | `ci.yml:25,62,162`, `release.yml:211` |
+
+#### Tooling / state
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| D30 | 🟡 Medium | **Smoke test targets the wrong room name** — POSTs to `…/gamma` but the room is `gamma_room`, so S03–S05 always fail against a healthy server and S06 passes for the wrong reason. | `scripts/smoke-test.mjs:122,160,184` |
+| D31 | 🟡 Medium | Redis is enabled-by-default and labeled as "game state persistence," but Colyseus `RedisDriver`/`RedisPresence` only share room directory + presence, **not in-room game state** (which is pod-local; replicas are capped at 1). Docs/CRD overstate HA durability. | `server.go:142`, `gammainstance_types.go:16` |
+
+#### ⚪ Verified clean
+Multi-replica correctly blocked + sticky sessions configured; Redis driver/presence wired only when `STATE_BACKEND=redis` + `REDIS_URL` set; runtime-config injection mechanism itself is correct.
+
+---
+
+### 5. Tests, types, build config & hygiene
+
+#### Tests
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| Q1 | 🟠 High | **Client unit tests never run in CI or by root `test`.** `client/app` has a real vitest suite (`roomConnector.test.ts`) and a `test` script, but root `test` runs only `--workspace=server` and the client CI job only builds. | `package.json`, `ci.yml`, `client/app/src/lib/roomConnector.test.ts` |
+| Q2 | 🟡 Medium | `registry-06-sound-replication` has **zero** test coverage (not even in `reconnect-drop-games.test.ts`) — a mic/audio game, the most failure-prone class. | `server/tests/` |
+| Q3 | 🟡 Medium | No server-side tests for the News Broadcast TTS client / async flow (submit, poll-until-ready, timeout, captions-only fallback). | `registry-45-news-broadcast/ttsApiClient.ts` |
+| Q4 | 🟡 Medium | E2E exercises only one game (registry-14); `fullyParallel:false` + shared live server → serial + slow; no e2e for bracket/voting/TTS/reconnect. | `e2e/game-flow.spec.ts`, `playwright.config.ts` |
+| Q5 | 🔵 Low | Flaky-by-design e2e: timing assertion `t1>t2` across a 2s wait, `?? "99"`/`?? "0"` fallbacks that mask missing elements, `.click().catch(()=>{})`, `retries:2` masking intermittency. | `e2e/game-flow.spec.ts` |
+| Q6 | ⚪ Info | Strong reconnect/drop + tie coverage **exists but is uncommitted** (see H1). | `server/tests/*reconnect-drop*`, `base-game-wait-tolerance.test.ts` |
+
+#### Types
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| Q7 | 🟠 High | **Role enum mismatch.** Wire protocol uses `"view_screen" | "player"`; `roomConnector.ts` persists `"player" | "viewer"`. No shared `Role` type unifies them, so `"view_screen"` vs `"viewer"` can drift undetected. | `roomConnector.ts:24`, `colyseusClient.ts:150-195`, `GammaRoom.ts:41` |
+| Q8 | 🟡 Medium | `static requiresSecondaryDisplay` on `BaseGame` is **dead config** — only `requiresTV` is ever read. Two near-identical concepts, one enforced and one inert. | `BaseGame.ts:99`, `GammaRoom.ts:759` |
+| Q9 | 🟡 Medium | `client/shared/types.ts` is a hand-maintained mirror of the Colyseus schema with no compile-time link; registry-14-specific fields (`x/y/isDetected/…`) leak onto the global `PlayerState` and can silently diverge. | `client/shared/types.ts` vs `server/src/schema/*` |
+| Q10 | ⚪ Info | Server has zero `any`; client has 6, and `no-explicit-any` is `warn` (never fails CI). | `client/app/src/**` |
+
+#### Build config
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| Q11 | 🟡 Medium | Server `tsconfig` **excludes `tests/`**, so CI's `tsc --noEmit` never type-checks the large test suite. | `server/tsconfig.json:12` |
+| Q12 | 🔵 Low | Lint ignores `**/*.test.ts` and doesn't cover `client/shared/**` → tests + `types.ts`/`colyseusClient.ts` are unlinted. | `.eslintrc.json`, `package.json:19` |
+| Q13 | 🔵 Low | `e2e/` and `scripts/` are covered by no tsconfig and ignored by eslint → unchecked by any project-level `tsc`. | root `tsconfig.json` |
+| Q14 | ⚪ Info | Confirmed compliant: `verbatimModuleSyntax` is correctly **absent** from `client/app/tsconfig.json`; svelte/tailwind/postcss/playwright configs are correct. | `client/app/tsconfig.json` |
+
+#### Hygiene & docs
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| H1 | 🟠 High | **Large uncommitted working tree** includes real, wired-in features — `PlayerProfileEditor.svelte` (imported by `LandingScreen` + `PlayerCustomizer`) and `playerProfilePreview.ts` (imported by `LandingScreen`), plus 4 real test suites and design docs. **Committing the modified files without these untracked ones will break the client build** (missing import). | working tree |
+| H2 | 🔵 Low | `.gitignore` has **no Python ignore** (`__pycache__/`, `*.pyc`); the dirs exist on disk and could be accidentally added. (`server/dist/`, `e2e-server.log` (≈276 KB), `test-results/` are local clutter but correctly gitignored — delete locally, no repo change.) | `.gitignore`, `tts/worker/__pycache__` |
+| H3 | 🟡 Medium | `docs/architecture.md` is stale — lists **Phaser** (not present anywhere; client is Svelte + Three.js) and conflates `requiresTV`/`requiresSecondaryDisplay`. | `docs/architecture.md` |
+| H4 | 🔵 Low | `docs/codebase-audit.md` says "all items fixed," cites the wrong branch (`fix/multi-bug-roundabout`), and is frozen at 2026-05-02 — already drifting from the in-flight reconnect/profile work. | `docs/codebase-audit.md` |
+
+---
+
+### 6. Cross-cutting themes & prioritized fix list
+
+**Recurring root causes**
+- **Tie handling** is implemented per-game and inconsistently — extract one shared standard-competition ranking helper (server) and one tie-aware display helper (client), and route every game/screen through them (C5, C6, S9–S13).
+- **Light mode** breaks because surfaces use literal Tailwind shades patched by an override-list; switch to semantic CSS variables (C12).
+- **Timer/listener lifecycle** — both client (`room.onMessage` unsubscribes) and server (untracked timers) leak across the multi-game/dispose boundary (C9, C10, S14–S16).
+- **Free-tier safety for TTS** depends on dedup + quota guards + reliable pruning, none of which are currently complete (T1, T5, T9, T10, T14, T16) — addressed by Part 2.
+- **Supply-chain / runtime hardening** — root containers, no securityContext, default creds, unauthenticated services, release-without-CI (D1–D4, D8, D24).
+
+**Suggested order of attack**
+1. 🔴/🟠 **Ship-blocking correctness:** H1 (commit the build-breaking untracked features), C1 (news music), S9/S10/S17 (ties + player-count), Q7 (role enum).
+2. 🟠 **Security/supply-chain:** T9 + T10 (TTS auth + size cap), D1/D2/D4/D8 (creds, root, securityContext), D24 (gate release on CI).
+3. 🟡 **Reliability:** S14/S15 (timers), T3/T5 (TTS retention/orphans), D10/D11/D12 (operator), D30 (smoke test).
+4. 🟡 **Quality systems:** Q1/Q11 (client tests + test type-check in CI), C12 (semantic theming), shared tie helpers.
+5. 🔵 Everything else as cleanup.
+
+---
+---
+
+## Part 2 — Azure TTS + Cloudflare R2 Migration Plan
+
+**Goal:** replace local MOSS-TTS-Nano synthesis with Azure Cognitive Services TTS, and store artifacts in Cloudflare R2 (S3-compatible) instead of MinIO/SeaweedFS — staying within **both free tiers**, with a pruning model that guarantees storage never accumulates.
+
+### 2.0 Why this is low-risk
+The subsystem is already cleanly layered:
+
+```
+Node game server ──HTTP──> Go TTS API ──Redis queue──> Python worker ──synthesis
+       │                        │                              │
+       └── object proxy ────────┴──────── S3 object store ─────┘
+```
+
+- The **object store** is accessed only through S3-compatible clients (`minio-go` in Go, `minio` SDK in Python, `minio` npm in Node) with **fully env-driven** endpoint/key/bucket config. R2 *is* S3-compatible, so the connection code is reusable as-is.
+- The **synthesis engine** is isolated entirely inside the Python worker's `_synthesize_job` + `runtime/` tree. The Go API, Redis queue, and Node side are engine-agnostic.
+
+So the migration is two contained swaps plus a hardened pruning model.
+
+### 2.1 Free-tier budgets to design against
+
+| Service | Free tier | Implication |
+|---|---|---|
+| **Cloudflare R2** | 10 GB storage; **Class A** (writes/lists) 1M/mo; **Class B** (reads) 10M/mo; **egress free** | Egress-free is ideal for streaming audio. The binding constraint is **storage (10 GB)** and **Class A writes**. → aggressively prune; minimize PUT/LIST; avoid write-on-healthcheck. |
+| **Azure Speech (F0)** | **0.5M characters/month** neural; low concurrency (~20 req/min historically) | The binding constraint is **monthly characters**. → enforce per-request char caps, dedup identical text, and ideally track cumulative monthly usage. |
+
+These budgets directly motivate three things this plan bakes in: **dedup (T1/T2)**, **char/quota guards (T9/T10)**, and a **three-layer pruning model** (below).
+
+### 2.2 Object store → Cloudflare R2
+
+**Config changes (no code logic changes for connection):**
+
+| Component | Env vars to set |
+|---|---|
+| Go TTS API (`tts/api-go/internal/app/config.go`) | `MINIO_ENDPOINT=<accountid>.r2.cloudflarestorage.com`, `MINIO_USE_SSL=true`, `MINIO_ACCESS_KEY=<R2 token id>`, `MINIO_SECRET_KEY=<R2 token secret>`, `MINIO_BUCKET_NAME=gamma-tts` |
+| Python worker (`tts/worker/settings.py`) | same `MINIO_*` set |
+| Node (`server/src/utils/audioOverlayObjectStore.ts`) | `AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT/_USE_SSL/_ACCESS_KEY/_SECRET_KEY/_BUCKET` |
+
+**Code changes required:**
+1. **Bucket auto-create must become tolerant.** R2 buckets are provisioned out-of-band (dashboard/API) and `MakeBucket` semantics differ. Make `EnsureBucket` (Go `minio_store.go:35-47`), `ensure_bucket` (Python `object_store.py:24-31`), and `ensureBucket` (Node `audioOverlayObjectStore.ts:166-198`) treat "already exists / not supported" as non-fatal, or skip creation and require a pre-provisioned bucket.
+2. **Region.** R2 uses region `auto`. `minio-go`'s `NewStaticV4(..., "")` signs as `us-east-1`, which R2 accepts — verify; if signing fails, pass region explicitly. Add `region="auto"` to the Python `Minio(...)` constructor if needed.
+3. **Stop writing on healthcheck (T16).** Change `/readyz`'s `Healthcheck` to a read-only `BucketExists`/`HeadBucket`; gate the write-test behind `/readyz?deep=1`. (Saves Class A ops.)
+4. **Treat NoSuchKey as success in `DeleteObject` (T6)** — required for idempotent pruning on R2.
+5. **(Optional optimization)** Today every playback streams through the Go API + Node (two hops, plus a `Stat` per GET). Because R2 egress is free, you can optionally switch `handleGetArtifact` to return an **R2 presigned GET URL** (or use a public bucket + custom domain) and have the Node client return the URL instead of bytes — halving Class B ops and offloading streaming. Not required for free-tier compliance, but it reduces read-op count and server CPU.
+
+> Note: the same R2 bucket strategy applies to the **audio-overlay clips** bucket (`audioOverlayObjectStore.ts`), which currently has **no** server-side pruning backstop (T14) — the lifecycle rule in §2.4 fixes that.
+
+### 2.3 Synthesis engine → Azure TTS (Python worker only)
+
+The Go API / Redis queue / lease / retry / heartbeat machinery is **reused unchanged**. Only the worker's synthesis call changes.
+
+**Replace** `_synthesize_job` (`tts/worker/worker.py:259-285`):
+- Call Azure Speech REST: `POST https://<region>.tts.speech.microsoft.com/cognitiveservices/v1`
+  - Header `Ocp-Apim-Subscription-Key: <key>` (or AAD bearer)
+  - Header `X-Microsoft-OutputFormat: audio-24khz-48kbitrate-mono-mp3`
+  - Body: SSML — `<speak><voice name="en-US-…Neural">…</voice></speak>`
+- Azure returns **already-encoded MP3 bytes** → upload directly via `object_store.put_bytes`; **`encode_mp3` (`audio.py`) becomes unnecessary**.
+- Derive `durationMs` from the MP3 (e.g. `mutagen`) since there's no raw waveform — this field feeds presentation timing in `index.ts`, so it must be populated.
+- **XML-escape user text** before embedding in SSML (new injection surface — SSML injection).
+
+**Voice mapping:** remap `manifest.json` `engineVoiceName` from MOSS names (`Junhao`, …) to Azure neural voices (`en-US-GuyNeural`, `en-US-AriaNeural`, …). The 6 `voice_pack`/voice-cloning placeholder entries have **no standard-Azure equivalent** (Azure Custom Neural Voice is gated/paid) — repoint them to standard voices with SSML styles (`<mstts:express-as style="newscast|cheerful|sad">`) or drop them. Rewrite `resolve_for_job` (`voices.py:72-99`) and the builtin-voice check (`worker.py:99-103,261-264`) against the Azure voice list.
+
+**Delete / slim down:**
+- Remove the entire `tts/worker/runtime/**` tree (ONNX, ORT, sentencepiece, text-normalization), warmup (`worker.py:111-113`), and runtime construction.
+- `requirements.txt`: drop `onnxruntime`, `sentencepiece`, `soundfile`, `huggingface_hub`, `lameenc`, wetext deps; add `httpx`/`requests` (REST) **or** `azure-cognitiveservices-speech`. REST is recommended (lighter, stateless).
+- `Dockerfile`: drop `ffmpeg`, `libgomp1`, `libsndfile1` and the model-download step — the image shrinks dramatically.
+
+**New env vars** (`settings.py`): `AZURE_SPEECH_KEY` (secret), `AZURE_SPEECH_REGION`, `AZURE_SPEECH_ENDPOINT` (optional), `AZURE_TTS_OUTPUT_FORMAT`, `AZURE_TTS_DEFAULT_STYLE`. Retire MOSS-specific vars (`TTS_MODEL_DIR`, `TTS_SAMPLE_MODE`, `TTS_DO_SAMPLE`, `TTS_MAX_NEW_FRAMES`, `TTS_CPU_THREADS`, `TTS_RANDOM_SEED`, `TTS_MP3_BITRATE_KBPS`, …). Repurpose `TTS_MODEL_VERSION`/`hashContent` input (`config.go:48`, `server.go:201`) to an **Azure voice/version identifier** so the content hash stays meaningful for dedup.
+
+**Error mapping into the existing retry framework** (`worker.py:343-347`):
+- `429` / `5xx` → `RetryableJobError` (respect `Retry-After`).
+- `400` (bad SSML) → `FatalJobError`.
+- `401/403` (bad key) → fail **readiness**, not per-job (environment-fatal).
+
+**Side benefit:** Azure REST calls are sub-second, far shorter than the 90s lease, so lease-expiry false positives (T8) become rare.
+
+### 2.4 The pruning model (the core of staying free)
+
+Storage must be guaranteed to drain even under crashes, partial failures, and quota pressure. Use **three independent layers** so no single failure leaks files:
+
+**Layer 1 — Delete-after-use (eager, app-driven).**
+- When a room ends / game completes, the Node server calls `DELETE /tts/rooms/:roomId/artifacts` (already exists, `server.go:300-319`) and `deleteAudioOverlayClips(...)`. **Make these awaited and logged, not fire-and-forget (T14).**
+- Fix `deleteJob` so Redis state is removed **only after** the object delete succeeds, or push failed deletes onto a `pending-object-deletion` set that the sweep retries (T5). Treat NoSuchKey as success (T6).
+
+**Layer 2 — Scheduled sweep (the existing cleanup loop, hardened).**
+- Keep `cleanupExpiredJobsLoop` (`server.go:321-344`) but:
+  - Set retention from **room completion**, not creation — extend `ExpiresAt` on `mark_ready` or have Node `PATCH` it on room end (T3).
+  - Add a failure metric + retry for object deletes (no longer drop the expiries entry when the object delete fails — T5).
+  - Add a **second sweep that lists the bucket** and deletes any object whose key has no live Redis job (orphan reaper) — this catches crash-orphans (clip uploaded but never recorded). Run it infrequently (e.g. hourly) to stay within Class A/B list budgets, and scope it to the known key prefixes (`news-broadcast/`, `audio-overlay-clips/`).
+
+**Layer 3 — Storage-side lifecycle (R2 backstop, the safety net).**
+- Configure an **R2 bucket lifecycle rule** to expire objects after N hours (e.g. 24h) on **both** the `gamma-tts` and audio-overlay prefixes/buckets. This is the authoritative guarantee: even if Layers 1 & 2 both fail (process killed, network partition, code bug), R2 itself deletes the files. **This is the single most important free-tier safeguard** and the only durable pruning the audio-overlay clips currently have.
+
+**Quota guards (protect Azure F0 + R2 Class A) — do before going live:**
+- **Auth all TTS endpoints (T9):** shared-secret/bearer middleware (the Node server is the only legitimate caller); gate destructive routes + `/metrics`; validate roomId ownership on delete.
+- **Cap text length per request (T10):** reject oversized `req.Text` with 400 (e.g. a few thousand chars) — one abusive request must not exhaust the 0.5M monthly chars.
+- **Enable content-hash dedup (T1) with deterministic synthesis (T2):** add a `{prefix}:hash:{contentHash}` → ready-jobID index; on create, return the existing artifact instead of re-synthesizing. Include voice/format/style in the hash. This is both a cost (fewer Azure chars) and storage (fewer objects) win. Add a client idempotency key so transient timeouts don't create duplicate jobs (T15).
+- **Reject `.`/`..` path segments (T11)** so room-scoped deletion can't be escaped (otherwise the sweep can miss orphans).
+
+### 2.5 Migration steps (suggested order)
+
+1. **Provision** R2 bucket(s) + API token; Azure Speech F0 resource + key/region.
+2. **Harden first (still on MinIO/MOSS):** add TTS auth (T9), text cap (T10), dedup (T1/T2), fix `deleteJob` ordering + NoSuchKey (T5/T6), retention-from-completion (T3), awaited clip deletes (T14), read-only readiness (T16), path-segment fix (T11). Add tests (Q3).
+3. **Swap object store → R2:** set `MINIO_*`/`AUDIO_OVERLAY_*` env, make bucket-create tolerant, add lifecycle rules (Layer 3). Validate with the (fixed) smoke test (D30) and `/readyz`.
+4. **Swap engine → Azure:** rewrite `_synthesize_job`, remap voices, trim `requirements.txt`/`Dockerfile`, add `AZURE_*` env + SSML escaping. Keep the Go API/queue untouched.
+5. **Add the orphan-reaper sweep (Layer 2)** and dashboards for `gamma_tts_*` metrics + R2 storage usage + Azure char consumption.
+6. **Wire operator/compose:** add first-class CRD fields / compose env for the new `AZURE_*` and R2 settings; require `secretRef` (fixes D1) and never ship the `gamma`/`gammalocal` defaults.
+
+### 2.6 Config/env touchpoint reference
+
+| Concern | Go API | Worker | Node |
+|---|---|---|---|
+| Object endpoint / SSL | `MINIO_ENDPOINT` / `MINIO_USE_SSL` | same | `AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT` / `_USE_SSL` |
+| Object keys | `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` | same | `..._ACCESS_KEY` / `..._SECRET_KEY` |
+| Bucket | `MINIO_BUCKET_NAME` | same | `..._BUCKET` |
+| Redis | `REDIS_URL` / `TTS_REDIS_KEY_PREFIX` | same | — |
+| Engine id (hash/metadata) | `TTS_MODEL_VERSION` → Azure voice id | — | — |
+| Azure (new) | — | `AZURE_SPEECH_KEY/REGION/ENDPOINT/OUTPUT_FORMAT/DEFAULT_STYLE` | — |
+| TTS API base | — | — | `TTS_API_URL` |
+
+**Hardcoded values to revisit:** artifact prefix `"news-broadcast"` (`server.go:471`); audio-overlay extension `.webm` + bucket/prefix defaults (`audioOverlayObjectStore.ts:4-5,163`); the `gamma`/`gammalocal` default credentials across all three components (must not ship). No endpoint hostnames are hardcoded in connection logic — all env-driven.
+
+---
+---
+
+## Part 3 — Tournament Bracket Implementation Plan
+
+**Design spec:** `docs/tournament-bracket-design.md` (canonical) — a fixed left/right March-Madness tree for **2-20 players**, everyone active in wave 1, no first-round byes, pure `1v1` after the opening wave except for the three forced `9/10/11` wave-2 heats, synchronous waves, banded runtime (2-8 → ≤3 waves, 9-20 → 4 waves).
+
+This part turns that design into code and folds it into the prioritized work from Part 1.
+
+### 3.0 Why this is also a bug fix
+The current `server/src/utils/bracket.ts` is incompatible with the design and is the root of two Part-1 findings:
+- **S11** (bracket advancement ignores ties → iteration order silently decides who advances) — `advanceBracket` collects advancers and `seededShuffle`s them into the next round, so placement is non-fixed and tie handling is undefined.
+- The builder creates **size-1 byes** (`buildRoundFromPlayers` lines 72-78) — exactly the first-round byes the design forbids.
+
+So adopting this design *replaces* the reshuffle/bye logic rather than adding a parallel system.
+
+### 3.1 Schema changes — `server/src/schema/BracketState.ts`
+Extend `Heat` with the fixed-tree metadata the TV and scheduler need (the design's "Recommended Schema Direction"):
+
+```ts
+class Heat extends Schema {
+  @type("string") id = "";
+  @type(["string"]) playerIds = new ArraySchema<string>();
+  @type(["string"]) advancingIds = new ArraySchema<string>();
+  @type("string") status: "pending" | "in_progress" | "complete" = "pending";
+  // NEW — fixed-tree placement
+  @type("string") side: "left" | "right" | "center" = "left";
+  @type("number") level = 0;            // 0 = opening wave; equals the synchronous wave index
+  @type("number") slot = 0;             // position within the side at this level (TV ordering)
+  @type("string") nextHeatId = "";      // where this heat's winner(s) flow
+  @type("number") nextHeatSlot = 0;     // which entrant index of nextHeat to fill
+  @type("number") advancerCount = 1;    // 1, or 2 for 3p→2 heats
+}
+```
+- Keep `BracketRound` but redefine it semantically as **one synchronous wave / one TV column** (not "whatever is pending"). Add `@type("number") waveIndex`.
+- Add `@type("number") totalWaves` and `@type("string") championId` to `BracketState`.
+- Retain the `Match`/`Heat` alias for backward compat during migration.
+
+### 3.2 Builder rewrite — `server/src/utils/bracket.ts`
+Replace `buildBracket`/`advanceBracket`/`buildRoundFromPlayers` with a **precompute-the-whole-tree** builder implementing the *Governing Algorithm* (design §"Governing Algorithm"):
+
+1. `chooseBand(N)` → `{ targetWaves, M }` per the band table.
+2. `splitSides(shuffled)` → fixed `left`/`right` with size diff ≤ 1 (left gets the extra). Use `seededShuffle` from `utils/rng.ts` (fixes the Math.random concerns in the bracket-capable games too).
+3. `buildSide(players, sideSurvivors)` → choose the gentlest opening heat mix (`x` `1v1`, `g` `3p→2`, `h` `3p→1`) solving `2x+3g+3h = p`, survivors `x+2g+h = s`, preferring `1v1` > `3p→2` > `3p→1`; if one wave can't reach `s` (heavy side of 9/10/11) emit a wave-2 `3p→2`. Return the side's full level list.
+4. `linkTree(...)` → set every `nextHeatId`/`nextHeatSlot` so winners flow into fixed downstream slots; build the centered grand final; compute `totalWaves`.
+5. Emit all `BracketRound`s (one per wave) up front — `pending` heats for future waves render dimmed on TV.
+
+Replace `advanceBracket` (no more reshuffle) with:
+- `resolveHeat(heat, orderedFinishers)` → uses the **shared tie-aware ranking helper** (see 3.4) to pick the top `advancerCount`, writes `advancingIds`, sets `status="complete"`, and **pushes the advancer(s) into the precomputed `nextHeatId`/`nextHeatSlot`**.
+- `isWaveComplete(state, waveIndex)` and `advanceWave(state)` → only flips to the next wave when every heat in the current wave is `complete`.
+
+Add a deterministic tiebreak for advancement (design requires "resolve ties deterministically") — e.g. seeded coin-flip keyed on `(heatId, playerIds)` — so S11's "iteration order decides" is eliminated.
+
+### 3.3 Scheduling — wave lifecycle
+Add a small reusable helper (in `BaseGame` or a `bracketRunner.ts`) so each bracket-capable game doesn't reimplement it:
+1. reveal active wave's heats → optional shared countdown → start all heats in the wave **synchronously** → await all resolved → `advanceWave` → reveal next → … → champion reveal.
+2. Use the existing tracked-timer pattern (and **fix S14/S15/S16** while here — register every wave timer so `teardown()` clears them).
+3. Estimate duration as `intro + targetWaves·waveBlock + (targetWaves-1)·gap + reveal` (stable because heats in a wave run together).
+
+### 3.4 Shared tie-aware ranking (couples Part 1 → bracket)
+Create one `rankWithTies(results, key)` helper (standard-competition ranking) and route through it:
+- the bracket's `resolveHeat` advancer selection,
+- the tie bugs **S9-S13** (Paint-Match, Shave-the-Yak, Don't-Get-Caught/Escape-Maze, Medical-Story, Audio-Overlay),
+- the client display fixes **C5/C6**.
+
+This makes "ties produce shared placement" true everywhere with a single source of truth — the highest-leverage shared fix in the whole report.
+
+### 3.5 Games to wire
+Per the design's compatible-game profile (heats resolvable independently within a wave, deterministic ties):
+- `registry-03-tap-speed` — classic `1v1` duels; add opening-`3p→2`/`3p→1` support (currently also uses `Math.random` tiebreak, **S2** — fix with seeded RNG here).
+- `registry-19-shave-the-yak` — parallel score heats (carries **S10** tie fix).
+- `registry-17-fire-match-blow-shake` — parallel score/time heats.
+- `registry-04-escape-maze` / `registry-14-dont-get-caught` already run heat-based; migrate them onto the fixed-tree runner and the tie helper (**S11**).
+
+Add `static bracketCapable = true` (and `minPlayers`/`maxPlayers` per **S17**) to these game classes; `GammaRoom._startGame` should refuse to start a bracket game below its minimum.
+
+### 3.6 Client / TV rendering
+- **Viewer:** render the fixed `left`/`right`/`center` tree from `room.state.bracket` (Schema-driven, no `room.send` per the viewer rule). Heat cards show entrants, `pending`/`in_progress`/`complete`, advancer(s); `3-player` heats render as one card with three rows (not a fake mini-bracket); later-wave waits render as promoted-finalist slots, not blank boxes; current wave highlighted; future heats dimmed. Reuse the bounded-roster approach from **C7** so a 20-player bracket fits the locked TV viewport.
+- **Player (phone):** show "your current heat", "your next possible heat", and a waiting state while the rest of the wave finishes.
+
+### 3.7 Tests
+- **Server (new `bracket.test.ts`):** build for every `N` in 2-20 and assert — side sizes differ by ≤1; **no size-1 (bye) heats**; opening waves use `3p→2`/`3p→1` only in the documented bands; `9/10/11` produce exactly one wave-2 `3p→2` and a recorded wait; total waves match the band table (`{2:1,3:2,4:2,5-8:3,9-20:4}`); every player appears in exactly one wave-1 heat; advancer count per heat equals `advancerCount`; winners land in the precomputed `nextHeatId/Slot`; the whole tree resolves to exactly one `championId`. Add a deterministic-tiebreak test (same seed → same advancer).
+- **Client:** TV renders left/right/center for representative sizes `5, 8, 12, 20`; current wave highlighted; `3-player` cards and waits render correctly.
+- **e2e:** extend Part-1 **Q4** to drive a bracket game (e.g. Tap Speed, 8 players) lobby→waves→champion.
+
+### 3.8 Sequencing within the overall plan
+Do this as one slice because the pieces are coupled:
+1. Land the **shared tie helper** (3.4) — unblocks S9-S13 + C5/C6 immediately.
+2. Schema + builder rewrite (3.1-3.2) with the per-count test matrix (3.7) — also closes **S11** and the bye bug.
+3. Wave runner (3.3) — also closes **S14/S15/S16** timer leaks and seeds **S17** min-player gating.
+4. Wire the 4-5 bracket games (3.5) — folds in **S2/S10** RNG/tie fixes.
+5. TV/phone rendering (3.6) — reuses **C7** roster clamping.
+
+This keeps the bracket work from drifting from the rest of the audit: every bracket step also retires one or more Part-1 findings.
+
+---
+
+*End of report.*

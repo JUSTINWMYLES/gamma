@@ -420,3 +420,69 @@ body {
 
 /* ── Additional border overrides ───────────────────────────────────────────── */
 .light .active\:border-gray-500:active { border-color: #d1d5db !important; }
+
+/* ── Western Standoff keeps a dark western palette in light mode ───────────── */
+.light .western-standoff-theme {
+  color: #ffffff !important;
+}
+
+.light .western-standoff-theme .text-white,
+.light .western-standoff-theme .text-amber-50,
+.light .western-standoff-theme .text-amber-100,
+.light .western-standoff-theme .text-amber-200,
+.light .western-standoff-theme .text-amber-300,
+.light .western-standoff-theme .text-yellow-100,
+.light .western-standoff-theme .text-yellow-200,
+.light .western-standoff-theme .text-red-200,
+.light .western-standoff-theme .text-red-300,
+.light .western-standoff-theme .text-red-400,
+.light .western-standoff-theme .text-green-100,
+.light .western-standoff-theme .text-green-200,
+.light .western-standoff-theme .text-sky-50,
+.light .western-standoff-theme .text-cyan-200,
+.light .western-standoff-theme .text-orange-200,
+.light .western-standoff-theme .text-stone-950 {
+  color: inherit;
+}
+
+.light .western-standoff-theme .text-stone-950 {
+  color: #1c1917 !important;
+}
+
+.light .western-standoff-theme .bg-black\/20 { background-color: rgba(0,0,0,0.2) !important; }
+.light .western-standoff-theme .bg-black\/25 { background-color: rgba(0,0,0,0.25) !important; }
+.light .western-standoff-theme .bg-black\/30 { background-color: rgba(0,0,0,0.3) !important; }
+.light .western-standoff-theme .bg-black\/35 { background-color: rgba(0,0,0,0.35) !important; }
+.light .western-standoff-theme .bg-black\/45 { background-color: rgba(0,0,0,0.45) !important; }
+.light .western-standoff-theme .bg-black\/55 { background-color: rgba(0,0,0,0.55) !important; }
+.light .western-standoff-theme .bg-stone-950\/70 { background-color: rgba(28,25,23,0.7) !important; }
+.light .western-standoff-theme .bg-stone-950\/80 { background-color: rgba(28,25,23,0.8) !important; }
+.light .western-standoff-theme .bg-stone-950\/85 { background-color: rgba(28,25,23,0.85) !important; }
+
+.light .western-standoff-theme .border-white\/10 { border-color: rgba(255,255,255,0.1) !important; }
+.light .western-standoff-theme .border-amber-500\/20 { border-color: rgba(245,158,11,0.2) !important; }
+.light .western-standoff-theme .border-amber-500\/25 { border-color: rgba(245,158,11,0.25) !important; }
+.light .western-standoff-theme .border-amber-300\/25 { border-color: rgba(252,211,77,0.25) !important; }
+.light .western-standoff-theme .border-amber-300\/30 { border-color: rgba(252,211,77,0.3) !important; }
+.light .western-standoff-theme .border-amber-300\/35 { border-color: rgba(252,211,77,0.35) !important; }
+.light .western-standoff-theme .border-amber-300\/40 { border-color: rgba(252,211,77,0.4) !important; }
+.light .western-standoff-theme .border-amber-300\/45 { border-color: rgba(252,211,77,0.45) !important; }
+.light .western-standoff-theme .border-amber-400\/25 { border-color: rgba(251,191,36,0.25) !important; }
+.light .western-standoff-theme .border-amber-400\/30 { border-color: rgba(251,191,36,0.3) !important; }
+.light .western-standoff-theme .border-green-400\/25 { border-color: rgba(74,222,128,0.25) !important; }
+.light .western-standoff-theme .border-green-400\/50 { border-color: rgba(74,222,128,0.5) !important; }
+.light .western-standoff-theme .border-red-400\/25 { border-color: rgba(248,113,113,0.25) !important; }
+.light .western-standoff-theme .border-yellow-300\/30 { border-color: rgba(253,224,71,0.3) !important; }
+.light .western-standoff-theme .border-sky-300\/45 { border-color: rgba(125,211,252,0.45) !important; }
+
+.light .western-standoff-theme .bg-green-500\/15 { background-color: rgba(34,197,94,0.15) !important; }
+.light .western-standoff-theme .bg-green-500\/20 { background-color: rgba(34,197,94,0.2) !important; }
+.light .western-standoff-theme .bg-sky-950\/80 { background-color: rgba(8,47,73,0.8) !important; }
+.light .western-standoff-theme .bg-amber-950\/85 { background-color: rgba(69,26,3,0.85) !important; }
+
+.light .western-standoff-theme .from-stone-950 { --tw-gradient-from: #0c0a09 !important; }
+.light .western-standoff-theme .via-orange-950 { --tw-gradient-stops: var(--tw-gradient-from), #431407 var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
+.light .western-standoff-theme .to-zinc-950 { --tw-gradient-to: #09090b !important; }
+.light .western-standoff-theme .from-amber-950\/80 { --tw-gradient-from: rgba(69,26,3,0.8) !important; }
+.light .western-standoff-theme .via-orange-950\/60 { --tw-gradient-stops: var(--tw-gradient-from), rgba(67,20,7,0.6) var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
+.light .western-standoff-theme .to-slate-950\/70 { --tw-gradient-to: rgba(2,6,23,0.7) !important; }

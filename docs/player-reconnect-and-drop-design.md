@@ -16,14 +16,14 @@ Gamma already has two partial reconnect mechanisms:
 
 What is missing is a single, explicit policy for how long a disconnected player is kept, when their slot is removed, how the client helps them rejoin, how fresh joins are handled once a game has started, and how per-round waits should react when somebody disappears.
 
-This design keeps the current room-code + player-name model, sets the reconnect grace window to **30 seconds**, stores the player name locally so manual rejoin only needs a room code, removes expired disconnected players from the room list, blocks fresh mid-game joins, and separates **slot retention** from **wait blocking** so voting/countdowns/submission phases do not stall on disconnected players.
+This design keeps the current room-code + player-name model, sets the reconnect grace window to **30 seconds**, stores the player name locally as a pre-defined value so manual rejoin only needs a room code (using the pre-defined name automatically), removes expired disconnected players from the room list, blocks fresh mid-game joins, and separates **slot retention** from **wait blocking** so voting/countdowns/submission phases do not stall on disconnected players.
 
 This is intentionally an in-memory design only. Gamma has no persistent database, so reconnect can only recover a player while the original room process is still alive.
 
 ## Goals
 
 - Keep a disconnected player’s slot reclaimable for 30 seconds
-- Let a returning player recover the same slot by entering only the room code, with their name pre-filled from local storage
+- Let a returning player recover the same slot by entering only the room code, with their pre-defined name used automatically from local storage
 - Remove expired disconnected players from `state.players` so the room list stays accurate
 - Prevent countdowns, voting, and submission waits from hanging on dropped players
 - Define a single policy for fresh joins after a game has started
@@ -94,9 +94,9 @@ Do **not** introduce a new client reconnect-token flow as the primary UX.
 Instead:
 
 - keep the existing `joinRoom(roomCode, name)` API
-- cache the last player name locally
-- pre-fill the name on join/create screens
-- allow room-code-only rejoin from the player’s perspective because the cached name is supplied automatically
+- store the user's pre-defined player name in `localStorage`
+- use the pre-defined name automatically on join/create screens
+- allow room-code-only rejoin from the player’s perspective because the pre-defined name is supplied automatically
 
 This matches the current architecture and already works with Gamma’s existing name-based reclaim logic.
 
@@ -157,7 +157,7 @@ This design keeps that order:
 1. choose phone role
 2. choose host or join
 3. enter room code if joining
-4. confirm the pre-filled player name
+4. the pre-defined player name is used automatically — no need to confirm or re-type it
 
 No additional role-selection architecture is required for this feature.
 
@@ -165,7 +165,8 @@ No additional role-selection architecture is required for this feature.
 
 Split persistence by purpose:
 
-- `localStorage["gamma-player-name"]` → last confirmed player name
+- `localStorage["gamma-player-name"]` → user's pre-defined player name
+- `localStorage["gamma-player-drawing"]` → user's pre-defined player drawing (canvas data URL or SVG string)
 - `sessionStorage["gamma-session"]` → active room session metadata such as room code and role
 
 Why split them:
@@ -173,19 +174,37 @@ Why split them:
 - `localStorage` survives tab close, so the user can reopen the app later and only type the room code
 - `sessionStorage` remains appropriate for the current in-tab session and auto-reconnect hinting
 
+### Pre-defined name and drawing
+
+The user presets their username and drawing locally so that joining a room requires minimal input:
+
+- **Name:** the user sets their player name once; when joining a room, the app just uses their pre-defined name automatically — no need to re-type it
+- **Drawing:** the user creates their drawing once; when joining a room, the app just uses their pre-defined drawing automatically — no need to recreate it
+- Both values are read from `localStorage` on app load and pre-filled wherever the name/drawing UI appears
+
+### Player drawing storage
+
+Player drawings (used as their icon/avatar) should be stored locally on the device, not on the server:
+
+- **Creatable before joining:** players should be able to create their drawing from the landing/join screen, before entering a room
+- **Changeable during game:** players should also be able to update their drawing from within the player UI during a game
+- **No server-side storage:** Gamma has no persistent database, so drawings must not be stored server-side; they are ephemeral per-device
+- **Use `localStorage`:** store the drawing data (e.g. canvas data URL or SVG string) under a key such as `localStorage["gamma-player-drawing"]`; `localStorage` is preferred over cookies because it can hold larger data and is accessed synchronously in the browser
+- **Pre-fill on return:** when the player returns to the app, load the cached drawing from `localStorage` and pre-fill it wherever the drawing UI appears
+
 ### Join and host screens
 
-- `JoinScreen.svelte` pre-fills the cached player name
-- `HostScreen.svelte` pre-fills the cached player name
-- saving a valid join/host action updates both the local name cache and the active session cache
+- `JoinScreen.svelte` uses the pre-defined player name automatically (no manual entry needed)
+- `HostScreen.svelte` uses the pre-defined player name automatically (no manual entry needed)
+- saving a valid join/host action updates both the pre-defined name cache and the active session cache
 
 ### Rejoin affordances
 
 Recommended UI behavior:
 
 - if `sessionStorage` still has `{ roomCode, name, role: "player" }`, `App.svelte` may auto-attempt a reconnect on refresh
-- if that fails, keep the cached name and return to join flow with the name already filled in
-- if both a cached room code and cached name exist, `LandingScreen.svelte` can show a convenience CTA such as `Rejoin MONICA in ABCD`
+- if that fails, keep the pre-defined name and return to join flow with the name already filled in automatically
+- if both a cached room code and pre-defined name exist, `LandingScreen.svelte` can show a convenience CTA such as `Rejoin MONICA in ABCD`
 
 ## Server Architecture
 
@@ -328,9 +347,9 @@ Queue-for-next-game could be added later, but it is intentionally out of scope f
 | `server/src/games/BaseGame.ts` | add wait-vs-reconnect helper split; add optional `onPlayerDropped(sessionId)` hook |
 | `server/src/schema/PlayerState.ts` | no schema change required for core design; existing `isConnected` and `disconnectedAt` are sufficient |
 | `server/src/rooms/playerNameUtils.ts` | keep as the canonical name normalization/equality layer |
-| `client/app/src/App.svelte` | split local/session persistence, preserve cached name on reconnect failure, optionally show rejoin CTA |
-| `client/app/src/screens/player/JoinScreen.svelte` | pre-fill cached name |
-| `client/app/src/screens/player/HostScreen.svelte` | pre-fill cached name |
+| `client/app/src/App.svelte` | split local/session persistence, preserve pre-defined name on reconnect failure, optionally show rejoin CTA |
+| `client/app/src/screens/player/JoinScreen.svelte` | use pre-defined name automatically |
+| `client/app/src/screens/player/HostScreen.svelte` | use pre-defined name automatically |
 | `client/app/src/screens/player/LandingScreen.svelte` | optional rejoin banner/button when cached session exists |
 | game plugins with session-keyed maps | implement `onPlayerDropped` cleanup and dynamic wait denominators |
 
@@ -390,14 +409,14 @@ If the server process or room dies, all in-memory state is gone. Reconnect is im
 
 ### Client tests
 
-- cached player name pre-fills host and join screens
-- reconnect failure keeps cached name for manual retry
+- pre-defined player name automatically pre-fills host and join screens
+- reconnect failure keeps pre-defined name for manual retry
 - refresh-time auto-rejoin still uses the active session cache
 
 ### Manual verification
 
 - disconnect and reload within 30 seconds → same player slot is recovered
-- close tab and reopen → only room code is needed because name is pre-filled
+- close tab and reopen → only room code is needed because pre-defined name is used automatically
 - disconnect longer than 30 seconds → player disappears from room list
 - start a vote/submission phase, disconnect one player, confirm the phase continues without waiting the full reconnect grace window
 
@@ -411,6 +430,6 @@ If the server process or room dies, all in-memory state is gone. Reconnect is im
 
 ## Final Recommendation
 
-Implement reconnect as a **30-second slot retention policy** with **15-second wait blocking**, keep the existing room-code + cached-name reclaim flow, reject fresh mid-game player joins, and explicitly remove expired disconnected players from room state.
+Implement reconnect as a **30-second slot retention policy** with **15-second wait blocking**, keep the existing room-code + pre-defined-name reclaim flow, reject fresh mid-game player joins, and explicitly remove expired disconnected players from room state.
 
 This is the smallest design that satisfies the requested user experience without introducing accounts, persistence, or a second room model.

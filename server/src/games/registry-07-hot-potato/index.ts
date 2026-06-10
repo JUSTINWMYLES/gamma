@@ -253,6 +253,53 @@ export default class HotPotatoGame extends BaseGame {
     this.pendingScores.clear();
   }
 
+  override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
+    if (this.pendingScores.has(oldId)) {
+      const points = this.pendingScores.get(oldId) ?? 0;
+      this.pendingScores.delete(oldId);
+      this.pendingScores.set(newId, (this.pendingScores.get(newId) ?? 0) + points);
+    }
+
+    const rd = this.round;
+    if (!rd) return;
+
+    if (rd.potatoDeviceId === oldId) rd.potatoDeviceId = newId;
+    if (rd.holderId === oldId) rd.holderId = newId;
+    if (rd.targetId === oldId) rd.targetId = newId;
+
+    if (rd.passCounts.has(oldId)) {
+      const count = rd.passCounts.get(oldId) ?? 0;
+      rd.passCounts.delete(oldId);
+      rd.passCounts.set(newId, (rd.passCounts.get(newId) ?? 0) + count);
+    }
+
+    if (rd.votes.has(oldId)) {
+      const targetId = rd.votes.get(oldId) ?? "";
+      rd.votes.delete(oldId);
+      rd.votes.set(newId, targetId === oldId ? newId : targetId);
+    }
+    for (const [voterId, targetId] of [...rd.votes.entries()]) {
+      if (targetId === oldId) {
+        rd.votes.set(voterId, newId);
+      }
+    }
+  }
+
+  override onPlayerDropped(sessionId: string): void {
+    this.pendingScores.delete(sessionId);
+
+    const rd = this.round;
+    if (!rd) return;
+
+    rd.passCounts.delete(sessionId);
+    rd.votes.delete(sessionId);
+
+    if (rd.votingOpen && this._allVotesIn()) {
+      this.roundResolve?.();
+      this.roundResolve = null;
+    }
+  }
+
   // ── Input handlers ────────────────────────────────────────────────────────
 
   /**
@@ -324,9 +371,9 @@ export default class HotPotatoGame extends BaseGame {
 
     this.send(voterId, "potato_vote_confirmed", {});
 
-    const totalVoters = this._activePlayers().length;
+    const totalVoters = this._waitBlockingVoterIds().length;
     this.broadcast("potato_vote_update", {
-      votesIn: rd.votes.size,
+      votesIn: this._votesInCount(),
       totalVoters,
     });
   }
@@ -414,11 +461,9 @@ export default class HotPotatoGame extends BaseGame {
       serverTimestamp: Date.now(),
     });
 
-    const totalVoters = this._activePlayers().length;
-
     await new Promise<void>((resolve) => {
       const checkInterval = setInterval(() => {
-        if (rd.votes.size >= totalVoters) {
+        if (this._allVotesIn()) {
           clearInterval(checkInterval);
           resolve();
         }
@@ -552,5 +597,23 @@ export default class HotPotatoGame extends BaseGame {
 
   private _registerTimer(timer: ReturnType<typeof setTimeout>): void {
     this._extraTimers.push(timer);
+  }
+
+  private _waitBlockingVoterIds(): string[] {
+    return this.getWaitBlockingPlayers().map((player) => player.id);
+  }
+
+  private _votesInCount(): number {
+    const eligibleVoterIds = new Set(this._waitBlockingVoterIds());
+    let votesIn = 0;
+    for (const voterId of this.round?.votes.keys() ?? []) {
+      if (eligibleVoterIds.has(voterId)) votesIn += 1;
+    }
+    return votesIn;
+  }
+
+  private _allVotesIn(): boolean {
+    const eligibleVoterIds = this._waitBlockingVoterIds();
+    return eligibleVoterIds.every((playerId) => this.round?.votes.has(playerId));
   }
 }

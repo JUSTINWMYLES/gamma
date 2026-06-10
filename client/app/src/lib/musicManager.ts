@@ -49,6 +49,56 @@ const TRACK_CONFIG: Record<TrackId, TrackConfig> = {
   celebration:    { file: "/celebration.mp3",    volume: 0.35, attribution: '"Celebration" — Kevin MacLeod (incompetech.com), CC BY 4.0' },
 };
 
+function roundTrack(
+  selectedGame: string,
+  phase: Phase,
+  viewerTrackOverride: TrackId | null | undefined,
+  includePostRoundAttribution: boolean,
+): TrackId | null {
+  const isActiveGamePhase = phase === "instructions" || phase === "countdown" || phase === "in_round";
+  const isPostRoundAttributionPhase = includePostRoundAttribution && (phase === "round_end" || phase === "scoreboard");
+
+  if (!isActiveGamePhase && !isPostRoundAttributionPhase) {
+    return null;
+  }
+
+  if (selectedGame === "registry-43-medical-story") return "entertainer";
+
+  if (selectedGame === "registry-26-audio-overlay") {
+    if (phase === "instructions" || phase === "countdown") return "two_finger_johnny";
+    if (phase === "in_round") {
+      return viewerTrackOverride !== undefined ? viewerTrackOverride : "two_finger_johnny";
+    }
+    return viewerTrackOverride !== undefined ? viewerTrackOverride : "two_finger_johnny";
+  }
+
+  if (selectedGame === "registry-45-news-broadcast") {
+    if (phase === "instructions" || phase === "countdown") return "celebration";
+    if (phase === "in_round") {
+      return viewerTrackOverride !== undefined ? viewerTrackOverride : "celebration";
+    }
+    return viewerTrackOverride !== undefined ? viewerTrackOverride : "celebration";
+  }
+
+  return gameMusicTrack(selectedGame);
+}
+
+export function desiredAttributionTrack(
+  role: string,
+  phase: Phase,
+  selectedGame: string,
+  viewerTrackOverride: TrackId | null | undefined,
+): TrackId | null {
+  if (role !== "viewer") return null;
+  if (phase === "lobby") return "cloud";
+  if (phase === "game_over") return "discovery_hit";
+  return roundTrack(selectedGame, phase, viewerTrackOverride, true);
+}
+
+export function trackAttribution(trackId: TrackId | null): string {
+  return trackId ? `Music: ${TRACK_CONFIG[trackId].attribution}` : "";
+}
+
 /** Look up the music track for a game from the shared registry. */
 function gameMusicTrack(gameId: string): TrackId | null {
   const meta = GAME_REGISTRY.find((g) => g.id === gameId);
@@ -66,25 +116,7 @@ export function desiredTrack(
   if (role !== "viewer") return null;
   if (phase === "lobby") return "cloud";
   if (phase === "game_over") return "discovery_hit";
-  if (selectedGame === "registry-43-medical-story") return "entertainer";
-  if (selectedGame === "registry-26-audio-overlay") {
-    if (phase === "instructions" || phase === "countdown") return "two_finger_johnny";
-    if (phase === "in_round") {
-      return viewerTrackOverride !== undefined ? viewerTrackOverride : "two_finger_johnny";
-    }
-    return null;
-  }
-  if (selectedGame === "registry-45-news-broadcast") {
-    if (phase === "instructions" || phase === "countdown") return "celebration";
-    if (phase === "in_round") {
-      return viewerTrackOverride !== undefined ? viewerTrackOverride : "celebration";
-    }
-    return null;
-  }
-  if (phase === "in_round" || phase === "countdown" || phase === "instructions") {
-    return gameMusicTrack(selectedGame);
-  }
-  return null;
+  return roundTrack(selectedGame, phase, viewerTrackOverride, false);
 }
 
 /** Svelte-compatible music manager that wraps an HTMLAudioElement. */
@@ -104,10 +136,13 @@ export class MusicManager {
   }
 
   onUserInteraction(): void {
-    if (this.userHasInteracted) return;
+    const hadInteraction = this.userHasInteracted;
     this.userHasInteracted = true;
-    if (this.audio && !this.audio.paused) {
+    if (this.audio) {
       this.audio.muted = false;
+      if ((!hadInteraction || this.audio.paused) && this.audio.src) {
+        this.audio.play().catch(() => {});
+      }
     }
   }
 
@@ -155,11 +190,13 @@ export class MusicManager {
       return;
     }
 
+    this.currentTrack = next;
+
     try {
       await this.audio.play();
-      this.currentTrack = next;
     } catch {
-      this.currentTrack = null;
+      // Browser blocked playback; keep the intended track so attribution and
+      // the next user interaction can still recover playback.
     }
   }
 
@@ -201,8 +238,15 @@ export class MusicManager {
   }
 
   get attribution(): string {
-    return this.currentTrack
-      ? `Music: ${TRACK_CONFIG[this.currentTrack].attribution}`
-      : "";
+    return trackAttribution(this.currentTrack);
+  }
+
+  getAttribution(
+    role: string,
+    phase: Phase,
+    selectedGame: string,
+    viewerTrackOverride: TrackId | null | undefined,
+  ): string {
+    return trackAttribution(desiredAttributionTrack(role, phase, selectedGame, viewerTrackOverride));
   }
 }

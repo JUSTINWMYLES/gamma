@@ -7,13 +7,42 @@
 import type { Room } from "colyseus.js";
 import type { RoomState } from "../../../shared/types";
 import { joinRoom, createRoom, joinAsViewer } from "../../../shared/colyseusClient";
+import {
+  DEFAULT_ICON_BG,
+  parseIconDesign,
+  serializeIconDesign,
+} from "../../../shared/playerIconDesign";
 
 const SESSION_KEY = "gamma-session";
+const PLAYER_NAME_KEY = "gamma-player-name";
+const PLAYER_DRAWING_KEY = "gamma-player-drawing";
+const MAX_PLAYER_NAME_LENGTH = 20;
 
 export interface SessionInfo {
   roomCode: string;
   name: string;
   role: "player" | "viewer";
+}
+
+export interface SavedPlayerProfile {
+  name: string;
+  drawing: string;
+}
+
+function sanitizePlayerName(name: string): string {
+  return name.trim().slice(0, MAX_PLAYER_NAME_LENGTH);
+}
+
+function normalizePlayerDrawing(raw: string | null | undefined): string {
+  if (!raw) return "";
+
+  const parsed = parseIconDesign(raw);
+  if (!parsed) return "";
+
+  return serializeIconDesign({
+    ...parsed,
+    bgColor: parsed.bgColor || DEFAULT_ICON_BG,
+  });
 }
 
 export function saveSession(info: SessionInfo): void {
@@ -32,6 +61,83 @@ export function loadSession(): SessionInfo | null {
 
 export function clearSession(): void {
   try { sessionStorage.removeItem(SESSION_KEY); } catch {}
+}
+
+export function saveSavedPlayerName(name: string): void {
+  const sanitized = sanitizePlayerName(name);
+
+  try {
+    if (!sanitized) {
+      localStorage.removeItem(PLAYER_NAME_KEY);
+      return;
+    }
+
+    localStorage.setItem(PLAYER_NAME_KEY, sanitized);
+  } catch {}
+}
+
+export function loadSavedPlayerName(): string {
+  try {
+    return sanitizePlayerName(localStorage.getItem(PLAYER_NAME_KEY) ?? "");
+  } catch {
+    return "";
+  }
+}
+
+export function saveSavedPlayerDrawing(iconDesign: string): void {
+  const normalized = normalizePlayerDrawing(iconDesign);
+
+  try {
+    if (!normalized) {
+      localStorage.removeItem(PLAYER_DRAWING_KEY);
+      return;
+    }
+
+    localStorage.setItem(PLAYER_DRAWING_KEY, normalized);
+  } catch {}
+}
+
+export function loadSavedPlayerDrawing(): string {
+  try {
+    const normalized = normalizePlayerDrawing(localStorage.getItem(PLAYER_DRAWING_KEY));
+    if (!normalized) {
+      localStorage.removeItem(PLAYER_DRAWING_KEY);
+      return "";
+    }
+
+    return normalized;
+  } catch {
+    return "";
+  }
+}
+
+export function loadSavedPlayerProfile(): SavedPlayerProfile {
+  return {
+    name: loadSavedPlayerName(),
+    drawing: loadSavedPlayerDrawing(),
+  };
+}
+
+export function sendPlayerDrawingToRoom(
+  room: Room<RoomState>,
+  iconDesign: string,
+): boolean {
+  const normalized = normalizePlayerDrawing(iconDesign);
+  const parsed = parseIconDesign(normalized);
+  if (!normalized || !parsed) return false;
+
+  room.send("customize_player", {
+    iconEmoji: "",
+    iconText: "",
+    iconBgColor: parsed.bgColor || DEFAULT_ICON_BG,
+    iconDesign: normalized,
+  });
+
+  return true;
+}
+
+export function applySavedPlayerDrawingToRoom(room: Room<RoomState>): boolean {
+  return sendPlayerDrawingToRoom(room, loadSavedPlayerDrawing());
 }
 
 export function describeError(e: unknown): string {

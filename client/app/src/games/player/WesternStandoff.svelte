@@ -502,7 +502,7 @@
   });
 </script>
 
-<div class="flex flex-1 flex-col bg-gradient-to-b from-stone-950 via-orange-950 to-zinc-950 p-4 text-white" data-testid="western-standoff-player">
+<div class="western-standoff-theme flex flex-1 flex-col bg-gradient-to-b from-stone-950 via-orange-950 to-zinc-950 p-4 text-white" data-testid="western-standoff-player">
   <div class="mb-4 flex items-center justify-between rounded-2xl border border-amber-400/30 bg-black/45 px-4 py-3 shadow-lg">
     <div>
       <p class="text-xs uppercase tracking-[0.3em] text-amber-200">Western Standoff</p>

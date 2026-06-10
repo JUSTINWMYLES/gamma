@@ -24,6 +24,9 @@ const INTER_MATCH_DELAY_MS = 3_000;
 const BRACKET_ROUND_DELAY_MS = 4_000;
 const MATCH_RESULT_DELAY_MS = 4_000;
 const MATCH_WIN_POINTS = 1;
+const ROUND_COUNTDOWN_MS = 3_000;
+const INITIAL_CLIENT_MOUNT_BUFFER_MS = 1_200;
+const BRACKET_INIT_DELAY_MS = 1_000;
 
 type MatchStage = "preview" | "calibrating" | "countdown" | "live" | "resolved";
 type MatchResolutionReason = "shot" | "disconnect" | "timeout";
@@ -113,11 +116,18 @@ export default class WesternStandoffGame extends BaseGame {
   }
 
   protected override async runRounds(): Promise<void> {
-    const activePlayers = this._activePlayers();
+    this.room.state.currentRound = 0;
+    this.room.state.roundDurationSecs = Math.ceil(MATCH_PREVIEW_MS / 1000);
+
+    this.setPhase("countdown");
+    await this.delay(ROUND_COUNTDOWN_MS);
+    if (this.isCancelled()) return;
 
     this.setPhase("in_round");
-    this.room.state.phaseStartedAt = Date.now();
-    await this.delay(500);
+    await this.delay(INITIAL_CLIENT_MOUNT_BUFFER_MS);
+    if (this.isCancelled()) return;
+
+    const activePlayers = this._activePlayers();
 
     if (activePlayers.length < 2) {
       this.broadcast("round_skipped", { reason: "Not enough connected players (need 2+)" });
@@ -132,7 +142,8 @@ export default class WesternStandoffGame extends BaseGame {
       totalRounds: estimateBracketRounds(activePlayers.length, 2, 1),
     });
 
-    await this.delay(2000);
+    await this.delay(BRACKET_INIT_DELAY_MS);
+    if (this.isCancelled()) return;
 
     if (this.hasPracticeRound()) {
       await this._runPracticeDuel();

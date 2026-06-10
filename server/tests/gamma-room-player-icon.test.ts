@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createEmptyIconDesign, serializeIconDesign } from "../../client/shared/playerIconDesign";
 import { GammaRoom } from "../src/rooms/GammaRoom";
 
-function createRoomHarness() {
+function createRoomHarness(phase: string = "lobby") {
   const handlers = new Map<string, (client: { sessionId: string }, data: any) => void>();
   const player = {
     id: "p1",
@@ -16,7 +16,7 @@ function createRoomHarness() {
 
   const room = Object.create(GammaRoom.prototype) as any;
   room.state = {
-    phase: "lobby",
+    phase,
     players: new Map([[player.id, player]]),
   };
   room.onMessage = (type: string, handler: (client: { sessionId: string }, data: any) => void) => {
@@ -170,5 +170,20 @@ describe("GammaRoom player icon customization", () => {
 
     expect(player.iconDesign).toBe(previousDesign);
     expect(() => JSON.parse(player.iconDesign)).not.toThrow();
+  });
+
+  it("allows player icon updates after the lobby for in-game reconnect UX", () => {
+    const { player, handlers, client } = createRoomHarness("in_round");
+    const customizePlayer = handlers.get("customize_player");
+
+    customizePlayer?.(client, {
+      iconEmoji: "🎯",
+      iconText: "GO",
+      iconBgColor: "#123abc",
+    });
+
+    expect(player.iconEmoji).toBe("🎯");
+    expect(player.iconText).toBe("GO");
+    expect(player.iconBgColor).toBe("#123abc");
   });
 });

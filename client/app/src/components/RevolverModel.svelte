@@ -6,6 +6,8 @@
   export let compact = false;
   export let spinning = true;
 
+  const LOAD_TIMEOUT_MS = 8_000;
+
   let container: HTMLDivElement;
   let renderer: THREE.WebGLRenderer | null = null;
   let scene: THREE.Scene | null = null;
@@ -15,10 +17,26 @@
   let revolver: THREE.Object3D | null = null;
   let isLoading = true;
   let loadError = "";
+  let loadTimeout: ReturnType<typeof setTimeout> | null = null;
+  let destroyed = false;
 
   function setLoadError(message: string) {
+    clearLoadTimeout();
     isLoading = false;
     loadError = message;
+  }
+
+  function clearLoadState() {
+    clearLoadTimeout();
+    isLoading = false;
+    loadError = "";
+  }
+
+  function clearLoadTimeout() {
+    if (loadTimeout) {
+      clearTimeout(loadTimeout);
+      loadTimeout = null;
+    }
   }
 
   function resizeRenderer() {
@@ -44,6 +62,7 @@
   }
 
   onMount(() => {
+    destroyed = false;
     isLoading = true;
     loadError = "";
 
@@ -80,6 +99,11 @@
     renderer.domElement.style.display = "block";
     container.appendChild(renderer.domElement);
 
+    loadTimeout = setTimeout(() => {
+      if (destroyed || !isLoading) return;
+      setLoadError("3D model took too long to load");
+    }, LOAD_TIMEOUT_MS);
+
     scene.add(
       new THREE.AmbientLight(0xffffff, 1.5),
       Object.assign(new THREE.DirectionalLight(0xfff4d6, 2.2), {
@@ -94,7 +118,7 @@
     loader.load(
       "/revolver.glb",
       (gltf) => {
-        if (!scene) return;
+        if (destroyed || !scene) return;
 
         revolver = gltf.scene;
         const box = new THREE.Box3().setFromObject(revolver);
@@ -120,12 +144,12 @@
         });
 
         scene.add(revolver);
-        isLoading = false;
-        loadError = "";
+        clearLoadState();
         resizeRenderer();
       },
       undefined,
       () => {
+        if (destroyed) return;
         setLoadError("3D model unavailable");
       },
     );
@@ -137,6 +161,8 @@
   });
 
   onDestroy(() => {
+    destroyed = true;
+    clearLoadTimeout();
     if (frameId) cancelAnimationFrame(frameId);
     resizeObserver?.disconnect();
 
@@ -159,7 +185,7 @@
   });
 </script>
 
-<div class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-amber-950/80 via-orange-950/60 to-slate-950/70 shadow-2xl">
+<div class="western-standoff-theme relative overflow-hidden rounded-3xl bg-gradient-to-br from-amber-950/80 via-orange-950/60 to-slate-950/70 shadow-2xl">
   <div bind:this={container} class={compact ? "h-48 w-full" : "h-72 w-full sm:h-80"}></div>
 
   <div class="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(251,191,36,0.18),transparent_60%)]"></div>
