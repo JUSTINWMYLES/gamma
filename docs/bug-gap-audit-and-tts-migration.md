@@ -1,12 +1,14 @@
 # Gamma — Bug / Gap Audit & Azure TTS + Cloudflare R2 Migration Plan
 
-**Date:** 2026-06-09
+**Date:** 2026-06-09 (original) · **Re-audited:** 2026-07-21 (see Part 4)
 **Branch audited:** `fix/multi-bug-roundup`
 **Scope:** Full repository — Svelte client, Colyseus/Node server, Go k8s operator, Go/Python TTS subsystem, deployment, CI/CD, tests, docs.
 
-> This document has two parts.
+> This document has four parts.
 > **Part 1** is a thorough catalogue of bugs, gaps, and issues found across every layer, with severity, file references, and suggested fixes.
 > **Part 2** is an implementation plan for adding Azure TTS synthesis writing to Cloudflare R2 (S3-compatible) storage, designed to stay on the free tier of both, with a robust file-pruning model (delete-after-use + scheduled sweep + storage-side lifecycle backstop).
+> **Part 3** is an implementation plan for the tournament bracket, designed to retire several Part-1 findings (tie handling, byes, bracket RNG) as it lands.
+> **Part 4 (2026-07-21)** re-verifies every Part-1 finding against current code and adds ~45 new findings introduced since (incl. two new games and the `PlayerProfileEditor`/`musicManager` rewrites). New IDs continue the Part-1 namespaces (C13+, S25+, T17+, D32+) so they merge. **Start here for the current state** — most Part-1 items are still open.
 
 Severity legend: **🔴 Critical** · **🟠 High** · **🟡 Medium** · **🔵 Low** · **⚪ Info/positive**
 
@@ -496,6 +498,141 @@ Do this as one slice because the pieces are coupled:
 5. TV/phone rendering (3.6) — reuses **C7** roster clamping.
 
 This keeps the bracket work from drifting from the rest of the audit: every bracket step also retires one or more Part-1 findings.
+
+---
+
+## Part 4 — 2026-07-21 Re-audit: verification & new findings
+
+**Re-audit date:** 2026-07-21 · **Branch:** `fix/multi-bug-roundup` (HEAD `bd6d596`)
+**Method:** Five parallel deep-dive passes (new games, modified games, TTS, client, infra) re-verified every Part-1 finding against current code and hunted for regressions/issues introduced by the ~12k lines changed since the 2026-06-09 audit (notably the new `registry-11-tier-ranking` and `registry-44-western-standoff` games, the `PlayerProfileEditor`, and large `musicManager`/`roomConnector`/`App.svelte`/Medical-Story rewrites). New findings continue the existing ID namespaces (C#, S#, T#, D#, Q#, H#) so they merge with Part 1.
+
+> **Headline:** Of the Part-1 findings re-checked, **only H1 (uncommitted build-breaking tree) and C11 (leave-room glyph) are fixed**; **C7 and C9 are partially fixed**; **everything else in Part 1 is still open.** The audit's recommended fixes were largely not applied in the ~6 weeks since. Part 3 (tournament bracket + shared tie helper) was **not implemented** — `bracket.ts` still emits size-1 byes and reshuffles advancers with no tie handling, and no shared `rankWithTies` helper exists anywhere. Meanwhile the new games and rewrites introduced ~45 new findings, including one **🔴 Critical room hang**.
+
+### 4.1 Status of Part-1 findings
+
+| Area | Fixed | Partially fixed | Still present |
+|------|-------|-----------------|---------------|
+| Client (C) | C11 | C7, C9 | C1, C2, C3, C5, C6, C12 |
+| Server (S) | — | — | S1–S24 (all re-checked) |
+| TTS (T) | — | T2 (default now deterministic), T8 (worker checks lease before upload) | T1, T3–T7, T9–T16 |
+| Infra (D) | H1 | — | D1–D31, Q1, Q11 (all re-checked) |
+
+Notable confirmations: `Math.random()` is **still present in every game flagged in S1–S8** and now also in the new `registry-11-tier-ranking` (`tierRankingLogic.ts:59,70`) and `registry-43-medical-story` (`medicalStoryLogic.ts:154,244`). `GammaRoom._schedulePlayerSlotCleanup` still uses an untracked `setTimeout` (S14). `_startGame` still has no min/max-player enforcement (S17). `customize_player` is still unphase-gated with an unsanitized `iconBgColor` (S21). The page-refresh reject-loop is still ~`RECONNECT_GRACE_SECONDS` (default 30s) long (S23). CORS/origin still default to allow-all when `ALLOWED_ORIGINS` is unset (D19). `smoke-test.mjs` still POSTs to `…/gamma` instead of `gamma_room` (D30).
+
+### 4.2 New findings — Client / UI (C13–C22)
+
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| C13 | 🟠 High | **Music resumes during the error/connecting overlay.** `MusicManager.onUserInteraction` unconditionally calls `audio.play()` if `audio.src` is set. The error-path reactive branch only calls `music.pause()` and never clears `audio.src`/`currentTrack`. A viewer who is kicked/disconnected then clicks "Back to Start" resumes the stale track audibly before the screen transitions. | `lib/musicManager.ts:138-147`; `App.svelte:366-372, 307-309` |
+| C14 | 🔵 Low | Error overlay reads "Returning to start…" but the viewer/host catch paths set `error` directly with no `setTimeout`, so nothing auto-returns — the user must click. Dead/misleading text. | `App.svelte:469-479, 190-193, 258-261` |
+| C15 | 🟡 Medium | **`PlayerProfileEditor` reactive block overwrites the user's typed name.** `$: if (!showNameField) { draftName = name; }` has no "last value" guard (unlike the sibling guarded blocks), so toggling `showNameField` from true→false discards the in-flight draft. Latent for current callers (PlayerCustomizer hides the field), real for any future caller that toggles it live. | `components/PlayerProfileEditor.svelte:35-47` |
+| C16 | 🟡 Medium | **`MusicManager.onMusicEnded` is dead code that masks a replay bug.** `sync()` sets `audio.loop = config.loop ?? true`; the only `loop:false` track is `discovery_hit`, whose `onMusicEnded` immediately `return`s on `loop===false`. So `onMusicEnded` never replays anything, and adding another `loop:false` track expecting replay will silently no-op. | `lib/musicManager.ts:178, 203-221` |
+| C17 | 🔵 Low | Viewer auto-rejoin flashes the manual "Join a Room as Display" form for one frame before "Connecting…" appears. | `App.svelte:330-333, 492-519` |
+| C18 | 🟡 Medium | **`MusicManager.sync` `await play()` race** — a second `sync` during a back-to-back phase transition (countdown→in_round→round_end) can `pause()`+swap `src` before the first `play()` resolves, leaving audio paused with a stale track until the next user gesture. Flaky music start. | `lib/musicManager.ts:182-201` |
+| C19 | 🔵 Low | `cleanupConnectedRoom` sets `leavingVoluntarily=true` before `room.leave()`, suppressing the "You were kicked" message if the server's 4001 lands in the same window. | `App.svelte:127-143`; `roomConnector.ts:181-187` |
+| C20 | 🔵 Low | `createProfilePreviewPlayer` hardcodes every `PlayerState` field — any new required schema field breaks this file at compile time. Maintainability landmine. | `lib/playerProfilePreview.ts:3-25` |
+| C21 | 🔵 Low | `WesternStandoffTV` has no `on:musictrackchange` forwarder (same shape as C1). Benign today (it dispatches none) but will hit the C1 bug the moment it wants per-subphase music. | `screens/viewer/GameScreen.svelte:243-244` |
+| C22 | 🔵 Low | **`NewsBroadcast.svelte` (player side) still leaks all 26 `room.onMessage` handlers** — the TV was fixed but the player component wasn't; largest single-component leak. Re-registers on each phase remount. | `games/player/NewsBroadcast.svelte:709-734` |
+
+> C9 status detail: of 36 game components, only **3** properly unsubscribe (`WesternStandoff`, `WesternStandoffTV`, `NewsBroadcastTV`). The other 33 still discard the `room.onMessage` return value (bounded by `wireRoom`'s `removeAllListeners()` on full room-leave, but stale across playlist/phase transitions).
+
+### 4.3 New findings — Server game logic (S25–S51)
+
+#### registry-11-tier-ranking (never previously audited)
+
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| S25 | 🟡 Medium | RNG convention violation — `selectCategoryChooser`/`pickRandomSuggestion` default to `Math.random`; callers pass no rng. Same family as S1/S5/S8. | `tierRankingLogic.ts:57-62,70-72`; `index.ts:133,261` |
+| S26 | 🟠 High | **No server-side length cap on `category`/`entry` strings.** Client `maxlength=60` is the only bound; a raw-WS client can send a multi-MB string that is replicated to every phone/TV and held in state for the round (memory/bandwidth DoS). Same class as S20. | `index.ts:330-386` |
+| S27 | 🟠 High | **Reconnection mid-round silently drops the player's `pendingScores`.** No `onPlayerReconnected` override; `pendingScores` is keyed by old sessionId, so `scoreRound`'s `players.get(oldId)` returns undefined and a player who refreshes during results gets 0 despite correct predictions. (Western Standoff does this correctly.) | `index.ts` (no override); cf. `registry-44:294-322` |
+| S28 | 🟡 Medium | **Stale `tr_submit_rankings` locks the player out of the next round.** No round token; a delayed round-1 packet arriving in round-2's ranking phase fails the case-sensitive `entries.includes` check, stores an empty vote map, and marks the player submitted → 0 for round 2. | `index.ts:388-413` |
+| S29 | 🔵 Low | Phase timeouts not cleared on early resolve (no-op on fire, but accumulate in `_extraTimers`). Same family as S16. | `index.ts:259-311` |
+| S30 | 🔵 Low | Votes from players outside `expectedRankingPlayerIds` still count toward consensus (no membership check in `_handleSubmitRankings`). | `index.ts:388-413`; `tierRankingLogic.ts:154-186` |
+| S31 | 🔵 Low | Case-sensitive `entries.includes(item)` vs. case-insensitive normalization elsewhere — a casing mismatch silently drops every vote and still marks submitted. | `index.ts:401` |
+| S32 | ⚪ Info | No `minPlayers`/`maxPlayers` enforced; `MIN_PLAYERS`/`MAX_PLAYERS` constants exist but are unused. At 20 players the 90s ranking phase is far too short. Same systemic gap as S17. | `tierRankingLogic.ts:256-259` |
+| S33 | 🔵 Low | `this.round` not cleared on skip paths; previous round's `RoundData` lingers (safe today via resolve-null guards, latent trap). | `index.ts:125-128,170-173` |
+
+#### registry-44-western-standoff (never previously audited)
+
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| S34 | 🔴 Critical | **Player drop mid-bracket hangs the room in an infinite busy-loop.** No `onPlayerDropped` override. When a player who already won a duel lets reconnect grace expire, their stale sessionId stays in the next round's heat. The bracket loop does `if (!player1 \|\| !player2) continue;` **without marking the heat complete**, so `pendingHeats` never shrinks and the `while(true)` re-enters with no `await` between iterations when all remaining heats are stale → synchronous infinite loop pinning a CPU core, room never advances. Even with valid heats remaining, the `INTER_MATCH_DELAY` path still loops forever on the stale heat. | `index.ts:156-223` (loop), `:183-187` (skip), `:218-221` (delay loop) |
+| S35 | 🟠 High | **`runRounds` override bypasses BaseGame round tracking and OTEL.** Never calls `super.runRounds()`/`runScoredRound()`/`scoreRound()`, so `_roundsCompleted` stays 0 → `gameProgressGauge` records 0%, `round_end` phase is never entered, and the no-op `runRound`/`scoreRound` are dead code. Structural, not a crash. | `index.ts:118-245, 247-253` |
+| S36 | 🟡 Medium | RNG convention violation — `bracketSeed = Date.now()` (non-reproducible, unauditable). Same family as S2/S3/S4. | `index.ts:112` |
+| S37 | 🟡 Medium | **Tournament scoring ties the runner-up with semi-finalists** (`MATCH_WIN_POINTS=1` per win), yet `standoff_tournament_complete` names a single `runnerUpId`; the TV shows one runner-up while the leaderboard ties them with others. Same family as S9–S13. | `index.ts:26,207,225-238`; `WesternStandoffTV.svelte:210,324` |
+| S38 | 🟡 Medium | **1-player edge: bracket built with a bye "champion" before the `<2` skip.** `onLoad` unconditionally `buildBracket([playerId], seed)` → a phantom champion replicated to clients; the skip path returns before announcing. Fix: gate `buildBracket` on `playerIds.length >= 2`. Same family as S17/S18. | `index.ts:103-116,130-138` |
+| S39 | 🔵 Low | Both-disconnect duel picks a (deterministic but) disconnected player as winner who advances and accrues a point. | `index.ts:613-643` |
+| S40 | 🔵 Low | Practice duel always picks the first two players by insertion order — no randomization. | `index.ts:324-335` |
+| S41 | 🔵 Low | Inconsistent seed between `_fallbackOutcome` (`bracketSeed`) and `_resolveLiveTimeout` (`bracketSeed + hash(matchId)`) for the same "pick a winner" op. | `index.ts:666,725` |
+| S42 | ⚪ Info | `extraTimeouts`/`extraIntervals` accumulate dead ids across duels (cleared at teardown; bounded). Same family as S16. | `index.ts:100-101,483-504` |
+
+#### Regressions / new issues in modified games
+
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| S43 | 🟡 Medium | **Hot-Potato voting `setInterval` is untracked** (only the timeout is registered via `_registerTimer`). On teardown `this.round=null`; the interval's `every` checks `this.round?.votes.has(...)` → `undefined` → never self-clears → leaks every 200ms if the players map isn't emptied. | `registry-07-hot-potato/index.ts:464-478` |
+| S44 | 🟡 Medium | **Lowball `_waitForAllBidsOrTimeout`/`_waitForConditionOrTimeout` use untracked `setInterval`+`setTimeout`** (not in `_extraTimers`, not `this.delay()`). On teardown `roundData`/`fmRoundData` null → interval condition falsy → never resolves; bounded leak up to `timeoutMs` (182s for FM browse). Same pattern as S15, newly present here. | `registry-25-lowball-marketplace/index.ts:2076-2091,2515-2532` |
+| S45 | 🟡 Medium | **Lowball FM winner tie awards the 100-pt bonus to only one player** (strict `>`; first by submission order). Same class as S12/S13. | `registry-25-lowball-marketplace/index.ts:2456-2477` |
+| S46 | 🟡 Medium | **Lowball `fm_vote` has no phase gate** — only checks `fmRoundData` non-null, not whether voting started. Out-of-sync votes can resolve the voting wait prematurely. (Medical-Story correctly gates on `votingResolve`.) | `registry-25-lowball-marketplace/index.ts:2413-2426` |
+| S47 | 🔵 Low | Medical-Story role-assignment tie-break and "no votes→assign randomly" use `Math.random` (helpers' default), feeding non-deterministic scoring via `getPhaseVoteWeight`. Same family as S1–S8. | `medicalStoryLogic.ts:154,228,232,244`; `index.ts:204,206` |
+| S48 | 🔵 Low | Medical-Story `ms_phase_result` sends only `results[0]` as `phaseWinner` while `computePhasePoints` correctly awards all tied first-place players — TV shows one winner, multiple got winning points. | `index.ts:308,319-327` |
+| S49 | 🔵 Low | Medical-Story: 0-vote "winners" (all submitters tie at 0 votes) each receive `PHASE_WIN_POINTS` (100) — points inflation the runner-up guard (`voteCount > 0`) doesn't catch. | `medicalStoryLogic.ts:431-437` |
+| S50 | 🔵 Low | Western Standoff `liveMonitorInterval` not pushed to `extraIntervals` (only cleared via explicit `_clearLiveMonitor` in teardown); inconsistency vs every other interval in the file. | `registry-44-western-standoff/index.ts:497-505` |
+
+#### Cross-cutting server (GammaRoom)
+
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| S51 | 🟡 Medium | **`_startGame` race leaks a game instance.** Phase stays `"lobby"` across the `await loadGame`, and there is no re-check or guard afterward. A double Start (or an `end_game_to_lobby` issued during the loadGame await) can overwrite `this.game` with a second `GameClass` while the first `start()` is still running; the first instance is never torn down (its reference is lost) and keeps mutating room state / running timers. `activeGameRunId` only guards the `.then`/`.catch` resolution, not the orphaned instance. | `rooms/GammaRoom.ts:730-815` (await at `:754`, no re-check) |
+
+> **Meta (not a single-line bug):** `server/src/utils/bracket.ts` is **unchanged** from Part 1 — it still creates size-1 byes (`:73-78`) and `advanceBracket` still reshuffles advancers with no tie handling (`:110`). Part 3's shared `rankWithTies` helper was never created (grep returns nothing). So S11's "iteration order decides advancement" and the bye bug remain, and every new bracket-capable game (Western Standoff, Tap Speed) inherits them.
+
+### 4.4 New findings — TTS subsystem (T17–T29)
+
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| T17 | 🟡 Medium | **`EnqueueJob` is non-atomic.** `RemoveFromQueues` (ZRem) and `ZAdd` are two independent round-trips; a drop between them leaves a job removed from all queues but not re-added → stuck (no claim, no lease to expire) until `ExpiresAt` cleanup. Triggered by `UpdatePriority` and `recoverExpiredLeasesLoop`. | `tts/api-go/internal/app/redis_store.go:118-123` |
+| T18 | 🟡 Medium | **`recoverExpiredLeasesLoop` resurrects ready jobs.** `LoadJob → RetryCount++ → SaveJob` (unconditional `SET`, no CAS on `LeaseOwner`). If the worker's `mark_ready` lands between the server's Load and Save, the server overwrites `status=ready` with `queued` → re-synthesis + object overwrite. (T8's worker-side fix doesn't cover this server-side race.) | `server.go:360-385` |
+| T19 | 🟡 Medium | **`mark_ready` returning `None` orphans the uploaded artifact.** After `put_bytes` succeeds, a lease-ownership mismatch makes `mark_ready` return `None`; the worker logs and `return`s without failing the job → artifact orphaned, job re-queued and re-synthesized. | `tts/worker/worker.py:230-240` |
+| T20 | 🟡 Medium | **Lease loss discards completed synthesis.** `is_lost` is checked *after* `_synthesize_job` completes but before upload; a Redis hiccup longer than the heartbeat interval throws away the whole waveform and re-runs it elsewhere (2× Azure chars/GPU). | `tts/worker/worker.py:200-214` |
+| T21 | 🟠 High | **`handleDeleteRoomArtifacts` silently swallows per-job failures and returns success.** `LoadJob`/`deleteJob` errors are `continue`d; the response reports only successful IDs. Combined with T5 (Redis state deleted even when object delete fails), failures produce silent orphans the caller can't see. | `server.go:300-319` |
+| T22 | 🔵 Low | `queueDepthGauge` (`ZCard`) overcounts — includes future-scheduled `failed_retryable` retries as "runnable." Misleading autoscaling/dashboard. | `server.go:393-408` |
+| T23 | 🔵 Low | `hashContent` omits `Locale`/`sample_mode`/`do_sample`/`random_seed`/`max_new_frames`/`mp3_bitrate`. If T1 dedup is ever wired, two jobs with same text+voice but different config would collide to one artifact. | `server.go:201,491-498` |
+| T24 | 🔵 Low | Go voice availability marks builtin voices `Available` on `EngineVoiceName != ""` only; the worker separately validates against the loaded ONNX manifest. A manifest/model mismatch → `/readyz` passes, jobs created, then `failed_final` at the worker. | `tts/api-go/internal/app/voices.go:101-106`; `worker.py:99-103,261-264` |
+| T25 | 🔵 Low | `voices.resolve_for_job` silently falls back to a builtin voice when `source` is empty/unknown but the preset is builtin — the job renders with a different voice than selected, no warning. | `tts/worker/voices.py:94-95` |
+| T26 | 🔵 Low | Negative-duration env vars (`envDuration`/`envDuration` in both worker and Go) produce negative backoffs → `failed_retryable` re-claimed immediately → retry storm that can exhaust Azure F0 monthly chars in minutes. | `tts/worker/settings.py:141-158`; `config.go:83-96` |
+| T27 | 🔵 Low | `text_normalization_language` hardcoded `"en"` regardless of `job.locale` — misleading for any future locale-aware normalization / Azure SSML voice selection. | `tts/worker/runtime/text_normalization_pipeline.py:55` |
+| T28 | 🔵 Low | **No Azure/R2 code exists yet; R2 blockers still open.** Repo-wide search for `azure`/`AZURE_`/`r2`/`cloudflare` returns zero code hits. Go `EnsureBucket` still doesn't tolerate `BucketAlreadyExists` (Python side does), Go `DeleteObject` still treats `NoSuchKey` as error (T6), `/readyz` still writes (T16), audio-overlay bucket has no lifecycle rule (T14). | `minio_store.go:35-47`; `object_store.py:24-31`; `audioOverlayObjectStore.ts` |
+| T29 | 🔵 Low | `handleUpdatePriority` returns the in-memory `job` pointer (not a fresh `LoadJob`); if `EnqueueJob` fails after `SaveJob` (T17), the caller still gets 200 with the new priority though the job is now stuck in no queue. | `server.go:234-253` |
+
+### 4.5 New findings — Deployment / infra / CI (D32–D38)
+
+| # | Sev | Issue | Location |
+|---|-----|-------|----------|
+| D32 | 🟠 High | **`replicas>1` Reconcile gate ignores the `gamma.io/colyseus-proxy` annotation** that `server.go`/`autoscaling.go` honor. A user who sets the annotation + `replicas: 2` (the documented multi-replica opt-in) is permanently hard-failed before `server.go` runs — `Phase=Failed` forever. | `gammainstance_controller.go:54-60`; cf. `server.go:40-42`, `autoscaling.go:38-46`, `gammainstance_types.go:70-75` |
+| D33 | 🟠 High | **Colyseus matchmaking HTTP routes aren't aliased under `/ws` → ingress-fronted prod 404s on create/join.** With ingress enabled, `client.go` derives `GAMMA_SERVER_URL=wss://<host>/ws` and the client SDK POSTs to `…/ws/matchmake/joinOrCreate/gamma_room`, but nginx doesn't strip `/ws` and `@colyseus/core` mounts at root. The server only aliases `/ws/api/...` for the audio proxy, not `/ws/matchmake/...` for Colyseus itself. Local (direct port 2567) works; ingress is unplayable. | `networking.go:100-111`; `client.go:97-103`; `server/src/index.ts:125,127`; `client/shared/colyseusClient.ts` |
+| D34 | 🟡 Medium | CI `npm audit --audit-level=high` runs without `--omit=dev` and isn't advisory — a high-sev advisory in a dev-only dep blocks unrelated PRs, while `client/app` has no audit at all. | `ci.yml:37-38` |
+| D35 | 🟡 Medium | `release.yml` re-fetches tags `--force` and computes the changelog via `git log "${LATEST_TAG}..HEAD"` with a full-history fallback; a mis-bumped/orphaned tag (made possible by the force fetch + `git push --force`) can overwrite a published release. | `release.yml:30,44,110` |
+| D36 | 🟡 Medium | Compose Redis runs `--appendonly no` while the operator sets `appendonly yes` — TTS queue metadata / room directory lost on compose restart; "works in compose, breaks in prod" drift, and contradicts the "game state persistence" claim (D31). | `docker-compose.yml:18`; `operator/internal/controller/redis.go:28-34` |
+| D37 | 🔵 Low | Operator Docker image is never built in CI (only `go vet`/`go test`); a Dockerfile break lands only on a main push that cuts a release. | `ci.yml:68-85` |
+| D38 | 🔵 Low | Operator Dockerfile builds on `golang:1.25` (Debian) while `tts/api-go/Dockerfile` builds on `golang:1.25-alpine` — two Go modules on different bases; drift risk. | `operator/Dockerfile`; `tts/api-go/Dockerfile:1` |
+
+### 4.6 Updated cross-cutting themes & prioritized fix list
+
+**New recurring root causes confirmed or worsened since Part 1**
+- **RNG convention is now violated in *more* games, not fewer** — S1–S8 are all still open and the two new games add S25, S36, S47. The "injectable `rng` that callers don't pass" pattern (S8) repeats in Tier Ranking and Medical Story. A repo-wide sweep replacing `Math.random`/`Date.now()` seeds with `seededRng(roomId+round+sortedPlayerIds)` is the single highest-leverage cleanup.
+- **Tie handling is still per-game and inconsistent** — the shared `rankWithTies` helper proposed in §3.4 was never built, so new games (S37, S45) and existing ones (S9–S13, S48) keep reintroducing the same distinct-rank/single-winner-on-tie bug. This remains the highest-leverage shared fix.
+- **Untracked interval/timeout leaks spread to two more games** (S43 Hot-Potato, S44 Lowball) following the S15 pattern, despite `BaseGame._timers`/`trackTimeout` existing. New games should be required to use the tracked helpers; `GammaRoom._schedulePlayerSlotCleanup` (S14) still doesn't.
+- **Bracket drop-handling is unsafe** — S34 (Critical) shows `bracket.ts`'s "skip missing player without marking complete" turns any mid-bracket drop into a room hang. The Part-3 rewrite (fixed tree + `onPlayerDropped` cleanup + deterministic tiebreak) is now a correctness prerequisite, not just a feature.
+- **TTS lease/queue non-atomicity** (T17–T20) is a cluster of resurrection/duplicate-synthesis races that, on Azure F0, directly waste the monthly char quota — fix alongside the T1/T9/T10 quota guards before going live.
+
+**Suggested order of attack (updated)**
+1. 🔴 **Ship-blocking / room-hang:** **S34** (Western Standoff busy-loop — blocks any bracket game with a dropper), then the Part-1 🔴/🟠 set still open: **C1** (news music), **S9/S10/S17** (ties + player-count), **Q7** (role enum), **S26/S27** (Tier Ranking DoS + reconnect score loss).
+2. 🟠 **Security / supply-chain / quota:** **T9 + T10 + T21** (TTS auth, size cap, silent delete failures), **D1/D2/D4/D8/D32/D33** (creds, root, securityContext, operator gates), **D24** (gate release on CI).
+3. 🟠 **Cost / free-tier:** **T17–T20** (lease/queue races) + **T1/T2** (dedup) before Azure go-live.
+4. 🟡 **Reliability:** **S51** (`_startGame` race), **S43/S44** (new timer leaks), **S14/S15** (still-open timers), **T3/T5** (TTS retention/orphans), **D10/D11/D12** (operator), **D30** (smoke test).
+5. 🟡 **Quality systems:** **Q1/Q11** (client tests + test type-check in CI — still open), **C12** (semantic theming), the shared tie helper (§3.4), the bracket rewrite (Part 3 — now also fixes S34).
+6. 🔵 Remaining cleanup (C13–C22, S29–S50 minor, T22–T29, D34–D38).
 
 ---
 
