@@ -15,8 +15,9 @@
     "build": "npm run build --workspace=server && npm run build --workspace=client/app",
     "test": "npm run test --workspace=server && npm run test --workspace=client/app",
     "test:e2e": "npx playwright test",
+    "typecheck:e2e": "tsc --noEmit -p e2e/tsconfig.json && tsc --noEmit -p scripts/tsconfig.json",
     "smoke": "node scripts/smoke-test.mjs",
-    "lint": "eslint 'server/src/**/*.ts' 'client/**/*.{ts,svelte}'"
+    "lint": "eslint 'server/src/**/*.ts' 'server/tests/**/*.ts' 'client/**/*.{ts,svelte}'"
   },
   "devDependencies": {
     "concurrently": "^8.2.2",

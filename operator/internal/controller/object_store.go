@@ -41,10 +41,12 @@ func (r *GammaInstanceReconciler) reconcileObjectStorePVC(ctx context.Context, i
 }
 
 // reconcileObjectStoreService ensures the object store Service exists.
+// D7: only the S3 API port is exposed. The filer/console port (9333) is used
+// internally by the S3 gateway over localhost and must not be reachable by
+// other pods in the namespace, so it is no longer published on the Service.
 func (r *GammaInstanceReconciler) reconcileObjectStoreService(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
 	name := ttsObjectStoreName(instance)
 	apiPort := instance.Spec.TTS.ObjectStore.Ports.APIPort()
-	consolePort := instance.Spec.TTS.ObjectStore.Ports.ConsolePort()
 
 	svc := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
@@ -62,12 +64,6 @@ func (r *GammaInstanceReconciler) reconcileObjectStoreService(ctx context.Contex
 					Name:       "api",
 					Port:       apiPort,
 					TargetPort: intstr.FromInt32(apiPort),
-					Protocol:   corev1.ProtocolTCP,
-				},
-				{
-					Name:       "console",
-					Port:       consolePort,
-					TargetPort: intstr.FromInt32(consolePort),
 					Protocol:   corev1.ProtocolTCP,
 				},
 			},
@@ -122,7 +118,7 @@ func (r *GammaInstanceReconciler) reconcileObjectStoreDeployment(ctx context.Con
 								{Name: "api", ContainerPort: apiPort, Protocol: corev1.ProtocolTCP},
 								{Name: "console", ContainerPort: consolePort, Protocol: corev1.ProtocolTCP},
 							},
-							Resources: instance.Spec.TTS.ObjectStore.Resources,
+							Resources: guaranteedResources(instance.Spec.TTS.ObjectStore.Resources, "250m", "512Mi"), // D9: Guaranteed QoS
 							// D8: run non-root (uid 1000) with dropped caps.
 							SecurityContext: restrictedContainerSecurityContext(int64Ptr(1000)),
 							VolumeMounts: []corev1.VolumeMount{

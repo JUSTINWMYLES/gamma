@@ -1,4 +1,4 @@
-# ADR-007: Kubernetes Operator Design and Redis for Game State
+# ADR-007: Kubernetes Operator Design and Redis Backend
 
 **Date:** 2025-07
 **Status:** Active
@@ -14,9 +14,10 @@ and coordinate many interdependent values; a Kubernetes operator can encode that
 coordination automatically.
 
 Additionally, Colyseus maintains in-memory game state (rooms, player sessions,
-scores). When running more than one server replica — necessary for availability —
-those replicas need a shared state backend so that a player's request can be
-served by any pod without losing their session.
+scores). That in-room state always stays in the room process's memory — even
+with Redis configured — so the server runs as a single replica. What a shared
+backend provides is the *room directory and presence* (which rooms exist,
+seat reservations) plus the TTS job queue, not in-game state replication.
 
 Options considered for deployment packaging:
 1. **Plain Helm chart** — all three components parameterised in one chart
@@ -24,7 +25,7 @@ Options considered for deployment packaging:
 3. **Kubernetes Operator (controller-runtime)** — a CRD-driven control loop that
    owns the lifecycle of all three components
 
-Options considered for shared game state:
+Options considered for the shared backend (room directory, presence, TTS queue):
 1. **In-memory only** — single replica, state lives in the Node.js process
 2. **Redis** — fast, purpose-built key-value store widely supported by game
    networking frameworks
@@ -78,21 +79,26 @@ single-replica in-memory mode.
 - Pure Go: no code generation step required beyond `controller-gen` for deep-copy
   and CRD manifests, which are checked in alongside the Go source.
 
-### Why Redis for game state?
+### Why Redis?
 
 - **Colyseus compatibility.** Colyseus has first-class support for Redis as a
-  presence/state backend via `RedisPresence`. The server already checks the
-  `STATE_BACKEND` and `REDIS_URL` environment variables to switch between
-  in-memory and Redis modes.
+  presence/driver backend via `RedisPresence`/`RedisDriver`. The server already
+  checks the `STATE_BACKEND` and `REDIS_URL` environment variables to switch
+  between in-memory and Redis modes. Note this shares only the **room
+  directory and presence** across pods — in-room game state (scores, phase,
+  round data) lives in the Colyseus room process memory and is never written
+  to Redis, which is why server replicas are capped at 1.
 - **Low latency.** Redis serves sub-millisecond reads/writes over a local
-  cluster network, meeting the real-time requirements of game state synchronisation
-  (room membership, scores, phase).
+  cluster network, meeting the real-time requirements of room discovery,
+  presence, and the TTS job queue.
 - **Operational simplicity.** A single-node Redis StatefulSet with a small
   PersistentVolumeClaim is sufficient for Gamma's workload. No sharding, no
   complex replication topology needed.
 - **Persistence optional.** The operator configures Redis with `appendonly yes`
-  so state survives pod restarts during rolling updates. The storage size is
-  configurable in the CR (`redis.storage.size`).
+  so the room directory, presence, and TTS queue metadata survive Redis pod
+  restarts during rolling updates. This is not game-state durability: if the
+  *game server* pod restarts, in-progress rooms are lost regardless. The
+  storage size is configurable in the CR (`redis.storage.size`).
 - **Widely available.** The `redis:7-alpine` image is available on Docker Hub and
   most private registries. No additional vendor dependencies.
 - **PostgreSQL rejected** because it introduces schema migrations, connection

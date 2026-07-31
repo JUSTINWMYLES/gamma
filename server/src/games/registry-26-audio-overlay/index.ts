@@ -327,7 +327,6 @@ export default class AudioOverlayGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = true;
-  static override requiresSecondaryDisplay = false;
 
   private session: SessionData | null = null;
   private readonly storedClipIds = new Set<string>();

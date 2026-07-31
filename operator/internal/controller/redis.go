@@ -99,7 +99,7 @@ func (r *GammaInstanceReconciler) reconcileRedisStatefulSet(ctx context.Context,
 									Protocol:      corev1.ProtocolTCP,
 								},
 							},
-							Resources: instance.Spec.Redis.Resources,
+							Resources: guaranteedResources(instance.Spec.Redis.Resources, "100m", "256Mi"), // D9: Guaranteed QoS (fits the 200mb default maxmemory)
 							// D8: run as the redis image's non-root `redis`
 							// user (uid 999) instead of root.
 							SecurityContext: restrictedContainerSecurityContext(int64Ptr(999)),

@@ -144,7 +144,6 @@ export default class TapSpeedGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = false;
-  static override requiresSecondaryDisplay = false;
 
   /** Current active 1v1 match state (null when no 1v1 match is in progress). */
   private currentMatch: MatchState | null = null;

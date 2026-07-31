@@ -134,7 +134,6 @@ export default class HotPotatoGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "some";
   static override requiresSameRoom = true;
-  static override requiresSecondaryDisplay = false;
 
   private round: RoundData | null = null;
   private timerInterval: ReturnType<typeof setInterval> | null = null;

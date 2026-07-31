@@ -2,7 +2,7 @@
   import { onDestroy, onMount, createEventDispatcher } from "svelte";
   import type { Room } from "colyseus.js";
   import type { PlayerState, RoomState } from "../../../../shared/types";
-  import { getRoundProgressLabel } from "../../../../shared/types";
+  import { getRoundProgressLabel, DEFAULT_PLAYER_STATE } from "../../../../shared/types";
   import { getServerHttpBaseUrl } from "../../../../shared/colyseusClient";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
 
@@ -92,25 +92,11 @@
 
   function buildLogoPlayer(logoDesign: string, name: string): PlayerState {
     return {
+      ...DEFAULT_PLAYER_STATE,
       id: `news-logo-${name}`,
       name,
-      score: 0,
-      isReady: false,
       isConnected: true,
-      isEliminated: false,
-      bracketSeed: 0,
-      currentMatchOpponentId: "",
-      iconEmoji: "",
-      iconText: "",
-      iconBgColor: "",
       iconDesign: logoDesign,
-      micPermission: "unknown",
-      motionPermission: "unknown",
-      x: 0,
-      y: 0,
-      isDetected: false,
-      detectionMeter: 0,
-      timesCaught: 0,
     };
   }
 

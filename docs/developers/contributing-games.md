@@ -57,8 +57,8 @@ export default class MyGame extends BaseGame {
   /** Set true if meaningful play requires players to be in the same room. */
   static override requiresSameRoom = false;
 
-  /** Set true if a TV/secondary display is needed for core gameplay. */
-  static override requiresSecondaryDisplay = false;
+  /** Set true if the game cannot start without a connected TV/view screen. */
+  static override requiresTV = false;
 
   // ── Lifecycle hooks ───────────────────────────────────────────────────────
 
@@ -236,7 +236,7 @@ npm run dev
 ## Checklist
 
 - [ ] `server/src/games/registry-<n>-<slug>/index.ts` — plugin class with all required statics
-- [ ] `activityLevel`, `requiresSameRoom`, `requiresSecondaryDisplay` set on the class
+- [ ] `activityLevel`, `requiresSameRoom`, `requiresTV` set on the class
 - [ ] Any new Schema fields added to `RoomState.ts` and mirrored in client types
 - [ ] Entry added to game registry in the client (fields consistent with server statics)
 - [ ] Phone game controls updated in `client/app/src/`

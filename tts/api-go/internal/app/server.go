@@ -117,7 +117,7 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) registerRoutes() {
 	s.router.GET("/healthz", s.handleHealthz)
 	s.router.GET("/readyz", s.handleReadyz)
-	// All remaining routes require the shared-secret bearer token (T9).
+	// All remaining routes require the shared bearer token (D3/T9).
 	// /healthz and /readyz are intentionally left ungated for k8s probes.
 	gated := s.router.Group("", s.authMiddleware())
 	gated.GET("/metrics", gin.WrapH(promhttp.Handler()))
@@ -130,11 +130,13 @@ func (s *Server) registerRoutes() {
 	gated.DELETE("/tts/rooms/:roomId/artifacts", s.handleDeleteRoomArtifacts)
 }
 
-// authMiddleware enforces a shared-secret bearer token (T9). When
-// cfg.TTSAPISecret is empty, auth is skipped (backward-compatible for local
-// dev). Comparison uses constant time to avoid timing leaks.
+// authMiddleware enforces the shared bearer token (D3/T9). The token comes
+// from TTS_API_TOKEN (falling back to the deprecated TTS_API_SECRET); when it
+// is empty auth is skipped (dev mode — main.go logs a startup warning).
+// /healthz and /readyz are routed outside the gated group and stay public for
+// k8s probes. Comparison uses constant time to avoid timing leaks.
 func (s *Server) authMiddleware() gin.HandlerFunc {
-	secret := strings.TrimSpace(s.cfg.TTSAPISecret)
+	secret := s.cfg.APIToken()
 	if secret == "" {
 		return func(c *gin.Context) { c.Next() }
 	}

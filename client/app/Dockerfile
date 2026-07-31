@@ -1,5 +1,7 @@
 # ── Build stage ────────────────────────────────────────────────────────────────
-FROM node:20-alpine AS builder
+# D5: base images are pinned to a registry digest for reproducible builds.
+# When bumping the tag, refresh the digest too (docker buildx imagetools inspect).
+FROM node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS builder
 
 WORKDIR /app
 
@@ -37,7 +39,7 @@ RUN npm run build --workspace=client/app
 # non-root user (uid 101) and listens on 8080 out of the box, so the container
 # never runs as root. The operator's client Service exposes :80 and targets
 # container port 8080.
-FROM nginxinc/nginx-unprivileged:1.25-alpine AS runtime
+FROM nginxinc/nginx-unprivileged:1.25-alpine@sha256:8265b1df5a89cc1a0a067e472bf47aca7cee52f0561c98a0dff91312dcdd8adb AS runtime
 
 COPY --from=builder /app/client/app/dist /usr/share/nginx/html
 

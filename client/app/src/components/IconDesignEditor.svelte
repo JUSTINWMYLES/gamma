@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import type { PlayerState } from "../../../shared/types";
+  import { DEFAULT_PLAYER_STATE } from "../../../shared/types";
   import PlayerIcon from "./PlayerIcon.svelte";
   import {
     cloneIconDesign,
@@ -59,25 +60,11 @@
   let selectionLockCleanup: (() => void) | null = null;
 
   $: previewPlayer = {
+    ...DEFAULT_PLAYER_STATE,
     id: "preview-player",
     name: previewName,
-    score: 0,
-    isReady: false,
     isConnected: true,
-    isEliminated: false,
-    bracketSeed: 0,
-    currentMatchOpponentId: "",
-    iconEmoji: "",
-    iconText: "",
     iconBgColor: design.bgColor,
-    iconDesign: "",
-    micPermission: "unknown",
-    motionPermission: "unknown",
-    x: 0,
-    y: 0,
-    isDetected: false,
-    detectionMeter: 0,
-    timesCaught: 0,
   } as PlayerState;
 
   $: if (disabled && pointerActive) {

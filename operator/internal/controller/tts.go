@@ -6,6 +6,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -90,7 +91,7 @@ func (r *GammaInstanceReconciler) reconcileTTSAPIDeployment(ctx context.Context,
 							Image:     instance.Spec.TTS.API.APIImage(),
 							Ports:     []corev1.ContainerPort{{Name: "http", ContainerPort: port, Protocol: corev1.ProtocolTCP}},
 							Env:       env,
-							Resources: instance.Spec.TTS.API.Resources,
+							Resources: guaranteedResources(instance.Spec.TTS.API.Resources, "100m", "256Mi"), // D9: Guaranteed QoS
 							// D8: restricted container security (image USER gamma).
 							SecurityContext: restrictedContainerSecurityContext(nil),
 							ReadinessProbe: &corev1.Probe{
@@ -163,7 +164,7 @@ func (r *GammaInstanceReconciler) reconcileTTSWorkerDeployment(ctx context.Conte
 							Ports: []corev1.ContainerPort{
 								{Name: "health", ContainerPort: healthPort, Protocol: corev1.ProtocolTCP},
 							},
-							Resources: instance.Spec.TTS.Worker.Resources,
+							Resources: guaranteedResources(instance.Spec.TTS.Worker.Resources, "1000m", "2Gi"), // D9: Guaranteed QoS
 							// D8: restricted container security (image USER gamma).
 							SecurityContext: restrictedContainerSecurityContext(nil),
 							ReadinessProbe: &corev1.Probe{
@@ -229,6 +230,11 @@ func buildTTSEnv(instance *gammav1alpha1.GammaInstance, isAPI bool, redisPasswor
 			corev1.EnvVar{Name: "PORT", Value: fmt.Sprintf("%d", instance.Spec.TTS.API.APIPort())},
 			corev1.EnvVar{Name: "TTS_REQUIRE_WORKER_READY", Value: boolString(instance.Spec.TTS.Config.RequireWorkerReadyEnabled())},
 			corev1.EnvVar{Name: "TTS_REQUIRE_CUSTOM_VOICE_PACK", Value: boolString(instance.Spec.TTS.Config.RequireCustomVoicePackEnabled())},
+			// D3: the API enforces "Authorization: Bearer <token>" against the
+			// operator-generated token. The worker never calls the API (it
+			// consumes the Redis queue directly), so only the API gets it here;
+			// the Gamma server gets its own copy in buildServerEnv.
+			ttsAPITokenEnvVar(instance),
 		)
 	} else {
 		env = append(env,
@@ -257,6 +263,7 @@ func (r *GammaInstanceReconciler) cleanupTTS(ctx context.Context, instance *gamm
 		{name: ttsWorkerName(instance), object: &appsv1.Deployment{}},
 		{name: ttsAPIName(instance), object: &appsv1.Deployment{}},
 		{name: ttsAPIName(instance), object: &corev1.Service{}},
+		{name: ttsAPIAuthSecretName(instance), object: &corev1.Secret{}},
 	}
 
 	for _, item := range objects {
@@ -272,6 +279,7 @@ func (r *GammaInstanceReconciler) cleanupSharedObjectStore(ctx context.Context, 
 	objects := []clientObjectKey{
 		{name: ttsObjectStoreName(instance), object: &appsv1.Deployment{}},
 		{name: ttsObjectStoreName(instance), object: &corev1.Service{}},
+		{name: ttsObjectStoreName(instance), object: &policyv1.PodDisruptionBudget{}},
 		{name: ttsObjectStorePVCName(instance), object: &corev1.PersistentVolumeClaim{}},
 	}
 

@@ -15,7 +15,7 @@
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
-  import type { RoomState, Phase, PlayerState } from "../../shared/types";
+  import type { RoomState, Phase, PlayerState, ClientRole } from "../../shared/types";
 
   // ── Extracted modules ─────────────────────────────────────────────
   import {
@@ -65,7 +65,8 @@
 
   // ── App state ─────────────────────────────────────────────────────
 
-  type Role = "none" | "viewer" | "player";
+  /** UI role: "none" until chosen, then the shared ClientRole (Q7). */
+  type Role = "none" | ClientRole;
   type PlayerView = "landing" | "join" | "host" | "room";
   type ViewerView = "join_code" | "room";
 

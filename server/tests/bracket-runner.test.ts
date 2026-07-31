@@ -75,6 +75,11 @@ class TestBracketGame extends BaseGame {
     if (r) r();
   }
 
+  /** Public accessor for the protected `isCancelled` flag (assertions). */
+  cancelled(): boolean {
+    return this.isCancelled();
+  }
+
   protected override broadcast(type: string, payload: unknown): void {
     this.broadcasts.push({ type, payload });
   }
@@ -226,7 +231,7 @@ describe("BaseGame.runBracketWaves", () => {
     game.releaseDelay(); // mount grace
     // Now blocked on the reveal delay. Tear down.
     game.teardown();
-    expect(game.isCancelled()).toBe(true);
+    expect(game.cancelled()).toBe(true);
 
     // Release the pending delay; the runner should observe cancellation and
     // return without running any wave or broadcasting a champion.

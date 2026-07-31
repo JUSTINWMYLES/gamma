@@ -5,7 +5,9 @@ export default defineConfig({
   timeout: 60_000,
   expect: { timeout: 10_000 },
   fullyParallel: false, // e2e tests share a live server — run serially
-  retries: process.env.CI ? 2 : 0,
+  // No retries: specs must be deterministic on their own (state-based waits,
+  // no fixed sleeps). Retries mask intermittency instead of surfacing it (Q5).
+  retries: 0,
 
   // Global setup/teardown: starts the server before tests
   globalSetup: "./e2e/globalSetup.ts",

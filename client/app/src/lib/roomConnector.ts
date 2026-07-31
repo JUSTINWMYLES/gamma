@@ -5,7 +5,7 @@
  * Extracted from App.svelte (M1).
  */
 import type { Room } from "colyseus.js";
-import type { RoomState } from "../../../shared/types";
+import type { RoomState, ClientRole } from "../../../shared/types";
 import { joinRoom, createRoom, joinAsViewer } from "../../../shared/colyseusClient";
 import {
   DEFAULT_ICON_BG,
@@ -21,7 +21,9 @@ const MAX_PLAYER_NAME_LENGTH = 20;
 export interface SessionInfo {
   roomCode: string;
   name: string;
-  role: "player" | "viewer";
+  /** Client-side role (Q7). `"viewer"` maps to the wire role `"view_screen"`
+   * via `toWireRole` in client/shared/types.ts. */
+  role: ClientRole;
 }
 
 export interface SavedPlayerProfile {

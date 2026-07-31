@@ -8,7 +8,7 @@
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
-  import type { RoomState, PlayerState } from "../../../../shared/types";
+  import type { RoomState, PlayerState, DontGetCaughtPlayerState } from "../../../../shared/types";
   import { isMotionPermissionGrantedThisSession } from "../../lib/permissions";
   import { getPlayerGameComponent, hasPlayerGameComponent } from "../../games/player/registry";
 
@@ -227,6 +227,10 @@
     ? Math.max(0, state.roundDurationSecs - (Date.now() - state.phaseStartedAt) / 1000)
     : 0;
   $: isLastRound = state.currentRound >= state.gameConfig.roundCount;
+
+  // registry-14 per-player game state (detection meter, catches) — split off
+  // the global PlayerState into RoomState.dgcPlayers (Q9).
+  $: dgcMe = state.dgcPlayers?.get(myId) as DontGetCaughtPlayerState | undefined;
 </script>
 
 {#if GameComponent && !isDefaultGame}
@@ -242,10 +246,10 @@
         <div class="h-3 bg-gray-700 rounded-full overflow-hidden" data-testid="detection-meter">
           <div
             class="h-full rounded-full transition-all"
-            style="width:{me?.detectionMeter ?? 0}%;
+            style="width:{dgcMe?.detectionMeter ?? 0}%;
               background:{
-                (me?.detectionMeter ?? 0) > 70 ? '#ef4444' :
-                (me?.detectionMeter ?? 0) > 40 ? '#f59e0b' : '#6366f1'
+                (dgcMe?.detectionMeter ?? 0) > 70 ? '#ef4444' :
+                (dgcMe?.detectionMeter ?? 0) > 40 ? '#f59e0b' : '#6366f1'
               }"
             data-testid="detection-meter-fill"
           ></div>
@@ -264,7 +268,7 @@
       <div class="bg-red-900 text-center py-2 text-sm font-bold text-red-200">
         You've been caught too many times. Watch the TV!
       </div>
-    {:else if me?.isDetected}
+    {:else if dgcMe?.isDetected}
       <div class="bg-yellow-900 text-center py-2 text-sm font-bold text-yellow-200 animate-pulse">
         A guard can see you — RUN!
       </div>
@@ -277,7 +281,7 @@
         <div class="flex gap-2">
           {#each Array(3) as _, i}
             <div
-              class="w-8 h-8 rounded-full border-2 {i < (me?.timesCaught ?? 0) ? 'bg-red-500 border-red-500' : 'border-gray-600'}"
+              class="w-8 h-8 rounded-full border-2 {i < (dgcMe?.timesCaught ?? 0) ? 'bg-red-500 border-red-500' : 'border-gray-600'}"
             ></div>
           {/each}
         </div>

@@ -34,18 +34,33 @@ let failed = 0;
 
 // ── Utilities ──────────────────────────────────────────────────────────────────
 
+/** @param {string} label */
 function ok(label) {
   console.log(`  \x1b[32m✓\x1b[0m  ${label}`);
   passed++;
 }
 
+/**
+ * @param {string} label
+ * @param {string} [reason]
+ */
 function fail(label, reason) {
   console.error(`  \x1b[31m✗\x1b[0m  ${label}`);
   if (reason) console.error(`       ${reason}`);
   failed++;
 }
 
-/** Performs a GET request and resolves with { status, body }. */
+/** @param {unknown} e */
+function errMsg(e) {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/**
+ * Performs a GET request and resolves with { status, body }.
+ * @param {string} url
+ * @param {number} [timeoutMs]
+ * @returns {Promise<{ status: number | undefined, body: string }>}
+ */
 function get(url, timeoutMs = 8000) {
   return new Promise((resolve, reject) => {
     const req = http.get(url, { timeout: timeoutMs }, (res) => {
@@ -58,7 +73,13 @@ function get(url, timeoutMs = 8000) {
   });
 }
 
-/** Performs a POST request with a JSON body. */
+/**
+ * Performs a POST request with a JSON body.
+ * @param {string} url
+ * @param {unknown} data
+ * @param {number} [timeoutMs]
+ * @returns {Promise<{ status: number | undefined, body: string }>}
+ */
 function post(url, data, timeoutMs = 8000) {
   const payload = JSON.stringify(data);
   return new Promise((resolve, reject) => {
@@ -100,7 +121,7 @@ async function runSmoke() {
       fail("S01  Server /health responds 200", `Got HTTP ${status}`);
     }
   } catch (e) {
-    fail("S01  Server /health responds 200", e.message);
+    fail("S01  Server /health responds 200", errMsg(e));
   }
 
   // S02 — Unified client HTML
@@ -112,11 +133,13 @@ async function runSmoke() {
       fail("S02  Client serves HTML", `HTTP ${status}, body missing doctype`);
     }
   } catch (e) {
-    fail("S02  Client serves HTML", e.message);
+    fail("S02  Client serves HTML", errMsg(e));
   }
 
   // S03 + S04 — Create room via Colyseus matchmaking HTTP API
+  /** @type {string | null} */
   let roomId = null;
+  /** @type {string | null} */
   let roomCode = null;
   try {
     const { status, body } = await post(`${SERVER}/matchmake/joinOrCreate/gamma_room`, {
@@ -138,7 +161,7 @@ async function runSmoke() {
       ok(`S04  Room code matches [A-Z0-9]{4}  (got: ${roomCode})`);
     } else if (!roomCode) {
       const listRes = await get(`${SERVER}/rooms`);
-      const rooms = JSON.parse(listRes.body);
+      const rooms = /** @type {any[]} */ (JSON.parse(listRes.body));
       const thisRoom = rooms.find((r) => r.roomId === roomId);
       roomCode = thisRoom?.metadata?.roomCode;
       if (roomCode && /^[A-Z0-9]{4}$/.test(roomCode)) {
@@ -150,7 +173,7 @@ async function runSmoke() {
       fail("S04  Room code matches [A-Z0-9]{4}", `Got: ${roomCode}`);
     }
   } catch (e) {
-    fail("S03  Room created via Colyseus matchmaking API", e.message);
+    fail("S03  Room created via Colyseus matchmaking API", errMsg(e));
     fail("S04  Room code matches [A-Z0-9]{4}", "Skipped — room creation failed");
   }
 
@@ -173,7 +196,7 @@ async function runSmoke() {
         fail("S05  Second client joins room", `HTTP ${status}: ${body}`);
       }
     } catch (e) {
-      fail("S05  Second client joins room", e.message);
+      fail("S05  Second client joins room", errMsg(e));
     }
   } else {
     fail("S05  Second client joins room", "Skipped — no valid room code from S04");
@@ -189,7 +212,7 @@ async function runSmoke() {
         role: "player",
         name: "SmokeBot",
         roomCode: "XXXX",
-      }).catch((e) => ({ status: 0, body: e.message }));
+      }).catch((e) => ({ status: 0, body: errMsg(e) }));
       if (status !== 200) {
         ok("S06  Invalid room code is rejected (non-200 response)");
       } else {
@@ -216,7 +239,7 @@ async function runSmoke() {
     });
     ok("S07  Server unit tests pass");
   } catch (e) {
-    const output = e.stdout?.toString() ?? e.message;
+    const output = (e && typeof e === "object" && "stdout" in e && e.stdout ? String(e.stdout) : errMsg(e));
     fail("S07  Server unit tests pass", output.split("\n").slice(-5).join(" | "));
   }
 

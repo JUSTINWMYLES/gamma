@@ -17,6 +17,7 @@
 <script lang="ts">
   import PlayerIcon from "./PlayerIcon.svelte";
   import type { PlayerState } from "../../../shared/types";
+  import { DEFAULT_PLAYER_STATE } from "../../../shared/types";
 
   export let poster: WantedPosterViewData;
   export let compact = false;
@@ -32,25 +33,11 @@
   $: descriptionLine = poster.characterDescription?.trim() || "No official description on file.";
   $: reasonLine = poster.reason?.trim() || "No formal accusation submitted.";
   $: portraitPlayer = {
+    ...DEFAULT_PLAYER_STATE,
     id: `wanted-${poster.characterCreatorId || poster.authorId || "mystery"}`,
     name: nameLine,
-    score: 0,
-    isReady: false,
     isConnected: true,
-    isEliminated: false,
-    bracketSeed: 0,
-    currentMatchOpponentId: "",
-    iconEmoji: "",
-    iconText: "",
-    iconBgColor: "",
     iconDesign: poster.portraitDesign ?? "",
-    micPermission: "unknown",
-    motionPermission: "unknown",
-    x: 0,
-    y: 0,
-    isDetected: false,
-    detectionMeter: 0,
-    timesCaught: 0,
   } satisfies PlayerState;
 </script>
 

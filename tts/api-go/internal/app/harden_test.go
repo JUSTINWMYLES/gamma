@@ -97,6 +97,119 @@ func TestAuthMiddleware(t *testing.T) {
 	runCase("s3cr3t", "", http.StatusUnauthorized)
 	runCase("s3cr3t", "s3cr3t", http.StatusUnauthorized) // missing Bearer prefix
 }
+
+// --- D3: TTS_API_TOKEN ---
+
+func TestAPITokenPrecedence(t *testing.T) {
+	t.Parallel()
+	// TTS_API_TOKEN wins when both are set.
+	if got := (Config{TTSAPIToken: "tok", TTSAPISecret: "sec"}).APIToken(); got != "tok" {
+		t.Errorf("token should win over secret: got %q", got)
+	}
+	// Deprecated TTS_API_SECRET still works as a fallback.
+	if got := (Config{TTSAPISecret: "sec"}).APIToken(); got != "sec" {
+		t.Errorf("secret fallback: got %q", got)
+	}
+	// Whitespace-only token falls through to the secret.
+	if got := (Config{TTSAPIToken: "  ", TTSAPISecret: "sec"}).APIToken(); got != "sec" {
+		t.Errorf("blank token should fall back to secret: got %q", got)
+	}
+	// Neither set → empty (auth disabled).
+	if got := (Config{}).APIToken(); got != "" {
+		t.Errorf("empty config should yield empty token: got %q", got)
+	}
+}
+
+func TestAuthMiddlewareAPIToken(t *testing.T) {
+	t.Parallel()
+	gin.SetMode(gin.TestMode)
+
+	runCase := func(cfg Config, header string, wantStatus int) {
+		s := &Server{cfg: cfg}
+		r := gin.New()
+		r.Use(s.authMiddleware())
+		r.GET("/x", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
+
+		req := httptest.NewRequest(http.MethodGet, "/x", nil)
+		if header != "" {
+			req.Header.Set("Authorization", header)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != wantStatus {
+			t.Errorf("cfg=%+v header=%q: status=%d want=%d", cfg, header, w.Code, wantStatus)
+		}
+	}
+
+	// Token set → enforced like the secret was.
+	runCase(Config{TTSAPIToken: "tok"}, "Bearer tok", http.StatusOK)
+	runCase(Config{TTSAPIToken: "tok"}, "Bearer wrong", http.StatusUnauthorized)
+	runCase(Config{TTSAPIToken: "tok"}, "", http.StatusUnauthorized)
+	// Both set → the token is the expected value, not the legacy secret.
+	runCase(Config{TTSAPIToken: "tok", TTSAPISecret: "sec"}, "Bearer tok", http.StatusOK)
+	runCase(Config{TTSAPIToken: "tok", TTSAPISecret: "sec"}, "Bearer sec", http.StatusUnauthorized)
+}
+
+func TestLoadConfigD3Defaults(t *testing.T) {
+	// No t.Parallel: t.Setenv mutates process env.
+	t.Setenv("TTS_API_TOKEN", "env-tok")
+	t.Setenv("MINIO_LIFECYCLE_EXPIRY_DAYS", "3")
+	cfg := LoadConfig()
+	if cfg.TTSAPIToken != "env-tok" {
+		t.Errorf("TTS_API_TOKEN not loaded: got %q", cfg.TTSAPIToken)
+	}
+	if cfg.LifecycleExpiryDays != 3 {
+		t.Errorf("MINIO_LIFECYCLE_EXPIRY_DAYS not loaded: got %d", cfg.LifecycleExpiryDays)
+	}
+	if cfg.AudioOverlayBucket != "gamma-audio-overlay-clips" {
+		t.Errorf("audio-overlay bucket default: got %q", cfg.AudioOverlayBucket)
+	}
+	if cfg.AudioOverlayPrefix != "audio-overlay-clips" {
+		t.Errorf("audio-overlay prefix default: got %q", cfg.AudioOverlayPrefix)
+	}
+}
+
+// --- T28: lifecycle expiration backstop ---
+
+func TestBuildLifecycleConfiguration(t *testing.T) {
+	t.Parallel()
+	cfg := buildLifecycleConfiguration("gamma-expire-bkt", "audio-overlay-clips/", 1)
+	if cfg == nil || len(cfg.Rules) != 1 {
+		t.Fatalf("expected exactly one rule: %+v", cfg)
+	}
+	rule := cfg.Rules[0]
+	if rule.ID != "gamma-expire-bkt" {
+		t.Errorf("rule ID: got %q", rule.ID)
+	}
+	if rule.Status != "Enabled" {
+		t.Errorf("rule status: got %q", rule.Status)
+	}
+	if rule.RuleFilter.Prefix != "audio-overlay-clips/" {
+		t.Errorf("rule prefix: got %q", rule.RuleFilter.Prefix)
+	}
+	if rule.Expiration.Days != 1 {
+		t.Errorf("rule expiration days: got %d", rule.Expiration.Days)
+	}
+	// Whole-bucket rule carries no prefix filter.
+	whole := buildLifecycleConfiguration("gamma-expire-tts", "", 2)
+	if whole.Rules[0].RuleFilter.Prefix != "" {
+		t.Errorf("whole-bucket rule should have empty prefix: got %q", whole.Rules[0].RuleFilter.Prefix)
+	}
+	if whole.Rules[0].Expiration.Days != 2 {
+		t.Errorf("whole-bucket rule days: got %d", whole.Rules[0].Expiration.Days)
+	}
+}
+
+func TestLifecycleRuleIDStableAndBucketScoped(t *testing.T) {
+	t.Parallel()
+	if lifecycleRuleID("a") != lifecycleRuleID("a") {
+		t.Error("rule ID must be stable across calls")
+	}
+	if lifecycleRuleID("a") == lifecycleRuleID("b") {
+		t.Error("rule ID must differ per bucket")
+	}
+}
+
 // --- T7: leaseRetryBackoff ---
 
 func TestLeaseRetryBackoff(t *testing.T) {

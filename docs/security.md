@@ -63,11 +63,11 @@ Game plugins validate numeric inputs with `typeof x === 'number' && Number.isFin
 
 ### CORS Configuration
 
-HTTP CORS is configurable via the `ALLOWED_ORIGINS` environment variable (comma-separated). If unset, defaults to allow-all for development convenience.
+HTTP CORS is configurable via the `ALLOWED_ORIGINS` environment variable (comma-separated). The policy is **fail-closed**: when `ALLOWED_ORIGINS` is unset or empty, only requests with no `Origin` header (non-browser clients) and same-origin requests are allowed — arbitrary origins are never reflected. Set `ALLOWED_ORIGINS` explicitly in production (e.g. `https://gamma.example.com`) and in browser-based local development (e.g. `http://localhost:5173`).
 
 ### WebSocket Origin Validation
 
-`onAuth()` in `GammaRoom` validates the WebSocket `Origin` header against `ALLOWED_ORIGINS` when configured. Connections from disallowed origins are rejected with ServerError 4001.
+`onAuth()` in `GammaRoom` applies the same fail-closed policy to the WebSocket upgrade `Origin` header: non-browser clients (no `Origin` header) are always allowed; otherwise the origin must appear in `ALLOWED_ORIGINS`, or — when it is unset — match the request `Host` (same-origin). Connections from disallowed origins are rejected with ServerError 4001.
 
 ---
 

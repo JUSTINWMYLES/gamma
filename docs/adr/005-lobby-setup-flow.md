@@ -22,7 +22,7 @@ The setup wizard runs on whichever client is the host — a view screen if prese
 
 ## Rationale
 
-- Games can declare their requirements via static metadata on `BaseGame` (`activityLevel`, `requiresSameRoom`, `requiresSecondaryDisplay`) without any per-game registration code.
+- Games can declare their requirements via static metadata on `BaseGame` (`activityLevel`, `requiresSameRoom`, `requiresTV`) without any per-game registration code.
 - The setup answers persist in room state so late-joining devices see the current setup.
 
 ## Consequences

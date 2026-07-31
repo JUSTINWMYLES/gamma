@@ -83,10 +83,10 @@
         {#if game.requiresSameRoom}
           <span class="req-badge req-same-room">Same room required</span>
         {/if}
-        {#if game.requiresSecondaryDisplay}
+        {#if game.requiresTV}
           <span class="req-badge req-display">TV/display required</span>
         {/if}
-        {#if !game.requiresSameRoom && !game.requiresSecondaryDisplay}
+        {#if !game.requiresSameRoom && !game.requiresTV}
           <span class="req-badge req-none">No special requirements</span>
         {/if}
       </div>

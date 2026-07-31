@@ -60,6 +60,7 @@ import {
 } from "../../utils/tilemap";
 import { canGuardSeeTarget, hasLineOfSight } from "../../utils/los";
 import { GuardState } from "../../schema/GuardState";
+import { DontGetCaughtPlayerState } from "../../schema/DontGetCaughtPlayerState";
 import { seededRng, seededShuffle, stringSeed } from "../../utils/rng";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -167,7 +168,6 @@ export default class DontGetCaughtGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = false;
-  static override requiresSecondaryDisplay = false;
 
   private guardSpeed: number = BASE_GUARD_SPEED;
   private tickInterval: ReturnType<typeof setInterval> | null = null;
@@ -186,6 +186,20 @@ export default class DontGetCaughtGame extends BaseGame {
   /** Seeded per-round guard decision RNG. */
   private guardDecisionRng: () => number = seededRng(1);
 
+  /**
+   * Get (creating if needed) the replicated per-player game state for a
+   * sessionId. Entries live on `room.state.dgcPlayers`, keyed by sessionId —
+   * off the global PlayerState shared by all games (Q9).
+   */
+  private _dgc(sessionId: string): DontGetCaughtPlayerState {
+    let s = this.room.state.dgcPlayers.get(sessionId);
+    if (!s) {
+      s = new DontGetCaughtPlayerState();
+      this.room.state.dgcPlayers.set(sessionId, s);
+    }
+    return s;
+  }
+
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
   protected override async onLoad(): Promise<void> {
@@ -194,11 +208,12 @@ export default class DontGetCaughtGame extends BaseGame {
 
     // Initialise player fields (positions assigned in runRound after map is ready)
     for (const p of this.room.state.players.values()) {
-      p.isDetected = false;
-      p.detectionMeter = 0;
-      p.timesCaught = 0;
       p.isEliminated = false;
       p.isReady = false;
+      const dgc = this._dgc(p.id);
+      dgc.isDetected = false;
+      dgc.detectionMeter = 0;
+      dgc.timesCaught = 0;
     }
 
     this.bracketSeed = stringSeed(`${this.room.state.roomCode}:bracket`);
@@ -246,9 +261,10 @@ export default class DontGetCaughtGame extends BaseGame {
         // uses its own elimination, not in-round elimination).
         for (const p of this.room.state.players.values()) {
           if (!p.isEliminated) {
-            p.timesCaught = 0;
-            p.detectionMeter = 0;
-            p.isDetected = false;
+            const dgc = this._dgc(p.id);
+            dgc.timesCaught = 0;
+            dgc.detectionMeter = 0;
+            dgc.isDetected = false;
           }
         }
 
@@ -273,7 +289,7 @@ export default class DontGetCaughtGame extends BaseGame {
           const finishers: Finisher[] = heatPlayerIds.map((pid) => {
             const catches = this.caughtThisRound.get(pid) ?? 0;
             const player = this.room.state.players.get(pid);
-            const meter = player?.detectionMeter ?? 100;
+            const meter = this.room.state.dgcPlayers.get(pid)?.detectionMeter ?? 100;
             const eliminated = player?.isEliminated ?? true;
             const score = (eliminated ? 0 : 1e12) - catches * 1e6 - meter;
             return { playerId: pid, score };
@@ -320,12 +336,13 @@ export default class DontGetCaughtGame extends BaseGame {
     const players = [...this.room.state.players.values()];
     players.forEach((p, i) => {
       if (!p.isEliminated) {
-        p.isDetected = false;
-        p.detectionMeter = 0;
-        p.timesCaught = 0;
+        const dgc = this._dgc(p.id);
+        dgc.isDetected = false;
+        dgc.detectionMeter = 0;
+        dgc.timesCaught = 0;
         const spawn = spawnPositions[i % spawnPositions.length];
-        p.x = spawn.x + 0.5;
-        p.y = spawn.y + 0.5;
+        dgc.x = spawn.x + 0.5;
+        dgc.y = spawn.y + 0.5;
       }
     });
 
@@ -383,6 +400,7 @@ export default class DontGetCaughtGame extends BaseGame {
       this.roundTimeout = null;
     }
     this.room.state.guards.clear();
+    this.room.state.dgcPlayers.clear();
   }
 
   override onPlayerReconnected(oldId: string, newId: string): void {
@@ -394,6 +412,12 @@ export default class DontGetCaughtGame extends BaseGame {
       const catches = this.caughtThisRound.get(oldId)!;
       this.caughtThisRound.delete(oldId);
       this.caughtThisRound.set(newId, (this.caughtThisRound.get(newId) ?? 0) + catches);
+    }
+    // Migrate the replicated per-player game state to the new sessionId.
+    const dgc = this.room.state.dgcPlayers.get(oldId);
+    if (dgc) {
+      this.room.state.dgcPlayers.delete(oldId);
+      this.room.state.dgcPlayers.set(newId, dgc);
     }
     this._replaceBracketPlayerId(oldId, newId);
   }
@@ -503,7 +527,8 @@ export default class DontGetCaughtGame extends BaseGame {
       // Chase mode: pathfind towards target player
       if (guard.guardMode === "chase" && guard.targetPlayerId) {
         const target = this.room.state.players.get(guard.targetPlayerId);
-        if (!target || target.isEliminated || !target.isConnected) {
+        const targetDgc = this.room.state.dgcPlayers.get(guard.targetPlayerId);
+        if (!target || !targetDgc || target.isEliminated || !target.isConnected) {
           guard.guardMode = "patrol";
           guard.targetPlayerId = "";
           rt.bfsPath = [];
@@ -511,7 +536,7 @@ export default class DontGetCaughtGame extends BaseGame {
         } else {
           // Recompute BFS path every 10 ticks (0.5s) or if no path
           if (rt.bfsPath.length === 0 || rt.bfsAge >= 10) {
-            const newPath = findPath(guard.x, guard.y, target.x, target.y, 300);
+            const newPath = findPath(guard.x, guard.y, targetDgc.x, targetDgc.y, 300);
             if (newPath && newPath.length > 0) {
               rt.bfsPath = newPath;
             }
@@ -535,7 +560,7 @@ export default class DontGetCaughtGame extends BaseGame {
           } else {
             // No BFS path — fall back to direct movement (close range)
             const result = this._moveTowardsSmooth(
-              guard, target.x, target.y,
+              guard, targetDgc.x, targetDgc.y,
               chaseSpeed,
             );
             if (result.blocked) {
@@ -853,13 +878,14 @@ export default class DontGetCaughtGame extends BaseGame {
     for (const player of this.room.state.players.values()) {
       if (!player.isConnected || player.isEliminated) continue;
 
+      const dgc = this._dgc(player.id);
       let seenByAnyGuard = false;
 
       for (const guard of this.room.state.guards.values()) {
         const visible = canGuardSeeTarget(
           { x: guard.x, y: guard.y },
           guard.facingAngle,
-          { x: player.x, y: player.y },
+          { x: dgc.x, y: dgc.y },
           GAME_MAP,
           FOV_HALF_ANGLE,
           GUARD_RANGE,
@@ -869,8 +895,8 @@ export default class DontGetCaughtGame extends BaseGame {
           seenByAnyGuard = true;
 
           // Detection rate increases with proximity
-          const dx = guard.x - player.x;
-          const dy = guard.y - player.y;
+          const dx = guard.x - dgc.x;
+          const dy = guard.y - dgc.y;
           const dist = Math.sqrt(dx * dx + dy * dy);
           const proximity = Math.max(0, 1 - dist / GUARD_RANGE); // 1 at point blank, 0 at edge of range
           let increment =
@@ -878,7 +904,7 @@ export default class DontGetCaughtGame extends BaseGame {
 
           // Direct LOS boost: if player is near the center of the guard's vision cone,
           // detection is dramatically faster (they're staring right at you)
-          const angleToPlayer = Math.atan2(player.y - guard.y, player.x - guard.x);
+          const angleToPlayer = Math.atan2(dgc.y - guard.y, dgc.x - guard.x);
           let angleDiff = angleToPlayer - guard.facingAngle;
           while (angleDiff > Math.PI) angleDiff -= 2 * Math.PI;
           while (angleDiff < -Math.PI) angleDiff += 2 * Math.PI;
@@ -886,12 +912,12 @@ export default class DontGetCaughtGame extends BaseGame {
             increment *= DIRECT_LOS_MULTIPLIER;
           }
 
-          player.detectionMeter = Math.min(100, player.detectionMeter + increment);
+          dgc.detectionMeter = Math.min(100, dgc.detectionMeter + increment);
 
-          if (guard.guardMode === "patrol" && player.detectionMeter >= ALERT_THRESHOLD) {
+          if (guard.guardMode === "patrol" && dgc.detectionMeter >= ALERT_THRESHOLD) {
             guard.guardMode = "alert";
           }
-          if (player.detectionMeter >= 100 && guard.guardMode !== "chase") {
+          if (dgc.detectionMeter >= 100 && guard.guardMode !== "chase") {
             guard.guardMode = "chase";
             guard.targetPlayerId = player.id;
           }
@@ -899,13 +925,13 @@ export default class DontGetCaughtGame extends BaseGame {
       }
 
       if (seenByAnyGuard) {
-        player.isDetected = true;
-        if (player.detectionMeter >= 100) {
+        dgc.isDetected = true;
+        if (dgc.detectionMeter >= 100) {
           this._catchPlayer(player.id);
         }
       } else {
-        player.isDetected = false;
-        player.detectionMeter = Math.max(0, player.detectionMeter - DETECTION_DECREMENT);
+        dgc.isDetected = false;
+        dgc.detectionMeter = Math.max(0, dgc.detectionMeter - DETECTION_DECREMENT);
       }
     }
   }
@@ -919,8 +945,8 @@ export default class DontGetCaughtGame extends BaseGame {
 
     for (let i = 0; i < players.length; i++) {
       for (let j = i + 1; j < players.length; j++) {
-        const a = players[i];
-        const b = players[j];
+        const a = this._dgc(players[i].id);
+        const b = this._dgc(players[j].id);
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const dist = Math.sqrt(dx * dx + dy * dy);
@@ -949,9 +975,10 @@ export default class DontGetCaughtGame extends BaseGame {
     const player = this.room.state.players.get(sessionId);
     if (!player || player.isEliminated) return;
 
-    player.timesCaught++;
-    player.detectionMeter = 0;
-    player.isDetected = false;
+    const dgc = this._dgc(sessionId);
+    dgc.timesCaught++;
+    dgc.detectionMeter = 0;
+    dgc.isDetected = false;
 
     const roundCatches = (this.caughtThisRound.get(sessionId) ?? 0) + 1;
     this.caughtThisRound.set(sessionId, roundCatches);
@@ -980,18 +1007,18 @@ export default class DontGetCaughtGame extends BaseGame {
       }
     }
 
-    player.x = bestSpawn.x + 0.5;
-    player.y = bestSpawn.y + 0.5;
+    dgc.x = bestSpawn.x + 0.5;
+    dgc.y = bestSpawn.y + 0.5;
 
-    if (player.timesCaught >= CATCH_LIMIT) {
+    if (dgc.timesCaught >= CATCH_LIMIT) {
       player.isEliminated = true;
       this.broadcast("player_eliminated", { playerId: sessionId, name: player.name });
     } else {
       this.broadcast("player_caught", {
         playerId: sessionId,
         name: player.name,
-        timesCaught: player.timesCaught,
-        catchesRemaining: CATCH_LIMIT - player.timesCaught,
+        timesCaught: dgc.timesCaught,
+        catchesRemaining: CATCH_LIMIT - dgc.timesCaught,
       });
     }
   }
@@ -999,8 +1026,8 @@ export default class DontGetCaughtGame extends BaseGame {
   // ── Move handling ─────────────────────────────────────────────────────────
 
   private _handleMove(sessionId: string, dx: number, dy: number): void {
-    const player = this.room.state.players.get(sessionId);
-    if (!player) return;
+    const dgc = this.room.state.dgcPlayers.get(sessionId);
+    if (!dgc) return;
 
     const len = Math.sqrt(dx * dx + dy * dy);
     if (len === 0) return;
@@ -1009,17 +1036,17 @@ export default class DontGetCaughtGame extends BaseGame {
 
     const PLAYER_SPEED = 0.15; // tiles per input event (~20 events/s)
 
-    const nx = player.x + ndx * PLAYER_SPEED;
-    const ny = player.y + ndy * PLAYER_SPEED;
+    const nx = dgc.x + ndx * PLAYER_SPEED;
+    const ny = dgc.y + ndy * PLAYER_SPEED;
 
     // Bounding box collision — try full move, then axis-slide
     if (this._positionWalkable(nx, ny)) {
-      player.x = nx;
-      player.y = ny;
-    } else if (this._positionWalkable(nx, player.y)) {
-      player.x = nx;
-    } else if (this._positionWalkable(player.x, ny)) {
-      player.y = ny;
+      dgc.x = nx;
+      dgc.y = ny;
+    } else if (this._positionWalkable(nx, dgc.y)) {
+      dgc.x = nx;
+    } else if (this._positionWalkable(dgc.x, ny)) {
+      dgc.y = ny;
     }
     // Fully blocked — no movement applied
   }
@@ -1054,7 +1081,7 @@ export default class DontGetCaughtGame extends BaseGame {
     const results = playerIds.map((pid) => {
       const catches = this.caughtThisRound.get(pid) ?? 0;
       const player = this.room.state.players.get(pid);
-      const meter = player?.detectionMeter ?? 100;
+      const meter = this.room.state.dgcPlayers.get(pid)?.detectionMeter ?? 100;
       const eliminated = player?.isEliminated ?? true;
       return { playerId: pid, catches, meter, eliminated };
     });
@@ -1147,9 +1174,10 @@ export default class DontGetCaughtGame extends BaseGame {
 
     for (const p of this.room.state.players.values()) {
       p.isEliminated = false;
-      p.isDetected = false;
-      p.detectionMeter = 0;
-      p.timesCaught = 0;
+      const dgc = this._dgc(p.id);
+      dgc.isDetected = false;
+      dgc.detectionMeter = 0;
+      dgc.timesCaught = 0;
     }
     this.caughtThisRound.clear();
 

@@ -18,6 +18,7 @@
  */
 
 import * as Colyseus from "colyseus.js";
+import { ROLE_PLAYER, ROLE_VIEW_SCREEN } from "./types";
 
 const ROOM_CONNECT_TIMEOUT_MS = 8000;
 
@@ -147,7 +148,7 @@ async function withConnectionTimeout<T>(operation: Promise<T>): Promise<T> {
  * @deprecated TVs should no longer create rooms. Use joinAsViewer() instead.
  */
 export async function hostRoom(): Promise<Colyseus.Room> {
-  return withConnectionTimeout(getClient().create("gamma_room", { role: "view_screen" }));
+  return withConnectionTimeout(getClient().create("gamma_room", { role: ROLE_VIEW_SCREEN }));
 }
 
 /**
@@ -168,7 +169,7 @@ export async function joinAsViewer(roomCode: string): Promise<Colyseus.Room> {
       (r) => (r.metadata as { roomCode?: string })?.roomCode === roomCode.toUpperCase(),
     );
     if (!match) throw new Error(`Room "${roomCode}" not found`);
-    return client.joinById(match.roomId, { role: "view_screen" });
+    return client.joinById(match.roomId, { role: ROLE_VIEW_SCREEN });
   })());
 }
 
@@ -180,7 +181,7 @@ export async function joinAsViewer(roomCode: string): Promise<Colyseus.Room> {
  * @param name  Player display name (max 20 chars)
  */
 export async function createRoom(name: string): Promise<Colyseus.Room> {
-  return withConnectionTimeout(getClient().create("gamma_room", { role: "player", name }));
+  return withConnectionTimeout(getClient().create("gamma_room", { role: ROLE_PLAYER, name }));
 }
 
 /**
@@ -200,6 +201,6 @@ export async function joinRoom(roomCode: string, name: string): Promise<Colyseus
       (r) => (r.metadata as { roomCode?: string })?.roomCode === roomCode.toUpperCase(),
     );
     if (!match) throw new Error(`Room "${roomCode}" not found`);
-    return client.joinById(match.roomId, { role: "player", name });
+    return client.joinById(match.roomId, { role: ROLE_PLAYER, name });
   })());
 }

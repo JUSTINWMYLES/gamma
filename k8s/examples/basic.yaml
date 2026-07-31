@@ -12,6 +12,9 @@ spec:
   server:
     image: ghcr.io/gamma/gamma-server:latest
     replicas: 1
+    # No resources set: the operator applies Guaranteed-QoS defaults
+    # (requests == limits) per workload. Set spec.<component>.resources to
+    # override.
     env:
       - name: LOG_LEVEL
         value: "info"

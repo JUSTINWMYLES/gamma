@@ -167,7 +167,6 @@ export abstract class BaseGame {
   static instructionsDelivery: "broadcast" | "staggered" | "private" = "broadcast";
   static activityLevel: "none" | "some" | "full" = "none";
   static requiresSameRoom: boolean = false;
-  static requiresSecondaryDisplay: boolean = false;
 
   protected abstract runRound(round: number): Promise<void>;
   protected abstract scoreRound(round: number): void;
@@ -191,7 +190,6 @@ hasInstructionsPhase: boolean // true = server transitions through "instructions
 instructionsDelivery: "broadcast" | "staggered" | "private"
 activityLevel: "none" | "some" | "full"
 requiresSameRoom: boolean
-requiresSecondaryDisplay: boolean
 ```
 
 ---

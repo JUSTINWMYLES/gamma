@@ -40,9 +40,36 @@ export const ACTIVE_WAIT_TOLERANCE_SECONDS = parsePositiveIntEnv(
 /** Same as above, in milliseconds. */
 export const ACTIVE_WAIT_TOLERANCE_MS = ACTIVE_WAIT_TOLERANCE_SECONDS * 1000;
 
-/** Parse allowed WebSocket origins from comma-separated env var. Empty = allow all (dev). */
+/**
+ * Parse allowed origins from the comma-separated `ALLOWED_ORIGINS` env var.
+ * Empty/unset means "fail closed" — see `isOriginAllowed` (D19).
+ */
 export function getAllowedOrigins(): string[] {
   const raw = process.env.ALLOWED_ORIGINS?.trim();
   if (!raw) return [];
   return raw.split(",").map((o) => o.trim()).filter(Boolean);
+}
+
+/**
+ * Fail-closed origin check shared by HTTP CORS and WebSocket auth (D19).
+ *
+ * - Requests with no `Origin` header (non-browser clients: curl, health
+ *   probes, server-to-server) are always allowed.
+ * - When `ALLOWED_ORIGINS` is set, the origin must appear in the list.
+ * - When unset/empty, only same-origin requests pass (Origin host must equal
+ *   the request `Host` header). Arbitrary origins are never reflected.
+ */
+export function isOriginAllowed(
+  origin: string | undefined,
+  host: string | undefined,
+): boolean {
+  if (!origin) return true;
+  const allowed = getAllowedOrigins();
+  if (allowed.length > 0) return allowed.includes(origin);
+  if (!host) return false;
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
 }

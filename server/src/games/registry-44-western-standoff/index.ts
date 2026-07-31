@@ -87,7 +87,6 @@ export default class WesternStandoffGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "some";
   static override requiresSameRoom = true;
-  static override requiresSecondaryDisplay = true;
 
   private currentMatch: MatchState | null = null;
   private pendingScores = new Map<string, number>();

@@ -53,16 +53,4 @@ export class PlayerState extends Schema {
 
   /** Motion/orientation permission state captured in the lobby. */
   @type("string") motionPermission: "unknown" | "granted" | "denied" = "unknown";
-
-  // ── registry-14 specific fields ───────────────────────────────────────────
-  /** World-space X position (tile units). */
-  @type("number") x: number = 0;
-  /** World-space Y position (tile units). */
-  @type("number") y: number = 0;
-  /** True when any guard has LOS on this player. */
-  @type("boolean") isDetected: boolean = false;
-  /** Detection meter 0–100. Reaches 100 → caught. */
-  @type("number") detectionMeter: number = 0;
-  /** Number of times caught this round. */
-  @type("number") timesCaught: number = 0;
 }

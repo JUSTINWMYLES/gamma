@@ -4,17 +4,20 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -22,6 +25,11 @@ import (
 
 	gammav1alpha1 "github.com/JUSTINWMYLES/gamma/operator/api/v1alpha1"
 )
+
+// gammaInstanceFinalizer ensures resources that are not garbage-collected via
+// owner references (the Redis StatefulSet's VolumeClaimTemplate PVCs) are
+// cleaned up when a GammaInstance is deleted (D13).
+const gammaInstanceFinalizer = "gamma.io/gammainstance-finalizer"
 
 // GammaInstanceReconciler reconciles a GammaInstance object.
 type GammaInstanceReconciler struct {
@@ -35,7 +43,7 @@ type GammaInstanceReconciler struct {
 // +kubebuilder:rbac:groups=apps,resources=deployments;statefulsets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=services;configmaps;persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses,verbs=get;list;watch;create;update;patch;delete
 
@@ -53,18 +61,49 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, err
 	}
 
-	if instance.Spec.Server.ServerReplicas() > 1 && !hasColyseusProxy(instance) {
+	// D13: manage the cleanup finalizer before anything else. While the
+	// instance is live, ensure the finalizer is present; once it is being
+	// deleted, run finalization and remove the finalizer so the object can go.
+	if instance.DeletionTimestamp.IsZero() {
+		if !controllerutil.ContainsFinalizer(instance, gammaInstanceFinalizer) {
+			controllerutil.AddFinalizer(instance, gammaInstanceFinalizer)
+			if err := r.Update(ctx, instance); err != nil {
+				return ctrl.Result{}, fmt.Errorf("adding finalizer: %w", err)
+			}
+		}
+	} else {
+		if controllerutil.ContainsFinalizer(instance, gammaInstanceFinalizer) {
+			if err := r.finalizeInstance(ctx, instance); err != nil {
+				return ctrl.Result{}, err
+			}
+			controllerutil.RemoveFinalizer(instance, gammaInstanceFinalizer)
+			if err := r.Update(ctx, instance); err != nil {
+				return ctrl.Result{}, fmt.Errorf("removing finalizer: %w", err)
+			}
+		}
+		return ctrl.Result{}, nil
+	}
+
+	// D11/D15: an over-replica server spec is a permanent configuration
+	// error — mark Failed and stop (no requeue will ever fix the spec).
+	if requested := instance.Spec.Server.ServerReplicas(); capServerReplicas(instance, requested) != requested {
 		return r.setFailedStatus(ctx, instance, "ServerReplicas", fmt.Errorf(
 			"spec.server.replicas must be 1 unless a @colyseus/proxy layer is deployed; "+
 				"Colyseus rooms live in local memory and multiple replicas cause "+
 				"'seat reservation expired' errors. Set the gamma.io/colyseus-proxy "+
 				"annotation on spec.server.annotations to opt into multi-replica (got %d)",
-			instance.Spec.Server.ServerReplicas()))
+			requested))
 	}
 
+	// D12: write the initial phase via a fresh fetch under RetryOnConflict so
+	// the later status aggregation never operates on a stale copy.
 	if instance.Status.Phase == "" || instance.Status.Phase == "Pending" {
-		instance.Status.Phase = "Deploying"
-		if err := r.Status().Update(ctx, instance); err != nil {
+		if err := r.updateStatusWithRetry(ctx, req.NamespacedName, func(fresh *gammav1alpha1.GammaInstance) error {
+			if fresh.Status.Phase == "" || fresh.Status.Phase == "Pending" {
+				fresh.Status.Phase = "Deploying"
+			}
+			return nil
+		}); err != nil {
 			logger.Error(err, "failed to update status to Deploying")
 			return ctrl.Result{}, err
 		}
@@ -72,6 +111,7 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	if instance.Spec.TTS.IsTTSEnabled() {
 		if !instance.Spec.Redis.IsRedisEnabled() {
+			// D11: TTS without Redis is a permanent configuration error.
 			return r.setFailedStatus(ctx, instance, "TTSDependencies", fmt.Errorf("spec.tts.enabled=true requires spec.redis.enabled=true"))
 		}
 		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
@@ -90,16 +130,21 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		// D2: provision an auth password before anything references it so the
 		// StatefulSet and the server/TTS env can embed it in the same pass.
 		if err := r.reconcileRedisAuthSecret(ctx, instance); err != nil {
-			return r.setFailedStatus(ctx, instance, "RedisAuthSecret", err)
+			return r.transientError(ctx, instance, "RedisAuthSecret", err)
 		}
 		if err := r.reconcileRedisConfigMap(ctx, instance); err != nil {
-			return r.setFailedStatus(ctx, instance, "RedisConfigMap", err)
+			return r.transientError(ctx, instance, "RedisConfigMap", err)
 		}
 		if err := r.reconcileRedisStatefulSet(ctx, instance); err != nil {
-			return r.setFailedStatus(ctx, instance, "RedisStatefulSet", err)
+			return r.transientError(ctx, instance, "RedisStatefulSet", err)
 		}
 		if err := r.reconcileRedisService(ctx, instance); err != nil {
-			return r.setFailedStatus(ctx, instance, "RedisService", err)
+			return r.transientError(ctx, instance, "RedisService", err)
+		}
+		// D18: single-replica Redis with persistent data — block voluntary
+		// disruption of the only replica.
+		if err := r.reconcilePodDisruptionBudget(ctx, instance, redisName(instance), "redis"); err != nil {
+			return r.transientError(ctx, instance, "RedisPodDisruptionBudget", err)
 		}
 	}
 
@@ -108,16 +153,21 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		// D1: generate random object-store credentials (when no user SecretRef)
 		// before the SeaweedFS deployment and its clients reference them.
 		if err := r.reconcileObjectStoreAuthSecret(ctx, instance); err != nil {
-			return r.setFailedStatus(ctx, instance, "TTSObjectStoreAuthSecret", err)
+			return r.transientError(ctx, instance, "TTSObjectStoreAuthSecret", err)
 		}
 		if err := r.reconcileObjectStorePVC(ctx, instance); err != nil {
-			return r.setFailedStatus(ctx, instance, "TTSObjectStorePVC", err)
+			return r.transientError(ctx, instance, "TTSObjectStorePVC", err)
 		}
 		if err := r.reconcileObjectStoreService(ctx, instance); err != nil {
-			return r.setFailedStatus(ctx, instance, "TTSObjectStoreService", err)
+			return r.transientError(ctx, instance, "TTSObjectStoreService", err)
 		}
 		if err := r.reconcileObjectStoreDeployment(ctx, instance); err != nil {
-			return r.setFailedStatus(ctx, instance, "TTSObjectStoreDeployment", err)
+			return r.transientError(ctx, instance, "TTSObjectStoreDeployment", err)
+		}
+		// D18: single-replica SeaweedFS with persistent data — block voluntary
+		// disruption of the only replica.
+		if err := r.reconcilePodDisruptionBudget(ctx, instance, ttsObjectStoreName(instance), "tts-object-store"); err != nil {
+			return r.transientError(ctx, instance, "TTSObjectStorePodDisruptionBudget", err)
 		}
 	} else {
 		if err := r.cleanupSharedObjectStore(ctx, instance); err != nil {
@@ -126,12 +176,17 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	if instance.Spec.TTS.IsTTSEnabled() {
+		// D3: provision the shared TTS API bearer token before the API
+		// deployment and the server reference it.
+		if err := r.reconcileTTSAPIAuthSecret(ctx, instance); err != nil {
+			return r.transientError(ctx, instance, "TTSAPIAuthSecret", err)
+		}
 		// Gate API and worker creation on object store readiness.
 		objectStoreDeploy := &appsv1.Deployment{}
 		objectStoreErr := r.Get(ctx, types.NamespacedName{Name: ttsObjectStoreName(instance), Namespace: instance.Namespace}, objectStoreDeploy)
 		if objectStoreErr != nil {
 			if !errors.IsNotFound(objectStoreErr) {
-				return r.setFailedStatus(ctx, instance, "TTSObjectStoreCheck", objectStoreErr)
+				return r.transientError(ctx, instance, "TTSObjectStoreCheck", objectStoreErr)
 			}
 			logger.Info("TTS object store deployment not found yet, skipping API and worker", "deployment", ttsObjectStoreName(instance))
 			requeueSoon = true
@@ -140,13 +195,13 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			requeueSoon = true
 		} else {
 			if err := r.reconcileTTSAPIService(ctx, instance); err != nil {
-				return r.setFailedStatus(ctx, instance, "TTSAPIService", err)
+				return r.transientError(ctx, instance, "TTSAPIService", err)
 			}
 			if err := r.reconcileTTSAPIDeployment(ctx, instance); err != nil {
-				return r.setFailedStatus(ctx, instance, "TTSAPIDeployment", err)
+				return r.transientError(ctx, instance, "TTSAPIDeployment", err)
 			}
 			if err := r.reconcileTTSWorkerDeployment(ctx, instance); err != nil {
-				return r.setFailedStatus(ctx, instance, "TTSWorkerDeployment", err)
+				return r.transientError(ctx, instance, "TTSWorkerDeployment", err)
 			}
 		}
 	} else {
@@ -157,24 +212,24 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	// Step 3: Reconcile Server.
 	if err := r.reconcileServerDeployment(ctx, instance); err != nil {
-		return r.setFailedStatus(ctx, instance, "ServerDeployment", err)
+		return r.transientError(ctx, instance, "ServerDeployment", err)
 	}
 	if err := r.reconcileServerService(ctx, instance); err != nil {
-		return r.setFailedStatus(ctx, instance, "ServerService", err)
+		return r.transientError(ctx, instance, "ServerService", err)
 	}
 
 	// Step 4: Reconcile Client.
 	if err := r.reconcileClientDeployment(ctx, instance); err != nil {
-		return r.setFailedStatus(ctx, instance, "ClientDeployment", err)
+		return r.transientError(ctx, instance, "ClientDeployment", err)
 	}
 	if err := r.reconcileClientService(ctx, instance); err != nil {
-		return r.setFailedStatus(ctx, instance, "ClientService", err)
+		return r.transientError(ctx, instance, "ClientService", err)
 	}
 
 	// Step 5: Reconcile Ingress.
 	if instance.Spec.Networking.Ingress.Enabled {
 		if err := r.reconcileIngress(ctx, instance); err != nil {
-			return r.setFailedStatus(ctx, instance, "Ingress", err)
+			return r.transientError(ctx, instance, "Ingress", err)
 		}
 	} else {
 		if err := r.cleanupIngress(ctx, instance); err != nil {
@@ -185,7 +240,7 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	// Step 6: Reconcile HPA.
 	if instance.Spec.Autoscaling != nil && instance.Spec.Autoscaling.Enabled {
 		if err := r.reconcileHPA(ctx, instance); err != nil {
-			return r.setFailedStatus(ctx, instance, "HPA", err)
+			return r.transientError(ctx, instance, "HPA", err)
 		}
 	} else {
 		if err := r.cleanupHPA(ctx, instance); err != nil {
@@ -205,45 +260,123 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 }
 
-// setFailedStatus updates the CR status to Failed and returns an error result.
+// updateStatusWithRetry re-fetches the instance and applies mutate inside a
+// RetryOnConflict loop, so status writes never operate on a stale copy of the
+// object (D12). Non-conflict errors from mutate or the update are returned
+// immediately; conflicts re-run the whole closure against a fresh fetch.
+func (r *GammaInstanceReconciler) updateStatusWithRetry(ctx context.Context, key types.NamespacedName, mutate func(*gammav1alpha1.GammaInstance) error) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		fresh := &gammav1alpha1.GammaInstance{}
+		if err := r.Get(ctx, key, fresh); err != nil {
+			return err
+		}
+		if err := mutate(fresh); err != nil {
+			return err
+		}
+		return r.Status().Update(ctx, fresh)
+	})
+}
+
+// setFailedStatus records a permanent configuration error: the CR status is
+// set to Failed and reconciliation stops (D11). The error is deliberately NOT
+// returned to controller-runtime — requeueing with backoff can never fix an
+// invalid spec; a new reconcile is triggered when the spec changes.
 func (r *GammaInstanceReconciler) setFailedStatus(ctx context.Context, instance *gammav1alpha1.GammaInstance, resource string, err error) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
-	logger.Error(err, "failed to reconcile resource", "resource", resource)
+	logger.Error(err, "permanent configuration error", "resource", resource)
 
-	instance.Status.Phase = "Failed"
-	instance.Status.ObservedGeneration = instance.Generation
-	meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-		Type:               resource + "Ready",
-		Status:             metav1.ConditionFalse,
-		Reason:             "ReconcileFailed",
-		Message:            err.Error(),
-		LastTransitionTime: metav1.Now(),
+	key := types.NamespacedName{Name: instance.Name, Namespace: instance.Namespace}
+	statusErr := r.updateStatusWithRetry(ctx, key, func(fresh *gammav1alpha1.GammaInstance) error {
+		fresh.Status.Phase = "Failed"
+		fresh.Status.ObservedGeneration = fresh.Generation
+		meta.SetStatusCondition(&fresh.Status.Conditions, metav1.Condition{
+			Type:               resource + "Ready",
+			Status:             metav1.ConditionFalse,
+			Reason:             "ReconcileFailed",
+			Message:            err.Error(),
+			LastTransitionTime: metav1.Now(),
+		})
+		return nil
 	})
-	if statusErr := r.Status().Update(ctx, instance); statusErr != nil {
+	if statusErr != nil {
 		logger.Error(statusErr, "failed to update status after failure")
+	}
+	return ctrl.Result{}, nil
+}
+
+// transientError handles child-resource reconcile failures as transient: the
+// phase is left unchanged (an apiserver hiccup or conflict is not a Failed
+// deployment), a condition records the error, and the error is returned so
+// controller-runtime requeues with exponential backoff (D11).
+func (r *GammaInstanceReconciler) transientError(ctx context.Context, instance *gammav1alpha1.GammaInstance, resource string, err error) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+	logger.Error(err, "transient error reconciling resource, will retry", "resource", resource)
+
+	key := types.NamespacedName{Name: instance.Name, Namespace: instance.Namespace}
+	if statusErr := r.updateStatusWithRetry(ctx, key, func(fresh *gammav1alpha1.GammaInstance) error {
+		meta.SetStatusCondition(&fresh.Status.Conditions, metav1.Condition{
+			Type:               resource + "Ready",
+			Status:             metav1.ConditionFalse,
+			Reason:             "ReconcileError",
+			Message:            err.Error(),
+			LastTransitionTime: metav1.Now(),
+		})
+		return nil
+	}); statusErr != nil {
+		logger.Error(statusErr, "failed to record transient error condition")
 	}
 	return ctrl.Result{}, err
 }
 
+// finalizeInstance cleans up resources that owner-reference garbage collection
+// cannot reach: the PVCs the Redis StatefulSet materializes from its
+// VolumeClaimTemplates belong to the StatefulSet, not to the GammaInstance,
+// and would otherwise be left behind on instance deletion (D13). They are
+// named "<claimTemplateName>-<statefulSetName>-<ordinal>".
+func (r *GammaInstanceReconciler) finalizeInstance(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
+	logger := log.FromContext(ctx)
+
+	pvcList := &corev1.PersistentVolumeClaimList{}
+	if err := r.List(ctx, pvcList, client.InNamespace(instance.Namespace)); err != nil {
+		return fmt.Errorf("listing PVCs for finalizer cleanup: %w", err)
+	}
+	prefix := fmt.Sprintf("data-%s-", redisName(instance))
+	for i := range pvcList.Items {
+		pvc := &pvcList.Items[i]
+		if !strings.HasPrefix(pvc.Name, prefix) {
+			continue
+		}
+		if err := r.deleteResource(ctx, pvc); err != nil {
+			return fmt.Errorf("deleting leftover redis PVC %s: %w", pvc.Name, err)
+		}
+		logger.Info("deleted leftover redis PVC", "pvc", pvc.Name)
+	}
+	return nil
+}
+
 // updateStatus aggregates the status of all child resources and sets the phase.
+// The aggregation runs against a freshly fetched instance under
+// RetryOnConflict (D12).
 func (r *GammaInstanceReconciler) updateStatus(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
-	if err := r.updateServerStatus(ctx, instance); err != nil {
-		return err
-	}
-	if err := r.updateClientStatus(ctx, instance); err != nil {
-		return err
-	}
-	if err := r.updateRedisStatus(ctx, instance); err != nil {
-		return err
-	}
-	if err := r.updateTTSStatus(ctx, instance); err != nil {
-		return err
-	}
+	key := types.NamespacedName{Name: instance.Name, Namespace: instance.Namespace}
+	return r.updateStatusWithRetry(ctx, key, func(fresh *gammav1alpha1.GammaInstance) error {
+		if err := r.updateServerStatus(ctx, fresh); err != nil {
+			return err
+		}
+		if err := r.updateClientStatus(ctx, fresh); err != nil {
+			return err
+		}
+		if err := r.updateRedisStatus(ctx, fresh); err != nil {
+			return err
+		}
+		if err := r.updateTTSStatus(ctx, fresh); err != nil {
+			return err
+		}
 
-	instance.Status.Phase = computePhase(instance)
-	instance.Status.ObservedGeneration = instance.Generation
-
-	return r.Status().Update(ctx, instance)
+		fresh.Status.Phase = computePhase(fresh)
+		fresh.Status.ObservedGeneration = fresh.Generation
+		return nil
+	})
 }
 
 func (r *GammaInstanceReconciler) updateServerStatus(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
@@ -374,7 +507,9 @@ func (r *GammaInstanceReconciler) updateTTSStatus(ctx context.Context, instance 
 		} else {
 			instance.Status.TTSObjectStoreReady = objectStoreDeploy.Status.ReadyReplicas > 0
 			instance.Status.TTSObjectStoreEndpoint = serviceEndpoint(instance, objectStoreName, instance.Spec.TTS.ObjectStore.Ports.APIPort())
-			instance.Status.TTSObjectStoreConsoleEndpoint = serviceEndpoint(instance, objectStoreName, instance.Spec.TTS.ObjectStore.Ports.ConsolePort())
+			// D7: the filer/console port is no longer exposed on the Service,
+			// so the console endpoint field stays empty (deprecated).
+			instance.Status.TTSObjectStoreConsoleEndpoint = ""
 			meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
 				Type:               "TTSObjectStoreReady",
 				Status:             conditionStatus(objectStoreDeploy.Status.ReadyReplicas > 0),
@@ -500,11 +635,15 @@ func conditionStatus(ready bool) metav1.ConditionStatus {
 	return metav1.ConditionFalse
 }
 
+// removeCondition drops the condition with the given type. It builds a new
+// backing array instead of filtering in place via [:0] aliasing (D14) — the
+// in-place form leaves the removed element's memory reachable through the
+// shared array and can corrupt a slice that is appended to elsewhere.
 func removeCondition(conditions *[]metav1.Condition, conditionType string) {
 	if conditions == nil {
 		return
 	}
-	filtered := (*conditions)[:0]
+	filtered := make([]metav1.Condition, 0, len(*conditions))
 	for _, condition := range *conditions {
 		if condition.Type != conditionType {
 			filtered = append(filtered, condition)
@@ -640,5 +779,6 @@ func (r *GammaInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&networkingv1.Ingress{}).
 		Owns(&autoscalingv2.HorizontalPodAutoscaler{}).
+		Owns(&policyv1.PodDisruptionBudget{}).
 		Complete(r)
 }

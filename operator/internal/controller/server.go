@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -17,7 +18,11 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 	serverName := serverName(instance)
 	labels := labelsForComponent(instance, "server")
 	selectorLabels := selectorLabelsForComponent(instance, "server")
-	replicas := instance.Spec.Server.ServerReplicas()
+	// Colyseus rooms are pod-local — scaling beyond 1 replica causes
+	// "seat reservation expired" errors because WebSocket connections
+	// may land on a pod that does not host the room. Without a
+	// @colyseus/proxy layer for room-aware routing, cap replicas at 1 (D15).
+	replicas := capServerReplicas(instance, instance.Spec.Server.ServerReplicas())
 	port := instance.Spec.Server.ServerPort()
 
 	// D2: resolve the Redis auth password (empty when Redis is disabled) so
@@ -55,15 +60,6 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 		// Build environment variables.
 		env := buildServerEnv(instance, redisPassword)
 
-		// Colyseus rooms are pod-local — scaling beyond 1 replica causes
-		// "seat reservation expired" errors because WebSocket connections
-		// may land on a pod that does not host the room.
-		// Without a @colyseus/proxy layer for room-aware routing, we must
-		// hard-cap replicas at 1.
-		if !hasColyseusProxy(instance) {
-			replicas = 1
-		}
-
 		// When autoscaling is active, do not set replicas (let HPA manage it).
 		var replicaPtr *int32
 		if instance.Spec.Autoscaling == nil || !instance.Spec.Autoscaling.Enabled {
@@ -91,7 +87,9 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 					Annotations: annotations,
 				},
 				Spec: corev1.PodSpec{
-					TerminationGracePeriodSeconds: int64Ptr(60),
+					// D20: the grace period must cover the preStop drain
+					// (65s) plus time for the server to shut down after it.
+					TerminationGracePeriodSeconds: int64Ptr(90),
 					SecurityContext:               restrictedPodSecurityContext(nil),
 					Containers: []corev1.Container{
 						{
@@ -104,8 +102,10 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 									Protocol:      corev1.ProtocolTCP,
 								},
 							},
-							Env:       env,
-							Resources: instance.Spec.Server.Resources,
+							Env: env,
+							// D9: Guaranteed-QoS defaults (250m/512Mi) unless
+							// the spec overrides resources.
+							Resources: guaranteedResources(instance.Spec.Server.Resources, "250m", "512Mi"),
 							// D8: restricted Pod Security. The server image runs
 							// as the non-root `node` user (uid 1000).
 							SecurityContext: restrictedContainerSecurityContext(int64Ptr(1000)),
@@ -132,7 +132,12 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 							Lifecycle: &corev1.Lifecycle{
 								PreStop: &corev1.LifecycleHandler{
 									Exec: &corev1.ExecAction{
-										Command: []string{"sh", "-c", "sleep 15"},
+										// D20: drain longer than the reconnect
+										// grace window (RECONNECT_GRACE_SECONDS,
+										// up to 60s) so rolling updates do not
+										// kill sessions that are still
+										// reclaimable.
+										Command: []string{"sh", "-c", "sleep 65"},
 									},
 								},
 							},
@@ -203,6 +208,15 @@ func buildServerEnv(instance *gammav1alpha1.GammaInstance, redisPassword string)
 
 	if instance.Spec.TTS.IsTTSEnabled() {
 		env = append(env, corev1.EnvVar{Name: "TTS_API_URL", Value: ttsAPIServiceURL(instance)})
+		// D3: shared bearer token for the TTS API, sourced from the
+		// operator-generated auth Secret.
+		env = append(env, ttsAPITokenEnvVar(instance))
+	}
+
+	// D19: explicit browser-origin allowlist. When empty, no ALLOWED_ORIGINS
+	// is injected and the server fails closed to same-origin requests.
+	if len(instance.Spec.Server.AllowedOrigins) > 0 {
+		env = append(env, corev1.EnvVar{Name: "ALLOWED_ORIGINS", Value: strings.Join(instance.Spec.Server.AllowedOrigins, ",")})
 	}
 
 	if instance.Spec.AudioOverlay.UsesObjectStore() {
@@ -299,4 +313,17 @@ func hasColyseusProxy(instance *gammav1alpha1.GammaInstance) bool {
 	}
 	_, ok := instance.Spec.Server.Annotations["gamma.io/colyseus-proxy"]
 	return ok
+}
+
+// capServerReplicas enforces the single-replica ceiling for the game server
+// (D15): Colyseus rooms live in pod-local memory, so without a
+// @colyseus/proxy routing layer the server can only ever run 1 replica
+// regardless of the requested count. All replica-count decisions (Reconcile
+// validation, the server Deployment, and the HPA bounds) go through this one
+// helper so the rule cannot drift between call sites.
+func capServerReplicas(instance *gammav1alpha1.GammaInstance, desired int32) int32 {
+	if !hasColyseusProxy(instance) && desired > 1 {
+		return 1
+	}
+	return desired
 }

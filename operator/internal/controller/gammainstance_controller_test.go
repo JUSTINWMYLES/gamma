@@ -13,12 +13,18 @@ import (
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	gammav1alpha1 "github.com/JUSTINWMYLES/gamma/operator/api/v1alpha1"
@@ -371,11 +377,22 @@ func TestReconcile_FailsWhenTTSEnabledWithoutRedis(t *testing.T) {
 
 	r := &GammaInstanceReconciler{Client: client, Scheme: s}
 
-	_, err := r.Reconcile(context.Background(), reconcile.Request{
+	// D11: a permanent configuration error sets Phase=Failed and does NOT
+	// return an error — requeueing can never fix an invalid spec.
+	result, err := r.Reconcile(context.Background(), reconcile.Request{
 		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
 	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "spec.tts.enabled=true requires spec.redis.enabled=true")
+	require.NoError(t, err)
+	assert.False(t, result.Requeue)
+	assert.Zero(t, result.RequeueAfter)
+
+	updated := &gammav1alpha1.GammaInstance{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma", Namespace: "default"}, updated))
+	assert.Equal(t, "Failed", updated.Status.Phase)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, "TTSDependenciesReady")
+	require.NotNil(t, cond)
+	assert.Equal(t, metav1.ConditionFalse, cond.Status)
+	assert.Contains(t, cond.Message, "spec.tts.enabled=true requires spec.redis.enabled=true")
 }
 
 func TestReconcile_DoesNotInjectClientServerURLWithoutIngressOrOverride(t *testing.T) {
@@ -824,8 +841,10 @@ func TestReconcile_ServerDeploymentHasPreStopHook(t *testing.T) {
 	container := deploy.Spec.Template.Spec.Containers[0]
 	require.NotNil(t, container.Lifecycle)
 	require.NotNil(t, container.Lifecycle.PreStop)
-	assert.Equal(t, []string{"sh", "-c", "sleep 15"}, container.Lifecycle.PreStop.Exec.Command)
-	assert.Equal(t, int64(60), *deploy.Spec.Template.Spec.TerminationGracePeriodSeconds)
+	// D20: the drain (65s) covers RECONNECT_GRACE_SECONDS (up to 60s) and the
+	// termination grace period (90s) covers the drain plus shutdown.
+	assert.Equal(t, []string{"sh", "-c", "sleep 65"}, container.Lifecycle.PreStop.Exec.Command)
+	assert.Equal(t, int64(90), *deploy.Spec.Template.Spec.TerminationGracePeriodSeconds)
 }
 
 func TestReconcile_ServerDeploymentHasPodAntiAffinity(t *testing.T) {
@@ -1370,3 +1389,417 @@ func TestBuildServerEnv_OTELEnabledWithoutEndpoint(t *testing.T) {
 	_, hasServiceName := envMap["OTEL_SERVICE_NAME"]
 	assert.False(t, hasServiceName, "OTEL_SERVICE_NAME should not be set when service name is not configured")
 }
+
+// --- D11: transient vs permanent error handling ---
+
+func TestReconcile_PermanentReplicaErrorSetsFailedWithoutRequeue(t *testing.T) {
+	s := newScheme()
+	instance := newTestInstance("my-gamma", "default")
+	instance.Spec.Server.Replicas = int32Ptr(3) // no colyseus-proxy annotation
+
+	client := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(instance).
+		WithStatusSubresource(instance).
+		Build()
+
+	r := &GammaInstanceReconciler{Client: client, Scheme: s}
+
+	result, err := r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.NoError(t, err, "permanent config errors must not be returned as retriable")
+	assert.False(t, result.Requeue)
+	assert.Zero(t, result.RequeueAfter)
+
+	updated := &gammav1alpha1.GammaInstance{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma", Namespace: "default"}, updated))
+	assert.Equal(t, "Failed", updated.Status.Phase)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, "ServerReplicasReady")
+	require.NotNil(t, cond)
+	assert.Equal(t, metav1.ConditionFalse, cond.Status)
+	assert.Equal(t, "ReconcileFailed", cond.Reason)
+}
+
+func TestReconcile_TransientErrorRequeuesWithoutFailedPhase(t *testing.T) {
+	s := newScheme()
+	instance := newTestInstance("my-gamma", "default")
+
+	base := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(instance).
+		WithStatusSubresource(instance).
+		Build()
+
+	// Fail every Deployment create to simulate an apiserver outage.
+	client := interceptor.NewClient(base, interceptor.Funcs{
+		Create: func(ctx context.Context, c crclient.WithWatch, obj crclient.Object, opts ...crclient.CreateOption) error {
+			if _, ok := obj.(*appsv1.Deployment); ok {
+				return fmt.Errorf("simulated apiserver outage")
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+
+	r := &GammaInstanceReconciler{Client: client, Scheme: s}
+
+	_, err := r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.Error(t, err, "transient errors must be returned so controller-runtime requeues with backoff")
+	assert.Contains(t, err.Error(), "simulated apiserver outage")
+
+	updated := &gammav1alpha1.GammaInstance{}
+	require.NoError(t, base.Get(context.Background(), types.NamespacedName{Name: "my-gamma", Namespace: "default"}, updated))
+	assert.NotEqual(t, "Failed", updated.Status.Phase, "transient errors must not hard-Fail the instance")
+}
+
+// --- D12: status update conflict retry ---
+
+func TestReconcile_StatusUpdateRetriesOnConflict(t *testing.T) {
+	s := newScheme()
+	instance := newTestInstance("my-gamma", "default")
+
+	base := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(instance).
+		WithStatusSubresource(instance).
+		Build()
+
+	conflictInjected := false
+	client := interceptor.NewClient(base, interceptor.Funcs{
+		SubResourceUpdate: func(ctx context.Context, c crclient.Client, subResourceName string, obj crclient.Object, opts ...crclient.SubResourceUpdateOption) error {
+			if subResourceName == "status" && !conflictInjected {
+				conflictInjected = true
+				return apierrors.NewConflict(
+					schema.GroupResource{Group: "gamma.io", Resource: "gammainstances"},
+					obj.GetName(), fmt.Errorf("simulated conflict"))
+			}
+			return c.SubResource(subResourceName).Update(ctx, obj, opts...)
+		},
+	})
+
+	r := &GammaInstanceReconciler{Client: client, Scheme: s}
+
+	_, err := r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.NoError(t, err, "a single status conflict must be retried, not surfaced")
+	assert.True(t, conflictInjected, "test must actually inject the conflict")
+
+	updated := &gammav1alpha1.GammaInstance{}
+	require.NoError(t, base.Get(context.Background(), types.NamespacedName{Name: "my-gamma", Namespace: "default"}, updated))
+	assert.NotEmpty(t, updated.Status.Phase)
+}
+
+// --- D13: finalizer ---
+
+func TestReconcile_AddsFinalizer(t *testing.T) {
+	s := newScheme()
+	instance := newTestInstance("my-gamma", "default")
+
+	client := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(instance).
+		WithStatusSubresource(instance).
+		Build()
+
+	r := &GammaInstanceReconciler{Client: client, Scheme: s}
+
+	_, err := r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.NoError(t, err)
+
+	updated := &gammav1alpha1.GammaInstance{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma", Namespace: "default"}, updated))
+	assert.Contains(t, updated.Finalizers, gammaInstanceFinalizer)
+}
+
+func TestReconcile_FinalizerDeletesRedisPVCsOnDeletion(t *testing.T) {
+	s := newScheme()
+	now := metav1.Now()
+	instance := newTestInstance("my-gamma", "default")
+	instance.Finalizers = []string{gammaInstanceFinalizer}
+	instance.DeletionTimestamp = &now
+
+	// PVCs as materialized by the Redis StatefulSet's VolumeClaimTemplates
+	// (name "<template>-<statefulset>-<ordinal>"), plus an unrelated PVC that
+	// must survive.
+	redisPVC := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "data-my-gamma-redis-0", Namespace: "default"},
+	}
+	unrelatedPVC := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "some-other-data", Namespace: "default"},
+	}
+
+	client := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(instance, redisPVC, unrelatedPVC).
+		WithStatusSubresource(instance).
+		Build()
+
+	r := &GammaInstanceReconciler{Client: client, Scheme: s}
+
+	_, err := r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.NoError(t, err)
+
+	// Redis PVC is gone, unrelated PVC is untouched.
+	err = client.Get(context.Background(), types.NamespacedName{Name: "data-my-gamma-redis-0", Namespace: "default"}, &corev1.PersistentVolumeClaim{})
+	assert.True(t, apierrors.IsNotFound(err), "leftover redis PVC must be deleted by the finalizer")
+	assert.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "some-other-data", Namespace: "default"}, &corev1.PersistentVolumeClaim{}))
+
+	// Finalizer removed → the fake client deletes the instance itself.
+	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma", Namespace: "default"}, &gammav1alpha1.GammaInstance{})
+	assert.True(t, apierrors.IsNotFound(err), "instance should be deleted once the finalizer is removed")
+}
+
+// --- D15: consolidated replica cap ---
+
+func TestCapServerReplicas(t *testing.T) {
+	withoutProxy := newTestInstance("my-gamma", "default")
+	assert.Equal(t, int32(1), capServerReplicas(withoutProxy, 1))
+	assert.Equal(t, int32(1), capServerReplicas(withoutProxy, 5), "no proxy → hard cap at 1")
+
+	withProxy := newTestInstance("my-gamma", "default")
+	withProxy.Spec.Server.Annotations = map[string]string{"gamma.io/colyseus-proxy": "true"}
+	assert.Equal(t, int32(1), capServerReplicas(withProxy, 1))
+	assert.Equal(t, int32(5), capServerReplicas(withProxy, 5), "proxy → requested count honored")
+}
+
+// --- D3: TTS API bearer token ---
+
+func TestReconcile_TTSAPIAuthGenerated(t *testing.T) {
+	s := newScheme()
+	instance := newTestInstance("my-gamma", "default")
+	instance.Spec.TTS.Enabled = true
+
+	// Seed a ready object store Deployment so the reconcile passes the
+	// readiness gate and creates the TTS API/worker deployments.
+	objectStoreDeploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "my-gamma-tts-object-store", Namespace: "default"},
+		Status:     appsv1.DeploymentStatus{ReadyReplicas: 1},
+	}
+
+	client := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(instance, objectStoreDeploy).
+		WithStatusSubresource(instance).
+		Build()
+
+	r := &GammaInstanceReconciler{Client: client, Scheme: s}
+
+	_, err := r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.NoError(t, err)
+
+	// D3: an auth Secret with a non-empty random token is provisioned.
+	secret := &corev1.Secret{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-api-auth", Namespace: "default"}, secret))
+	token := string(secret.Data[ttsAPITokenKey])
+	assert.Len(t, token, 32, "token should be a 32-char random value")
+
+	// The TTS API deployment enforces the token (sourced from the Secret).
+	apiDeploy := &appsv1.Deployment{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-api", Namespace: "default"}, apiDeploy))
+	assertCredSecretRef(t, apiDeploy.Spec.Template.Spec.Containers[0].Env, "TTS_API_TOKEN", "my-gamma-tts-api-auth", ttsAPITokenKey)
+
+	// The Gamma server sends the same token to the TTS API.
+	serverDeploy := &appsv1.Deployment{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-server", Namespace: "default"}, serverDeploy))
+	assertCredSecretRef(t, serverDeploy.Spec.Template.Spec.Containers[0].Env, "TTS_API_TOKEN", "my-gamma-tts-api-auth", ttsAPITokenKey)
+
+	// The worker never calls the API — it must not carry the token.
+	workerDeploy := &appsv1.Deployment{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-worker", Namespace: "default"}, workerDeploy))
+	for _, e := range workerDeploy.Spec.Template.Spec.Containers[0].Env {
+		assert.NotEqual(t, "TTS_API_TOKEN", e.Name, "worker must not receive the API token")
+	}
+
+	// Reconcile is idempotent: the token is reused, not rotated.
+	_, err = r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.NoError(t, err)
+	secret2 := &corev1.Secret{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-api-auth", Namespace: "default"}, secret2))
+	assert.Equal(t, token, string(secret2.Data[ttsAPITokenKey]), "token must be stable across reconciles")
+}
+
+func TestReconcile_TTSAPIAuthSecretRemovedWhenTTSDisabled(t *testing.T) {
+	s := newScheme()
+	instance := newTestInstance("my-gamma", "default")
+	// TTS disabled, but a stale auth Secret exists from a previous spec.
+	staleSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "my-gamma-tts-api-auth", Namespace: "default"},
+		Data:       map[string][]byte{ttsAPITokenKey: []byte("stale")},
+	}
+
+	client := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(instance, staleSecret).
+		WithStatusSubresource(instance).
+		Build()
+
+	r := &GammaInstanceReconciler{Client: client, Scheme: s}
+
+	_, err := r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.NoError(t, err)
+
+	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-api-auth", Namespace: "default"}, &corev1.Secret{})
+	assert.True(t, apierrors.IsNotFound(err), "stale TTS API auth secret must be cleaned up when TTS is disabled")
+
+	// The server must not reference a token it cannot resolve.
+	serverDeploy := &appsv1.Deployment{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-server", Namespace: "default"}, serverDeploy))
+	for _, e := range serverDeploy.Spec.Template.Spec.Containers[0].Env {
+		assert.NotEqual(t, "TTS_API_TOKEN", e.Name, "server must not receive the API token when TTS is disabled")
+	}
+}
+
+// --- D18: PodDisruptionBudgets for single-replica stateful workloads ---
+
+func TestReconcile_PodDisruptionBudgetsCreated(t *testing.T) {
+	s := newScheme()
+	instance := newTestInstance("my-gamma", "default")
+	instance.Spec.TTS.Enabled = true
+
+	client := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(instance).
+		WithStatusSubresource(instance).
+		Build()
+
+	r := &GammaInstanceReconciler{Client: client, Scheme: s}
+
+	_, err := r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.NoError(t, err)
+
+	for _, tc := range []struct{ name, component string }{
+		{"my-gamma-redis", "redis"},
+		{"my-gamma-tts-object-store", "tts-object-store"},
+	} {
+		pdb := &policyv1.PodDisruptionBudget{}
+		require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: tc.name, Namespace: "default"}, pdb), "PDB %s", tc.name)
+		require.NotNil(t, pdb.Spec.MaxUnavailable, "PDB %s must set maxUnavailable", tc.name)
+		assert.Equal(t, 0, pdb.Spec.MaxUnavailable.IntValue(), "PDB %s must block voluntary eviction of the only replica", tc.name)
+		assert.Equal(t, selectorLabelsForComponent(instance, tc.component), pdb.Spec.Selector.MatchLabels, "PDB %s selector", tc.name)
+	}
+}
+
+// --- D9: Guaranteed-QoS default resources ---
+
+func TestReconcile_DefaultResourcesGuaranteed(t *testing.T) {
+	s := newScheme()
+	instance := newTestInstance("my-gamma", "default")
+
+	client := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(instance).
+		WithStatusSubresource(instance).
+		Build()
+
+	r := &GammaInstanceReconciler{Client: client, Scheme: s}
+
+	_, err := r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.NoError(t, err)
+
+	assertGuaranteed := func(name string, res corev1.ResourceRequirements, cpu, memory string) {
+		t.Helper()
+		assert.Equal(t, cpu, res.Requests.Cpu().String(), "%s cpu request", name)
+		assert.Equal(t, memory, res.Requests.Memory().String(), "%s memory request", name)
+		assert.Equal(t, res.Requests.Cpu().String(), res.Limits.Cpu().String(), "%s cpu request must equal limit (Guaranteed QoS)", name)
+		assert.Equal(t, res.Requests.Memory().String(), res.Limits.Memory().String(), "%s memory request must equal limit (Guaranteed QoS)", name)
+	}
+
+	serverDeploy := &appsv1.Deployment{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-server", Namespace: "default"}, serverDeploy))
+	assertGuaranteed("server", serverDeploy.Spec.Template.Spec.Containers[0].Resources, "250m", "512Mi")
+
+	clientDeploy := &appsv1.Deployment{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-client", Namespace: "default"}, clientDeploy))
+	assertGuaranteed("client", clientDeploy.Spec.Template.Spec.Containers[0].Resources, "50m", "64Mi")
+
+	redisSts := &appsv1.StatefulSet{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-redis", Namespace: "default"}, redisSts))
+	assertGuaranteed("redis", redisSts.Spec.Template.Spec.Containers[0].Resources, "100m", "256Mi")
+}
+
+func TestReconcile_SpecResourcesOverrideDefaults(t *testing.T) {
+	s := newScheme()
+	instance := newTestInstance("my-gamma", "default")
+	instance.Spec.Server.Resources = corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")},
+	}
+
+	client := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(instance).
+		WithStatusSubresource(instance).
+		Build()
+
+	r := &GammaInstanceReconciler{Client: client, Scheme: s}
+
+	_, err := r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.NoError(t, err)
+
+	serverDeploy := &appsv1.Deployment{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-server", Namespace: "default"}, serverDeploy))
+	res := serverDeploy.Spec.Template.Spec.Containers[0].Resources
+	assert.Equal(t, "500m", res.Requests.Cpu().String(), "explicit spec resources must pass through untouched")
+	assert.Empty(t, res.Limits, "explicit spec resources must pass through untouched")
+}
+
+// --- D19: ALLOWED_ORIGINS from spec.server.allowedOrigins ---
+
+func TestReconcile_AllowedOriginsEnv(t *testing.T) {
+	s := newScheme()
+	instance := newTestInstance("my-gamma", "default")
+	instance.Spec.Server.AllowedOrigins = []string{"https://gamma.example.com", "https://party.example.com"}
+
+	client := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(instance).
+		WithStatusSubresource(instance).
+		Build()
+
+	r := &GammaInstanceReconciler{Client: client, Scheme: s}
+
+	_, err := r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.NoError(t, err)
+
+	serverDeploy := &appsv1.Deployment{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-server", Namespace: "default"}, serverDeploy))
+	envMap := map[string]string{}
+	for _, e := range serverDeploy.Spec.Template.Spec.Containers[0].Env {
+		envMap[e.Name] = e.Value
+	}
+	assert.Equal(t, "https://gamma.example.com,https://party.example.com", envMap["ALLOWED_ORIGINS"])
+}
+
+func TestReconcile_NoAllowedOriginsEnvByDefault(t *testing.T) {
+	s := newScheme()
+	instance := newTestInstance("my-gamma", "default")
+
+	client := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(instance).
+		WithStatusSubresource(instance).
+		Build()
+
+	r := &GammaInstanceReconciler{Client: client, Scheme: s}
+
+	_, err := r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.NoError(t, err)
+
+	serverDeploy := &appsv1.Deployment{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-server", Namespace: "default"}, serverDeploy))
+	for _, e := range serverDeploy.Spec.Template.Spec.Containers[0].Env {
+		assert.NotEqual(t, "ALLOWED_ORIGINS", e.Name, "ALLOWED_ORIGINS must stay unset so the server fails closed to same-origin (D19)")
+	}
+}
+
+// --- D20 covered by TestReconcile_ServerDeploymentHasPreStopHook (sleep 65 / grace 90) ---

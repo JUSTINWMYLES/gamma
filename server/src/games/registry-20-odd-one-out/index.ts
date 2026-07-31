@@ -106,7 +106,6 @@ export default class OddOneOutGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = true;
-  static override requiresSecondaryDisplay = false;
 
   private roundData: RoundData | null = null;
   private roundResolve: (() => void) | null = null;

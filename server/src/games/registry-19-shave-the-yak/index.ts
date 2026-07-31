@@ -108,7 +108,6 @@ export default class ShaveYakGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = false;
-  static override requiresSecondaryDisplay = false;
 
   private playerRounds = new Map<string, PlayerRound>();
   private roundResolve: (() => void) | null = null;

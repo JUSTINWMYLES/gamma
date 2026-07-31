@@ -35,7 +35,7 @@ import {
   playerNamesMatch,
 } from "./playerNameUtils";
 import { sanitizeIconDesignForStorage } from "../utils/playerIconDesign";
-import { RECONNECT_GRACE_MS, RECONNECT_GRACE_SECONDS, getAllowedOrigins } from "../config";
+import { RECONNECT_GRACE_MS, RECONNECT_GRACE_SECONDS, isOriginAllowed } from "../config";
 
 /** Options passed from clients at join time.
  * `role` is typed loosely (string) because a raw-WebSocket client can send any
@@ -49,10 +49,17 @@ interface JoinOptions {
   reconnectToken?: string;
 }
 
-/** The set of roles that join as a display-only view screen (TV/projector).
- * `"viewer"` is the alias the client app's internal type still uses (Q7). */
-const VIEW_SCREEN_ROLES = new Set(["view_screen", "viewer"]);
-const PLAYER_ROLE = "player";
+/** Canonical wire join roles. Mirror of the shared `Role` type in
+ * `client/shared/types.ts` — the server cannot import the client package, so
+ * keep these two declarations in sync manually (Q7). */
+const ROLE_PLAYER = "player";
+const ROLE_VIEW_SCREEN = "view_screen";
+/** Legacy alias the client app persisted before Q7 unified the type; accepted
+ * at the trust boundary and normalized onto the view-screen path. */
+const ROLE_VIEWER_ALIAS = "viewer";
+
+/** The set of roles that join as a display-only view screen (TV/projector). */
+const VIEW_SCREEN_ROLES = new Set([ROLE_VIEW_SCREEN, ROLE_VIEWER_ALIAS]);
 
 /** Preset icon background colors offered by the client editor (S21).
  * Server-side iconBgColor is restricted to these or a strict hex string. */
@@ -229,20 +236,21 @@ export class GammaRoom extends Room<RoomState> {
   }
 
   onAuth(client: Client, options: JoinOptions): boolean {
-    const allowed = getAllowedOrigins();
-    if (allowed.length > 0) {
-      const origin = client.upgradeReq?.headers?.origin as string | undefined;
-      if (!origin || !allowed.includes(origin)) {
-        throw new ServerError(4001, "Origin not allowed");
-      }
+    // D19: fail-closed origin validation, sharing the HTTP CORS policy. When
+    // ALLOWED_ORIGINS is unset, only non-browser clients (no Origin header)
+    // and same-origin upgrades pass — arbitrary origins are never allowed.
+    const origin = client.upgradeReq?.headers?.origin as string | undefined;
+    const host = client.upgradeReq?.headers?.host as string | undefined;
+    if (!isOriginAllowed(origin, host)) {
+      throw new ServerError(4001, "Origin not allowed");
     }
 
     // S60: validate the role strictly. A raw-WS client can send any string; an
     // unknown role used to fall through to the player path and bypass the
     // duplicate-name check (creating a second live player with a taken name).
-    const role = options.role ?? PLAYER_ROLE;
+    const role = options.role ?? ROLE_PLAYER;
     const isViewScreen = VIEW_SCREEN_ROLES.has(role);
-    if (role !== PLAYER_ROLE && !isViewScreen) {
+    if (role !== ROLE_PLAYER && !isViewScreen) {
       throw new ServerError(4006, `Unknown join role "${role}".`);
     }
 
@@ -1082,11 +1090,6 @@ export class GammaRoom extends Room<RoomState> {
       for (const p of this.state.players.values()) {
         p.isReady = false;
         p.isEliminated = false;
-        p.x = 0;
-        p.y = 0;
-        p.isDetected = false;
-        p.detectionMeter = 0;
-        p.timesCaught = 0;
         p.bracketSeed = -1;
         p.currentMatchOpponentId = "";
       }
@@ -1100,6 +1103,7 @@ export class GammaRoom extends Room<RoomState> {
       this.state.mapWidth = 0;
       this.state.mapHeight = 0;
       this.state.guards.clear();
+      this.state.dgcPlayers.clear();
       // S63: clear the previous game's bracket so it doesn't stay replicated
       // into the lobby / next (possibly non-bracket) game.
       this.state.bracket = new BracketState();
@@ -1150,11 +1154,6 @@ export class GammaRoom extends Room<RoomState> {
       p.score = 0;
       p.isReady = false;
       p.isEliminated = false;
-      p.x = 0;
-      p.y = 0;
-      p.isDetected = false;
-      p.detectionMeter = 0;
-      p.timesCaught = 0;
       p.bracketSeed = -1;
       p.currentMatchOpponentId = "";
     }
@@ -1169,6 +1168,7 @@ export class GammaRoom extends Room<RoomState> {
     this.state.mapWidth = 0;
     this.state.mapHeight = 0;
     this.state.guards.clear();
+    this.state.dgcPlayers.clear();
     // S63: clear the previous game's bracket so it doesn't stay replicated
     // into the lobby / next (possibly non-bracket) game.
     this.state.bracket = new BracketState();

@@ -258,15 +258,26 @@ spec:
                     type: string
                 type: object
               redis:
-                description: Redis configuration for game state persistence.
+                description: |-
+                  Redis configuration. Colyseus RedisPresence/RedisDriver share only the
+                  room directory and presence across pods (plus the TTS job queue);
+                  in-room game state is pod-local and is NOT persisted in Redis (server
+                  replicas are capped at 1), so Redis provides no in-game HA durability.
                 properties:
                   enabled:
                     default: true
-                    description: Whether to deploy a Redis StatefulSet for game state.
+                    description: |-
+                      Whether to deploy a Redis StatefulSet (room directory/presence and TTS
+                      queue metadata only — in-room game state stays pod-local).
                     type: boolean
                   image:
                     default: redis:7-alpine
                     description: Container image for Redis.
+                    type: string
+                  maxMemory:
+                    description: |-
+                      MaxMemory sets the Redis maxmemory limit (e.g. "256mb", "1gb").
+                      When empty, defaults to "200mb".
                     type: string
                   resources:
                     description: Resource requirements for Redis pods.
@@ -346,6 +357,25 @@ spec:
               server:
                 description: Server configuration for the Colyseus game server.
                 properties:
+                  allowedOrigins:
+                    description: |-
+                      AllowedOrigins lists the browser origins permitted to connect to the
+                      server (HTTP CORS + WebSocket origin validation). The operator joins the
+                      entries with commas into the server container's ALLOWED_ORIGINS env var.
+                      When empty, the server fails closed and only allows same-origin requests
+                      (D19). Example: ["https://gamma.example.com"].
+                    items:
+                      type: string
+                    type: array
+                  annotations:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      Annotations applied to the server Deployment.
+                      Special annotations:
+                        "gamma.io/colyseus-proxy" — when present, indicates a @colyseus/proxy
+                        layer is deployed, enabling multi-replica room-aware routing.
+                    type: object
                   env:
                     description: Additional environment variables injected into server
                       pods.
@@ -858,6 +888,13 @@ spec:
                   worker:
                     description: Worker configures the synthesis worker deployment.
                     properties:
+                      healthPort:
+                        default: 8091
+                        description: Port the worker health HTTP server listens on.
+                        format: int32
+                        maximum: 65535
+                        minimum: 1024
+                        type: integer
                       image:
                         default: ghcr.io/gamma/gamma-tts-worker:latest
                         description: Container image for the TTS worker.
@@ -1038,7 +1075,11 @@ spec:
                 format: int32
                 type: integer
               ttsObjectStoreConsoleEndpoint:
-                description: TTS object store console endpoint.
+                description: |-
+                  TTS object store console endpoint.
+                  Deprecated: the SeaweedFS filer/console port is no longer exposed on the
+                  object store Service (D7) — it is reachable only on the pod IP. This
+                  field is always empty.
                 type: string
               ttsObjectStoreEndpoint:
                 description: TTS object store API endpoint.

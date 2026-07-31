@@ -30,6 +30,15 @@ function ttsApiUrl(): string | null {
   return base ? base.replace(/\/$/, "") : null;
 }
 
+/**
+ * Shared bearer token provisioned by the operator (Secret `<instance>-tts-api-auth`)
+ * and enforced by the TTS API when set. Unset = dev open mode (no header sent).
+ */
+function ttsApiToken(): string | null {
+  const token = process.env.TTS_API_TOKEN?.trim();
+  return token ? token : null;
+}
+
 async function fetchResponse(path: string, init?: RequestInit): Promise<Response | null> {
   const base = ttsApiUrl();
   if (!base) return null;
@@ -39,6 +48,10 @@ async function fetchResponse(path: string, init?: RequestInit): Promise<Response
     const headers = new Headers(init?.headers);
     if (init?.body && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
+    }
+    const token = ttsApiToken();
+    if (token && !headers.has("Authorization")) {
+      headers.set("Authorization", `Bearer ${token}`);
     }
 
     return await fetch(`${base}${path}`, {

@@ -26,8 +26,27 @@ type Config struct {
 	RequireCustomVoicePack bool
 	WorkerHeartbeatMaxAge  time.Duration
 	ModelVersion           string
-	TTSAPISecret           string
-	MaxTextLength          int
+	// TTSAPIToken is the shared bearer token (D3) required on all endpoints
+	// except /healthz and /readyz. Empty = auth disabled (dev only; a startup
+	// warning is logged in main.go).
+	TTSAPIToken string
+	// TTSAPISecret is the deprecated T9-era name for the same token, kept as a
+	// fallback so existing deployments keep working. TTSAPIToken wins when both
+	// are set.
+	TTSAPISecret  string
+	MaxTextLength int
+	// LifecycleExpiryDays drives the storage-side expiration backstop (R2 plan
+	// Layer 3, T28): the API installs a bucket lifecycle rule expiring objects
+	// after this many days on both the TTS bucket and the audio-overlay clips
+	// bucket. 0 disables lifecycle management. Best-effort: backends without
+	// lifecycle support only produce a startup warning.
+	LifecycleExpiryDays int
+	// AudioOverlayBucket/AudioOverlayPrefix identify the audio-overlay clips
+	// bucket (owned by the Node server's audioOverlayObjectStore) so the
+	// lifecycle backstop can cover it too (T14). Defaults mirror the Node
+	// defaults; set the bucket to "none" to skip.
+	AudioOverlayBucket string
+	AudioOverlayPrefix string
 	// T7 — lease-recovery backoff. Mirrors the worker's
 	// TTS_WORKER_RETRY_BACKOFF_BASE/_MAX semantics so a lease-expiry requeue
 	// uses the same exponential policy as a processing failure. Both paths
@@ -68,8 +87,12 @@ func LoadConfig() Config {
 		RequireCustomVoicePack: envBool("TTS_REQUIRE_CUSTOM_VOICE_PACK", false),
 		WorkerHeartbeatMaxAge:  envDuration("TTS_WORKER_HEARTBEAT_MAX_AGE", 45*time.Second),
 		ModelVersion:           envString("TTS_MODEL_VERSION", "OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX"),
+		TTSAPIToken:            envString("TTS_API_TOKEN", ""),
 		TTSAPISecret:           envString("TTS_API_SECRET", ""),
 		MaxTextLength:          envInt("TTS_MAX_TEXT_LENGTH", 3000),
+		LifecycleExpiryDays:    envInt("MINIO_LIFECYCLE_EXPIRY_DAYS", 1),
+		AudioOverlayBucket:     envString("AUDIO_OVERLAY_OBJECT_STORE_BUCKET", "gamma-audio-overlay-clips"),
+		AudioOverlayPrefix:     envString("AUDIO_OVERLAY_OBJECT_STORE_PREFIX", "audio-overlay-clips"),
 		LeaseRetryBackoffBase:  envDuration("TTS_LEASE_RETRY_BACKOFF_BASE", 2*time.Second),
 		LeaseRetryBackoffMax:   envDuration("TTS_LEASE_RETRY_BACKOFF_MAX", 30*time.Second),
 		SampleMode:             envString("TTS_SAMPLE_MODE", "fixed"),
@@ -78,6 +101,15 @@ func LoadConfig() Config {
 		MaxNewFrames:           envInt("TTS_MAX_NEW_FRAMES", 375),
 		MP3BitrateKbps:         envInt("TTS_MP3_BITRATE_KBPS", 128),
 	}
+}
+
+// APIToken returns the effective bearer token: TTS_API_TOKEN wins, with the
+// deprecated TTS_API_SECRET as a fallback. Empty means auth is disabled.
+func (c Config) APIToken() string {
+	if token := strings.TrimSpace(c.TTSAPIToken); token != "" {
+		return token
+	}
+	return strings.TrimSpace(c.TTSAPISecret)
 }
 
 func envString(name string, fallback string) string {

@@ -1,20 +1,35 @@
 version: "3.9"
 
+# ══════════════════════════════════════════════════════════════════════════
+# ⚠️  LOCAL DEVELOPMENT ONLY — DO NOT DEPLOY THIS FILE AS-IS.
+# This stack ships PUBLIC, well-known object-store credentials
+# (gamma / gammalocal) and runs Redis with NO password. It exists so
+# contributors can `docker compose up` with zero setup. Any shared or
+# production deployment must use the k8s operator (which auto-generates
+# per-instance object-store and Redis credentials) or inject unique
+# credentials + TTS_API_TOKEN via the environment.
+# ══════════════════════════════════════════════════════════════════════════
+
 x-tts-common-env: &tts-common-env
   REDIS_URL: redis://redis:6379/0
   TTS_REDIS_KEY_PREFIX: ${TTS_REDIS_KEY_PREFIX:-gamma:tts}
+  # Dev-only public defaults — see warning above.
   MINIO_ENDPOINT: object-store:8333
   MINIO_USE_SSL: ${MINIO_USE_SSL:-false}
   MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-gamma}
   MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-gammalocal}
   MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME:-gamma-tts-artifacts}
+  # D3: bearer token for the TTS API. Empty = API runs open (dev only).
+  TTS_API_TOKEN: ${TTS_API_TOKEN:-}
   TTS_MAX_RETRIES: ${TTS_MAX_RETRIES:-3}
   TTS_MODEL_VERSION: ${TTS_MODEL_VERSION:-OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX}
 
 services:
   # ── Redis queue metadata for News Broadcast TTS ──────────────────
+  # DEV ONLY: no authentication (--requirepass unset). See warning at top.
   redis:
-    image: redis:7-alpine
+    # D5: pinned to a registry digest — refresh digest when bumping the tag.
+    image: redis:7-alpine@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
     command: ["redis-server", "--appendonly", "no"]
     ports:
       - "6379:6379"
@@ -27,14 +42,15 @@ services:
 
   # ── S3-compatible artifact storage for generated audio (SeaweedFS) ────────────
   object-store:
-    image: chrislusf/seaweedfs:4.21
+    image: chrislusf/seaweedfs:4.21@sha256:e0b528145ea514040ab00d03ff0833f56acb1f0e07aeab232e20485af9278fd8
     command: ["weed", "server", "-dir=/data", "-s3", "-s3.port=8333", "-filer.port=9333"]
     environment:
       WEED_S3_ACCESS_KEY: ${MINIO_ACCESS_KEY:-gamma}
       WEED_S3_SECRET_KEY: ${MINIO_SECRET_KEY:-gammalocal}
     ports:
+      # D7: only the S3 API port is published; the filer/console port (9333)
+      # stays internal to the compose network.
       - "8333:8333"
-      - "9333:9333"
     volumes:
       - object-store-data:/data
     restart: unless-stopped
@@ -124,6 +140,11 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       RECONNECT_GRACE_SECONDS: ${RECONNECT_GRACE_SECONDS:-30}
       TTS_API_URL: http://tts-api:8090
+      # D3: must match the token on the tts-api service (empty = open, dev only).
+      TTS_API_TOKEN: ${TTS_API_TOKEN:-}
+      # D19: browser origins allowed to connect. Compose serves the client on
+      # host port 5173.
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:5173}
       AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT: ${AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT:-}
       AUDIO_OVERLAY_OBJECT_STORE_USE_SSL: ${AUDIO_OVERLAY_OBJECT_STORE_USE_SSL:-false}
       AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY: ${AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY:-gamma}
@@ -151,13 +172,14 @@ services:
     environment:
       GAMMA_SERVER_URL: ws://localhost:2567
     ports:
-      - "5173:80"
+      # Client image runs nginx-unprivileged on container port 8080 (D4).
+      - "5173:8080"
     depends_on:
       server:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost/ || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8080/ || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 10

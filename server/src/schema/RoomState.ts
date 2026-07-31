@@ -11,6 +11,7 @@ import { PlayerState } from "./PlayerState";
 import { GameConfig } from "./GameConfig";
 import { BracketState } from "./BracketState";
 import { GuardState } from "./GuardState";
+import { DontGetCaughtPlayerState } from "./DontGetCaughtPlayerState";
 
 export type Phase =
   | "lobby"
@@ -65,6 +66,14 @@ export class RoomState extends Schema {
    * Replaces the old single `guard` field — supports multiple guards per round.
    */
   @type({ map: GuardState }) guards = new MapSchema<GuardState>();
+
+  /**
+   * registry-14 per-player game state (position, detection, catches).
+   * Keyed by player sessionId. Populated/cleared by the DontGetCaughtGame
+   * plugin — only meaningful while registry-14 is active (Q9). Mirrors the
+   * `guards` map pattern rather than leaking onto the global PlayerState.
+   */
+  @type({ map: DontGetCaughtPlayerState }) dgcPlayers = new MapSchema<DontGetCaughtPlayerState>();
 
   /**
    * Flat tile array for the current game map, serialised as a JSON string.

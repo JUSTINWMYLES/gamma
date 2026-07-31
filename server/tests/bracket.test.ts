@@ -40,7 +40,9 @@ function allHeats(state: BracketState): Heat[] {
 
 /** Heats in a given wave (round). */
 function waveHeats(state: BracketState, wave: number): Heat[] {
-  return [...(state.rounds[wave]?.heats ?? [])];
+  // ArraySchema's index signature includes `undefined`; the heats themselves
+  // are always present, so filter-and-narrow after spreading.
+  return [...(state.rounds[wave]?.heats ?? [])].filter((h): h is Heat => h !== undefined);
 }
 
 /** Opening-wave heat type signature per side, e.g. "two 3p→2" → [["3p→2","3p→2"]]. */
@@ -325,8 +327,9 @@ function simulateTree(n: number, seed: number): BracketState {
       // Build synthetic finishers from the heat's current playerIds (some may
       // still be "" if upstream hasn't resolved — only resolve when all are
       // filled, i.e. this wave's heats whose entrants are known).
-      const ids = [...h.playerIds];
-      if (ids.length === 0 || ids.some((id) => !id)) {
+      // (ArraySchema's index signature includes `undefined`; filter to narrow.)
+      const ids = [...h.playerIds].filter((id): id is string => Boolean(id));
+      if (ids.length === 0 || ids.length !== h.playerIds.length) {
         // Opening heats are always pre-filled; downstream heats fill as we go.
         // If still empty, the tree is malformed — fail loudly below.
         continue;

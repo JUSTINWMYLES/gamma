@@ -215,24 +215,29 @@
     }
 
     // ── Draw players ──────────────────────────────────────────────
+    // Positions/detection come from the registry-14 per-player state map
+    // (RoomState.dgcPlayers, keyed by sessionId) — split off the global
+    // PlayerState (Q9).
     const players = [...state.players.values()];
     players.forEach((p, i) => {
       if (!p.isConnected && p.isEliminated) return;
 
+      const dgc = state.dgcPlayers?.get(p.id);
+
       // Player positions already include +0.5 offset (center of tile),
       // so multiply directly — no extra half-tile offset needed.
-      const px = p.x * TILE_SIZE_PX;
-      const py = p.y * TILE_SIZE_PX;
+      const px = (dgc?.x ?? 0) * TILE_SIZE_PX;
+      const py = (dgc?.y ?? 0) * TILE_SIZE_PX;
       const color = PLAYER_COLORS[i % PLAYER_COLORS.length];
 
       ctx.save();
       if (p.isEliminated) ctx.globalAlpha = 0.3;
 
       // Detection ring
-      if (p.isDetected && !p.isEliminated) {
+      if (dgc?.isDetected && !p.isEliminated) {
         ctx.beginPath();
         ctx.arc(px, py, TILE_SIZE_PX * 0.48, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(239,68,68,${p.detectionMeter / 100})`;
+        ctx.strokeStyle = `rgba(239,68,68,${dgc.detectionMeter / 100})`;
         ctx.lineWidth = 4;
         ctx.stroke();
       }

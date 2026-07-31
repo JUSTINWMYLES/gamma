@@ -84,19 +84,22 @@ export async function initTelemetry(): Promise<void> {
 
   sdk.start();
   console.log(`[otel] telemetry initialised — exporting to ${OTLP_ENDPOINT}`);
+}
 
-  // Graceful shutdown on process exit
-  const shutdown = async () => {
-    try {
-      await sdk?.shutdown();
-      console.log("[otel] telemetry shut down gracefully");
-    } catch (err) {
-      console.error("[otel] error shutting down telemetry", err);
-    }
-  };
-
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
+/**
+ * Flush and shut down the telemetry SDK. Called from the single coordinated
+ * signal handler in `index.ts` (D23) — telemetry no longer registers its own
+ * SIGTERM/SIGINT handlers. Safe to call when telemetry was never initialised.
+ */
+export async function shutdownTelemetry(): Promise<void> {
+  if (!sdk) return;
+  try {
+    await sdk.shutdown();
+    sdk = null;
+    console.log("[otel] telemetry shut down gracefully");
+  } catch (err) {
+    console.error("[otel] error shutting down telemetry", err);
+  }
 }
 
 // ── Convenience exports ────────────────────────────────────────────────────────

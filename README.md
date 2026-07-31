@@ -69,7 +69,6 @@ Useful local ports and endpoints:
 - **TTS API readiness**: http://localhost:8090/readyz
 - **TTS voices**: http://localhost:8090/tts/voices
 - **Object store S3 API**: http://localhost:8333
-- **Object store filer / console**: http://localhost:9333
 - **Redis**: `localhost:6379`
 
 Default local object-storage credentials are `gamma` / `gammalocal`, and the default TTS artifact bucket is `gamma-tts-artifacts`.

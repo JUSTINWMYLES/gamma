@@ -1835,7 +1835,6 @@ export default class LowballMarketplaceGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = false;
-  static override requiresSecondaryDisplay = false;
 
   private roundData: RoundData | null = null;
   private fmRoundData: FmRoundData | null = null;

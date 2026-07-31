@@ -164,7 +164,6 @@ export default class SoundReplicationGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = false;
-  static override requiresSecondaryDisplay = false;
 
   /** All attempts for the current round. */
   private attempts: Map<string, PlayerAttempt> = new Map();

@@ -93,7 +93,6 @@ export default class PaintMatchGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = false;
-  static override requiresSecondaryDisplay = false;
 
   // ── Instance state ────────────────────────────────────────────────────────
 

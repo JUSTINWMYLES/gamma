@@ -99,7 +99,6 @@ export default class WordBuildGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "some";
   static override requiresSameRoom = true;
-  static override requiresSecondaryDisplay = false;
 
   private round: RoundData | null = null;
   private roundResolve: (() => void) | null = null;

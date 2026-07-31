@@ -78,7 +78,6 @@ Design implications from the current repo:
 | `instructionsDelivery` | `broadcast` |
 | `activityLevel` | `none` |
 | `requiresSameRoom` | `true` |
-| `requiresSecondaryDisplay` | `true` |
 
 Rationale:
 

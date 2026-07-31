@@ -174,10 +174,6 @@ describe("NewsBroadcastGame metadata", () => {
   it("requiresSameRoom is true", () => {
     expect(NewsBroadcastGame.requiresSameRoom).toBe(true);
   });
-
-  it("requiresSecondaryDisplay is true", () => {
-    expect(NewsBroadcastGame.requiresSecondaryDisplay).toBe(true);
-  });
 });
 
 // ── normalizeHeadline ───────────────────────────────────────────────────────

@@ -133,7 +133,6 @@ export default class MedicalStoryGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = false;
-  static override requiresSecondaryDisplay = false;
 
   private round: RoundData | null = null;
   private pendingScores: Map<string, number> = new Map();

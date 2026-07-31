@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
+	"github.com/minio/minio-go/v7/pkg/lifecycle"
 )
 
 type ObjectStore struct {
@@ -31,7 +33,77 @@ func NewObjectStore(ctx context.Context, cfg Config) (*ObjectStore, error) {
 	if err := store.EnsureBucket(ctx); err != nil {
 		return nil, err
 	}
+	store.ensureLifecycleRules(ctx, cfg)
 	return store, nil
+}
+
+// ensureLifecycleRules installs the storage-side expiration backstop (R2 plan
+// Layer 3, T28/T14): even if the app-driven deletes and sweeps both fail, the
+// object store itself expires TTS artifacts and audio-overlay clips after
+// LifecycleExpiryDays days. Best-effort — backends without lifecycle support
+// (or an audio-overlay bucket that does not exist in this deployment) only
+// produce a startup warning; startup never fails on this path.
+func (s *ObjectStore) ensureLifecycleRules(ctx context.Context, cfg Config) {
+	days := cfg.LifecycleExpiryDays
+	if days <= 0 {
+		return
+	}
+	// The TTS bucket is dedicated to synthesized artifacts — expire the whole
+	// bucket (covers stray/orphan objects outside the news-broadcast/ prefix).
+	if err := s.EnsureLifecycleRule(ctx, s.bucket, "", days); err != nil {
+		log.Printf("[tts-api] WARNING: could not set lifecycle expiration rule on bucket %q: %v", s.bucket, err)
+	}
+	overlayBucket := strings.TrimSpace(cfg.AudioOverlayBucket)
+	if overlayBucket == "" || strings.EqualFold(overlayBucket, "none") {
+		return
+	}
+	prefix := strings.Trim(strings.TrimSpace(cfg.AudioOverlayPrefix), "/")
+	if prefix != "" {
+		prefix += "/"
+	}
+	if err := s.EnsureLifecycleRule(ctx, overlayBucket, prefix, days); err != nil {
+		resp := minio.ToErrorResponse(err)
+		if resp.Code == "NoSuchBucket" {
+			log.Printf("[tts-api] audio-overlay bucket %q not found; skipping lifecycle rule", overlayBucket)
+			return
+		}
+		log.Printf("[tts-api] WARNING: could not set lifecycle expiration rule on audio-overlay bucket %q: %v", overlayBucket, err)
+	}
+}
+
+// lifecycleRuleID derives a stable, bucket-scoped rule ID so re-applying the
+// rule on every startup is idempotent (SetBucketLifecycle replaces the whole
+// configuration; a stable ID keeps the resulting config deterministic).
+func lifecycleRuleID(bucket string) string {
+	return "gamma-expire-" + bucket
+}
+
+// buildLifecycleConfiguration builds a single-rule lifecycle config that
+// expires objects under prefix (empty = whole bucket) after days days.
+func buildLifecycleConfiguration(ruleID, prefix string, days int) *lifecycle.Configuration {
+	cfg := lifecycle.NewConfiguration()
+	cfg.Rules = []lifecycle.Rule{
+		{
+			ID:         ruleID,
+			Status:     "Enabled",
+			RuleFilter: lifecycle.Filter{Prefix: prefix},
+			Expiration: lifecycle.Expiration{Days: lifecycle.ExpirationDays(days)},
+		},
+	}
+	return cfg
+}
+
+// EnsureLifecycleRule (re)installs the expiration rule on the given bucket.
+// Note: SetBucketLifecycle replaces the bucket's entire lifecycle
+// configuration; the gamma buckets are dedicated, so this is intentional.
+func (s *ObjectStore) EnsureLifecycleRule(ctx context.Context, bucket, prefix string, days int) error {
+	if days <= 0 {
+		return nil
+	}
+	if err := s.client.SetBucketLifecycle(ctx, bucket, buildLifecycleConfiguration(lifecycleRuleID(bucket), prefix, days)); err != nil {
+		return fmt.Errorf("set lifecycle on bucket %q: %w", bucket, err)
+	}
+	return nil
 }
 
 func (s *ObjectStore) EnsureBucket(ctx context.Context) error {

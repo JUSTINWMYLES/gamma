@@ -15,7 +15,7 @@
 // Load .env file before anything else reads process.env
 import "dotenv/config";
 
-import { initTelemetry } from "./telemetry";
+import { initTelemetry, shutdownTelemetry } from "./telemetry";
 import express from "express";
 import cors from "cors";
 import { createServer } from "http";
@@ -24,6 +24,7 @@ import { WebSocketTransport } from "@colyseus/ws-transport";
 import { RedisPresence } from "@colyseus/redis-presence";
 import { RedisDriver } from "@colyseus/redis-driver";
 import { GammaRoom } from "./rooms/GammaRoom";
+import { isOriginAllowed } from "./config";
 import { fetchTTSArtifact, isTTSEnabled } from "./games/registry-45-news-broadcast/ttsApiClient";
 import {
   fetchAudioOverlayClip,
@@ -35,11 +36,18 @@ import {
 const PORT = Number(process.env.PORT ?? 2567);
 const TTS_JOB_ID_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,127})$/;
 
-/** Parse CORS origins from comma-separated env var. Falls back to allow all in dev. */
-function getCorsOrigins(): cors.CorsOptions["origin"] {
-  const raw = process.env.ALLOWED_ORIGINS?.trim();
-  if (!raw) return undefined; // cors() defaults to '*' for dev convenience
-  return raw.split(",").map((o) => o.trim()).filter(Boolean);
+/**
+ * Fail-closed CORS middleware (D19). Delegates the origin decision to
+ * `isOriginAllowed` so HTTP and WebSocket share one policy:
+ * non-browser requests (no Origin header) and — when ALLOWED_ORIGINS is
+ * unset — same-origin requests pass; arbitrary origins are never reflected.
+ */
+function corsMiddleware(): express.RequestHandler {
+  return (req, res, next) => {
+    cors({
+      origin: (origin, cb) => cb(null, isOriginAllowed(origin, req.headers.host)),
+    })(req, res, next);
+  };
 }
 
 function sanitizeTTSJobId(value: string): string | null {
@@ -53,7 +61,7 @@ async function main() {
 
   // ── HTTP layer ──────────────────────────────────────────────────────────────
   const app = express();
-  app.use(cors({ origin: getCorsOrigins() }));
+  app.use(corsMiddleware());
   app.use(express.json());
 
   /** Health probe used by Docker Compose and Kubernetes liveness checks. */
@@ -154,6 +162,7 @@ async function main() {
   gameServer.define("gamma_room", GammaRoom);
 
   // ── Boot ───────────────────────────────────────────────────────────────────
+  let sweep: ReturnType<typeof startAudioOverlaySweep> = null;
   httpServer.listen(PORT, () => {
     console.log(`[gamma] server listening on http://localhost:${PORT}`);
     console.log(`[gamma] WebSocket endpoint  ws://localhost:${PORT}`);
@@ -161,17 +170,40 @@ async function main() {
     // T14: opt-in scheduled sweep for crash-orphaned audio-overlay clips. Only
     // starts when AUDIO_OVERLAY_SWEEP_ENABLED is set; the R2 lifecycle rule is
     // the authoritative backstop.
-    const sweep = startAudioOverlaySweep();
+    sweep = startAudioOverlaySweep();
     if (sweep) {
       console.log("[gamma] audio-overlay clip sweep enabled");
-      process.on("SIGTERM", () => sweep.stop());
     }
   });
 
-  // Graceful shutdown on SIGTERM (Kubernetes pod termination)
-  process.on("SIGTERM", () => {
-    gameServer.gracefullyShutdown();
-  });
+  // ── Graceful shutdown (D23) ───────────────────────────────────────────────
+  // One coordinated handler for SIGTERM (Kubernetes pod termination) and
+  // SIGINT (Ctrl-C). Previously three independent handlers existed (here, the
+  // sweep, and telemetry) and `gracefullyShutdown()` was neither awaited nor
+  // followed by `process.exit`, so the port stayed bound until k8s killed the
+  // pod. The drain is time-bounded so a stuck room cannot hang termination.
+  const SHUTDOWN_TIMEOUT_MS = 10_000;
+  let shuttingDown = false;
+  const shutdown = (signal: string): void => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[gamma] ${signal} received — shutting down gracefully`);
+    void (async () => {
+      sweep?.stop();
+      try {
+        await Promise.race([
+          gameServer.gracefullyShutdown(),
+          new Promise((resolve) => setTimeout(resolve, SHUTDOWN_TIMEOUT_MS)),
+        ]);
+      } catch (err) {
+        console.error("[gamma] error during game server shutdown:", err);
+      }
+      await shutdownTelemetry();
+      process.exit(0);
+    })();
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
 main().catch((err) => {

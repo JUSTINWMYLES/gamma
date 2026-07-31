@@ -12,103 +12,15 @@
  */
 
 import { test, expect, Page, BrowserContext } from "@playwright/test";
-
-const APP_URL = "/";
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-/**
- * Complete the host setup wizard (3-step: location → activity → display).
- * Chooses "same room", "none" activity, "with TV" display (fastest path through).
- * Waits for and dismisses the device consent dialog which overlays the wizard on first load.
- */
-async function completeSetupWizard(page: Page) {
-  const skipBtn = page.locator("button:has-text('Skip for now')");
-  if (await skipBtn.isVisible({ timeout: 5000 }).catch(() => false)) {
-    await skipBtn.click();
-  }
-  // Step 1: location
-  await page.locator("button:has-text('Together')").waitFor({ state: "visible", timeout: 10000 });
-  await page.locator("button:has-text('Together')").click();
-  // Step 2: activity
-  await page.locator('[data-testid="setup-activity-none"]').waitFor({ state: "visible", timeout: 10000 });
-  await page.locator('[data-testid="setup-activity-none"]').click();
-  // Step 3: display
-  await page.locator("button:has-text('TV, laptop')").waitFor({ state: "visible", timeout: 10000 });
-  await page.locator("button:has-text('TV, laptop')").click();
-}
-
-/**
- * Start a host session: navigate, select Player → Host, complete wizard.
- * Returns the page once the lobby (phone-lobby testid) is visible.
- */
-async function startAsHost(page: Page): Promise<void> {
-  // Pre-set localStorage to skip the device consent dialog entirely
-  await page.addInitScript(() => {
-    localStorage.setItem("gamma-device-consent", "skipped");
-  });
-  await page.goto(APP_URL);
-
-  await expect(page.locator('[data-testid="role-player-btn"]')).toBeVisible();
-  await page.click('[data-testid="role-player-btn"]');
-  await expect(page.locator('[data-testid="landing-host-btn"]')).toBeVisible();
-  await page.click('[data-testid="landing-host-btn"]');
-  await expect(page.locator('[data-testid="host-name-input"]')).toBeVisible();
-  await page.fill('[data-testid="host-name-input"]', "HostPlayer");
-  await page.click('[data-testid="host-btn"]');
-  // Complete the 3-step setup wizard
-  await completeSetupWizard(page);
-  await expect(page.locator('[data-testid="phone-lobby"]')).toBeVisible({ timeout: 15_000 });
-}
-
-/**
- * Read the room code from the host's phone lobby.
- */
-async function getHostRoomCode(hostPage: Page): Promise<string> {
-  // Room code is the 4-char mono text in the phone lobby
-  const codeEl = hostPage.locator('[data-testid="phone-lobby"] p.font-mono').first();
-  await expect(codeEl).toBeVisible({ timeout: 10_000 });
-  return (await codeEl.textContent())?.trim() ?? "";
-}
-
-/**
- * Join as TV viewer: navigate, select Display, enter room code.
- * Returns once the TV lobby with the room-code element is visible.
- */
-async function joinAsViewer(page: Page, roomCode: string): Promise<Page> {
-  await page.addInitScript(() => {
-    localStorage.setItem("gamma-device-consent", "skipped");
-  });
-  await page.goto(APP_URL);
-  await expect(page.locator('[data-testid="role-viewer-btn"]')).toBeVisible();
-  await page.click('[data-testid="role-viewer-btn"]');
-  // Enter room code in the viewer join form
-  await page.fill('input[placeholder="ROOM CODE"]', roomCode);
-  await page.click('button:has-text("Join as Display")');
-  await expect(page.locator('[data-testid="room-code"]')).toBeVisible({ timeout: 15_000 });
-  return page;
-}
-
-/**
- * Join as a regular player: navigate, select Player → Join, fill code + name.
- * Returns the page once phone-lobby is visible.
- */
-async function joinAsPlayer(page: Page, roomCode: string, name: string): Promise<Page> {
-  await page.addInitScript(() => {
-    localStorage.setItem("gamma-device-consent", "skipped");
-  });
-  await page.goto(APP_URL);
-  await page.click('[data-testid="role-player-btn"]');
-  await expect(page.locator('[data-testid="landing-join-btn"]')).toBeVisible();
-  await page.click('[data-testid="landing-join-btn"]');
-  await expect(page.locator('[data-testid="join-screen"]')).toBeVisible();
-  await page.fill('[data-testid="room-code-input"]', roomCode);
-  await page.fill('[data-testid="name-input"]', name);
-  await page.click('[data-testid="join-btn"]');
-  await expect(page.locator('[data-testid="phone-lobby"]')).toBeVisible({ timeout: 10_000 });
-  await page.click('[data-testid="ready-btn"]');
-  return page;
-}
+import {
+  confirmInstructions,
+  getHostRoomCode,
+  hostSelectGame,
+  hostStartGame,
+  joinAsPlayer,
+  joinAsViewer,
+  startAsHost,
+} from "./helpers";
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
@@ -130,7 +42,6 @@ test.describe("Registry-14 full game flow", () => {
     p2Ctx = await browser.newContext();
 
     hostPage = await hostCtx.newPage();
-    hostPage.on("console", msg => console.log("HOST PAGE LOG:", msg.text()));
     tvPage = await tvCtx.newPage();
     phone1 = await p1Ctx.newPage();
     phone2 = await p2Ctx.newPage();
@@ -176,11 +87,10 @@ test.describe("Registry-14 full game flow", () => {
     await joinAsPlayer(phone1, code, "Alice");
 
     // Host selects "Don't Get Caught" from the game list
-    await hostPage.locator('.card-name', { hasText: "Don't Get Caught" }).click();
+    await hostSelectGame(hostPage, "Don't Get Caught");
 
     // Start button should become active
-    await expect(hostPage.locator('[data-testid="start-btn"]')).not.toBeDisabled();
-    await hostPage.click('[data-testid="start-btn"]');
+    await hostStartGame(hostPage);
 
     // Phone should transition to instructions
     await expect(phone1.locator('[data-testid="phone-instructions"]')).toBeVisible({
@@ -196,16 +106,12 @@ test.describe("Registry-14 full game flow", () => {
     await joinAsPlayer(phone1, code, "Alice");
 
     // Host starts game
-    await hostPage.locator('.card-name', { hasText: "Don't Get Caught" }).click();
-    await hostPage.click('[data-testid="start-btn"]');
+    await hostSelectGame(hostPage, "Don't Get Caught");
+    await hostStartGame(hostPage);
 
     // TV and phone should show instructions
     await expect(tvPage.locator('[data-testid="instructions-screen"]')).toBeVisible({ timeout: 10_000 });
-    await expect(phone1.locator('[data-testid="phone-instructions"]')).toBeVisible({ timeout: 10_000 });
-
-    // Player confirms instructions
-    await phone1.click('[data-testid="got-it-btn"]');
-    await hostPage.click('[data-testid="got-it-btn"]');
+    await confirmInstructions(hostPage, [phone1]);
 
     // TV should advance to countdown then in_round
     await expect(tvPage.locator('[data-testid="countdown-screen"]')).toBeVisible({ timeout: 10_000 });
@@ -218,8 +124,8 @@ test.describe("Registry-14 full game flow", () => {
     await joinAsPlayer(phone1, code, "Alice");
 
     // Select game, set short time limit (10s), start
-    await hostPage.locator('.card-name', { hasText: "Don't Get Caught" }).click();
-    
+    await hostSelectGame(hostPage, "Don't Get Caught");
+
     // Wait for the server to set the default rounds for the selected game
     await expect(hostPage.locator('input[type="number"][min="1"]')).toHaveValue("3", { timeout: 5000 });
 
@@ -227,11 +133,9 @@ test.describe("Registry-14 full game flow", () => {
     await hostPage.locator('input[type="number"][min="1"]').evaluate((el) => el.dispatchEvent(new Event("change", { bubbles: true })));
     await hostPage.locator('input[type="number"][min="10"]').fill("10");
     await hostPage.locator('input[type="number"][min="10"]').evaluate((el) => el.dispatchEvent(new Event("change", { bubbles: true })));
-    await hostPage.click('[data-testid="start-btn"]');
+    await hostStartGame(hostPage);
 
-    await expect(phone1.locator('[data-testid="phone-instructions"]')).toBeVisible({ timeout: 10_000 });
-    await phone1.click('[data-testid="got-it-btn"]');
-    await hostPage.click('[data-testid="got-it-btn"]');
+    await confirmInstructions(hostPage, [phone1]);
 
     // Wait for game screen on phone
     await expect(phone1.locator('[data-testid="phone-game"]')).toBeVisible({ timeout: 10_000 });
@@ -239,10 +143,12 @@ test.describe("Registry-14 full game flow", () => {
     // Verify detection meter is present
     await expect(phone1.locator('[data-testid="detection-meter"]')).toBeVisible();
 
-    // Timer should be counting down
+    // Timer should show a positive whole number of seconds. Wait for the
+    // text to actually be numeric instead of masking a missing/empty read
+    // with a fallback (Q5).
     const timerEl = phone1.locator('[data-testid="phone-timer"]');
-    await expect(timerEl).toBeVisible();
-    const initialTime = parseInt(await timerEl.textContent() ?? "0", 10);
+    await expect(timerEl).toHaveText(/^\d+$/, { timeout: 10_000 });
+    const initialTime = parseInt((await timerEl.textContent())!, 10);
     expect(initialTime).toBeGreaterThan(0);
   });
 
@@ -252,8 +158,8 @@ test.describe("Registry-14 full game flow", () => {
     await joinAsViewer(tvPage, code);
     await joinAsPlayer(phone1, code, "Alice");
 
-    await hostPage.locator('.card-name', { hasText: "Don't Get Caught" }).click();
-    
+    await hostSelectGame(hostPage, "Don't Get Caught");
+
     // Wait for the server to set the default rounds for the selected game
     await expect(hostPage.locator('input[type="number"][min="1"]')).toHaveValue("3", { timeout: 5000 });
 
@@ -261,15 +167,13 @@ test.describe("Registry-14 full game flow", () => {
     await hostPage.locator('input[type="number"][min="1"]').evaluate((el) => el.dispatchEvent(new Event("change", { bubbles: true })));
     await hostPage.locator('input[type="number"][min="10"]').fill("10");
     await hostPage.locator('input[type="number"][min="10"]').evaluate((el) => el.dispatchEvent(new Event("change", { bubbles: true })));
-    await hostPage.click('[data-testid="start-btn"]');
+    await hostStartGame(hostPage);
 
-    await expect(phone1.locator('[data-testid="phone-instructions"]')).toBeVisible({ timeout: 10_000 });
-    await phone1.click('[data-testid="got-it-btn"]');
-    await hostPage.click('[data-testid="got-it-btn"]');
+    await confirmInstructions(hostPage, [phone1]);
 
-    // Wait for scoreboard (10s round + transition phases)
+    // Wait for scoreboard (10s round + transition phases; ~23s observed serial, so keep generous headroom)
     try {
-      await expect(tvPage.locator('[data-testid="scoreboard-screen"]')).toBeVisible({ timeout: 25_000 });
+      await expect(tvPage.locator('[data-testid="scoreboard-screen"]')).toBeVisible({ timeout: 45_000 });
     } catch (e) {
       console.log("TV PAGE HTML:", await tvPage.content());
       throw e;
@@ -285,25 +189,32 @@ test.describe("Registry-14 full game flow", () => {
     await joinAsViewer(tvPage, code);
     await joinAsPlayer(phone1, code, "Alice");
 
-    await hostPage.locator('.card-name', { hasText: "Don't Get Caught" }).click();
+    await hostSelectGame(hostPage, "Don't Get Caught");
     await expect(hostPage.locator('input[type="number"][min="1"]')).toHaveValue("3", { timeout: 5000 });
     await hostPage.fill('input[type="number"][min="10"]', "30");
     await hostPage.locator('input[type="number"][min="10"]').evaluate((el) => el.dispatchEvent(new Event("change", { bubbles: true })));
-    await hostPage.click('[data-testid="start-btn"]');
+    await hostStartGame(hostPage);
 
-    // Confirm instructions if shown
-    await phone1.locator('[data-testid="got-it-btn"]').click().catch(() => {});
-    await hostPage.locator('[data-testid="got-it-btn"]').click().catch(() => {});
+    // Confirm instructions (state-based wait, not a best-effort click — Q5)
+    await confirmInstructions(hostPage, [phone1]);
     await expect(tvPage.locator('[data-testid="game-screen"]')).toBeVisible({ timeout: 20_000 });
 
     const timerEl = tvPage.locator('[data-testid="timer"]');
-    await expect(timerEl).toBeVisible();
+    await expect(timerEl).toHaveText(/^\d+$/, { timeout: 10_000 });
+    const t1 = parseInt((await timerEl.textContent())!, 10);
 
-    // Read timer twice, 2 seconds apart, confirm it decreased
-    const t1 = parseInt(await timerEl.textContent() ?? "99", 10);
-    await tvPage.waitForTimeout(2000);
-    const t2 = parseInt(await timerEl.textContent() ?? "99", 10);
-    expect(t1).toBeGreaterThan(t2);
+    // Poll until the displayed value drops below the initial reading —
+    // no fixed sleep, no "99" fallback masking a missing element (Q5).
+    await expect
+      .poll(
+        async () => {
+          const text = await timerEl.textContent();
+          const value = parseInt(text ?? "", 10);
+          return Number.isNaN(value) ? t1 : value;
+        },
+        { timeout: 10_000 },
+      )
+      .toBeLessThan(t1);
   });
 
   test("T08 — Phase transition: lobby → instructions → countdown → in_round", async () => {
@@ -315,13 +226,12 @@ test.describe("Registry-14 full game flow", () => {
     // TV lobby should show room code
     await expect(tvPage.locator('[data-testid="room-code"]')).toBeVisible();
 
-    await hostPage.locator('.card-name', { hasText: "Don't Get Caught" }).click();
-    await hostPage.click('[data-testid="start-btn"]');
+    await hostSelectGame(hostPage, "Don't Get Caught");
+    await hostStartGame(hostPage);
 
     // Instructions
     await expect(tvPage.locator('[data-testid="instructions-screen"]')).toBeVisible({ timeout: 10_000 });
-    await phone1.click('[data-testid="got-it-btn"]');
-    await hostPage.click('[data-testid="got-it-btn"]');
+    await confirmInstructions(hostPage, [phone1]);
 
     // Countdown
     await expect(tvPage.locator('[data-testid="countdown-screen"]')).toBeVisible({ timeout: 8_000 });

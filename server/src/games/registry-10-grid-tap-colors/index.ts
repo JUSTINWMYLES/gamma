@@ -115,7 +115,6 @@ export default class GridTapColorsGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "some";
   static override requiresSameRoom = true;
-  static override requiresSecondaryDisplay = true;
 
   // ── Instance state ───────────────────────────────────────────────
 

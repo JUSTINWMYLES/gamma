@@ -17,6 +17,9 @@ func main() {
 	defer stop()
 
 	cfg := app.LoadConfig()
+	if cfg.APIToken() == "" {
+		log.Printf("[tts-api] WARNING: TTS_API_TOKEN is not set — API auth is DISABLED; all /tts/* endpoints are open. Set TTS_API_TOKEN outside local dev.")
+	}
 	server, err := app.NewServer(ctx, cfg)
 	if err != nil {
 		log.Fatalf("failed to start tts api: %v", err)

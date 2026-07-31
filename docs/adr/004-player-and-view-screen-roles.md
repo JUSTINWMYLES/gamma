@@ -28,4 +28,4 @@ Two separate Vite apps exist (`client/tv` port 5173, `client/phone` port 5174) b
 - `RoomState.tvConnected` renamed to `viewScreenConnected` for clarity.
 - `colyseusClient.ts` exports `hostRoom()` (joins as `"view_screen"`) and `createRoom(name)` (joins as `"player"` and becomes host).
 - The setup wizard (3-step flow) runs on whichever client holds `hostSessionId` — TV screen if present, otherwise the creating player's phone.
-- Games that `requiresSecondaryDisplay` still gate on `state.viewScreenConnected`.
+- Games that `requiresTV` still gate on `state.viewScreenConnected`.

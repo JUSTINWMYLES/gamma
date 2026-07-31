@@ -119,7 +119,6 @@ export default class NewsBroadcastGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = true;
-  static override requiresSecondaryDisplay = true;
 
   private session: SessionData | null = null;
   private pendingScores: Map<string, number> = new Map();

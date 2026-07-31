@@ -90,7 +90,6 @@ export default class FireMatchBlowShakeGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "some";
   static override requiresSameRoom = false;
-  static override requiresSecondaryDisplay = false;
 
   /** Per-player progress, keyed by sessionId. */
   private playerProgress = new Map<string, PlayerProgress>();

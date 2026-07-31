@@ -157,7 +157,6 @@ export default class EscapeMazeGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "some";
   static override requiresSameRoom = false;
-  static override requiresSecondaryDisplay = false;
 
   /** "individual" or "team" — determined by player count. */
   private gameMode: "individual" | "team" = "individual";
@@ -705,10 +704,6 @@ export default class EscapeMazeGame extends BaseGame {
         escapeTimeMs: 0,
         lastMoveAt: 0,
       });
-
-      // Update replicated player state
-      p.x = this.startPos.x;
-      p.y = this.startPos.y;
     }
 
     // Send each player their role info
@@ -760,13 +755,6 @@ export default class EscapeMazeGame extends BaseGame {
     pos.x = newX;
     pos.y = newY;
     pos.lastMoveAt = now;
-
-    // Update replicated state
-    const player = this.room.state.players.get(sessionId);
-    if (player) {
-      player.x = newX;
-      player.y = newY;
-    }
 
     this._markPositionSyncDirty();
 

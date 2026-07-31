@@ -23,7 +23,7 @@ joinAsViewer(code): Promise<Room>    // join as display (role: "view_screen")
 All join/create calls are wrapped in `withConnectionTimeout` — throws `"Timed out connecting to the room"` if server unreachable.
 
 ### `types.ts` — shared TypeScript types
-`RoomState`, `PlayerState`, `Phase`, and other types shared between client and server. **Edit here first** when adding new state fields; ensure server Schema stays in sync.
+`RoomState`, `PlayerState`, `Phase`, and other types shared between client and server. **Edit here first** when adding new state fields; ensure server Schema stays in sync. `server/tests/client-shared-mirror.types.ts` type-checks that every mirrored field exists on the server Schema (Q9) — a drift fails `tsc -p server/tsconfig.test.json`. Also exports the shared join-role types: `Role` (wire: `"player" | "view_screen"`), `ClientRole` (UI/session: `"player" | "viewer"`), and `toWireRole()` (Q7).
 
 ### `playerIconDesign.ts` — player icon serialization
 Parsing, sanitization, and serialization of player icon designs. Used by `components/PlayerIcon.svelte` and `components/IconDesignEditor.svelte`.

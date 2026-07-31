@@ -712,10 +712,12 @@ describe("MedicalStoryGame timed payloads", () => {
 
     await game.runRound(1);
 
-    const broadcasts = room.broadcast.mock.calls.map(([type, payload]: [string, Record<string, unknown>]) => ({
-      type,
-      payload,
-    }));
+    const broadcasts: { type: string; payload: Record<string, unknown> }[] = room.broadcast.mock.calls.map(
+      ([type, payload]: [string, Record<string, unknown>]) => ({
+        type,
+        payload,
+      }),
+    );
 
     for (const type of ["ms_role_phase", "ms_phase_preview", "ms_submission_phase", "ms_voting_phase"]) {
       const matching = broadcasts.filter((event) => event.type === type);

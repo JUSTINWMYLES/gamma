@@ -16,13 +16,20 @@ function createPlayer(id: string, name: string, overrides: Partial<PlayerState> 
 }
 
 function createRoomHarness() {
-  const room = Object.create(GammaRoom.prototype) as GammaRoom & {
+  // Structural harness type instead of `GammaRoom & {...}`: GammaRoom declares
+  // these members private, and intersecting a private member with a public
+  // declaration reduces the whole intersection to `never`.
+  const room = Object.create(GammaRoom.prototype) as {
     state: any;
     game: any;
     allowReconnection: ReturnType<typeof vi.fn>;
     pendingReconnects: Map<string, { sessionId: string; name: string }>;
     messageRateMap: Map<string, { count: number; windowStart: number }>;
+    customizeLastAt: Map<string, number>;
     viewScreenSessionId: string | null;
+    viewScreenSessionIds: Set<string>;
+    _slotCleanupTimers: Map<string, ReturnType<typeof setTimeout>>;
+    onLeave: GammaRoom["onLeave"];
     _schedulePlayerSlotCleanup: (sessionId: string) => void;
     _cleanupExpiredPlayerSlot: (sessionId: string) => void;
     _onPlayerJoin: (client: { sessionId: string }, options: { role: "player"; name: string }) => void;

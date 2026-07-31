@@ -81,8 +81,11 @@ describe("Game plugin auto-discovery", () => {
 
   it("all game plugins declare required instance methods", () => {
     for (const GameClass of ALL_GAMES) {
+      // `runRound`/`scoreRound` are protected on BaseGame subclasses, so index
+      // through a record view of the prototype.
+      const proto = GameClass.prototype as unknown as Record<string, unknown>;
       for (const method of REQUIRED_METHODS) {
-        expect(typeof GameClass.prototype[method]).toBe("function");
+        expect(typeof proto[method]).toBe("function");
       }
     }
   });

@@ -59,8 +59,10 @@ func (r *GammaInstanceReconciler) reconcileClientDeployment(ctx context.Context,
 									Protocol:      corev1.ProtocolTCP,
 								},
 							},
-							Env:       clientEnv,
-							Resources: instance.Spec.Client.Resources,
+							Env: clientEnv,
+							// D9: Guaranteed-QoS defaults (50m/64Mi) unless the
+							// spec overrides resources.
+							Resources: guaranteedResources(instance.Spec.Client.Resources, "50m", "64Mi"),
 							// D8: restricted Pod Security. The client image
 							// (nginx-unprivileged) runs as uid 101.
 							SecurityContext: restrictedContainerSecurityContext(int64Ptr(101)),

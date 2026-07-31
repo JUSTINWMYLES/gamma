@@ -16,7 +16,7 @@
 4. [Operator Implementation (kubebuilder)](#4-operator-implementation-kubebuilder)
 5. [Helm Chart (Operator Bootstrap)](#5-helm-chart-operator-bootstrap)
 6. [WebSocket Sticky Sessions](#6-websocket-sticky-sessions)
-7. [Redis Backend for Game State](#7-redis-backend-for-game-state)
+7. [Redis Backend (Room Directory & Presence)](#7-redis-backend-room-directory--presence)
 8. [Autoscaling (Optional)](#8-autoscaling-optional)
 9. [Local Development (`make dev`) Compatibility](#9-local-development-make-dev-compatibility)
 10. [Multi-Region & Session Redundancy](#10-multi-region--session-redundancy)
@@ -112,7 +112,7 @@ Only three things:
 | `Service` (server) | Exposes the WebSocket server with session affinity |
 | `Deployment` (client) | Runs nginx pods serving the Svelte SPA |
 | `Service` (client) | Exposes the client deployment |
-| `StatefulSet` (Redis) | Runs Redis for game state persistence |
+| `StatefulSet` (Redis) | Runs Redis for the Colyseus room directory/presence and the TTS job queue |
 | `Service` (Redis) | Headless service for Redis DNS |
 | `PersistentVolumeClaim` (Redis) | Data persistence for Redis |
 | `ConfigMap` (Redis) | Redis configuration |
@@ -665,17 +665,24 @@ terminated. To minimize disruption:
 
 ---
 
-## 7. Redis Backend for Game State
+## 7. Redis Backend (Room Directory & Presence)
 
 ### Why Redis?
 
-In a multi-pod Kubernetes deployment, game state cannot live in a single
-process's memory. Redis provides:
+Colyseus `RedisPresence`/`RedisDriver` use Redis to coordinate the server
+process. Concretely, Redis holds:
 
-- **Shared state**: All server pods can read/write game room state.
-- **Presence**: Colyseus' presence API can use Redis to track which rooms exist
-  across all pods.
-- **Pub/Sub**: Inter-pod communication for room events.
+- **Room directory**: which rooms exist and which process hosts them, so
+  matchmaking can find rooms across pods.
+- **Presence**: Colyseus' presence API state (seat reservations, room counts).
+- **Pub/Sub**: inter-pod communication for room events.
+- **TTS job queue**: News Broadcast TTS job metadata (`gamma:tts:*` keys).
+
+Critically, **in-room game state is not in Redis**. Room state (scores, phase,
+round data) lives in the memory of the Colyseus room process and is pod-local;
+Redis persistence (AOF on the PVC) therefore provides no in-game HA
+durability, and server replicas are capped at 1 (a second pod cannot host the
+rooms created on the first — see `operator/AGENTS.md` "Single server replica").
 
 ### Redis Architecture
 
@@ -977,6 +984,10 @@ For the initial implementation:
 
 1. **No cross-region replication** — each region is self-contained.
 2. **Redis persistence** within each region via AOF (append-only file) on PVC.
+   This persists only what Redis actually holds — the Colyseus room directory /
+   presence and TTS queue metadata. In-room game state is pod-local (server
+   replicas are capped at 1) and is **not** in Redis, so Redis provides no
+   in-game HA durability.
 3. **Pod-level redundancy** — multiple server replicas per region. If one pod
    dies, new rooms are created on surviving pods. In-flight rooms on the dead
    pod are lost, but Colyseus reconnection handles transient disconnects.

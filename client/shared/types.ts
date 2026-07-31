@@ -19,7 +19,48 @@ export type Phase =
   | "scoreboard"
   | "game_over";
 
+/**
+ * Canonical join roles sent to the server on the wire (Q7).
+ * Mirrors the role constants in `server/src/rooms/GammaRoom.ts` — the two
+ * packages cannot import each other, so keep them in sync manually.
+ */
+export type Role = "player" | "view_screen";
+
+export const ROLE_PLAYER: Role = "player";
+export const ROLE_VIEW_SCREEN: Role = "view_screen";
+
+/**
+ * Client-side session/UI role names. `"viewer"` is the local alias for the
+ * wire role `"view_screen"` (the server still accepts `"viewer"` as a legacy
+ * alias at the trust boundary, but the official client always sends the
+ * canonical wire role via `toWireRole`).
+ */
+export type ClientRole = "player" | "viewer";
+
+/** Map a client-side role to the canonical wire role sent at join time. */
+export function toWireRole(role: ClientRole): Role {
+  return role === "viewer" ? ROLE_VIEW_SCREEN : ROLE_PLAYER;
+}
+
 export type DevicePermissionState = "unknown" | "granted" | "denied";
+
+/**
+ * registry-14 (Don't Get Caught) per-player game fields. Server-side these
+ * live on the `DontGetCaughtPlayerState` schema
+ * (`server/src/schema/DontGetCaughtPlayerState.ts`), replicated via
+ * `RoomState.dgcPlayers` keyed by player sessionId — quarantined off the
+ * global `PlayerState` shared by every game (Q9). They are grouped here so
+ * the boundary is explicit; game-specific client code should reference this
+ * interface (or `DontGetCaughtPlayerState`) rather than treating the fields
+ * as universally meaningful.
+ */
+export interface DontGetCaughtPlayerFields {
+  x: number;
+  y: number;
+  isDetected: boolean;
+  detectionMeter: number;
+  timesCaught: number;
+}
 
 export interface PlayerState {
   id: string;
@@ -27,6 +68,7 @@ export interface PlayerState {
   score: number;
   isReady: boolean;
   isConnected: boolean;
+  disconnectedAt: number;
   isEliminated: boolean;
   bracketSeed: number;
   currentMatchOpponentId: string;
@@ -37,13 +79,13 @@ export interface PlayerState {
   iconDesign: string;
   micPermission: DevicePermissionState;
   motionPermission: DevicePermissionState;
-  // registry-14
-  x: number;
-  y: number;
-  isDetected: boolean;
-  detectionMeter: number;
-  timesCaught: number;
 }
+
+/** Mirror of the server `DontGetCaughtPlayerState` schema — registry-14's
+ * per-player game state, replicated via `RoomState.dgcPlayers` (keyed by
+ * player sessionId). Compile-time-linked to the server schema by
+ * `server/tests/client-shared-mirror.types.ts` (Q9). */
+export interface DontGetCaughtPlayerState extends DontGetCaughtPlayerFields {}
 
 /**
  * Central default for `PlayerState`. Spread this anywhere a synthetic,
@@ -57,6 +99,7 @@ export const DEFAULT_PLAYER_STATE: PlayerState = {
   score: 0,
   isReady: false,
   isConnected: false,
+  disconnectedAt: 0,
   isEliminated: false,
   bracketSeed: 0,
   currentMatchOpponentId: "",
@@ -66,11 +109,6 @@ export const DEFAULT_PLAYER_STATE: PlayerState = {
   iconDesign: "",
   micPermission: "unknown",
   motionPermission: "unknown",
-  x: 0,
-  y: 0,
-  isDetected: false,
-  detectionMeter: 0,
-  timesCaught: 0,
 };
 
 export interface GameConfig {
@@ -105,6 +143,11 @@ export interface RoomState {
   gameConfig: GameConfig;
   /** Multiple guards, keyed by index string ("0", "1", …). */
   guards: Map<string, GuardState>;
+  /**
+   * registry-14 per-player game state (position, detection, catches),
+   * keyed by player sessionId. Only populated while registry-14 is active.
+   */
+  dgcPlayers: Map<string, DontGetCaughtPlayerState>;
   /** JSON-serialised flat tile array for the current procedural map. */
   mapTiles: string;
   mapWidth: number;
@@ -287,7 +330,8 @@ export interface GameMeta {
   detailDescription: string;
   activityLevel: "none" | "some" | "full";
   requiresSameRoom: boolean;
-  requiresSecondaryDisplay: boolean;
+  /** Mirrors the server-side `BaseGame.requiresTV` — game cannot start without a connected view screen. */
+  requiresTV: boolean;
   minPlayers: number;
   maxPlayers: number;
   tags: string[];
@@ -305,7 +349,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     detailDescription: "Players face off in a single-elimination bracket. Each match starts a random countdown (5–20 seconds) and both players tap their screen as fast as possible. Highest tap count wins the match and advances. The bracket continues until a champion is crowned. Great for quick warm-up rounds or tournament-style play.",
     activityLevel: "none",
     requiresSameRoom: false,
-    requiresSecondaryDisplay: false,
+    requiresTV: false,
     minPlayers: 2,
     maxPlayers: 16,
     tags: ["competitive", "bracket", "speed"],
@@ -319,7 +363,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     detailDescription: "A procedurally generated maze appears on each player's phone. Tilt, swipe, or tap to navigate your way to the exit before time runs out. In team mode, four players each control a different direction — coordination is key! Mazes get more complex each round.",
     activityLevel: "some",
     requiresSameRoom: false,
-    requiresSecondaryDisplay: false,
+    requiresTV: false,
     minPlayers: 1,
     maxPlayers: 16,
     tags: ["puzzle", "maze", "team"],
@@ -333,7 +377,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     detailDescription: "A target sound plays for everyone to hear. Each player then records their best imitation using their phone's microphone. The system compares amplitude and waveform patterns to score accuracy. Players can see a visual comparison of their recording versus the target. Multiple rounds with increasingly tricky sounds.",
     activityLevel: "none",
     requiresSameRoom: true,
-    requiresSecondaryDisplay: false,
+    requiresTV: false,
     minPlayers: 2,
     maxPlayers: 12,
     tags: ["audio", "creative", "turn-based"],
@@ -347,7 +391,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     detailDescription: "One phone becomes the 'hot potato' for the entire round. The screen shows who to physically pass the phone to next. The receiver presses a button to confirm they have it, then the next target appears. When the hidden timer expires, whoever is holding the potato loses points. A voting round determines if anyone was unfairly slow to accept.",
     activityLevel: "some",
     requiresSameRoom: true,
-    requiresSecondaryDisplay: false,
+    requiresTV: false,
     minPlayers: 2,
     maxPlayers: 12,
     tags: ["physical", "party", "fast"],
@@ -361,7 +405,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     detailDescription: "Players navigate a top-down procedurally generated map, avoiding AI guards with vision cones. Stay hidden behind walls, time your movements, and reach the exit. Guards patrol, investigate sounds, and chase detected players. Each round adds more guards and the map gets trickier. Getting caught fills your detection meter — three strikes and you're out.",
     activityLevel: "none",
     requiresSameRoom: false,
-    requiresSecondaryDisplay: false,
+    requiresTV: false,
     minPlayers: 1,
     maxPlayers: 12,
     tags: ["stealth", "strategy"],
@@ -375,7 +419,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     detailDescription: "A multi-stage physical game using your phone's sensors. First, swipe to strike a match. Then blow into the microphone to grow the flame. Shake your phone to fan the campfire to full blaze. Finally, tap rapidly to extinguish it. Fastest overall time wins. Uses accelerometer and microphone for an immersive experience.",
     activityLevel: "some",
     requiresSameRoom: false,
-    requiresSecondaryDisplay: false,
+    requiresTV: false,
     minPlayers: 1,
     maxPlayers: 16,
     tags: ["physical", "sensor", "fast"],
@@ -389,7 +433,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     detailDescription: "A cartoon yak covered in shaggy fur appears on your screen. Swipe in the right direction to shave off patches of fur before the timer expires. But the yak fidgets! Miss a swipe and the yak shifts position, costing you precious time. Precision and speed matter — highest percentage shaved wins.",
     activityLevel: "none",
     requiresSameRoom: false,
-    requiresSecondaryDisplay: false,
+    requiresTV: false,
     minPlayers: 1,
     maxPlayers: 16,
     tags: ["swipe", "reflex", "funny"],
@@ -403,7 +447,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     detailDescription: "Everyone receives the same secret instruction on their phone — except one player, who gets a different one. Players perform their actions in the same room, trying to blend in. After the performance phase, everyone discusses and votes on who they think had the odd instruction. The odd one scores if they avoid detection; others score if they identify them correctly.",
     activityLevel: "none",
     requiresSameRoom: true,
-    requiresSecondaryDisplay: false,
+    requiresTV: false,
     minPlayers: 3,
     maxPlayers: 12,
     tags: ["social", "deduction", "voting"],
@@ -417,7 +461,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     detailDescription: "Browse absurd marketplace listings — from haunted toasters to slightly cursed bicycles. Each item has a hidden reserve price. Place the lowest bid you think the seller will still accept. Too high and you overpay, too low and the seller rejects your offer entirely. In 'funny messages' mode, write creative lowball responses instead of bidding. Results review shows every listing and response for maximum laughs.",
     activityLevel: "none",
     requiresSameRoom: false,
-    requiresSecondaryDisplay: false,
+    requiresTV: false,
     minPlayers: 2,
     maxPlayers: 12,
     tags: ["bidding", "strategy", "funny"],
@@ -431,7 +475,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     detailDescription: "The server generates a random target color displayed on the TV. Each player's phone shows a color-mixing canvas with five virtual paint buckets: red, yellow, blue, white, and black. Adjust the amounts to blend a custom color in real time. Submit your mix when ready — the server computes perceptual color distance (CIE deltaE) to rank players from closest to farthest. Supports bracket matchmaking for tournament play.",
     activityLevel: "none",
     requiresSameRoom: false,
-    requiresSecondaryDisplay: true,
+    requiresTV: true,
     minPlayers: 2,
     maxPlayers: 16,
     tags: ["creative", "color", "competitive"],
@@ -445,7 +489,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     detailDescription: "Lay phones out in a grid formation. Each turn, one player is announced, then one phone lights up at a time and must be tapped before the next one appears. Every player completes the full random sequence across the whole grid. Scores are awarded for the fastest overall completion, fastest average press time, and fastest individual press.",
     activityLevel: "some",
     requiresSameRoom: true,
-    requiresSecondaryDisplay: true,
+    requiresTV: true,
     minPlayers: 2,
     maxPlayers: 32,
     tags: ["physical", "speed", "memory", "competitive"],
@@ -459,7 +503,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     detailDescription: "Players are split into two teams. Each phone displays 1–2 consecutive letters of a hidden word. Teams must physically arrange their phones in the correct order to spell the word within 60 seconds. One random phone per team has a 'Done' button to lock in the team's answer. The fastest correct team wins the round. Words are 5–10 letters long, and all valid arrangements are shown at the end.",
     activityLevel: "some",
     requiresSameRoom: true,
-    requiresSecondaryDisplay: false,
+    requiresTV: false,
     minPlayers: 6,
     maxPlayers: 20,
     tags: ["team", "physical", "word", "party"],
@@ -473,7 +517,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     detailDescription: "Each round, the lobby is shuffled and every player is secretly assigned another player as their outlaw target. Phones show an old-west poster template with missing fields for the wanted condition, bounty, and reason. Players fill in as many or as few fields as they like, using the target player's icon as the portrait. The completed posters are displayed one by one for ten seconds each, then everyone votes for their favourite creation.",
     activityLevel: "none",
     requiresSameRoom: false,
-    requiresSecondaryDisplay: false,
+    requiresTV: false,
     minPlayers: 2,
     maxPlayers: 12,
     tags: ["creative", "voting", "party", "western"],
@@ -487,7 +531,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     detailDescription: "A random player picks a sound category (animals, evil laughs, vehicles, yells, etc.). Everyone else selects a GIF that matches the category. GIFs get shuffled and reassigned — you record audio over someone else's GIF pick. All combinations are played back and everyone votes for the funniest pairing. Pure creative chaos.",
     activityLevel: "none",
     requiresSameRoom: true,
-    requiresSecondaryDisplay: false,
+    requiresTV: false,
     minPlayers: 2,
     maxPlayers: 12,
     tags: ["audio", "creative", "voting"],
@@ -501,7 +545,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     detailDescription: "A patient arrives by ambulance and everyone votes to assign roles: patient, doctor, and nurse. Then work through four creative rounds — describe the patient's complaint, invent a hilariously made-up diagnosis with optional ridiculous tests, devise an emergency procedure, and finish the doctor's open-ended brag. After each phase, vote for the funniest entry, with some roles getting double voting power in their specialty phase.",
     activityLevel: "none",
     requiresSameRoom: false,
-    requiresSecondaryDisplay: false,
+    requiresTV: false,
     minPlayers: 3,
     maxPlayers: 12,
     tags: ["creative", "voting", "party", "funny"],
@@ -515,7 +559,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     detailDescription: "Two players at a time face off in a same-room western duel. After a short match preview, both players calibrate while standing back-to-back, take three paces apart, then wait for the draw signal. The server only accepts shots after the signal and only when the phone has fully turned and is held in a sideways aiming pose. First valid shot wins and advances through the single-elimination bracket.",
     activityLevel: "some",
     requiresSameRoom: true,
-    requiresSecondaryDisplay: true,
+    requiresTV: true,
     minPlayers: 2,
     maxPlayers: 16,
     tags: ["western", "bracket", "reaction", "sensor"],
@@ -529,7 +573,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     detailDescription: "Everyone writes one fake headline, then gets somebody else's headline to turn into a full absurd broadcast. On your phone, choose media, write a short caption script, and pick an anchor voice. The TV presents each finished segment visually in captions-only mode for now, then the room votes for the best newscast.",
     activityLevel: "none",
     requiresSameRoom: true,
-    requiresSecondaryDisplay: true,
+    requiresTV: true,
     minPlayers: 2,
     maxPlayers: 12,
     tags: ["creative", "tv", "captions", "voting"],
@@ -543,7 +587,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     detailDescription: "A random player picks a category (or types their own). Everyone — including the chooser — submits one unique entry for that category. Then the full list is revealed and each player has 90 seconds to assign every entry to a tier: S, A, B, C, or D. The consensus tier for each entry is determined by majority vote. Players who predicted the group's verdict earn points — S-tier correct votes score the most!",
     activityLevel: "none",
     requiresSameRoom: false,
-    requiresSecondaryDisplay: false,
+    requiresTV: false,
     minPlayers: 2,
     maxPlayers: 16,
     tags: ["social", "voting", "creative", "party"],
@@ -563,11 +607,11 @@ export function getGameUnavailableReason(
   if (game.requiresSameRoom && state.locationMode === "remote") {
     return "Requires same-room play";
   }
-  if (game.requiresSecondaryDisplay && !state.hasSecondaryDisplay) {
+  if (game.requiresTV && !state.hasSecondaryDisplay) {
     return "Requires a TV / secondary display";
   }
   // If host selected shared display and game requires it, block until display actually joins
-  if (game.requiresSecondaryDisplay && state.hasSecondaryDisplay && !state.viewScreenConnected) {
+  if (game.requiresTV && state.hasSecondaryDisplay && !state.viewScreenConnected) {
     return "Waiting for display to connect";
   }
   if (state.activityLevel !== "" && game.activityLevel !== state.activityLevel) {

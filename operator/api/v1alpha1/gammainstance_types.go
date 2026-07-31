@@ -13,7 +13,10 @@ type GammaInstanceSpec struct {
 	Server ServerSpec `json:"server"`
 	// Client configuration for the nginx SPA frontend.
 	Client ClientSpec `json:"client"`
-	// Redis configuration for game state persistence.
+	// Redis configuration. Colyseus RedisPresence/RedisDriver share only the
+	// room directory and presence across pods (plus the TTS job queue);
+	// in-room game state is pod-local and is NOT persisted in Redis (server
+	// replicas are capped at 1), so Redis provides no in-game HA durability.
 	// +optional
 	Redis RedisSpec `json:"redis,omitempty"`
 	// TTS provisions News Broadcast speech synthesis infrastructure.
@@ -73,6 +76,13 @@ type ServerSpec struct {
 	//   layer is deployed, enabling multi-replica room-aware routing.
 	// +optional
 	Annotations map[string]string `json:"annotations,omitempty"`
+	// AllowedOrigins lists the browser origins permitted to connect to the
+	// server (HTTP CORS + WebSocket origin validation). The operator joins the
+	// entries with commas into the server container's ALLOWED_ORIGINS env var.
+	// When empty, the server fails closed and only allows same-origin requests
+	// (D19). Example: ["https://gamma.example.com"].
+	// +optional
+	AllowedOrigins []string `json:"allowedOrigins,omitempty"`
 }
 
 // SecretEnvVar describes a single environment variable whose value is sourced
@@ -109,7 +119,8 @@ type ClientSpec struct {
 
 // RedisSpec defines the desired state for the Redis component.
 type RedisSpec struct {
-	// Whether to deploy a Redis StatefulSet for game state.
+	// Whether to deploy a Redis StatefulSet (room directory/presence and TTS
+	// queue metadata only — in-room game state stays pod-local).
 	// +kubebuilder:default=true
 	// +optional
 	Enabled *bool `json:"enabled,omitempty"`
@@ -439,6 +450,9 @@ type GammaInstanceStatus struct {
 	// +optional
 	TTSObjectStoreEndpoint string `json:"ttsObjectStoreEndpoint,omitempty"`
 	// TTS object store console endpoint.
+	// Deprecated: the SeaweedFS filer/console port is no longer exposed on the
+	// object store Service (D7) — it is reachable only on the pod IP. This
+	// field is always empty.
 	// +optional
 	TTSObjectStoreConsoleEndpoint string `json:"ttsObjectStoreConsoleEndpoint,omitempty"`
 	// Status conditions for each component.

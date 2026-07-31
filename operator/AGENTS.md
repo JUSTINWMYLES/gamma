@@ -11,6 +11,12 @@ Go operator managing the `GammaInstance` CRD. Declaratively provisions all infra
 | `internal/controller/server.go` | Server Deployment + Service |
 | `internal/controller/client.go` | Client Deployment + Service |
 | `internal/controller/redis.go` | Redis StatefulSet + ConfigMap + Service |
+| `internal/controller/redis_auth.go` | Redis auth Secret provisioning (D2) |
+| `internal/controller/object_store_auth.go` | Object-store credential provisioning (D1) |
+| `internal/controller/tts_api_auth.go` | TTS API bearer-token Secret provisioning (D3) |
+| `internal/controller/security.go` | Restricted pod/container security contexts (D8) |
+| `internal/controller/resources.go` | Guaranteed-QoS default resources (D9) |
+| `internal/controller/pdb.go` | PodDisruptionBudgets for single-replica stateful workloads (D18) |
 | `internal/controller/networking.go` | Ingress (WebSocket-aware nginx) |
 | `internal/controller/autoscaling.go` | HPA for server |
 | `cmd/main.go` | Operator entrypoint |
@@ -24,6 +30,7 @@ spec:
     replicas: 1
     port: 2567
     resources: {}
+    allowedOrigins: []   # joined into ALLOWED_ORIGINS; empty = fail-closed same-origin
     env: []
     envFrom: []
   client:
@@ -57,11 +64,20 @@ spec:
 ```
 
 ## RECONCILE ORDER
-`Redis → Server → Client → Ingress → HPA → update CR status`
+`Redis(+PDB) → ObjectStore(+PDB) → TTS auth Secret → TTS API/Worker → Server → Client → Ingress → HPA → update CR status`
 
 Status phases: `Deploying` → `Running` | `Degraded` | `Failed`
 
 ## CRITICAL IMPLEMENTATION DETAILS
+- **Error semantics (D11)**: permanent spec/validation errors (replicas>1 without proxy, TTS without Redis) go through `setFailedStatus` → Phase=`Failed`, no error returned (no requeue — a spec edit retriggers reconcile). Child-resource reconcile failures go through `transientError` → phase untouched, condition with Reason `ReconcileError`, error returned for rate-limited requeue.
+- **Status writes (D12)**: never write status on the object held across reconcile steps — use `updateStatusWithRetry` (re-fetch + `RetryOnConflict`).
+- **Finalizer (D13)**: `gamma.io/gammainstance-finalizer` deletes the Redis StatefulSet's VolumeClaimTemplate PVCs (`data-<instance>-redis-*`) on instance deletion; they have no owner reference to the GammaInstance and are not garbage-collected.
+- **TTS API auth (D3)**: when `tts.enabled`, the operator provisions `<instance>-tts-api-auth` (key `token`, 32-char random, generated once and reused) and injects `TTS_API_TOKEN` from it into the TTS API Deployment and the gamma server Deployment. The TTS API enforces `Authorization: Bearer <token>` when set; the worker never calls the API and gets no token.
+- **Guaranteed QoS (D9)**: every managed workload gets `requests == limits` via `guaranteedResources(spec, cpu, memory)` — explicit `spec.<component>.resources` pass through untouched; empty specs get fixed defaults (server 250m/512Mi, client 50m/64Mi, redis 100m/256Mi, seaweedfs 250m/512Mi, tts-api 100m/256Mi, tts-worker 1000m/2Gi).
+- **PodDisruptionBudgets (D18)**: single-replica Redis and SeaweedFS get a PDB with `maxUnavailable: 0` so voluntary disruption (node drain) blocks instead of evicting the only replica ungracefully. Rolling updates are unaffected (they bypass the eviction API).
+- **Origin allowlist (D19)**: `spec.server.allowedOrigins` is joined with commas into the server container's `ALLOWED_ORIGINS` env; empty/absent leaves it unset so the server fails closed to same-origin requests.
+- **Graceful drain (D20)**: server preStop `sleep 65` + `terminationGracePeriodSeconds: 90` — the drain must cover `RECONNECT_GRACE_SECONDS` (up to 60s) so rolling updates don't kill reclaimable sessions.
+- **Object store ports (D7)**: only the S3 API port is exposed on the SeaweedFS Service (and published in compose); the filer/console port 9333 is internal-only. `status.ttsObjectStoreConsoleEndpoint` is deprecated and always empty.
 - **Single server replica**: Colyseus rooms live in local memory. With >1 server replica, a player joining an existing room may land on a pod that does not host the room, causing "seat reservation expired". Keep `spec.server.replicas: 1` unless you deploy a `@colyseus/proxy` layer for room-aware routing.
 - **Sticky sessions**: Server Service uses `SessionAffinity: ClientIP` (3600s timeout). This is a secondary safety net, but it is NOT sufficient for multi-replica Colyseus setups because ingress routing happens first.
 - **WebSocket ingress**: `/ws` → server port, `/` → client port. Nginx annotations for proxy-http-version 1.1 and connection upgrade are auto-added.
@@ -75,12 +91,20 @@ helm install gamma-operator ./helm/gamma-operator \
   --set image.tag=latest
 ```
 
+## CRD MANIFESTS (D17)
+The CRD has one canonical source: `controller-gen` output written to `k8s/crds/gamma.io_gammainstances.yaml` by `make manifests` (operator/). The Helm copy `helm/gamma-operator/templates/crds/gamma.io_gammainstances.yaml` is **generated** by the same target (adds the `crds.install` guard + chart labels). Never edit either YAML by hand — change `gammainstance_types.go`, then run `make generate manifests` (or root `make operator-manifests`). RBAC lives in two places that must stay in sync: the `+kubebuilder:rbac` markers in `gammainstance_controller.go` and `helm/gamma-operator/templates/clusterrole.yaml`.
+
 ## EXAMPLE CRs
 | File | Use case |
 |------|---------|
 | `k8s/examples/basic.yaml` | Minimal dev deployment |
 | `k8s/examples/constrained.yaml` | Tight resource limits, no ingress/HPA |
 | `k8s/examples/production.yaml` | Replicas, HPA, ingress + TLS, Redis PVC |
+
+## TESTING
+- `make test` (or `go test ./...`) runs the controller suite in `internal/controller/gammainstance_controller_test.go`.
+- The tests use the controller-runtime **fake client** (`fake.NewClientBuilder`), not envtest — no etcd/kube-apiserver binaries or `KUBEBUILDER_ASSETS` setup are required, so CI (`go test ./...`) runs the full suite with nothing extra installed.
+- If a test ever needs real apiserver validation (e.g. CRD schema/CEL checks), switch it to envtest via `setup-envtest` and document the setup here.
 
 ## ANTI-PATTERNS
 - Never edit `zz_generated.deepcopy.go` — run `make generate` instead.

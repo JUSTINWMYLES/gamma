@@ -144,12 +144,6 @@ export abstract class BaseGame {
    */
   static requiresSameRoom: boolean = false;
 
-  /**
-   * If true, the game requires a secondary TV/display screen.
-   * (e.g. TV client must be connected for meaningful gameplay.)
-   */
-  static requiresSecondaryDisplay: boolean = false;
-
   // ── Instance ─────────────────────────────────────────────────────────────
 
   protected room: Room<RoomState>;
