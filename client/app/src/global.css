@@ -98,6 +98,25 @@ body {
   overscroll-behavior-y: none;
 }
 
+/* ── Semantic theme utilities (C12) ──────────────────────────────────────────
+ * Theme-aware utility classes backed by the semantic CSS variables above.
+ * Prefer these (or arbitrary-value `bg-[var(--bg-surface)]`) over hardcoded
+ * Tailwind gray/slate shades so light mode is correct by construction rather
+ * than relying on the .light override list further down. New surfaces should
+ * use these; existing hardcoded surfaces can migrate incrementally.
+ */
+.bg-app-base        { background-color: var(--bg-base); }
+.bg-app-surface     { background-color: var(--bg-surface); }
+.bg-app-surface-alt { background-color: var(--bg-surface-alt); }
+.bg-app-surface-dim { background-color: var(--bg-surface-dim); }
+.bg-app-overlay     { background-color: var(--bg-overlay); }
+.text-app-primary   { color: var(--text-primary); }
+.text-app-secondary { color: var(--text-secondary); }
+.text-app-muted     { color: var(--text-muted); }
+.text-app-faint     { color: var(--text-faint); }
+.border-app         { border-color: var(--border-default); }
+.border-app-strong  { border-color: var(--border-strong); }
+
 /*
  * ── Light-mode Tailwind overrides ─────────────────────────────────────────────
  * Rather than adding dark: variants to 225+ class instances across 20+ files,
@@ -353,10 +372,15 @@ body {
 .light .from-slate-900 { --tw-gradient-from: #f8fafc !important; }
 .light .via-slate-900  { --tw-gradient-stops: var(--tw-gradient-from), #f8fafc var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
 .light .to-slate-900   { --tw-gradient-to: #f8fafc !important; }
+.light .bg-slate-950\/95 { background-color: rgba(248,250,252,0.95) !important; }
 .light .bg-slate-950\/90 { background-color: rgba(248,250,252,0.9) !important; }
+.light .bg-slate-950\/70 { background-color: rgba(248,250,252,0.7) !important; }
 .light .bg-slate-900\/90 { background-color: rgba(255,255,255,0.9) !important; }
 .light .bg-slate-900\/85 { background-color: rgba(255,255,255,0.85) !important; }
 .light .bg-slate-900\/80 { background-color: rgba(255,255,255,0.8) !important; }
+.light .bg-slate-900\/70 { background-color: rgba(255,255,255,0.7) !important; }
+.light .bg-slate-900\/50 { background-color: rgba(255,255,255,0.5) !important; }
+.light .bg-slate-900\/40 { background-color: rgba(255,255,255,0.4) !important; }
 .light .bg-slate-800\/80 { background-color: rgba(241,245,249,0.8) !important; }
 .light .bg-slate-800\/50 { background-color: rgba(241,245,249,0.5) !important; }
 .light .border-slate-800 { border-color: #e2e8f0 !important; }

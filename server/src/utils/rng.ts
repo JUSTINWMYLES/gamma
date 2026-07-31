@@ -36,6 +36,19 @@ export function seededShuffle<T>(arr: T[], seed: number): T[] {
 }
 
 /**
+ * Deterministic FNV-1a 32-bit hash of a string. Use to derive a numeric seed
+ * from a stable string (e.g. room code, heat id) so RNG is reproducible and
+ * auditable instead of `Math.random()`/`Date.now()` (S1–S8, S25, S36, S47, S53).
+ */
+export function stringSeed(value: string): number {
+  let seed = 0x811c9dc5;
+  for (let i = 0; i < value.length; i++) {
+    seed = Math.imul(seed ^ value.charCodeAt(i), 16777619) >>> 0;
+  }
+  return seed >>> 0;
+}
+
+/**
  * Generate a 4-character room code.
  * Excludes visually ambiguous characters (0/O, 1/I, 5/S, 2/Z).
  * Uses crypto.randomBytes instead of Math.random() per project convention.

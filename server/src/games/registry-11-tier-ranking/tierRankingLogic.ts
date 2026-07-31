@@ -257,3 +257,14 @@ export const MIN_PLAYERS = 2;
 
 /** Maximum number of supported players. */
 export const MAX_PLAYERS = 16;
+
+/**
+ * Maximum accepted length (in code units) for a category or entry string.
+ * The client enforces maxlength=60 on its inputs, but a raw-WebSocket client is
+ * not bound by the UI — without a server-side cap a malicious client could send
+ * multi-megabyte strings that get replicated to every connected player (memory
+ * + bandwidth amplification, S26). This hard cap is enforced before any string
+ * is stored or broadcast.
+ */
+export const MAX_CATEGORY_LENGTH = 60;
+export const MAX_ENTRY_LENGTH = 60;

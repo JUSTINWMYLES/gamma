@@ -28,6 +28,7 @@ import MedicalStoryTV from "./MedicalStoryTV.svelte";
 import WantedAdTV from "./WantedAdTV.svelte";
 import WesternStandoffTV from "./WesternStandoffTV.svelte";
 import NewsBroadcastTV from "./NewsBroadcastTV.svelte";
+import BracketTV from "./BracketTV.svelte";
 
 interface ViewerGameComponentProps {
   room: Room;
@@ -59,6 +60,18 @@ const REGISTRY: Record<string, ViewerGameEntry> = {
   "registry-44-western-standoff":     { component: WesternStandoffTV },
   "registry-45-news-broadcast":       { component: NewsBroadcastTV },
 };
+
+/**
+ * Shared bracket-tree component (§3.6). Not a standalone game; embeddable by
+ * the bracket-capable games' TV components via `getBracketTVComponent()`.
+ */
+const BRACKET_TV_COMPONENT = BracketTV;
+
+/** Return the shared BracketTV component for embedding by bracket-capable
+ * games, or null. (Not keyed by game id — it is game-agnostic.) */
+export function getBracketTVComponent(): ViewerGameComponent {
+  return BRACKET_TV_COMPONENT;
+}
 
 export function getViewerGameComponent(gameId: string): ViewerGameComponent | null {
   return REGISTRY[gameId]?.component ?? null;

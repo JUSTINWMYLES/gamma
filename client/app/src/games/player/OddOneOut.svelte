@@ -24,6 +24,13 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
+  /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
+   * every room.onMessage handler (the player side leaked all 10). */
+  interface Unsubscribe {
+    (): void;
+  }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Local state ────────────────────────────────────────────────────
 
   type SubPhase = "waiting" | "prompt" | "observing" | "paused" | "voting_final" | "results";
@@ -195,22 +202,28 @@
   // ── Lifecycle ─────────────────────────────────────────────────────
 
   onMount(() => {
-    room.onMessage("assign_prompt", onAssignPrompt);
-    room.onMessage("phase_info", onPhaseInfo);
-    room.onMessage("voting_open", onVotingOpen);
-    room.onMessage("window_start", onWindowStart);
-    room.onMessage("window_pause", onWindowPause);
-    room.onMessage("voting_final", onVotingFinal);
-    room.onMessage("vote_confirmed", onVoteConfirmed);
-    room.onMessage("vote_count_update", onVoteCountUpdate);
-    room.onMessage("round_result", onRoundResult);
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      room.onMessage("assign_prompt", onAssignPrompt),
+      room.onMessage("phase_info", onPhaseInfo),
+      room.onMessage("voting_open", onVotingOpen),
+      room.onMessage("window_start", onWindowStart),
+      room.onMessage("window_pause", onWindowPause),
+      room.onMessage("voting_final", onVotingFinal),
+      room.onMessage("vote_confirmed", onVoteConfirmed),
+      room.onMessage("vote_count_update", onVoteCountUpdate),
+      room.onMessage("round_result", onRoundResult),
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
   });
 
   onDestroy(() => {
     clearTimer("window");
     clearTimer("pause");
     clearTimer("voting");
+    // C9: deregister every room.onMessage handler so stale closures don't run
+    // against destroyed state across playlist games / phase remounts.
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   // Derive my score from results

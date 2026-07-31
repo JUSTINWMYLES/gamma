@@ -14,6 +14,13 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
+  /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
+   * every room.onMessage handler (the player side leaked all 8). */
+  interface Unsubscribe {
+    (): void;
+  }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Sub-phase state ──────────────────────────────────────────────
   type SubPhase =
     | "waiting"
@@ -209,18 +216,24 @@
 
   // ── Lifecycle ────────────────────────────────────────────────────
   onMount(() => {
-    room.onMessage("tr_category_phase", onCategoryPhase);
-    room.onMessage("tr_category_chosen", onCategoryChosen);
-    room.onMessage("tr_entry_phase", onEntryPhase);
-    room.onMessage("tr_entry_ack", onEntryAck);
-    room.onMessage("tr_ranking_phase", onRankingPhase);
-    room.onMessage("tr_rankings_ack", onRankingsAck);
-    room.onMessage("tr_round_result", onRoundResult);
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      room.onMessage("tr_category_phase", onCategoryPhase),
+      room.onMessage("tr_category_chosen", onCategoryChosen),
+      room.onMessage("tr_entry_phase", onEntryPhase),
+      room.onMessage("tr_entry_ack", onEntryAck),
+      room.onMessage("tr_ranking_phase", onRankingPhase),
+      room.onMessage("tr_rankings_ack", onRankingsAck),
+      room.onMessage("tr_round_result", onRoundResult),
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
   });
 
   onDestroy(() => {
     clearTimer();
+    // C9: deregister every room.onMessage handler so stale closures don't run
+    // against destroyed state across playlist games / phase remounts.
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   // ── Derived ──────────────────────────────────────────────────────

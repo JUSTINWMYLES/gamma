@@ -8,6 +8,9 @@
   export let room: Room;
   export let state: RoomState;
 
+  interface Unsubscribe { (): void; }
+  let unsubs: Unsubscribe[] = [];
+
   type FireStage = "strike" | "blow" | "shake" | "extinguish";
   type GamePhase = "waiting" | "active" | "round_end";
 
@@ -201,7 +204,7 @@
   const stageNames: FireStage[] = ["strike", "blow", "shake", "extinguish"];
 
   onMount(() => {
-    room.onMessage("fire_round_start", (d: {
+    unsubs.push(room.onMessage("fire_round_start", (d: {
       totalStages: number;
       totalDurationMs: number;
       serverTimestamp: number;
@@ -215,17 +218,17 @@
       resetPlayers(d.players);
 
       startTimer(d.totalDurationMs, d.serverTimestamp);
-    });
+    }));
 
-    room.onMessage("fire_update", (d: {
+    unsubs.push(room.onMessage("fire_update", (d: {
       timeLeftMs: number;
       players: { playerId: string; playerName: string; stageIndex: number; stage: string | null; current: number; target: number; totalContribution: number; finished: boolean }[];
     }) => {
       timeLeft = Math.max(0, d.timeLeftMs / 1000);
       applyPlayerUpdate(d.players);
-    });
+    }));
 
-    room.onMessage("fire_round_end", (d: {
+    unsubs.push(room.onMessage("fire_round_end", (d: {
       allFinished: boolean;
       playerResults: { playerId: string; playerName: string; finished: boolean; stagesCompleted: number; totalContribution: number }[];
     }) => {
@@ -236,11 +239,13 @@
         return b.stagesCompleted - a.stagesCompleted || b.totalContribution - a.totalContribution;
       });
       clearTimerInterval();
-    });
+    }));
   });
 
   onDestroy(() => {
     clearTimerInterval();
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 </script>
 

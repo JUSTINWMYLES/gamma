@@ -19,6 +19,9 @@
   export let room: Room;
   export let state: RoomState;
 
+  interface Unsubscribe { (): void; }
+  let unsubs: Unsubscribe[] = [];
+
   // ── State ──────────────────────────────────────────────────────
   let targetRGB: [number, number, number] | null = null;
   let submitCount = 0;
@@ -47,26 +50,26 @@
       timeLeft = Math.max(0, state.roundDurationSecs - elapsed);
     }, 200);
 
-    room.onMessage("color_target", (msg: { roundId: number; targetRGB: [number, number, number] }) => {
+    unsubs.push(room.onMessage("color_target", (msg: { roundId: number; targetRGB: [number, number, number] }) => {
       targetRGB = msg.targetRGB;
       showResults = false;
       rankings = [];
       submitCount = 0;
-    });
+    }));
 
-    room.onMessage("submit_count", (msg: { submitted: number; total: number }) => {
+    unsubs.push(room.onMessage("submit_count", (msg: { submitted: number; total: number }) => {
       submitCount = msg.submitted;
       totalPlayers = msg.total;
-    });
+    }));
 
-    room.onMessage("round_results", (msg: {
+    unsubs.push(room.onMessage("round_results", (msg: {
       roundId: number;
       targetRGB: [number, number, number];
       rankings: typeof rankings;
     }) => {
       rankings = msg.rankings;
       showResults = true;
-    });
+    }));
 
     return () => {
       clearInterval(timerInterval);
@@ -75,6 +78,8 @@
 
   onDestroy(() => {
     clearInterval(timerInterval);
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 </script>
 

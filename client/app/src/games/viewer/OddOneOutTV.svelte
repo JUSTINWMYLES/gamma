@@ -18,6 +18,9 @@
   export let room: Room;
   export let state: RoomState;
 
+  interface Unsubscribe { (): void; }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Local state ────────────────────────────────────────────────────
 
   type SubPhase = "waiting" | "prompts" | "observing" | "paused" | "voting_final" | "results";
@@ -148,20 +151,24 @@
   // ── Lifecycle ─────────────────────────────────────────────────────
 
   onMount(() => {
-    room.onMessage("phase_info", onPhaseInfo);
-    room.onMessage("voting_open", onVotingOpen);
-    room.onMessage("window_start", onWindowStart);
-    room.onMessage("window_pause", onWindowPause);
-    room.onMessage("voting_final", onVotingFinal);
-    room.onMessage("vote_count_update", onVoteCountUpdate);
-    room.onMessage("round_result", onRoundResult);
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      room.onMessage("phase_info", onPhaseInfo),
+      room.onMessage("voting_open", onVotingOpen),
+      room.onMessage("window_start", onWindowStart),
+      room.onMessage("window_pause", onWindowPause),
+      room.onMessage("voting_final", onVotingFinal),
+      room.onMessage("vote_count_update", onVoteCountUpdate),
+      room.onMessage("round_result", onRoundResult),
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
   });
 
   onDestroy(() => {
     clearTimer("window");
     clearTimer("pause");
     clearTimer("voting");
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   $: sortedPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);

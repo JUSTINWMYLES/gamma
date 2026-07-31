@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -33,6 +34,7 @@ type GammaInstanceReconciler struct {
 // +kubebuilder:rbac:groups=gamma.io,resources=gammainstances/finalizers,verbs=update
 // +kubebuilder:rbac:groups=apps,resources=deployments;statefulsets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=services;configmaps;persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses,verbs=get;list;watch;create;update;patch;delete
@@ -51,11 +53,12 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, err
 	}
 
-	if instance.Spec.Server.ServerReplicas() > 1 {
+	if instance.Spec.Server.ServerReplicas() > 1 && !hasColyseusProxy(instance) {
 		return r.setFailedStatus(ctx, instance, "ServerReplicas", fmt.Errorf(
-			"spec.server.replicas must be 1; Colyseus rooms live in local memory and "+
-				"multiple replicas cause 'seat reservation expired' errors. "+
-				"Deploy a @colyseus/proxy layer before scaling (got %d)",
+			"spec.server.replicas must be 1 unless a @colyseus/proxy layer is deployed; "+
+				"Colyseus rooms live in local memory and multiple replicas cause "+
+				"'seat reservation expired' errors. Set the gamma.io/colyseus-proxy "+
+				"annotation on spec.server.annotations to opt into multi-replica (got %d)",
 			instance.Spec.Server.ServerReplicas()))
 	}
 
@@ -84,6 +87,11 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	// Step 1: Reconcile Redis (if enabled).
 	if instance.Spec.Redis.IsRedisEnabled() {
+		// D2: provision an auth password before anything references it so the
+		// StatefulSet and the server/TTS env can embed it in the same pass.
+		if err := r.reconcileRedisAuthSecret(ctx, instance); err != nil {
+			return r.setFailedStatus(ctx, instance, "RedisAuthSecret", err)
+		}
 		if err := r.reconcileRedisConfigMap(ctx, instance); err != nil {
 			return r.setFailedStatus(ctx, instance, "RedisConfigMap", err)
 		}
@@ -97,6 +105,11 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	// Step 2: Reconcile News Broadcast TTS stack.
 	if usesSharedObjectStore(instance) {
+		// D1: generate random object-store credentials (when no user SecretRef)
+		// before the SeaweedFS deployment and its clients reference them.
+		if err := r.reconcileObjectStoreAuthSecret(ctx, instance); err != nil {
+			return r.setFailedStatus(ctx, instance, "TTSObjectStoreAuthSecret", err)
+		}
 		if err := r.reconcileObjectStorePVC(ctx, instance); err != nil {
 			return r.setFailedStatus(ctx, instance, "TTSObjectStorePVC", err)
 		}
@@ -556,8 +569,15 @@ func serviceURL(instance *gammav1alpha1.GammaInstance, serviceName string, port 
 	return fmt.Sprintf("%s://%s", scheme, serviceEndpoint(instance, serviceName, port))
 }
 
-func redisServiceURL(instance *gammav1alpha1.GammaInstance) string {
-	return fmt.Sprintf("redis://%s/0", serviceEndpoint(instance, redisName(instance), 6379))
+// redisServiceURL builds the Redis connection URL for the instance. When
+// password is non-empty it is embedded (URL-encoded) so D2 auth is enforced
+// end-to-end: clients that connect via REDIS_URL authenticate automatically.
+func redisServiceURL(instance *gammav1alpha1.GammaInstance, password string) string {
+	host := serviceEndpoint(instance, redisName(instance), 6379)
+	if password == "" {
+		return fmt.Sprintf("redis://%s/0", host)
+	}
+	return fmt.Sprintf("redis://:%s@%s/0", url.QueryEscape(password), host)
 }
 
 func ttsAPIServiceURL(instance *gammav1alpha1.GammaInstance) string {
@@ -579,6 +599,27 @@ func (r *GammaInstanceReconciler) createOrUpdate(ctx context.Context, instance *
 	}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, obj, mutate)
 	return err
+}
+
+// applyServiceSpec replaces svc.Spec with desired while preserving apiserver-allocated
+// immutable fields (ClusterIP, ClusterIPs, IPFamilies). Reconcile mutators that build a
+// fresh ServiceSpec must go through this helper: on the second reconcile the live Service
+// already carries the apiserver-allocated clusterIP, and wholesale-replacing the spec
+// with a zero-valued ClusterIP makes the apiserver reject the update with
+// "spec.clusterIP: field is immutable", wedging the instance in Phase=Failed forever (D39).
+// A non-empty desired ClusterIP (e.g. corev1.ClusterIPNone for headless Services) is
+// honored as-is; only an unset desired field inherits the previously allocated value.
+func applyServiceSpec(svc *corev1.Service, desired corev1.ServiceSpec) {
+	if desired.ClusterIP == "" && svc.Spec.ClusterIP != "" {
+		desired.ClusterIP = svc.Spec.ClusterIP
+	}
+	if len(desired.ClusterIPs) == 0 && len(svc.Spec.ClusterIPs) > 0 {
+		desired.ClusterIPs = svc.Spec.ClusterIPs
+	}
+	if len(desired.IPFamilies) == 0 && len(svc.Spec.IPFamilies) > 0 {
+		desired.IPFamilies = svc.Spec.IPFamilies
+	}
+	svc.Spec = desired
 }
 
 func (r *GammaInstanceReconciler) deleteResource(ctx context.Context, obj client.Object) error {

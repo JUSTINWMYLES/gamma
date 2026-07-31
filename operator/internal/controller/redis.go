@@ -64,13 +64,33 @@ func (r *GammaInstanceReconciler) reconcileRedisStatefulSet(ctx context.Context,
 					Labels: labels,
 				},
 				Spec: corev1.PodSpec{
+					// D8: restricted Pod Security. fsGroup 999 (the redis image's
+					// `redis` user) makes the /data PVC group-writable by the
+					// non-root container user.
+					SecurityContext: restrictedPodSecurityContext(int64Ptr(999)),
 					Containers: []corev1.Container{
 						{
 							Name:  "redis",
 							Image: instance.Spec.Redis.RedisImage(),
+							// D2: enforce requirepass from the auth Secret. The
+							// password is injected via REDIS_PASSWORD; `exec`
+							// makes redis-server PID 1 so it receives SIGTERM.
 							Command: []string{
-								"redis-server",
-								"/usr/local/etc/redis/redis.conf",
+								"sh", "-c",
+								"exec redis-server /usr/local/etc/redis/redis.conf --requirepass \"$REDIS_PASSWORD\"",
+							},
+							Env: []corev1.EnvVar{
+								{
+									Name: "REDIS_PASSWORD",
+									ValueFrom: &corev1.EnvVarSource{
+										SecretKeyRef: &corev1.SecretKeySelector{
+											LocalObjectReference: corev1.LocalObjectReference{
+												Name: redisAuthSecretName(instance),
+											},
+											Key: redisPasswordKey,
+										},
+									},
+								},
 							},
 							Ports: []corev1.ContainerPort{
 								{
@@ -80,6 +100,9 @@ func (r *GammaInstanceReconciler) reconcileRedisStatefulSet(ctx context.Context,
 								},
 							},
 							Resources: instance.Spec.Redis.Resources,
+							// D8: run as the redis image's non-root `redis`
+							// user (uid 999) instead of root.
+							SecurityContext: restrictedContainerSecurityContext(int64Ptr(999)),
 							VolumeMounts: []corev1.VolumeMount{
 								{
 									Name:      "data",
@@ -165,7 +188,7 @@ func (r *GammaInstanceReconciler) reconcileRedisService(ctx context.Context, ins
 
 	return r.createOrUpdate(ctx, instance, svc, func() error {
 		svc.Labels = labelsForComponent(instance, "redis")
-		svc.Spec = corev1.ServiceSpec{
+		applyServiceSpec(svc, corev1.ServiceSpec{
 			ClusterIP: corev1.ClusterIPNone, // Headless
 			Ports: []corev1.ServicePort{
 				{
@@ -176,7 +199,7 @@ func (r *GammaInstanceReconciler) reconcileRedisService(ctx context.Context, ins
 				},
 			},
 			Selector: selectorLabelsForComponent(instance, "redis"),
-		}
+		})
 		return nil
 	})
 }

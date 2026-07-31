@@ -22,6 +22,13 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
+  /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
+   * every room.onMessage handler (the player side leaked all 11). */
+  interface Unsubscribe {
+    (): void;
+  }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Sub-phase tracking ──────────────────────────────────────────────
   type SubPhase =
     | "waiting"
@@ -414,21 +421,27 @@
   // ── Lifecycle ────────────────────────────────────────────────────────
 
   onMount(() => {
-    room.onMessage("ms_role_phase", onRolePhase);
-    room.onMessage("ms_roles_assigned", onRolesAssigned);
-    room.onMessage("ms_phase_preview", onPhasePreview);
-    room.onMessage("ms_submission_phase", onSubmissionPhase);
-    room.onMessage("ms_submit_ack", onSubmitAck);
-    room.onMessage("ms_voting_phase", onVotingPhase);
-    room.onMessage("ms_vote_ack", onVoteAck);
-    room.onMessage("ms_results_pending", onResultsPending);
-    room.onMessage("ms_phase_result", onPhaseResult);
-    room.onMessage("ms_round_recap", onRoundRecap);
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      room.onMessage("ms_role_phase", onRolePhase),
+      room.onMessage("ms_roles_assigned", onRolesAssigned),
+      room.onMessage("ms_phase_preview", onPhasePreview),
+      room.onMessage("ms_submission_phase", onSubmissionPhase),
+      room.onMessage("ms_submit_ack", onSubmitAck),
+      room.onMessage("ms_voting_phase", onVotingPhase),
+      room.onMessage("ms_vote_ack", onVoteAck),
+      room.onMessage("ms_results_pending", onResultsPending),
+      room.onMessage("ms_phase_result", onPhaseResult),
+      room.onMessage("ms_round_recap", onRoundRecap),
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
   });
 
   onDestroy(() => {
     clearAllTimers();
+    // C9: deregister every room.onMessage handler so stale closures don't run
+    // against destroyed state across playlist games / phase remounts.
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 </script>
 

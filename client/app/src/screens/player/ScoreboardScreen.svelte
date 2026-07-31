@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { RoomState, PlayerState } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import { displayRank } from "../../lib/ranking";
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
@@ -27,7 +28,7 @@
   <div class="w-full max-w-sm space-y-2">
     {#each sorted as player, i}
       <div class="flex items-center gap-3 rounded-xl px-4 py-3 {player.id === me?.id ? 'bg-indigo-900/60 border border-indigo-500/60' : 'bg-gray-800'}">
-        <span class="w-8 text-center text-lg font-black text-gray-500">#{i + 1}</span>
+        <span class="w-8 text-center text-lg font-black text-gray-500">#{displayRank(sorted, i)}</span>
         <PlayerIcon player={player} size={30} />
         <div class="flex-1 min-w-0">
           <p class="font-semibold truncate {player.id === me?.id ? 'text-indigo-300' : 'text-white'}">{player.name}{player.id === me?.id ? ' (you)' : ''}</p>

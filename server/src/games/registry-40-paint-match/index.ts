@@ -45,6 +45,7 @@ import {
   rankResults,
   generateTargetColor,
 } from "./colorUtils";
+import { seededRng, stringSeed } from "../../utils/rng";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -116,7 +117,8 @@ export default class PaintMatchGame extends BaseGame {
     if (players.length === 0) return;
 
     // 1. Generate target colour (distinct from previous rounds)
-    const targetRGB = generateTargetColor(this.previousTargets);
+    const targetRng = seededRng(stringSeed(`${this.room.state.roomCode}:${round}:target`));
+    const targetRGB = generateTargetColor(this.previousTargets, targetRng);
     this.previousTargets.push(targetRGB);
 
     // 2. Initialise round data
@@ -191,6 +193,23 @@ export default class PaintMatchGame extends BaseGame {
     super.teardown();
     this.roundData = null;
     this.roundResults = [];
+  }
+
+  override onPlayerReconnected(oldId: string, newId: string): void {
+    // Migrate in-flight mix + locked submission so a refresh mid-round keeps the
+    // player's work (S52). Without this, scoreRound's players.get(result.playerId)
+    // missed the submission and the player scored 0.
+    if (!this.roundData) return;
+    if (this.roundData.currentMixes.has(oldId)) {
+      const mix = this.roundData.currentMixes.get(oldId)!;
+      this.roundData.currentMixes.delete(oldId);
+      this.roundData.currentMixes.set(newId, mix);
+    }
+    if (this.roundData.submissions.has(oldId)) {
+      const sub = this.roundData.submissions.get(oldId)!;
+      this.roundData.submissions.delete(oldId);
+      this.roundData.submissions.set(newId, sub);
+    }
   }
 
   // ── Input handlers ────────────────────────────────────────────────────────

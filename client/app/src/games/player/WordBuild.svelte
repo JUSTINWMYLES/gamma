@@ -16,6 +16,13 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
+  /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
+   * every room.onMessage handler (the player side leaked all 8). */
+  interface Unsubscribe {
+    (): void;
+  }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Sub-phase state ──────────────────────────────────────────────
   type SubPhase =
     | "waiting"
@@ -171,18 +178,24 @@
 
   // ── Lifecycle ───────────────────────────────────────────────────
   onMount(() => {
-    room.onMessage("wb_round_setup", onRoundSetup);
-    room.onMessage("wb_round_go", onRoundGo);
-    room.onMessage("wb_team_done", onTeamDone);
-    room.onMessage("wb_round_reveal", onRoundReveal);
-    room.onMessage("wb_confirm_start", onConfirmStart);
-    room.onMessage("wb_confirm_received", onConfirmReceived);
-    room.onMessage("wb_round_result", onRoundResult);
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      room.onMessage("wb_round_setup", onRoundSetup),
+      room.onMessage("wb_round_go", onRoundGo),
+      room.onMessage("wb_team_done", onTeamDone),
+      room.onMessage("wb_round_reveal", onRoundReveal),
+      room.onMessage("wb_confirm_start", onConfirmStart),
+      room.onMessage("wb_confirm_received", onConfirmReceived),
+      room.onMessage("wb_round_result", onRoundResult),
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
   });
 
   onDestroy(() => {
     clearTimer();
+    // C9: deregister every room.onMessage handler so stale closures don't run
+    // against destroyed state across playlist games / phase remounts.
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   // ── Derived ─────────────────────────────────────────────────────

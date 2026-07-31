@@ -119,7 +119,7 @@ async function runSmoke() {
   let roomId = null;
   let roomCode = null;
   try {
-    const { status, body } = await post(`${SERVER}/matchmake/joinOrCreate/gamma`, {
+    const { status, body } = await post(`${SERVER}/matchmake/joinOrCreate/gamma_room`, {
       role: "view_screen",
     });
     if (status !== 200) throw new Error(`HTTP ${status}: ${body}`);
@@ -157,7 +157,7 @@ async function runSmoke() {
   // S05 — Second client can join with room code
   if (roomCode) {
     try {
-      const { status, body } = await post(`${SERVER}/matchmake/joinOrCreate/gamma`, {
+      const { status, body } = await post(`${SERVER}/matchmake/joinOrCreate/gamma_room`, {
         role: "player",
         name: "SmokeBot",
         roomCode,
@@ -179,25 +179,32 @@ async function runSmoke() {
     fail("S05  Second client joins room", "Skipped — no valid room code from S04");
   }
 
-  // S06 — Invalid room code is rejected
-  try {
-    const { status, body } = await post(`${SERVER}/matchmake/joinById/gamma`, {
-      role: "player",
-      name: "SmokeBot",
-      roomCode: "XXXX",
-    }).catch((e) => ({ status: 0, body: e.message }));
-    if (status !== 200) {
-      ok("S06  Invalid room code is rejected (non-200 response)");
-    } else {
-      const json = JSON.parse(body);
-      if (json.error || !json.roomId) {
-        ok("S06  Invalid room code is rejected (error in response body)");
+  // S06 — Invalid room code is rejected. D30: previously this posted to
+  // joinById/gamma (an unregistered room name) so it 404'd for the wrong
+  // reason. Use the real roomId from S03 with a wrong roomCode so the
+  // server's own room-code check is what rejects the join.
+  if (roomId) {
+    try {
+      const { status, body } = await post(`${SERVER}/matchmake/joinById/${roomId}`, {
+        role: "player",
+        name: "SmokeBot",
+        roomCode: "XXXX",
+      }).catch((e) => ({ status: 0, body: e.message }));
+      if (status !== 200) {
+        ok("S06  Invalid room code is rejected (non-200 response)");
       } else {
-        fail("S06  Invalid room code is rejected", "Server returned 200 for XXXX room code");
+        const json = JSON.parse(body);
+        if (json.error || !json.roomId) {
+          ok("S06  Invalid room code is rejected (error in response body)");
+        } else {
+          fail("S06  Invalid room code is rejected", "Server returned 200 for XXXX room code");
+        }
       }
+    } catch (e) {
+      ok("S06  Invalid room code is rejected (connection error)");
     }
-  } catch (e) {
-    ok("S06  Invalid room code is rejected (connection error)");
+  } else {
+    fail("S06  Invalid room code is rejected", "Skipped — no roomId from S03");
   }
 
   // S07 — Unit tests pass

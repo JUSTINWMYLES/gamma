@@ -61,7 +61,24 @@ export function releaseMicStream(): void {
 
 // ── Motion permission session tracking ──────────────────────────────────────
 
-let _motionPermissionGrantedThisSession = false;
+// C3: the motion-granted flag was in-memory only, so a page reload or
+// auto-rejoin reset it and re-showed the consent overlay even though iOS
+// had already granted the permission for the session. Back it with
+// sessionStorage, which survives reloads within the same tab/session (the
+// exact "this session" semantics) without persisting across new sessions.
+const MOTION_GRANTED_KEY = "gamma-motion-granted";
+
+function readMotionGranted(): boolean {
+  try { return sessionStorage.getItem(MOTION_GRANTED_KEY) === "1"; } catch { return false; }
+}
+function writeMotionGranted(value: boolean): void {
+  try {
+    if (value) sessionStorage.setItem(MOTION_GRANTED_KEY, "1");
+    else sessionStorage.removeItem(MOTION_GRANTED_KEY);
+  } catch { /* storage blocked — fall back to in-memory only */ }
+}
+
+let _motionPermissionGrantedThisSession = readMotionGranted();
 
 /**
  * Mark that the iOS motion/orientation `requestPermission()` was called
@@ -69,6 +86,7 @@ let _motionPermissionGrantedThisSession = false;
  */
 export function markMotionPermissionGranted(): void {
   _motionPermissionGrantedThisSession = true;
+  writeMotionGranted(true);
 }
 
 /**

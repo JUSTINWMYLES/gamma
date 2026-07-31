@@ -23,6 +23,13 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
+  /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
+   * every room.onMessage handler (the player side leaked all 11). */
+  interface Unsubscribe {
+    (): void;
+  }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Sub-phase state ──────────────────────────────────────────────
 
   type SubPhase =
@@ -59,6 +66,8 @@
   let matchDurationMs = 0;
   let matchEndsAt = 0;
   let timerInterval: ReturnType<typeof setInterval> | null = null;
+  // C27: track the "eliminated" transition timeout so onDestroy can cancel it.
+  let eliminatedTimer: ReturnType<typeof setTimeout> | null = null;
 
   // ── Match result ─────────────────────────────────────────────────
 
@@ -217,7 +226,9 @@
     // If I lost, I'm eliminated
     if (data.loserId === mySessionId) {
       // Will show result first, then transition to eliminated
-      setTimeout(() => {
+      if (eliminatedTimer) clearTimeout(eliminatedTimer);
+      eliminatedTimer = setTimeout(() => {
+        eliminatedTimer = null;
         if (subPhase === "match_result" && !iWon) {
           subPhase = "eliminated";
         }
@@ -270,22 +281,29 @@
   // ── Lifecycle ───────────────────────────────────────────────────
 
   onMount(() => {
-    room.onMessage("tap_bracket_init", onBracketInit);
-    room.onMessage("tap_match_start", onMatchStart);
-    room.onMessage("tap_countdown", onCountdown);
-    room.onMessage("tap_go", onTapGo);
-    room.onMessage("tap_confirmed", onTapConfirmed);
-    room.onMessage("tap_counts", onTapCounts);
-    room.onMessage("tap_match_end", onMatchEnd);
-    room.onMessage("tap_match_result", onMatchResult);
-    room.onMessage("tap_bracket_round_advance", onBracketAdvance);
-    room.onMessage("tap_tournament_complete", onTournamentComplete);
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      room.onMessage("tap_bracket_init", onBracketInit),
+      room.onMessage("tap_match_start", onMatchStart),
+      room.onMessage("tap_countdown", onCountdown),
+      room.onMessage("tap_go", onTapGo),
+      room.onMessage("tap_confirmed", onTapConfirmed),
+      room.onMessage("tap_counts", onTapCounts),
+      room.onMessage("tap_match_end", onMatchEnd),
+      room.onMessage("tap_match_result", onMatchResult),
+      room.onMessage("tap_bracket_round_advance", onBracketAdvance),
+      room.onMessage("tap_tournament_complete", onTournamentComplete),
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
   });
 
   onDestroy(() => {
     clearTimer();
     if (countdownInterval) clearInterval(countdownInterval);
+    if (eliminatedTimer) clearTimeout(eliminatedTimer);
+    // C9: deregister every room.onMessage handler so stale closures don't run
+    // against destroyed state across playlist games / phase remounts.
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   // ── Derived ─────────────────────────────────────────────────────

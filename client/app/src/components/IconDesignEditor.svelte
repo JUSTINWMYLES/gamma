@@ -53,6 +53,9 @@
   let pointerActive = false;
   let activePointerId: number | null = null;
   let designHistory: IconDesign[] = [];
+  // C29: cap undo history so long drawing sessions don't accumulate hundreds
+  // of full deep clones of the entire design (one per stroke start + bg change).
+  const MAX_HISTORY = 50;
   let selectionLockCleanup: (() => void) | null = null;
 
   $: previewPlayer = {
@@ -89,7 +92,10 @@
   }
 
   function pushHistorySnapshot() {
-    designHistory = [...designHistory, cloneIconDesign({ ...design, text: null })];
+    const next = [...designHistory, cloneIconDesign({ ...design, text: null })];
+    // C29: drop the oldest snapshot once the cap is exceeded.
+    if (next.length > MAX_HISTORY) next.shift();
+    designHistory = next;
   }
 
   function startStroke(event: PointerEvent) {

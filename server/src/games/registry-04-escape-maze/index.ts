@@ -39,9 +39,10 @@
 
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
-import { buildBracket, advanceBracket, resolveHeat } from "../../utils/bracket";
+import { buildFixedBracket, type Finisher } from "../../utils/bracket";
+import { pickTopNSorted } from "../../utils/ranking";
 import { Heat } from "../../schema/BracketState";
-import { seededRng, seededShuffle } from "../../utils/rng";
+import { seededRng, seededShuffle, stringSeed } from "../../utils/rng";
 
 // ── Tile constants ────────────────────────────────────────────────────────────
 
@@ -145,6 +146,9 @@ interface TilePoint {
 export default class EscapeMazeGame extends BaseGame {
   static override requiresTV = false;
   static override supportsBracket = true;
+  static override bracketCapable = true;
+  static override minPlayers = 2;
+  static override maxPlayers = 20;
   static override defaultRoundCount = 2;
   static override minRounds = 1;
   static override maxRounds = 5;
@@ -227,8 +231,8 @@ export default class EscapeMazeGame extends BaseGame {
       p.isEliminated = false;
     }
 
-    this.mazeSeed = Date.now();
-    this.bracketSeed = Date.now();
+    this.mazeSeed = stringSeed(`${this.room.state.roomCode}:maze`);
+    this.bracketSeed = stringSeed(`${this.room.state.roomCode}:bracket`);
 
     const isBracket = this.room.state.gameConfig.matchMode === "1v1_bracket";
     const desiredMode = this.configuredMode();
@@ -238,9 +242,10 @@ export default class EscapeMazeGame extends BaseGame {
       this.gameMode = "individual";
 
       const playerIds = this._activePlayers().map((p) => p.id);
-      const heatSize = playerIds.length <= 6 ? 2 : 3;
-      const bracket = buildBracket(playerIds, this.bracketSeed, { heatSize, advanceCount: 1 });
-      this.room.state.bracket = bracket;
+      if (playerIds.length >= 2) {
+        const bracket = buildFixedBracket(playerIds, this.bracketSeed);
+        this.room.state.bracket = bracket;
+      }
     } else {
       const motionReadyCount = this._motionReadyPlayers().length;
       if (desiredMode === "team" && motionReadyCount >= 4 && motionReadyCount % 4 === 0) {
@@ -258,9 +263,9 @@ export default class EscapeMazeGame extends BaseGame {
   }
 
   /**
-   * Override runRounds for bracket mode.
-   * Each bracket round plays a maze round; escape order determines heat ranking.
-   * Bracket forces individual mode.
+   * Override runRounds for bracket mode: drive the fixed-tree wave runner.
+   * Each wave plays a maze round; escape order / distance determines heat
+   * ranking via `resolveHeatFixed` (deterministic tiebreak — S11).
    */
   protected override async runRounds(): Promise<void> {
     if (this.room.state.gameConfig.matchMode !== "1v1_bracket") {
@@ -268,6 +273,7 @@ export default class EscapeMazeGame extends BaseGame {
     }
 
     const bracket = this.room.state.bracket;
+    if (!bracket || bracket.totalWaves <= 0) return;
 
     if (this.hasPracticeRound()) {
       await this._runBracketPracticeRound();
@@ -275,101 +281,38 @@ export default class EscapeMazeGame extends BaseGame {
 
     this.broadcast("bracket_init", {
       totalPlayers: this._activePlayers().length,
-      heatSize: bracket.heatSize,
+      totalWaves: bracket.totalWaves,
     });
 
-    let bracketRoundNum = 0;
+    await this.runBracketWaves({
+      runWave: async (waveIndex, heats) => {
+        const waveRoundNum = waveIndex + 1;
+        await this.runRound(waveRoundNum);
+        this.scoreRound(waveRoundNum);
 
-    while (true) {
-      const currentBracketRound = bracket.rounds[bracket.currentRound];
-      if (!currentBracketRound) break;
-
-      const pendingHeats = currentBracketRound.heats.filter(
-        (h: Heat) => h.status !== "complete",
-      );
-
-      if (pendingHeats.length === 0) {
-        const advancers: string[] = [];
-        for (const h of currentBracketRound.heats) {
-          for (const aid of h.advancingIds) {
-            if (aid) advancers.push(aid);
-          }
+        const finishersByHeat = new Map<string, Finisher[]>();
+        for (const h of heats) {
+          const heatPlayerIds = [...h.playerIds].filter((id): id is string => !!id);
+          // Composite score folds the multi-key ordering (escaped→escapeOrder
+          // →distance-to-exit) into one numeric key so `resolveHeatFixed`
+          // reproduces `_pickHeatAdvancers`. Higher score is better.
+          const finishers: Finisher[] = heatPlayerIds.map((pid) => {
+            const pos = this.playerPositions.get(pid);
+            const escaped = pos?.escaped ?? false;
+            const escapeOrder = pos?.escapeOrder ?? Infinity;
+            const dx = (pos?.x ?? 0) - this.exitPos.x;
+            const dy = (pos?.y ?? 0) - this.exitPos.y;
+            const distToExit = Math.sqrt(dx * dx + dy * dy);
+            const score = escaped
+              ? 1e15 - escapeOrder       // earlier escape ranks higher
+              : 1e8 - distToExit;        // closer to exit ranks higher
+            return { playerId: pid, score };
+          });
+          finishersByHeat.set(h.id, finishers);
         }
-
-        if (advancers.length <= 1) break;
-
-        for (const p of this.room.state.players.values()) {
-          if (!p.isEliminated && !advancers.includes(p.id)) {
-            p.isEliminated = true;
-          }
-        }
-
-        advanceBracket(bracket, this.bracketSeed);
-
-        this.broadcast("bracket_round_advance", {
-          newRound: bracket.currentRound + 1,
-          remainingPlayers: advancers.length,
-        });
-
-        await this.delay(3000);
-        continue;
-      }
-
-      bracketRoundNum++;
-      this.room.state.currentRound = bracketRoundNum;
-
-      this.broadcast("bracket_heat_round", {
-        bracketRound: bracket.currentRound + 1,
-        heats: ([...currentBracketRound.heats] as Heat[]).map((h) => ({
-          id: h.id,
-          playerIds: [...h.playerIds],
-          status: h.status,
-        })),
-      });
-
-      for (const h of pendingHeats) {
-        h.status = "in_progress";
-      }
-
-      this.setPhase("countdown");
-      await this.delay(3000);
-
-      this.setPhase("in_round");
-      this.room.state.phaseStartedAt = Date.now();
-      await this.delay(500);
-
-      await this.runRound(bracketRoundNum);
-      this.scoreRound(bracketRoundNum);
-
-      // Resolve heats: rank by escape order, then distance to exit for non-escapers
-      for (const heat of pendingHeats) {
-        const heatPlayerIds = [...heat.playerIds].filter((id): id is string => !!id);
-        const ranked = this._rankPlayersForBracket(heatPlayerIds);
-
-        if (ranked.length > 0) {
-          const advanceCount = bracket.advanceCount;
-          const advancing = ranked.slice(0, advanceCount).map((r) => r.playerId);
-          resolveHeat(heat, advancing);
-        } else {
-          heat.status = "complete";
-        }
-      }
-
-      this.setPhase("round_end");
-      await this.delay(4000);
-    }
-
-    const finalRound = bracket.rounds[bracket.currentRound];
-    if (finalRound) {
-      const champion = finalRound.heats[0]?.advancingIds[0];
-      if (champion) {
-        const champPlayer = this.room.state.players.get(champion);
-        this.broadcast("bracket_champion", {
-          championId: champion,
-          championName: champPlayer?.name ?? "Unknown",
-        });
-      }
-    }
+        return finishersByHeat;
+      },
+    });
 
     this.room.state.isPracticeRound = false;
     this.setPhase("scoreboard");
@@ -445,6 +388,50 @@ export default class EscapeMazeGame extends BaseGame {
     this.playerPositions.clear();
     this.teams = [];
     this.roundResolve = null;
+  }
+
+  override onPlayerReconnected(oldId: string, newId: string): void {
+    // Migrate per-player position, team membership/roles, and bracket entries
+    // so a page refresh mid-round lets the player keep moving instead of
+    // playerPositions.get(sessionId) returning undefined for the rest of the
+    // round (S52).
+    if (this.playerPositions.has(oldId)) {
+      const pos = this.playerPositions.get(oldId)!;
+      this.playerPositions.delete(oldId);
+      this.playerPositions.set(newId, pos);
+    }
+    for (const team of this.teams) {
+      for (let i = 0; i < team.memberIds.length; i++) {
+        if (team.memberIds[i] === oldId) team.memberIds[i] = newId;
+      }
+      if (team.roles.has(oldId)) {
+        const role = team.roles.get(oldId)!;
+        team.roles.delete(oldId);
+        team.roles.set(newId, role);
+      }
+      if (team.lastShakeAt.has(oldId)) {
+        const t = team.lastShakeAt.get(oldId)!;
+        team.lastShakeAt.delete(oldId);
+        team.lastShakeAt.set(newId, t);
+      }
+    }
+    this._replaceBracketPlayerId(oldId, newId);
+  }
+
+  /** Remap a player's sessionId across all bracket heats/advancers. */
+  private _replaceBracketPlayerId(oldId: string, newId: string): void {
+    const bracket = this.room.state.bracket;
+    if (!bracket) return;
+    for (const round of bracket.rounds) {
+      for (const heat of round.heats) {
+        for (let i = 0; i < heat.playerIds.length; i++) {
+          if (heat.playerIds[i] === oldId) heat.playerIds[i] = newId;
+        }
+        for (let i = 0; i < heat.advancingIds.length; i++) {
+          if (heat.advancingIds[i] === oldId) heat.advancingIds[i] = newId;
+        }
+      }
+    }
   }
 
   // ── Maze generation ───────────────────────────────────────────────────────
@@ -1134,13 +1121,15 @@ export default class EscapeMazeGame extends BaseGame {
   }
 
   /**
-   * Rank players within a heat by maze performance.
-   * Escaped players rank first (by escape order), then non-escaped players
-   * by distance to exit (closer = better rank).
+   * Pick exactly `advanceCount` advancers from a heat by maze performance
+   * (escaped first by escape order, then non-escaped by distance to exit),
+   * breaking ties at the cut deterministically with the bracket seed (S11).
    */
-  private _rankPlayersForBracket(
+  private _pickHeatAdvancers(
+    heatId: string,
     playerIds: string[],
-  ): { playerId: string; rank: number }[] {
+    advanceCount: number,
+  ): string[] {
     const results = playerIds.map((pid) => {
       const pos = this.playerPositions.get(pid);
       const dx = (pos?.x ?? 0) - this.exitPos.x;
@@ -1161,7 +1150,15 @@ export default class EscapeMazeGame extends BaseGame {
       return a.distToExit - b.distToExit;
     });
 
-    return results.map((r, i) => ({ playerId: r.playerId, rank: i + 1 }));
+    const samePerformance = (
+      a: (typeof results)[number],
+      b: (typeof results)[number],
+    ): boolean =>
+      a.escaped === b.escaped && a.escapeOrder === b.escapeOrder && a.distToExit === b.distToExit;
+
+    const seed = this.bracketSeed + stringSeed(heatId);
+    const picked = pickTopNSorted(results, samePerformance, advanceCount, seed);
+    return picked.map((r) => r.playerId);
   }
 
   private _clearIntervals(): void {

@@ -27,6 +27,13 @@
   $: permissionPlayer = me as PermissionAwarePlayer | undefined;
   $: motionGranted = permissionPlayer?.motionPermission === "granted";
 
+  /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
+   * every room.onMessage handler (the player side leaked all 8). */
+  interface Unsubscribe {
+    (): void;
+  }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Sub-phase state ──────────────────────────────────────────────
 
   type SubPhase =
@@ -83,7 +90,7 @@
   const handlers: Array<{ type: string; fn: (msg: any) => void }> = [];
 
   function listen(type: string, fn: (msg: any) => void) {
-    room.onMessage(type, fn);
+    unsubs.push(room.onMessage(type, fn));
     handlers.push({ type, fn });
   }
 
@@ -168,6 +175,10 @@
   onDestroy(() => {
     stopShakeDetection();
     if (wallBumpTimeout) clearTimeout(wallBumpTimeout);
+    // C9: deregister every room.onMessage handler so stale closures don't run
+    // against destroyed state across playlist games / phase remounts.
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   // ── D-pad movement (individual mode) ────────────────────────────

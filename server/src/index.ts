@@ -29,6 +29,7 @@ import {
   fetchAudioOverlayClip,
   isAudioOverlayObjectStoreEnabled,
   sanitizeAudioOverlayClipId,
+  startAudioOverlaySweep,
 } from "./utils/audioOverlayObjectStore";
 
 const PORT = Number(process.env.PORT ?? 2567);
@@ -157,6 +158,14 @@ async function main() {
     console.log(`[gamma] server listening on http://localhost:${PORT}`);
     console.log(`[gamma] WebSocket endpoint  ws://localhost:${PORT}`);
     console.log(`[gamma] KLIPY_API_KEY: ${process.env.KLIPY_API_KEY ? "configured" : "NOT SET — GIF search will not work"}`);
+    // T14: opt-in scheduled sweep for crash-orphaned audio-overlay clips. Only
+    // starts when AUDIO_OVERLAY_SWEEP_ENABLED is set; the R2 lifecycle rule is
+    // the authoritative backstop.
+    const sweep = startAudioOverlaySweep();
+    if (sweep) {
+      console.log("[gamma] audio-overlay clip sweep enabled");
+      process.on("SIGTERM", () => sweep.stop());
+    }
   });
 
   // Graceful shutdown on SIGTERM (Kubernetes pod termination)

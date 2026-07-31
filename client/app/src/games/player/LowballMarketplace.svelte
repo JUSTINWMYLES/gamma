@@ -23,6 +23,13 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
+  /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
+   * every room.onMessage handler (the player side leaked all 18). */
+  interface Unsubscribe {
+    (): void;
+  }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Sub-phase state ──────────────────────────────────────────────
 
   type SubPhase =
@@ -392,31 +399,37 @@
   // ── Lifecycle ────────────────────────────────────────────────────
 
   onMount(() => {
-    // Classic listeners
-    room.onMessage("item_listing", onItemListing);
-    room.onMessage("bid_confirmed", onBidConfirmed);
-    room.onMessage("bid_count_update", onBidCountUpdate);
-    room.onMessage("reveal_start", onRevealStart);
-    room.onMessage("round_result", onRoundResult);
-    // Funny Messages listeners
-    room.onMessage("fm_browse_start", onFmBrowseStart);
-    room.onMessage("fm_pick_confirmed", onFmPickConfirmed);
-    room.onMessage("fm_pick_update", onFmPickUpdate);
-    room.onMessage("fm_write_start", onFmWriteStart);
-    room.onMessage("fm_write_confirmed", onFmWriteConfirmed);
-    room.onMessage("fm_write_update", onFmWriteUpdate);
-    room.onMessage("fm_reveal_entry", onFmRevealEntry);
-    room.onMessage("fm_reveal_done", onFmRevealDone);
-    room.onMessage("fm_voting_start", onFmVotingStart);
-    room.onMessage("fm_vote_confirmed", onFmVoteConfirmed);
-    room.onMessage("fm_vote_update", onFmVoteUpdate);
-    room.onMessage("fm_result", onFmResult);
-    // Shared
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      // Classic listeners
+      room.onMessage("item_listing", onItemListing),
+      room.onMessage("bid_confirmed", onBidConfirmed),
+      room.onMessage("bid_count_update", onBidCountUpdate),
+      room.onMessage("reveal_start", onRevealStart),
+      room.onMessage("round_result", onRoundResult),
+      // Funny Messages listeners
+      room.onMessage("fm_browse_start", onFmBrowseStart),
+      room.onMessage("fm_pick_confirmed", onFmPickConfirmed),
+      room.onMessage("fm_pick_update", onFmPickUpdate),
+      room.onMessage("fm_write_start", onFmWriteStart),
+      room.onMessage("fm_write_confirmed", onFmWriteConfirmed),
+      room.onMessage("fm_write_update", onFmWriteUpdate),
+      room.onMessage("fm_reveal_entry", onFmRevealEntry),
+      room.onMessage("fm_reveal_done", onFmRevealDone),
+      room.onMessage("fm_voting_start", onFmVotingStart),
+      room.onMessage("fm_vote_confirmed", onFmVoteConfirmed),
+      room.onMessage("fm_vote_update", onFmVoteUpdate),
+      room.onMessage("fm_result", onFmResult),
+      // Shared
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
   });
 
   onDestroy(() => {
     clearAllTimers();
+    // C9: deregister every room.onMessage handler so stale closures don't run
+    // against destroyed state across playlist games / phase remounts.
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   // Derived — Classic

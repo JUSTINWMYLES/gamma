@@ -31,6 +31,7 @@
 
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
+import { seededRng, seededShuffle, stringSeed } from "../../utils/rng";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -110,6 +111,11 @@ export default class OddOneOutGame extends BaseGame {
   private roundData: RoundData | null = null;
   private roundResolve: (() => void) | null = null;
   private usedPromptIndices: Set<number> = new Set();
+  // S15: the final-voting-window poll interval + fallback timeout are not
+  // self-guarded against teardown — register them so teardown clears them
+  // instead of letting them tick against `roundData = null` forever.
+  private _extraIntervals: ReturnType<typeof setInterval>[] = [];
+  private _extraTimeouts: ReturnType<typeof setTimeout>[] = [];
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -132,11 +138,11 @@ export default class OddOneOutGame extends BaseGame {
 
     // 1. Assign roles
     const oddCount = this._oddCountForPlayerCount(players.length);
-    const shuffled = [...players].sort(() => Math.random() - 0.5);
+    const shuffled = seededShuffle(players, stringSeed(`${this.room.state.roomCode}:${round}:roles`));
     const oddPlayerIds = new Set(shuffled.slice(0, oddCount).map((p) => p.id));
 
     // 2. Pick a prompt pair (avoid repeats across rounds)
-    const promptPairIndex = this._pickPromptPairIndex();
+    const promptPairIndex = this._pickPromptPairIndex(round);
     const promptPair = PROMPT_PAIRS[promptPairIndex];
 
     this.roundData = {
@@ -229,11 +235,13 @@ export default class OddOneOutGame extends BaseGame {
             resolve();
           }
         }, 200);
+        this._extraIntervals.push(checkVotes);
 
-        setTimeout(() => {
+        const votingTimeout = setTimeout(() => {
           clearInterval(checkVotes);
           resolve();
         }, VOTING_DURATION_MS);
+        this._extraTimeouts.push(votingTimeout);
       });
 
       this.roundResolve = null;
@@ -275,6 +283,10 @@ export default class OddOneOutGame extends BaseGame {
 
   override teardown(): void {
     super.teardown();
+    for (const i of this._extraIntervals) clearInterval(i);
+    this._extraIntervals = [];
+    for (const t of this._extraTimeouts) clearTimeout(t);
+    this._extraTimeouts = [];
     this.roundData = null;
     this.roundResolve = null;
   }
@@ -382,14 +394,15 @@ export default class OddOneOutGame extends BaseGame {
   }
 
   /** Pick a prompt pair index, avoiding repeats until all are used. */
-  private _pickPromptPairIndex(): number {
+  private _pickPromptPairIndex(round: number): number {
     if (this.usedPromptIndices.size >= PROMPT_PAIRS.length) {
       this.usedPromptIndices.clear();
     }
     const available = PROMPT_PAIRS.map((_, i) => i).filter(
       (i) => !this.usedPromptIndices.has(i),
     );
-    const idx = available[Math.floor(Math.random() * available.length)];
+    const rng = seededRng(stringSeed(`${this.room.state.roomCode}:${round}:prompt`));
+    const idx = available[Math.floor(rng() * available.length)];
     this.usedPromptIndices.add(idx);
     return idx;
   }

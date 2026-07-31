@@ -48,9 +48,12 @@ import {
   ENTRY_SUBMIT_DURATION_SECS,
   TIER_RANK_DURATION_SECS,
   TIERS,
+  MAX_CATEGORY_LENGTH,
+  MAX_ENTRY_LENGTH,
   type Tier,
   type ItemResult,
 } from "./tierRankingLogic";
+import { seededRng, stringSeed } from "../../utils/rng";
 
 // ── Input types ───────────────────────────────────────────────────────────────
 
@@ -130,7 +133,8 @@ export default class TierRankingGame extends BaseGame {
     const playerIds = players.map((p) => p.id);
 
     // ── 1. Select category chooser ─────────────────────────────────────────
-    const chooserId = selectCategoryChooser(playerIds);
+    const chooserRng = seededRng(stringSeed(`${this.room.state.roomCode}:${roundNum}:chooser`));
+    const chooserId = selectCategoryChooser(playerIds, chooserRng);
     const chooserName = this.room.state.players.get(chooserId)?.name ?? "Unknown";
 
     this.round = {
@@ -152,7 +156,7 @@ export default class TierRankingGame extends BaseGame {
     });
 
     // ── 2. Wait for category choice (or timeout) ───────────────────────────
-    const category = await this._waitForCategory();
+    const category = await this._waitForCategory(roundNum);
     this.round.category = category;
 
     this.broadcast("tr_category_chosen", { category });
@@ -250,15 +254,49 @@ export default class TierRankingGame extends BaseGame {
     this.pendingScores.clear();
   }
 
+  override onPlayerReconnected(oldId: string, newId: string): void {
+    // Migrate sessionId-keyed round state so a page refresh mid-round keeps the
+    // player's pending score and submitted entry/votes (S27/S52). Without this,
+    // pendingScores was keyed by the old id → scoreRound's players.get(oldId)
+    // returned undefined and a player who refreshed during results got 0
+    // despite correct predictions. The chooser id is also remapped so the
+    // category phase doesn't reject the chooser's own submission.
+    const remapSet = (set: Set<string>) => {
+      if (set.delete(oldId)) set.add(newId);
+    };
+    if (this.round) {
+      if (this.round.chooserId === oldId) this.round.chooserId = newId;
+      remapSet(this.round.entryPlayersSubmitted);
+      remapSet(this.round.rankingsSubmitted);
+      if (this.round.playerVotes.has(oldId)) {
+        const votes = this.round.playerVotes.get(oldId)!;
+        this.round.playerVotes.delete(oldId);
+        this.round.playerVotes.set(newId, votes);
+      }
+    }
+    for (let i = 0; i < this.expectedEntryPlayerIds.length; i++) {
+      if (this.expectedEntryPlayerIds[i] === oldId) this.expectedEntryPlayerIds[i] = newId;
+    }
+    for (let i = 0; i < this.expectedRankingPlayerIds.length; i++) {
+      if (this.expectedRankingPlayerIds[i] === oldId) this.expectedRankingPlayerIds[i] = newId;
+    }
+    if (this.pendingScores.has(oldId)) {
+      const score = this.pendingScores.get(oldId) ?? 0;
+      this.pendingScores.delete(oldId);
+      this.pendingScores.set(newId, (this.pendingScores.get(newId) ?? 0) + score);
+    }
+  }
+
   // ── Phase wait helpers ────────────────────────────────────────────────────
 
-  private _waitForCategory(): Promise<string> {
+  private _waitForCategory(roundNum: number): Promise<string> {
     return new Promise<string>((resolve) => {
       this.categoryResolve = resolve;
 
       const timeout = setTimeout(() => {
         if (this.categoryResolve) {
-          const fallback = pickRandomSuggestion();
+          const suggestionRng = seededRng(stringSeed(`${this.room.state.roomCode}:${roundNum}:suggestion`));
+          const fallback = pickRandomSuggestion(suggestionRng);
           this.categoryResolve = null;
           resolve(fallback);
         }
@@ -334,6 +372,14 @@ export default class TierRankingGame extends BaseGame {
 
     const normalized = category?.trim();
     if (!normalized || normalized.length === 0) return;
+    // S26: hard server-side cap. A raw-WS client can bypass the UI maxlength.
+    if (normalized.length > MAX_CATEGORY_LENGTH) {
+      this.send(client.sessionId, "tr_entry_ack", {
+        accepted: false,
+        reason: `Category is too long (max ${MAX_CATEGORY_LENGTH} characters).`,
+      });
+      return;
+    }
 
     const resolve = this.categoryResolve;
     this.categoryResolve = null;
@@ -358,6 +404,17 @@ export default class TierRankingGame extends BaseGame {
       this.send(client.sessionId, "tr_entry_ack", {
         accepted: false,
         reason: "Entry cannot be empty.",
+        currentEntryCount: rd.entries.length,
+      });
+      return;
+    }
+
+    // S26: hard server-side cap on entry length (client maxlength=60 can be
+    // bypassed via raw WS; oversized strings get replicated to all players).
+    if ((entry ?? "").length > MAX_ENTRY_LENGTH) {
+      this.send(client.sessionId, "tr_entry_ack", {
+        accepted: false,
+        reason: `Entry is too long (max ${MAX_ENTRY_LENGTH} characters).`,
         currentEntryCount: rd.entries.length,
       });
       return;

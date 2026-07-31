@@ -20,6 +20,9 @@
   export let room: Room;
   export let state: RoomState;
 
+  interface Unsubscribe { (): void; }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Player progress data from server ─────────────────────────────
   interface PlayerProgress {
     playerId: string;
@@ -80,7 +83,9 @@
 
   // ── Lifecycle ─────────────────────────────────────────────────────
   onMount(() => {
-    room.onMessage("shave_progress_all", onProgressAll);
+    unsubs = [
+      room.onMessage("shave_progress_all", onProgressAll),
+    ];
 
     timerInterval = setInterval(() => {
       const elapsed = (Date.now() - state.phaseStartedAt) / 1000;
@@ -90,6 +95,8 @@
 
   onDestroy(() => {
     clearInterval(timerInterval);
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   $: urgentTimer = timeLeft < 6;

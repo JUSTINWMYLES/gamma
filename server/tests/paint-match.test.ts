@@ -6,6 +6,7 @@ import {
   computeScore,
   rankResults,
   generateTargetColor,
+  randomMix,
   MIN_TARGET_DISTANCE,
 } from "../src/games/registry-40-paint-match/colorUtils";
 import type {
@@ -325,6 +326,40 @@ describe("generateTargetColor", () => {
       const d = deltaE(targets[i], targets[i - 1]);
       expect(d).toBeGreaterThan(0);
     }
+  });
+
+  it("only generates mixer-reachable (in-gamut) targets — never pure neon green/cyan (C8)", () => {
+    // The subtractive RYB model cannot produce pure green (0,255,0) or cyan
+    // (0,255,255); the old random-RGB generator could request them, making the
+    // round unwinnable. Every target now comes from mixToRGB(randomMix), so
+    // these unreachable colours must never appear.
+    for (let i = 0; i < 200; i++) {
+      const target = generateTargetColor([]);
+      expect(target.join(",")).not.toBe("0,255,0");
+      expect(target.join(",")).not.toBe("0,255,255");
+    }
+  });
+
+  it("generates targets from the mixer (in-gamut by construction) (C8)", () => {
+    // With empty previous targets, generateTargetColor short-circuits to
+    // mixToRGB(randomMix(rng)). Replay the first 5 raw rng() draws through
+    // randomMix to prove the returned target is exactly a mixed colour.
+    const captured: number[] = [];
+    let idx = 0;
+    const rng = (): number => {
+      const v = ((idx + 1) * 0.123456789) % 1;
+      idx += 1;
+      captured.push(v);
+      return v;
+    };
+    const target = generateTargetColor([], rng);
+
+    const replay: number[] = captured.slice(0, 5);
+    let j = 0;
+    const replayRng = (): number => replay[j++];
+    const expected = mixToRGB(randomMix(replayRng));
+
+    expect(target).toEqual(expected);
   });
 });
 

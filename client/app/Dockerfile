@@ -5,8 +5,11 @@ WORKDIR /app
 
 ARG VITE_SERVER_URL
 
-# Copy root workspace manifests
-COPY package.json package-lock.json* ./
+# Copy root workspace manifests + every workspace package.json so `npm ci` can
+# validate the lockfile (it requires all workspace manifests referenced by the
+# lockfile to be present). D6: npm ci (not npm install) for reproducible builds.
+COPY package.json package-lock.json ./
+COPY server/package.json ./server/
 COPY client/app/package.json ./client/app/
 
 # Shared types and Colyseus client used by the app
@@ -19,8 +22,8 @@ COPY svelte.config.js tailwind.config.cjs postcss.config.cjs ./
 COPY audio/ ./audio/
 COPY models/ ./models/
 
-# Install app dependencies via workspace
-RUN npm install --workspace=client/app --ignore-scripts
+# Install app dependencies via workspace (deterministic, from the lockfile)
+RUN npm ci --workspace=client/app --ignore-scripts
 
 # Copy the rest of the app source
 COPY client/app/ ./client/app/
@@ -29,8 +32,12 @@ ENV VITE_SERVER_URL=${VITE_SERVER_URL}
 
 RUN npm run build --workspace=client/app
 
-# ── Nginx runtime ──────────────────────────────────────────────────────────────
-FROM nginx:1.25-alpine AS runtime
+# ── Nginx runtime (unprivileged) ───────────────────────────────────────────────
+# D4: use nginxinc/nginx-unprivileged which runs the master process as a
+# non-root user (uid 101) and listens on 8080 out of the box, so the container
+# never runs as root. The operator's client Service exposes :80 and targets
+# container port 8080.
+FROM nginxinc/nginx-unprivileged:1.25-alpine AS runtime
 
 COPY --from=builder /app/client/app/dist /usr/share/nginx/html
 
@@ -38,9 +45,24 @@ RUN apk add --no-cache gettext
 
 COPY client/app/docker/config.js.template /etc/gamma/config.js.template
 COPY client/app/docker/40-gamma-runtime-config.sh /docker-entrypoint.d/40-gamma-runtime-config.sh
-RUN chmod +x /docker-entrypoint.d/40-gamma-runtime-config.sh
+RUN chmod +x /docker-entrypoint.d/40-gamma-runtime-config.sh && \
+    chown -R 101:101 /usr/share/nginx/html /etc/gamma /docker-entrypoint.d
 
-RUN printf 'server {\n  listen 80;\n  root /usr/share/nginx/html;\n  location / { try_files $uri $uri/ /index.html; }\n}\n' \
-    > /etc/nginx/conf.d/default.conf
+# Nginx config: listen on 8080 (unprivileged). D22: serve /config.js with
+# Cache-Control: no-store so a CDN/browser can never cache a stale serverUrl
+# across redeploys (the runtime entrypoint rewrites it per-deploy).
+RUN printf 'server {\n\
+  listen 8080;\n\
+  root /usr/share/nginx/html;\n\
+  location /config.js {\n\
+    add_header Cache-Control "no-store, must-revalidate" always;\n\
+    expires off;\n\
+  }\n\
+  location / {\n\
+    try_files $uri $uri/ /index.html;\n\
+  }\n\
+}\n' > /etc/nginx/conf.d/default.conf
 
-EXPOSE 80
+USER 101
+
+EXPOSE 8080

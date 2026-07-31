@@ -414,9 +414,10 @@ export function tallySubmissionVotes(
  * Compute points for a phase based on vote results.
  *
  * Winner gets PHASE_WIN_POINTS. If 4+ players, runner-up gets PHASE_RUNNER_UP_POINTS.
- * In case of a tie for first, all tied players share the win points.
+ * In case of a tie for first, all tied players share the win points; in case of
+ * a tie for runner-up, all tied runners-up share the runner-up points.
  *
- * @param voteResults  Sorted results from tallySubmissionVotes
+ * @param voteResults  Sorted results from tallySubmissionVotes (descending)
  * @param playerCount  Number of active players
  * @returns            Map of playerId → points earned
  */
@@ -430,17 +431,26 @@ export function computePhasePoints(
 
   const maxVotes = voteResults[0].voteCount;
 
+  // S49: a 0-vote "win" (every submitter tied at 0 votes) is not a real win —
+  // award no win points, otherwise every submitter gains PHASE_WIN_POINTS.
+  if (maxVotes <= 0) return points;
+
   // All tied winners share the win points
   const winners = voteResults.filter((r) => r.voteCount === maxVotes);
   for (const winner of winners) {
     points.set(winner.playerId, PHASE_WIN_POINTS);
   }
 
-  // Runner-up points if 4+ players and there's a non-tied second place
+  // S12: award runner-up points to ALL players tied at the second-highest vote
+  // count, not just the first one found by Array.find.
   if (playerCount >= 4 && winners.length < voteResults.length) {
     const nextBest = voteResults.find((r) => r.voteCount < maxVotes);
     if (nextBest && nextBest.voteCount > 0) {
-      points.set(nextBest.playerId, (points.get(nextBest.playerId) ?? 0) + PHASE_RUNNER_UP_POINTS);
+      for (const r of voteResults) {
+        if (r.voteCount === nextBest.voteCount) {
+          points.set(r.playerId, (points.get(r.playerId) ?? 0) + PHASE_RUNNER_UP_POINTS);
+        }
+      }
     }
   }
 

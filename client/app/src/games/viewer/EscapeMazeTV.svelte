@@ -18,6 +18,9 @@
   export let room: Room;
   export let state: RoomState;
 
+  interface Unsubscribe { (): void; }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Constants ───────────────────────────────────────────────────
 
   const TILE_WALL = 0;
@@ -92,11 +95,11 @@
     ctx = canvas.getContext("2d")!;
     animFrame = requestAnimationFrame(draw);
 
-    room.onMessage("maze_mode", (msg) => {
+    unsubs.push(room.onMessage("maze_mode", (msg) => {
       gameMode = msg.mode;
-    });
+    }));
 
-    room.onMessage("maze_generated", (msg) => {
+    unsubs.push(room.onMessage("maze_generated", (msg) => {
       mazeWidth = msg.width;
       mazeHeight = msg.height;
       startX = msg.startX;
@@ -105,21 +108,21 @@
       exitY = msg.exitY;
       escapeEvents = [];
       mazeTiles = Array.isArray(msg.tiles) ? msg.tiles : [];
-    });
+    }));
 
-    room.onMessage("maze_teams", (msg) => {
+    unsubs.push(room.onMessage("maze_teams", (msg) => {
       teams = msg.teams;
-    });
+    }));
 
-    room.onMessage("maze_positions", (msg) => {
+    unsubs.push(room.onMessage("maze_positions", (msg) => {
       playerPositions = msg.positions;
-    });
+    }));
 
-    room.onMessage("maze_team_positions", (msg) => {
+    unsubs.push(room.onMessage("maze_team_positions", (msg) => {
       teamPositions = msg.teams;
-    });
+    }));
 
-    room.onMessage("maze_player_escaped", (msg) => {
+    unsubs.push(room.onMessage("maze_player_escaped", (msg) => {
       escapeEvents.push({
         name: msg.playerName,
         order: msg.order,
@@ -127,9 +130,9 @@
         isTeam: false,
       });
       escapeEvents = escapeEvents;
-    });
+    }));
 
-    room.onMessage("maze_team_escaped", (msg) => {
+    unsubs.push(room.onMessage("maze_team_escaped", (msg) => {
       escapeEvents.push({
         name: `Team ${msg.teamId + 1}`,
         order: msg.order,
@@ -137,12 +140,12 @@
         isTeam: true,
       });
       escapeEvents = escapeEvents;
-    });
+    }));
 
-    room.onMessage("maze_timer", (msg) => {
+    unsubs.push(room.onMessage("maze_timer", (msg) => {
       timeRemaining = msg.timeRemaining;
       finishCount = msg.finishCount;
-    });
+    }));
 
     return () => {
       cancelAnimationFrame(animFrame);
@@ -151,6 +154,8 @@
 
   onDestroy(() => {
     cancelAnimationFrame(animFrame);
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   // ── Draw loop ───────────────────────────────────────────────────

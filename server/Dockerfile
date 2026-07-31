@@ -3,12 +3,19 @@ FROM node:20-alpine AS builder
 
 WORKDIR /app
 
-# Copy root workspace manifests
-COPY package.json package-lock.json* ./
+# Copy root workspace manifests + every workspace package.json so `npm ci` can
+# validate the lockfile (it requires all workspace manifests referenced by the
+# lockfile to be present). D6: npm ci (not npm install) for lockfile-accurate,
+# reproducible builds — no lockfile drift.
+COPY package.json package-lock.json ./
 COPY server/package.json ./server/
+COPY client/app/package.json ./client/app/
 
-# Install all server dependencies
-RUN npm install --workspace=server --ignore-scripts
+# Shared types and Colyseus client used by the server
+COPY client/shared/ ./client/shared/
+
+# Install server dependencies (deterministic, from the lockfile)
+RUN npm ci --workspace=server --ignore-scripts
 
 # Copy server source
 COPY server/ ./server/
@@ -22,13 +29,21 @@ FROM node:20-alpine AS runtime
 
 WORKDIR /app
 
-# Only production dependencies
-COPY package.json package-lock.json* ./
+# D6: npm ci for reproducible installs.
+COPY package.json package-lock.json ./
 COPY server/package.json ./server/
-RUN npm install --workspace=server --omit=dev --ignore-scripts
+COPY client/app/package.json ./client/app/
+COPY client/shared/ ./client/shared/
+RUN npm ci --workspace=server --omit=dev --ignore-scripts
 
 # Copy compiled output
 COPY --from=builder /app/server/dist ./server/dist
+
+# D4: run as the non-root `node` user (uid 1000) shipped with node:alpine.
+# The server binds PORT 2567 (>1024) and writes nothing to disk, so it needs no
+# root privileges. Ensure the workdir is owned by node.
+RUN chown -R node:node /app
+USER node
 
 EXPOSE 2567
 

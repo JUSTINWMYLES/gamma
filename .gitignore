@@ -10,3 +10,11 @@ playwright-report/
 test-results/
 operator/bin/
 operator/cover.out
+
+# Python (TTS worker)
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+*.egg-info/

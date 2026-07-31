@@ -40,6 +40,10 @@
   let isTransitioning = false;
   let autoAdvanceTimer: ReturnType<typeof setTimeout> | null = null;
   let progressTimer: ReturnType<typeof setInterval> | null = null;
+  // C27: the crossfade transition timeout must be tracked so onDestroy /
+  // clearAutoAdvance can cancel it; otherwise a destroy-mid-crossfade leaves
+  // the timeout to call scheduleAutoAdvance() on a dead component.
+  let transitionTimer: ReturnType<typeof setTimeout> | null = null;
   let slideProgress = 0; // 0-1 progress through current slide
 
   $: slide = slides[currentIndex] ?? slides[0];
@@ -55,7 +59,9 @@
     slideProgress = 0;
 
     // Brief delay for fade-out, then switch
-    setTimeout(() => {
+    if (transitionTimer) clearTimeout(transitionTimer);
+    transitionTimer = setTimeout(() => {
+      transitionTimer = null;
       currentIndex = index;
       isTransitioning = false;
       scheduleAutoAdvance();
@@ -94,6 +100,7 @@
   function clearAutoAdvance() {
     if (autoAdvanceTimer) { clearTimeout(autoAdvanceTimer); autoAdvanceTimer = null; }
     if (progressTimer) { clearInterval(progressTimer); progressTimer = null; }
+    if (transitionTimer) { clearTimeout(transitionTimer); transitionTimer = null; }
     slideProgress = 0;
   }
 

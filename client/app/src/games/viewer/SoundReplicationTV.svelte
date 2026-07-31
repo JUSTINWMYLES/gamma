@@ -19,6 +19,9 @@
   export let room: Room;
   export let state: RoomState;
 
+  interface Unsubscribe { (): void; }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Sub-phase ────────────────────────────────────────────────────
 
   type SubPhase =
@@ -246,22 +249,26 @@
   // ── Lifecycle ────────────────────────────────────────────────────
 
   onMount(() => {
-    room.onMessage("sound_target_play", onTargetPlay);
-    room.onMessage("sound_turn_start", onTurnStart);
-    room.onMessage("sound_recording_countdown", onRecordingCountdown);
-    room.onMessage("sound_recording_active", onRecordingActive);
-    room.onMessage("sound_player_submitted", onPlayerSubmitted);
-    room.onMessage("sound_player_retry", onPlayerRetry);
-    room.onMessage("sound_turn_complete", onTurnComplete);
-    room.onMessage("sound_scoring", onScoring);
-    room.onMessage("sound_result_reveal", onResultReveal);
-    room.onMessage("sound_round_leaderboard", onLeaderboard);
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      room.onMessage("sound_target_play", onTargetPlay),
+      room.onMessage("sound_turn_start", onTurnStart),
+      room.onMessage("sound_recording_countdown", onRecordingCountdown),
+      room.onMessage("sound_recording_active", onRecordingActive),
+      room.onMessage("sound_player_submitted", onPlayerSubmitted),
+      room.onMessage("sound_player_retry", onPlayerRetry),
+      room.onMessage("sound_turn_complete", onTurnComplete),
+      room.onMessage("sound_scoring", onScoring),
+      room.onMessage("sound_result_reveal", onResultReveal),
+      room.onMessage("sound_round_leaderboard", onLeaderboard),
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
   });
 
   onDestroy(() => {
     clearAllTimers();
     stopTargetSound();
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   $: sortedPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);

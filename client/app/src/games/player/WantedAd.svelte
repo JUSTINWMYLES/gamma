@@ -30,6 +30,13 @@
     portraitDesign: string;
   };
 
+  /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
+   * every room.onMessage handler (the player side leaked all 14). */
+  interface Unsubscribe {
+    (): void;
+  }
+  let unsubs: Unsubscribe[] = [];
+
   let subPhase: SubPhase = "waiting";
   let roundSkipped = false;
   let skipReason = "";
@@ -270,24 +277,30 @@
   }
 
   onMount(() => {
-    room.onMessage("wa_character_creation_start", onCharacterCreationStart);
-    room.onMessage("wa_character_ack", onCharacterAck);
-    room.onMessage("wa_character_progress", onCharacterProgress);
-    room.onMessage("wa_submission_start", onSubmissionStart);
-    room.onMessage("wa_assignment", onAssignment);
-    room.onMessage("wa_submit_ack", onSubmitAck);
-    room.onMessage("wa_submission_progress", onSubmissionProgress);
-    room.onMessage("wa_reveal_start", onRevealStart);
-    room.onMessage("wa_reveal_poster", onRevealPoster);
-    room.onMessage("wa_voting_start", onVotingStart);
-    room.onMessage("wa_vote_ack", onVoteAck);
-    room.onMessage("wa_vote_update", onVoteUpdate);
-    room.onMessage("wa_round_result", onRoundResult);
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      room.onMessage("wa_character_creation_start", onCharacterCreationStart),
+      room.onMessage("wa_character_ack", onCharacterAck),
+      room.onMessage("wa_character_progress", onCharacterProgress),
+      room.onMessage("wa_submission_start", onSubmissionStart),
+      room.onMessage("wa_assignment", onAssignment),
+      room.onMessage("wa_submit_ack", onSubmitAck),
+      room.onMessage("wa_submission_progress", onSubmissionProgress),
+      room.onMessage("wa_reveal_start", onRevealStart),
+      room.onMessage("wa_reveal_poster", onRevealPoster),
+      room.onMessage("wa_voting_start", onVotingStart),
+      room.onMessage("wa_vote_ack", onVoteAck),
+      room.onMessage("wa_vote_update", onVoteUpdate),
+      room.onMessage("wa_round_result", onRoundResult),
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
   });
 
   onDestroy(() => {
     clearTimer();
+    // C9: deregister every room.onMessage handler so stale closures don't run
+    // against destroyed state across playlist games / phase remounts.
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   $: timerDisplay = String(Math.max(0, Math.ceil(timeLeft))).padStart(2, "0");

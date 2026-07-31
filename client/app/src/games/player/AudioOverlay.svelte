@@ -28,6 +28,13 @@
     micPermission?: string;
   };
 
+  /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
+   * every room.onMessage handler (the player side leaked all 17). */
+  interface Unsubscribe {
+    (): void;
+  }
+  let unsubs: Unsubscribe[] = [];
+
   $: permissionPlayer = me as PermissionAwarePlayer | undefined;
   $: micGranted = permissionPlayer?.micPermission === "granted";
 
@@ -634,23 +641,25 @@
   // ── Lifecycle ───────────────────────────────────────────────────
 
   onMount(() => {
-    room.onMessage("category_selection_start", onCategorySelectionStart);
-    room.onMessage("category_chosen", onCategoryChosen);
-    room.onMessage("gif_selection_start", onGifSelectionStart);
-    room.onMessage("gif_selection_confirmed", onGifSelectionConfirmed);
-    room.onMessage("gif_selection_update", onGifSelectionUpdate);
-    room.onMessage("gif_search_results", onGifSearchResults);
-    room.onMessage("gif_assigned", onGifAssigned);
-    room.onMessage("recording_prepare", onRecordingPrepare);
-    room.onMessage("recording_turn", onRecordingTurn);
-    room.onMessage("recording_submitted", onRecordingSubmitted);
-    room.onMessage("playback_entry", onPlaybackEntry);
-    room.onMessage("playback_done", onPlaybackDone);
-    room.onMessage("voting_start", onVotingStart);
-    room.onMessage("vote_confirmed", onVoteConfirmed);
-    room.onMessage("vote_count_update", onVoteCountUpdate);
-    room.onMessage("round_result", onRoundResult);
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      room.onMessage("category_selection_start", onCategorySelectionStart),
+      room.onMessage("category_chosen", onCategoryChosen),
+      room.onMessage("gif_selection_start", onGifSelectionStart),
+      room.onMessage("gif_selection_confirmed", onGifSelectionConfirmed),
+      room.onMessage("gif_selection_update", onGifSelectionUpdate),
+      room.onMessage("gif_search_results", onGifSearchResults),
+      room.onMessage("gif_assigned", onGifAssigned),
+      room.onMessage("recording_prepare", onRecordingPrepare),
+      room.onMessage("recording_turn", onRecordingTurn),
+      room.onMessage("recording_submitted", onRecordingSubmitted),
+      room.onMessage("playback_entry", onPlaybackEntry),
+      room.onMessage("playback_done", onPlaybackDone),
+      room.onMessage("voting_start", onVotingStart),
+      room.onMessage("vote_confirmed", onVoteConfirmed),
+      room.onMessage("vote_count_update", onVoteCountUpdate),
+      room.onMessage("round_result", onRoundResult),
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
     window.addEventListener("pointerup", stopHeldRecording);
     window.addEventListener("pointercancel", stopHeldRecording);
   });
@@ -665,6 +674,10 @@
     window.removeEventListener("pointerup", stopHeldRecording);
     window.removeEventListener("pointercancel", stopHeldRecording);
     revokeAudioPreview();
+    // C9: deregister every room.onMessage handler so stale closures don't run
+    // against destroyed state across playlist games / phase remounts.
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   // ── Auto-submit when recording finishes ─────────────────────────

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -19,6 +20,17 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 	replicas := instance.Spec.Server.ServerReplicas()
 	port := instance.Spec.Server.ServerPort()
 
+	// D2: resolve the Redis auth password (empty when Redis is disabled) so
+	// REDIS_URL embeds it and the server authenticates to Redis.
+	var redisPassword string
+	if instance.Spec.Redis.IsRedisEnabled() {
+		pw, err := r.redisPassword(ctx, instance)
+		if err != nil {
+			return fmt.Errorf("resolving redis password: %w", err)
+		}
+		redisPassword = pw
+	}
+
 	deploy := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      serverName,
@@ -29,8 +41,19 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 	return r.createOrUpdate(ctx, instance, deploy, func() error {
 		deploy.Labels = labels
 
+		// Apply spec.server.annotations to both the Deployment object and its
+		// pod template (D42). The field is documented as "annotations applied to
+		// the server Deployment" but was previously read only by hasColyseusProxy
+		// and never written onto the reconciled resource, so LB/mesh annotations
+		// were silently ignored.
+		annotations := map[string]string{}
+		for k, v := range instance.Spec.Server.Annotations {
+			annotations[k] = v
+		}
+		deploy.Annotations = annotations
+
 		// Build environment variables.
-		env := buildServerEnv(instance)
+		env := buildServerEnv(instance, redisPassword)
 
 		// Colyseus rooms are pod-local — scaling beyond 1 replica causes
 		// "seat reservation expired" errors because WebSocket connections
@@ -64,10 +87,12 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 			},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
-					Labels: labels,
+					Labels:      labels,
+					Annotations: annotations,
 				},
 				Spec: corev1.PodSpec{
 					TerminationGracePeriodSeconds: int64Ptr(60),
+					SecurityContext:               restrictedPodSecurityContext(nil),
 					Containers: []corev1.Container{
 						{
 							Name:  "server",
@@ -81,6 +106,9 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 							},
 							Env:       env,
 							Resources: instance.Spec.Server.Resources,
+							// D8: restricted Pod Security. The server image runs
+							// as the non-root `node` user (uid 1000).
+							SecurityContext: restrictedContainerSecurityContext(int64Ptr(1000)),
 							ReadinessProbe: &corev1.Probe{
 								ProbeHandler: corev1.ProbeHandler{
 									HTTPGet: &corev1.HTTPGetAction{
@@ -133,11 +161,11 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 }
 
 // buildServerEnv constructs the environment variable list for the server container.
-func buildServerEnv(instance *gammav1alpha1.GammaInstance) []corev1.EnvVar {
+func buildServerEnv(instance *gammav1alpha1.GammaInstance, redisPassword string) []corev1.EnvVar {
 	var env []corev1.EnvVar
 
 	if instance.Spec.Redis.IsRedisEnabled() {
-		redisURL := redisServiceURL(instance)
+		redisURL := redisServiceURL(instance, redisPassword)
 		env = append(env,
 			corev1.EnvVar{Name: "STATE_BACKEND", Value: "redis"},
 			corev1.EnvVar{Name: "REDIS_URL", Value: redisURL},
@@ -178,12 +206,14 @@ func buildServerEnv(instance *gammav1alpha1.GammaInstance) []corev1.EnvVar {
 	}
 
 	if instance.Spec.AudioOverlay.UsesObjectStore() {
-		credentials := instance.Spec.TTS.ObjectStore.Credentials
 		env = append(env,
 			corev1.EnvVar{Name: "AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT", Value: objectStoreServiceEndpoint(instance)},
 			corev1.EnvVar{Name: "AUDIO_OVERLAY_OBJECT_STORE_USE_SSL", Value: "false"},
-			credentials.AccessKeyEnvVar(),
-			credentials.SecretKeyEnvVar(),
+		)
+		// D1: source object-store creds from the user SecretRef or the
+		// operator-generated auth Secret (never the baked-in defaults).
+		env = append(env, objectStoreCredEnvVars(objectStoreSecretName(instance))...)
+		env = append(env,
 			corev1.EnvVar{Name: "AUDIO_OVERLAY_OBJECT_STORE_BUCKET", Value: instance.Spec.AudioOverlay.ObjectStore.BucketNameValue()},
 			corev1.EnvVar{Name: "AUDIO_OVERLAY_OBJECT_STORE_PREFIX", Value: instance.Spec.AudioOverlay.ObjectStore.PrefixValue()},
 		)
@@ -234,7 +264,7 @@ func (r *GammaInstanceReconciler) reconcileServerService(ctx context.Context, in
 
 	return r.createOrUpdate(ctx, instance, svc, func() error {
 		svc.Labels = labelsForComponent(instance, "server")
-		svc.Spec = corev1.ServiceSpec{
+		applyServiceSpec(svc, corev1.ServiceSpec{
 			Type:            corev1.ServiceTypeClusterIP,
 			SessionAffinity: corev1.ServiceAffinityClientIP,
 			SessionAffinityConfig: &corev1.SessionAffinityConfig{
@@ -251,7 +281,7 @@ func (r *GammaInstanceReconciler) reconcileServerService(ctx context.Context, in
 				},
 			},
 			Selector: selectorLabelsForComponent(instance, "server"),
-		}
+		})
 		return nil
 	})
 }

@@ -39,6 +39,7 @@ type Job struct {
 	EstimatedSpeechMs int         `json:"estimatedSpeechMs,omitempty"`
 	ArtifactBytes     int64       `json:"artifactBytes,omitempty"`
 	ContentHash       string      `json:"contentHash,omitempty"`
+	IdempotencyKey    string      `json:"idempotencyKey,omitempty"`
 	ModelVersion      string      `json:"modelVersion"`
 	RetryCount        int         `json:"retryCount"`
 	Error             string      `json:"error,omitempty"`
@@ -60,6 +61,7 @@ type CreateJobRequest struct {
 	Text              string `json:"text"`
 	Priority          string `json:"priority"`
 	EstimatedSpeechMs int    `json:"estimatedSpeechMs"`
+	IdempotencyKey    string `json:"idempotencyKey,omitempty"`
 }
 
 type UpdatePriorityRequest struct {
@@ -67,9 +69,12 @@ type UpdatePriorityRequest struct {
 }
 
 type DeleteRoomArtifactsResponse struct {
-	RoomID      string   `json:"roomId"`
-	DeletedJobs []string `json:"deletedJobs"`
-	Count       int      `json:"count"`
+	RoomID        string   `json:"roomId"`
+	DeletedJobs   []string `json:"deletedJobs"`
+	Count         int      `json:"count"`
+	PendingCount  int      `json:"pendingCount,omitempty"`
+	FailedCount   int      `json:"failedCount,omitempty"`
+	FailedJobIDs  []string `json:"failedJobIDs,omitempty"`
 }
 
 type WorkerHeartbeat struct {

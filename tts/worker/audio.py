@@ -5,6 +5,11 @@ import subprocess
 import numpy as np
 
 try:
+    from .errors import EncoderUnavailableError
+except ImportError:  # pragma: no cover - direct script execution
+    from errors import EncoderUnavailableError
+
+try:
     import lameenc
 except ModuleNotFoundError:  # pragma: no cover - optional dependency
     lameenc = None
@@ -41,7 +46,13 @@ def encode_mp3(waveform: np.ndarray, sample_rate: int, bitrate_kbps: int) -> byt
 
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
-        raise RuntimeError("MP3 encoding requires either the optional lameenc package or ffmpeg on PATH")
+        # T12: a missing encoder is an environment problem, not a transient
+        # per-job failure. Surface it as a FatalJobError subclass so the worker
+        # fails the job immediately instead of exhausting the retry budget on
+        # the same missing-dependency error.
+        raise EncoderUnavailableError(
+            "MP3 encoding requires either the optional lameenc package or ffmpeg on PATH"
+        )
 
     command = [
         ffmpeg,

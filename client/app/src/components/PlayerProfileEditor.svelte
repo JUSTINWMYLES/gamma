@@ -42,9 +42,12 @@
     design = getInitialDesign();
   }
 
-  $: if (!showNameField) {
-    draftName = name;
-  }
+  // C15: the previous `$: if (!showNameField) { draftName = name; }` block had
+  // no "last value" guard, so it ran on every reactive tick while the name
+  // field was hidden — and toggling showNameField true→false discarded an
+  // in-flight typed draft. The name-prop-change guard above already adopts an
+  // externally-changed `name`, so the draft now persists across visibility
+  // toggles instead of being clobbered.
 
   $: previewName = draftName.trim() || "You";
 

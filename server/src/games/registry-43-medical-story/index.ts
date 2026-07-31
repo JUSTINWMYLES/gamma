@@ -67,6 +67,7 @@ import {
   type Submission,
   type VoteResult,
 } from "./medicalStoryLogic";
+import { seededRng, stringSeed } from "../../utils/rng";
 
 // ── Input types ───────────────────────────────────────────────────────────────
 
@@ -200,10 +201,11 @@ export default class MedicalStoryGame extends BaseGame {
     // Tally or assign randomly if not enough votes
     let roles: Map<string, Role>;
     const roleVotePlayerIds = this._currentRoundPlayerIds();
+    const rolesRng = seededRng(stringSeed(`${this.room.state.roomCode}:${roundNum}:roles`));
     if (this.round.roleVotes.size > 0) {
-      roles = tallyRoleVotes(this.round.roleVotes, roleVotePlayerIds);
+      roles = tallyRoleVotes(this.round.roleVotes, roleVotePlayerIds, rolesRng);
     } else {
-      roles = assignRolesRandomly(roleVotePlayerIds);
+      roles = assignRolesRandomly(roleVotePlayerIds, rolesRng);
     }
     this.round.roles = roles;
 
@@ -305,7 +307,14 @@ export default class MedicalStoryGame extends BaseGame {
         this.pendingScores.set(id, (this.pendingScores.get(id) ?? 0) + pts);
       }
 
-      const winner = results.length > 0 ? results[0] : null;
+      // S48: computePhasePoints awards all tied first-place players, but the
+      // broadcast previously exposed only results[0] as phaseWinner, so the TV
+      // showed a single winner while several players earned win points. Send
+      // the full tied-winner set (phaseWinners); keep phaseWinner as a
+      // deterministic representative for clients that read the single field.
+      const maxVotes = results.length > 0 ? results[0].voteCount : 0;
+      const tiedWinners = maxVotes > 0 ? results.filter((r) => r.voteCount === maxVotes) : [];
+      const winner = tiedWinners.length > 0 ? tiedWinners[0] : (results.length > 0 ? results[0] : null);
       this.round.phaseWinners.set(phase, winner);
       this.round.history.push({ phase, winner });
 
@@ -320,6 +329,7 @@ export default class MedicalStoryGame extends BaseGame {
          phase,
          results,
          phaseWinner: winner,
+        phaseWinners: tiedWinners,
         points: Object.fromEntries(points),
         history: this._getPhaseHistory(),
         // 3D scene placeholder: winner celebration animation

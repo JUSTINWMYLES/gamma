@@ -15,7 +15,7 @@
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
   import type { RoomState, PlayerState } from "../../../../shared/types";
-  import { getCachedMicStream } from "../../lib/permissions";
+  import { getCachedMicStream, cacheMicStream } from "../../lib/permissions";
 
   export let room: Room;
   export let state: RoomState;
@@ -27,6 +27,13 @@
 
   $: permissionPlayer = me as PermissionAwarePlayer | undefined;
   $: micGranted = permissionPlayer?.micPermission === "granted";
+
+  /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
+   * every room.onMessage handler (the player side leaked all 11). */
+  interface Unsubscribe {
+    (): void;
+  }
+  let unsubs: Unsubscribe[] = [];
 
   // ── Sub-phase ────────────────────────────────────────────────────
 
@@ -114,7 +121,14 @@
     try {
       // Prefer the cached stream from the lobby consent flow to avoid
       // triggering a second browser permission prompt mid-game.
-      mediaStream = getCachedMicStream() ?? await navigator.mediaDevices.getUserMedia({ audio: true });
+      const cached = getCachedMicStream();
+      mediaStream = cached ?? await navigator.mediaDevices.getUserMedia({ audio: true });
+      // C23: cache any fresh stream so later recording turns reuse it instead
+      // of re-prompting mid-game (AudioOverlay/FireMatchBlowShake do this;
+      // SoundReplication previously never re-cached a fresh one).
+      if (!cached && mediaStream) {
+        cacheMicStream(mediaStream);
+      }
       micAllowed = true;
       micError = "";
       return true;
@@ -178,6 +192,14 @@
 
   function stopMediaStream() {
     if (!mediaStream) return;
+    // C23: keep the cached consent stream alive so the browser doesn't
+    // re-prompt mid-game on later recording turns. Only stop tracks for a
+    // stream we own (one not shared via the lobby cache).
+    if (getCachedMicStream() === mediaStream) {
+      mediaStream = null;
+      micAllowed = false;
+      return;
+    }
     mediaStream.getTracks().forEach((track) => track.stop());
     mediaStream = null;
     micAllowed = false;
@@ -339,17 +361,19 @@
   // ── Lifecycle ────────────────────────────────────────────────────
 
   onMount(() => {
-    room.onMessage("sound_target_play", onTargetPlay);
-    room.onMessage("sound_turn_start", onTurnStart);
-    room.onMessage("sound_prepare", onPrepare);
-    room.onMessage("sound_countdown", onCountdown);
-    room.onMessage("sound_record_start", onRecordStart);
-    room.onMessage("sound_submit_confirmed", onSubmitConfirmed);
-    room.onMessage("sound_player_submitted", onPlayerSubmitted);
-    room.onMessage("sound_scoring", onScoring);
-    room.onMessage("sound_result_reveal", onResultReveal);
-    room.onMessage("sound_round_leaderboard", onLeaderboard);
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      room.onMessage("sound_target_play", onTargetPlay),
+      room.onMessage("sound_turn_start", onTurnStart),
+      room.onMessage("sound_prepare", onPrepare),
+      room.onMessage("sound_countdown", onCountdown),
+      room.onMessage("sound_record_start", onRecordStart),
+      room.onMessage("sound_submit_confirmed", onSubmitConfirmed),
+      room.onMessage("sound_player_submitted", onPlayerSubmitted),
+      room.onMessage("sound_scoring", onScoring),
+      room.onMessage("sound_result_reveal", onResultReveal),
+      room.onMessage("sound_round_leaderboard", onLeaderboard),
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
   });
 
   onDestroy(() => {
@@ -358,6 +382,10 @@
       mediaRecorder.stop();
     }
     stopMediaStream();
+    // C9: deregister every room.onMessage handler so stale closures don't run
+    // against destroyed state across playlist games / phase remounts.
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   $: if (subPhase === "recording" && recordingDone && audioBase64 && !recordingSubmitted) {

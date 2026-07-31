@@ -20,6 +20,9 @@
   export let room: Room;
   export let state: RoomState;
 
+  interface Unsubscribe { (): void; }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Sub-phase state ──────────────────────────────────────────────
 
   type SubPhase =
@@ -231,21 +234,25 @@
   // ── Lifecycle ───────────────────────────────────────────────────
 
   onMount(() => {
-    room.onMessage("tap_bracket_init", onBracketInit);
-    room.onMessage("tap_match_start", onMatchStart);
-    room.onMessage("tap_countdown", onCountdown);
-    room.onMessage("tap_match_timer_start", onMatchTimerStart);
-    room.onMessage("tap_counts", onTapCounts);
-    room.onMessage("tap_match_end", onMatchEnd);
-    room.onMessage("tap_match_result", onMatchResult);
-    room.onMessage("tap_bracket_round_advance", onBracketAdvance);
-    room.onMessage("tap_tournament_complete", onTournamentComplete);
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      room.onMessage("tap_bracket_init", onBracketInit),
+      room.onMessage("tap_match_start", onMatchStart),
+      room.onMessage("tap_countdown", onCountdown),
+      room.onMessage("tap_match_timer_start", onMatchTimerStart),
+      room.onMessage("tap_counts", onTapCounts),
+      room.onMessage("tap_match_end", onMatchEnd),
+      room.onMessage("tap_match_result", onMatchResult),
+      room.onMessage("tap_bracket_round_advance", onBracketAdvance),
+      room.onMessage("tap_tournament_complete", onTournamentComplete),
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
   });
 
   onDestroy(() => {
     clearTimer();
     if (countdownInterval) clearInterval(countdownInterval);
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   // ── Derived ─────────────────────────────────────────────────────

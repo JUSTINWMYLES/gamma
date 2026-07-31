@@ -24,6 +24,13 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
+  /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
+   * every room.onMessage handler (the player side leaked all 4). */
+  interface Unsubscribe {
+    (): void;
+  }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Paint bucket amounts (0–1) ─────────────────────────────────
   let red = 0;
   let yellow = 0;
@@ -79,9 +86,12 @@
       const yn = y / chromatic;
       const bn = b / chromatic;
 
-      // RYB cube corners for each RGB output channel
+      // RYB cube corners for each RGB output channel. C8: the green corner
+      // (index 6 = R0Y1B1) is 200 to match the server's RYB_CUBE_G — the
+      // client preview previously used 128, diverging from the authoritative
+      // server mix the player is scored against.
       const cubeR = [255, 255, 255, 255,   0, 128,   0, 0];
-      const cubeG = [255,   0, 255, 128,   0,   0, 128, 0];
+      const cubeG = [255,   0, 255, 128,   0,   0, 200, 0];
       const cubeB = [255,   0,   0,   0, 255, 128,   0, 0];
 
       function interp(c: number[]): number {
@@ -150,30 +160,30 @@
     }, 100);
 
     // Listen for server messages
-    room.onMessage("color_target", (msg: { targetRGB: [number, number, number] }) => {
+    unsubs.push(room.onMessage("color_target", (msg: { targetRGB: [number, number, number] }) => {
       targetRGB = msg.targetRGB;
       submitted = false;
       showResults = false;
       red = 0; yellow = 0; blue = 0; white = 0; black = 0;
       rankings = [];
       submittedColor = "";
-    });
+    }));
 
-    room.onMessage("submit_confirmed", (msg: { mixRGB: [number, number, number] }) => {
+    unsubs.push(room.onMessage("submit_confirmed", (msg: { mixRGB: [number, number, number] }) => {
       submittedColor = `rgb(${msg.mixRGB[0]},${msg.mixRGB[1]},${msg.mixRGB[2]})`;
-    });
+    }));
 
-    room.onMessage("submit_count", (msg: { submitted: number; total: number }) => {
+    unsubs.push(room.onMessage("submit_count", (msg: { submitted: number; total: number }) => {
       submitCount = msg.submitted;
       totalPlayers = msg.total;
-    });
+    }));
 
-    room.onMessage("round_results", (msg: { rankings: typeof rankings }) => {
+    unsubs.push(room.onMessage("round_results", (msg: { rankings: typeof rankings }) => {
       rankings = msg.rankings;
       showResults = true;
       const myResult = rankings.find((r) => r.playerId === me?.id);
       myRank = myResult?.rank ?? 0;
-    });
+    }));
 
     return () => {
       clearInterval(timerInterval);
@@ -184,6 +194,10 @@
   onDestroy(() => {
     clearInterval(timerInterval);
     if (updateInterval) clearInterval(updateInterval);
+    // C9: deregister every room.onMessage handler so stale closures don't run
+    // against destroyed state across playlist games / phase remounts.
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   $: myResult = rankings.find((r) => r.playerId === me?.id);

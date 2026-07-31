@@ -16,6 +16,7 @@ type Config struct {
 	MinIOAccessKey         string
 	MinIOSecretKey         string
 	MinIOBucketName        string
+	MinIORegion            string
 	Retention              time.Duration
 	CleanupInterval        time.Duration
 	LeaseRecoveryInterval  time.Duration
@@ -25,6 +26,26 @@ type Config struct {
 	RequireCustomVoicePack bool
 	WorkerHeartbeatMaxAge  time.Duration
 	ModelVersion           string
+	TTSAPISecret           string
+	MaxTextLength          int
+	// T7 — lease-recovery backoff. Mirrors the worker's
+	// TTS_WORKER_RETRY_BACKOFF_BASE/_MAX semantics so a lease-expiry requeue
+	// uses the same exponential policy as a processing failure. Both paths
+	// increment the single RetryCount field; lease loss and processing
+	// failure are distinct failure types, so a shared counter is acceptable
+	// (documented here so future readers don't assume two counters).
+	LeaseRetryBackoffBase time.Duration
+	LeaseRetryBackoffMax  time.Duration
+	// T23 — synthesis config that affects the artifact bytes must be included
+	// in the content hash so two jobs with identical text+voice but different
+	// config don't collide to one artifact. These mirror the worker env vars
+	// (TTS_SAMPLE_MODE / TTS_DO_SAMPLE / TTS_RANDOM_SEED / TTS_MAX_NEW_FRAMES /
+	// TTS_MP3_BITRATE_KBPS); they are server-wide, not per-job.
+	SampleMode     string
+	DoSample       bool
+	RandomSeed     int
+	MaxNewFrames   int
+	MP3BitrateKbps int
 }
 
 func LoadConfig() Config {
@@ -37,6 +58,7 @@ func LoadConfig() Config {
 		MinIOAccessKey:         envString("MINIO_ACCESS_KEY", "gamma"),
 		MinIOSecretKey:         envString("MINIO_SECRET_KEY", "gammalocal"),
 		MinIOBucketName:        envString("MINIO_BUCKET_NAME", "gamma-tts-artifacts"),
+		MinIORegion:            envString("MINIO_REGION", "us-east-1"),
 		Retention:              envDuration("TTS_RETENTION", 2*time.Hour),
 		CleanupInterval:        envDuration("TTS_CLEANUP_INTERVAL", 10*time.Minute),
 		LeaseRecoveryInterval:  envDuration("TTS_LEASE_RECOVERY_INTERVAL", 15*time.Second),
@@ -46,6 +68,15 @@ func LoadConfig() Config {
 		RequireCustomVoicePack: envBool("TTS_REQUIRE_CUSTOM_VOICE_PACK", false),
 		WorkerHeartbeatMaxAge:  envDuration("TTS_WORKER_HEARTBEAT_MAX_AGE", 45*time.Second),
 		ModelVersion:           envString("TTS_MODEL_VERSION", "OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX"),
+		TTSAPISecret:           envString("TTS_API_SECRET", ""),
+		MaxTextLength:          envInt("TTS_MAX_TEXT_LENGTH", 3000),
+		LeaseRetryBackoffBase:  envDuration("TTS_LEASE_RETRY_BACKOFF_BASE", 2*time.Second),
+		LeaseRetryBackoffMax:   envDuration("TTS_LEASE_RETRY_BACKOFF_MAX", 30*time.Second),
+		SampleMode:             envString("TTS_SAMPLE_MODE", "fixed"),
+		DoSample:               envBool("TTS_DO_SAMPLE", false),
+		RandomSeed:             envInt("TTS_RANDOM_SEED", 0),
+		MaxNewFrames:           envInt("TTS_MAX_NEW_FRAMES", 375),
+		MP3BitrateKbps:         envInt("TTS_MP3_BITRATE_KBPS", 128),
 	}
 }
 

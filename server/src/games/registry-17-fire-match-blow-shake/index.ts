@@ -1,7 +1,9 @@
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
-import { buildBracket, advanceBracket, resolveHeat } from "../../utils/bracket";
+import { buildFixedBracket, type Finisher } from "../../utils/bracket";
+import { rankSorted, pickTopNSorted } from "../../utils/ranking";
 import { Heat } from "../../schema/BracketState";
+import { stringSeed } from "../../utils/rng";
 
 const UPDATE_INTERVAL_MS = 250;
 const UPDATE_HEARTBEAT_MS = 1000;
@@ -77,6 +79,9 @@ interface PlayerProgress {
 export default class FireMatchBlowShakeGame extends BaseGame {
   static override requiresTV = false;
   static override supportsBracket = true;
+  static override bracketCapable = true;
+  static override minPlayers = 2;
+  static override maxPlayers = 20;
   static override defaultRoundCount = 3;
   static override minRounds = 1;
   static override maxRounds = 6;
@@ -113,22 +118,23 @@ export default class FireMatchBlowShakeGame extends BaseGame {
       p.isEliminated = false;
     }
 
-    this.bracketSeed = Date.now();
+    this.bracketSeed = stringSeed(`${this.room.state.roomCode}:bracket`);
 
-    // If bracket mode, build the bracket
+    // If bracket mode, build the fixed-tree bracket (§3.5)
     if (this.room.state.gameConfig.matchMode === "1v1_bracket") {
       const playerIds = this._activePlayers().map((p) => p.id);
-      // Use 3-player heats for bracket play (good balance of speed vs competition)
-      const heatSize = playerIds.length <= 6 ? 2 : 3;
-      const bracket = buildBracket(playerIds, this.bracketSeed, { heatSize, advanceCount: 1 });
-      this.room.state.bracket = bracket;
+      if (playerIds.length >= 2) {
+        const bracket = buildFixedBracket(playerIds, this.bracketSeed);
+        this.room.state.bracket = bracket;
+      }
     }
   }
 
   /**
-   * Override runRounds for bracket mode.
-   * All players in the current bracket round play the same round simultaneously.
-   * After scoring, each heat is resolved by ranking its members, and top finisher(s) advance.
+   * Override runRounds for bracket mode: drive the fixed-tree wave runner.
+   * All players in the current wave play the same round simultaneously; after
+   * scoring, each heat is resolved by composite performance via
+   * `resolveHeatFixed` (deterministic tiebreak at the cut line — S58).
    */
   protected override async runRounds(): Promise<void> {
     if (this.room.state.gameConfig.matchMode !== "1v1_bracket") {
@@ -137,6 +143,7 @@ export default class FireMatchBlowShakeGame extends BaseGame {
     }
 
     const bracket = this.room.state.bracket;
+    if (!bracket || bracket.totalWaves <= 0) return;
 
     if (this.hasPracticeRound()) {
       await this._runBracketPracticeRound();
@@ -144,108 +151,37 @@ export default class FireMatchBlowShakeGame extends BaseGame {
 
     this.broadcast("bracket_init", {
       totalPlayers: this._activePlayers().length,
-      heatSize: bracket.heatSize,
+      totalWaves: bracket.totalWaves,
     });
 
-    let bracketRoundNum = 0;
+    await this.runBracketWaves({
+      runWave: async (waveIndex, heats) => {
+        const waveRoundNum = waveIndex + 1;
+        await this.runRound(waveRoundNum);
+        this.scoreRound(waveRoundNum);
 
-    while (true) {
-      const currentBracketRound = bracket.rounds[bracket.currentRound];
-      if (!currentBracketRound) break;
-
-      const pendingHeats = currentBracketRound.heats.filter(
-        (h: Heat) => h.status !== "complete",
-      );
-
-      if (pendingHeats.length === 0) {
-        // Collect advancers
-        const advancers: string[] = [];
-        for (const h of currentBracketRound.heats) {
-          for (const aid of h.advancingIds) {
-            if (aid) advancers.push(aid);
-          }
+        const finishersByHeat = new Map<string, Finisher[]>();
+        for (const h of heats) {
+          const heatPlayerIds = [...h.playerIds].filter((id): id is string => !!id);
+          // Composite score folds the multi-key ordering (finished→finishedAt
+          // →stagesCompleted→contribution) into one numeric key so
+          // `resolveHeatFixed`'s `pickTopN` reproduces `_pickHeatAdvancers`.
+          const finishers: Finisher[] = heatPlayerIds.map((pid) => {
+            const pp = this.playerProgress.get(pid);
+            const finished = pp?.finished ?? false;
+            const finishedAt = pp?.finishedAt ?? Infinity;
+            const stages = pp ? Math.min(pp.stageIndex, STAGE_ORDER.length) : 0;
+            const contrib = pp?.totalContribution ?? 0;
+            const score = finished
+              ? 1e15 - finishedAt            // earlier finish ranks higher
+              : stages * 1e8 + contrib;      // more stages, then contribution
+            return { playerId: pid, score };
+          });
+          finishersByHeat.set(h.id, finishers);
         }
-
-        if (advancers.length <= 1) break; // Tournament complete
-
-        // Mark non-advancers as eliminated
-        for (const p of this.room.state.players.values()) {
-          if (!p.isEliminated && !advancers.includes(p.id)) {
-            p.isEliminated = true;
-          }
-        }
-
-        advanceBracket(bracket, this.bracketSeed);
-
-        this.broadcast("bracket_round_advance", {
-          newRound: bracket.currentRound + 1,
-          remainingPlayers: advancers.length,
-        });
-
-        await this.delay(3000);
-        continue;
-      }
-
-      bracketRoundNum++;
-      this.room.state.currentRound = bracketRoundNum;
-
-      this.broadcast("bracket_heat_round", {
-        bracketRound: bracket.currentRound + 1,
-        heats: ([...currentBracketRound.heats] as Heat[]).map((h) => ({
-          id: h.id,
-          playerIds: [...h.playerIds],
-          status: h.status,
-        })),
-      });
-
-      // Mark all pending heats as in_progress
-      for (const h of pendingHeats) {
-        h.status = "in_progress";
-      }
-
-      // Run a normal round — all active (non-eliminated) players play simultaneously
-      this.setPhase("countdown");
-      await this.delay(3000);
-
-      this.setPhase("in_round");
-      this.room.state.phaseStartedAt = Date.now();
-      await this.delay(500);
-
-      await this.runRound(bracketRoundNum);
-      this.scoreRound(bracketRoundNum);
-
-      // Now resolve each heat based on round results
-      for (const heat of pendingHeats) {
-        const heatPlayerIds = [...heat.playerIds].filter((id): id is string => !!id);
-        // Rank players in this heat by their round performance
-        const ranked = this._rankPlayersForBracket(heatPlayerIds);
-
-        if (ranked.length > 0) {
-          // Top player(s) advance (advanceCount from bracket config, default 1)
-          const advanceCount = bracket.advanceCount;
-          const advancing = ranked.slice(0, advanceCount).map((r) => r.playerId);
-          resolveHeat(heat, advancing);
-        } else {
-          heat.status = "complete";
-        }
-      }
-
-      this.setPhase("round_end");
-      await this.delay(4000);
-    }
-
-    // Apply final eliminations
-    const finalRound = bracket.rounds[bracket.currentRound];
-    if (finalRound) {
-      const champion = finalRound.heats[0]?.advancingIds[0];
-      if (champion) {
-        const champPlayer = this.room.state.players.get(champion);
-        this.broadcast("bracket_champion", {
-          championId: champion,
-          championName: champPlayer?.name ?? "Unknown",
-        });
-      }
-    }
+        return finishersByHeat;
+      },
+    });
 
     this.room.state.isPracticeRound = false;
     this.setPhase("scoreboard");
@@ -349,15 +285,29 @@ export default class FireMatchBlowShakeGame extends BaseGame {
       return b.totalContribution - a.totalContribution;
     });
 
+    // S58: byte-identical performances (equal on every sort key) now share a
+    // rank, so the rank bonus no longer differs by array order. Two players
+    // who finished at the same time both get the top rank bonus.
+    const samePerformance = (
+      a: (typeof sorted)[number],
+      b: (typeof sorted)[number],
+    ): boolean =>
+      a.finished === b.finished &&
+      a.finishedAt === b.finishedAt &&
+      a.stagesCompleted === b.stagesCompleted &&
+      a.totalContribution === b.totalContribution;
+    const ranks = rankSorted(sorted, samePerformance);
+
     const players = this._activePlayers();
-    for (let rank = 0; rank < sorted.length; rank++) {
-      const pr = sorted[rank];
+    const n = sorted.length;
+    for (let i = 0; i < n; i++) {
+      const pr = sorted[i];
       const player = players.find((p) => p.id === pr.playerId);
       if (!player) continue;
 
-      // Points: completion bonus + rank bonus
+      // Points: completion bonus + rank bonus (shared rank → shared bonus)
       const completionBonus = pr.finished ? 100 : pr.stagesCompleted * 20;
-      const rankBonus = Math.max(0, (sorted.length - rank) * 15);
+      const rankBonus = Math.max(0, (n - ranks[i] + 1) * 15);
       player.score += completionBonus + rankBonus;
     }
   }
@@ -516,13 +466,16 @@ export default class FireMatchBlowShakeGame extends BaseGame {
   }
 
   /**
-   * Rank players within a heat by their round performance.
-   * Uses the playerProgress map: finished first (by finishedAt), then by
-   * stagesCompleted desc, then by totalContribution desc.
+   * Pick exactly `advanceCount` advancers from a heat by round performance,
+   * breaking ties at the cut deterministically with the bracket seed (S58).
+   * Ordering: finished first (by finishedAt), then stagesCompleted desc, then
+   * totalContribution desc.
    */
-  private _rankPlayersForBracket(
+  private _pickHeatAdvancers(
+    heatId: string,
     playerIds: string[],
-  ): { playerId: string; rank: number }[] {
+    advanceCount: number,
+  ): string[] {
     const results = playerIds.map((pid) => {
       const pp = this.playerProgress.get(pid);
       return {
@@ -542,7 +495,18 @@ export default class FireMatchBlowShakeGame extends BaseGame {
       return b.totalContribution - a.totalContribution;
     });
 
-    return results.map((r, i) => ({ playerId: r.playerId, rank: i + 1 }));
+    const samePerformance = (
+      a: (typeof results)[number],
+      b: (typeof results)[number],
+    ): boolean =>
+      a.finished === b.finished &&
+      a.finishedAt === b.finishedAt &&
+      a.stagesCompleted === b.stagesCompleted &&
+      a.totalContribution === b.totalContribution;
+
+    const seed = this.bracketSeed + stringSeed(heatId);
+    const picked = pickTopNSorted(results, samePerformance, advanceCount, seed);
+    return picked.map((r) => r.playerId);
   }
 
   private _broadcastUpdate(force = false): void {

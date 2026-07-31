@@ -104,6 +104,12 @@
     isWinner: boolean;
   }
 
+  /** C22: per-handler unsubscribe fns collected so onDestroy can deregister
+   * every room.onMessage handler (the player side leaked all 26). */
+  interface Unsubscribe {
+    (): void;
+  }
+
   interface SyncPayload {
     stage: Exclude<SubPhase, "waiting">;
     voices: VoiceOption[];
@@ -142,6 +148,8 @@
   let subPhase: SubPhase = "waiting";
   let roundSkipped = false;
   let skipReason = "";
+
+  let unsubs: Unsubscribe[] = [];
 
   let timeLeft = 0;
   let timerInterval: ReturnType<typeof setInterval> | null = null;
@@ -706,38 +714,44 @@
   }
 
   onMount(() => {
-    room.onMessage("headline_submission_start", onHeadlineSubmissionStart);
-    room.onMessage("headline_submission_update", onHeadlineSubmissionUpdate);
-    room.onMessage("headline_submission_confirmed", onHeadlineSubmissionConfirmed);
-    room.onMessage("headline_submission_rejected", onHeadlineSubmissionRejected);
-    room.onMessage("headline_assigned", onHeadlineAssigned);
-    room.onMessage("headline_assignment_reveal", onHeadlineAssignmentReveal);
-    room.onMessage("script_voice_submission_start", onScriptVoiceSubmissionStart);
-    room.onMessage("script_voice_confirmed", onScriptVoiceConfirmed);
-    room.onMessage("script_voice_update", onScriptVoiceUpdate);
-    room.onMessage("gif_selection_start", onGifSelectionStart);
-    room.onMessage("gif_select_confirmed", onGifSelectConfirmed);
-    room.onMessage("gif_select_update", onGifSelectUpdate);
-    room.onMessage("logo_creation_start", onLogoCreationStart);
-    room.onMessage("logo_submit_confirmed", onLogoSubmitConfirmed);
-    room.onMessage("logo_submit_update", onLogoSubmitUpdate);
-    room.onMessage("media_search_results", onMediaSearchResults);
-    room.onMessage("broadcast_buffering_start", onBroadcastBufferingStart);
-    room.onMessage("presentation_prepare", onPresentationPrepare);
-    room.onMessage("presentation_start", onPresentationStart);
-    room.onMessage("presentation_end", onPresentationEnd);
-    room.onMessage("voting_start", onVotingStart);
-    room.onMessage("vote_confirmed", onVoteConfirmed);
-    room.onMessage("vote_count_update", onVoteCountUpdate);
-    room.onMessage("round_result", onRoundResult);
-    room.onMessage("round_skipped", onRoundSkipped);
-    room.onMessage("news_broadcast_sync", onSync);
+    unsubs = [
+      room.onMessage("headline_submission_start", onHeadlineSubmissionStart),
+      room.onMessage("headline_submission_update", onHeadlineSubmissionUpdate),
+      room.onMessage("headline_submission_confirmed", onHeadlineSubmissionConfirmed),
+      room.onMessage("headline_submission_rejected", onHeadlineSubmissionRejected),
+      room.onMessage("headline_assigned", onHeadlineAssigned),
+      room.onMessage("headline_assignment_reveal", onHeadlineAssignmentReveal),
+      room.onMessage("script_voice_submission_start", onScriptVoiceSubmissionStart),
+      room.onMessage("script_voice_confirmed", onScriptVoiceConfirmed),
+      room.onMessage("script_voice_update", onScriptVoiceUpdate),
+      room.onMessage("gif_selection_start", onGifSelectionStart),
+      room.onMessage("gif_select_confirmed", onGifSelectConfirmed),
+      room.onMessage("gif_select_update", onGifSelectUpdate),
+      room.onMessage("logo_creation_start", onLogoCreationStart),
+      room.onMessage("logo_submit_confirmed", onLogoSubmitConfirmed),
+      room.onMessage("logo_submit_update", onLogoSubmitUpdate),
+      room.onMessage("media_search_results", onMediaSearchResults),
+      room.onMessage("broadcast_buffering_start", onBroadcastBufferingStart),
+      room.onMessage("presentation_prepare", onPresentationPrepare),
+      room.onMessage("presentation_start", onPresentationStart),
+      room.onMessage("presentation_end", onPresentationEnd),
+      room.onMessage("voting_start", onVotingStart),
+      room.onMessage("vote_confirmed", onVoteConfirmed),
+      room.onMessage("vote_count_update", onVoteCountUpdate),
+      room.onMessage("round_result", onRoundResult),
+      room.onMessage("round_skipped", onRoundSkipped),
+      room.onMessage("news_broadcast_sync", onSync),
+    ];
 
     room.send("game_input", { action: "nb_request_sync" });
   });
 
   onDestroy(() => {
     clearTransientTimers();
+    // C22: deregister every room.onMessage handler so stale closures don't run
+    // against destroyed state across playlist games / phase remounts.
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   $: headlineWordCount = headlineInput.trim().split(/\s+/).filter(Boolean).length;

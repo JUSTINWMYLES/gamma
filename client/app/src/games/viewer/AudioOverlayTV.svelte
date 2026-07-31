@@ -28,6 +28,9 @@
   }>();
   const SERVER_HTTP_BASE_URL = getServerHttpBaseUrl();
 
+  interface Unsubscribe { (): void; }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Sub-phase state ──────────────────────────────────────────────
 
   type SubPhase =
@@ -342,24 +345,28 @@
   // ── Lifecycle ───────────────────────────────────────────────────
 
   onMount(() => {
-    room.onMessage("category_selection_start", onCategorySelectionStart);
-    room.onMessage("category_chosen", onCategoryChosen);
-    room.onMessage("gif_selection_start", onGifSelectionStart);
-    room.onMessage("gif_selection_update", onGifSelectionUpdate);
-    room.onMessage("recording_prepare", onRecordingPrepare);
-    room.onMessage("recording_turn", onRecordingTurn);
-    room.onMessage("recording_submitted", onRecordingSubmitted);
-    room.onMessage("playback_entry", onPlaybackEntry);
-    room.onMessage("playback_done", onPlaybackDone);
-    room.onMessage("voting_start", onVotingStart);
-    room.onMessage("vote_count_update", onVoteCountUpdate);
-    room.onMessage("round_result", onRoundResult);
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      room.onMessage("category_selection_start", onCategorySelectionStart),
+      room.onMessage("category_chosen", onCategoryChosen),
+      room.onMessage("gif_selection_start", onGifSelectionStart),
+      room.onMessage("gif_selection_update", onGifSelectionUpdate),
+      room.onMessage("recording_prepare", onRecordingPrepare),
+      room.onMessage("recording_turn", onRecordingTurn),
+      room.onMessage("recording_submitted", onRecordingSubmitted),
+      room.onMessage("playback_entry", onPlaybackEntry),
+      room.onMessage("playback_done", onPlaybackDone),
+      room.onMessage("voting_start", onVotingStart),
+      room.onMessage("vote_count_update", onVoteCountUpdate),
+      room.onMessage("round_result", onRoundResult),
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
   });
 
   onDestroy(() => {
     clearAllTimers();
     stopAudio();
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   $: sortedPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);

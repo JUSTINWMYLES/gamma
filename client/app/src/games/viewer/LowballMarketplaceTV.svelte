@@ -33,6 +33,9 @@
   export let room: Room;
   export let state: RoomState;
 
+  interface Unsubscribe { (): void; }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Sub-phase state ──────────────────────────────────────────────
 
   type SubPhase =
@@ -516,27 +519,31 @@
     discoClap = new Audio("/audio/disco_clap.wav");
     discoClap.volume = 0.6;
 
-    // Classic listeners
-    room.onMessage("item_listing", onItemListing);
-    room.onMessage("bid_count_update", onBidCountUpdate);
-    room.onMessage("reveal_start", onRevealStart);
-    room.onMessage("round_result", onRoundResult);
-    // Funny Messages listeners
-    room.onMessage("fm_browse_start", onFmBrowseStart);
-    room.onMessage("fm_pick_update", onFmPickUpdate);
-    room.onMessage("fm_player_status", onFmPlayerStatus);
-    room.onMessage("fm_write_update", onFmWriteUpdate);
-    room.onMessage("fm_reveal_entry", onFmRevealEntry);
-    room.onMessage("fm_reveal_done", onFmRevealDone);
-    room.onMessage("fm_voting_start", onFmVotingStart);
-    room.onMessage("fm_vote_update", onFmVoteUpdate);
-    room.onMessage("fm_result", onFmResult);
-    // Shared
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      // Classic listeners
+      room.onMessage("item_listing", onItemListing),
+      room.onMessage("bid_count_update", onBidCountUpdate),
+      room.onMessage("reveal_start", onRevealStart),
+      room.onMessage("round_result", onRoundResult),
+      // Funny Messages listeners
+      room.onMessage("fm_browse_start", onFmBrowseStart),
+      room.onMessage("fm_pick_update", onFmPickUpdate),
+      room.onMessage("fm_player_status", onFmPlayerStatus),
+      room.onMessage("fm_write_update", onFmWriteUpdate),
+      room.onMessage("fm_reveal_entry", onFmRevealEntry),
+      room.onMessage("fm_reveal_done", onFmRevealDone),
+      room.onMessage("fm_voting_start", onFmVotingStart),
+      room.onMessage("fm_vote_update", onFmVoteUpdate),
+      room.onMessage("fm_result", onFmResult),
+      // Shared
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
   });
 
   onDestroy(() => {
     clearAllTimers();
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   // ── Derived values ──────────────────────────────────────────────

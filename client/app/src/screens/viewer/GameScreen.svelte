@@ -30,6 +30,7 @@
   import WantedAdTV from "../../games/viewer/WantedAdTV.svelte";
   import WesternStandoffTV from "../../games/viewer/WesternStandoffTV.svelte";
   import NewsBroadcastTV from "../../games/viewer/NewsBroadcastTV.svelte";
+  import BracketTV from "../../games/viewer/BracketTV.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
 
   export let room: Room;
@@ -54,6 +55,14 @@
   $: isWesternStandoff = state.selectedGame === "registry-44-western-standoff";
   $: isNewsBroadcast = state.selectedGame === "registry-45-news-broadcast";
 
+  // Bracket-capable games render the shared fixed-tree BracketTV alongside
+  // their game-specific live-action TV (§3.6). The bracket panel is driven
+  // entirely by `state.bracket` (Schema-driven, no room.send).
+  $: isBracketCapable =
+    isTapSpeed || isShaveYak || isFireMatch || isEscapeMaze ||
+    state.selectedGame === "registry-14-dont-get-caught";
+  $: showBracketPanel = isBracketCapable && !!state.bracket && state.bracket.totalWaves > 0;
+
   const PLAYER_COLORS = [
     "#6366f1", "#ec4899", "#f59e0b", "#10b981",
     "#3b82f6", "#ef4444", "#8b5cf6", "#14b8a6",
@@ -62,6 +71,20 @@
   let canvas: HTMLCanvasElement;
   let ctx: CanvasRenderingContext2D;
   let animFrame: number;
+
+  // C28: cache the parsed tile array — re-parse only when state.mapTiles
+  // changes, not every animation frame. The previous code JSON.parse'd the
+  // 36×24 array on every rAF tick despite the inline "cached" comment.
+  let cachedMapTilesRaw: string | undefined;
+  let cachedTiles: number[] = [];
+  $: if (state.mapTiles !== cachedMapTilesRaw) {
+    cachedMapTilesRaw = state.mapTiles;
+    try {
+      cachedTiles = JSON.parse(state.mapTiles ?? "[]");
+    } catch {
+      cachedTiles = [];
+    }
+  }
 
   // Time remaining — only needed for the default (Don't Get Caught) fallback UI.
   // Derived reactively from server-authoritative timestamps; no setInterval drift.
@@ -96,11 +119,9 @@
     canvas.width  = W;
     canvas.height = H;
 
-    // Parse tile data (cached — only re-parse when mapTiles changes)
-    let tiles: number[] = [];
-    if (state.mapTiles) {
-      try { tiles = JSON.parse(state.mapTiles); } catch { /* ignore */ }
-    }
+    // C28: use the reactively-cached parsed tiles (re-parsed only when
+    // state.mapTiles changes) instead of JSON.parse'ing every animation frame.
+    const tiles = cachedTiles;
 
     // ── Draw tiles ────────────────────────────────────────────────
     for (let row = 0; row < mapHeight; row++) {
@@ -236,12 +257,13 @@
   }
 </script>
 
+<div class="relative flex-1 flex min-h-0">
 {#if isMedicalStory}
   <MedicalStoryTV {room} {state} />
 {:else if isNewsBroadcast}
-  <NewsBroadcastTV {room} {state} />
+  <NewsBroadcastTV {room} {state} on:musictrackchange />
 {:else if isWesternStandoff}
-  <WesternStandoffTV {room} {state} />
+  <WesternStandoffTV {room} {state} on:musictrackchange />
 {:else if isWantedAd}
   <WantedAdTV {room} {state} />
 {:else if isWordBuild}
@@ -292,7 +314,7 @@
     <!-- Player scores -->
     <div>
       <p class="text-xs text-gray-400 uppercase tracking-widest mb-2">Players</p>
-      <ul class="space-y-1">
+      <ul class="space-y-1 max-h-[40vh] overflow-y-auto pr-1">
         {#each [...state.players.values()].sort((a, b) => b.score - a.score) as p, i}
           <li
             class="flex items-center gap-2 rounded px-2 py-1
@@ -327,3 +349,16 @@
   </div>
 </div>
 {/if}
+
+<!-- Shared fixed-tree bracket panel for bracket-capable games (§3.6).
+     Rendered as a non-blocking overlay so the game-specific live TV stays
+     interactive; the panel reads `state.bracket` directly (Schema-driven). -->
+{#if showBracketPanel}
+  <div
+    class="absolute top-2 right-2 w-80 max-h-[90vh] overflow-hidden rounded-xl bg-gray-900/80 backdrop-blur shadow-2xl border border-gray-700 z-20"
+    data-testid="bracket-tv-panel"
+  >
+    <BracketTV {state} />
+  </div>
+{/if}
+</div>

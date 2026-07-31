@@ -12,6 +12,13 @@ spec:
     image: ghcr.io/gamma/gamma-server:v1.0.0
     replicas: 3
     port: 2567
+    # Multi-replica requires a @colyseus/proxy layer for room-aware WebSocket
+    # routing; this annotation opts the instance into the multi-replica path
+    # (the operator otherwise hard-caps Colyseus to 1 replica because rooms
+    # are pod-local). Deploy a proxy (e.g. via spec.server.env or an
+    # in-cluster @colyseus/proxy deployment) before relying on replicas>1.
+    annotations:
+      gamma.io/colyseus-proxy: "true"
     resources:
       requests:
         cpu: "200m"

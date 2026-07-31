@@ -34,7 +34,7 @@ func (r *GammaInstanceReconciler) reconcileTTSAPIService(ctx context.Context, in
 
 	return r.createOrUpdate(ctx, instance, svc, func() error {
 		svc.Labels = labelsForComponent(instance, "tts-api")
-		svc.Spec = corev1.ServiceSpec{
+		applyServiceSpec(svc, corev1.ServiceSpec{
 			Type: corev1.ServiceTypeClusterIP,
 			Ports: []corev1.ServicePort{
 				{
@@ -45,7 +45,7 @@ func (r *GammaInstanceReconciler) reconcileTTSAPIService(ctx context.Context, in
 				},
 			},
 			Selector: selectorLabelsForComponent(instance, "tts-api"),
-		}
+		})
 		return nil
 	})
 }
@@ -57,7 +57,15 @@ func (r *GammaInstanceReconciler) reconcileTTSAPIDeployment(ctx context.Context,
 	selectorLabels := selectorLabelsForComponent(instance, "tts-api")
 	replicas := instance.Spec.TTS.API.APIReplicas()
 	port := instance.Spec.TTS.API.APIPort()
-	env := buildTTSEnv(instance, true)
+
+	// D2: embed the Redis auth password in REDIS_URL (empty when Redis is
+	// disabled, matching the prior unauthenticated URL).
+	redisPassword, err := r.redisPassword(ctx, instance)
+	if err != nil {
+		// TTS requires Redis; if the auth Secret is missing, surface it.
+		return fmt.Errorf("resolving redis password: %w", err)
+	}
+	env := buildTTSEnv(instance, true, redisPassword)
 
 	deploy := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
@@ -74,6 +82,8 @@ func (r *GammaInstanceReconciler) reconcileTTSAPIDeployment(ctx context.Context,
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
 				Spec: corev1.PodSpec{
+					// D8: restricted Pod Security (image runs as non-root gamma).
+					SecurityContext: restrictedPodSecurityContext(nil),
 					Containers: []corev1.Container{
 						{
 							Name:      "tts-api",
@@ -81,6 +91,8 @@ func (r *GammaInstanceReconciler) reconcileTTSAPIDeployment(ctx context.Context,
 							Ports:     []corev1.ContainerPort{{Name: "http", ContainerPort: port, Protocol: corev1.ProtocolTCP}},
 							Env:       env,
 							Resources: instance.Spec.TTS.API.Resources,
+							// D8: restricted container security (image USER gamma).
+							SecurityContext: restrictedContainerSecurityContext(nil),
 							ReadinessProbe: &corev1.Probe{
 								ProbeHandler: corev1.ProbeHandler{
 									HTTPGet: &corev1.HTTPGetAction{
@@ -117,8 +129,14 @@ func (r *GammaInstanceReconciler) reconcileTTSWorkerDeployment(ctx context.Conte
 	labels := labelsForComponent(instance, "tts-worker")
 	selectorLabels := selectorLabelsForComponent(instance, "tts-worker")
 	replicas := instance.Spec.TTS.Worker.WorkerReplicas()
-	env := buildTTSEnv(instance, false)
 	healthPort := instance.Spec.TTS.Worker.WorkerHealthPort()
+
+	// D2: embed the Redis auth password in REDIS_URL.
+	redisPassword, err := r.redisPassword(ctx, instance)
+	if err != nil {
+		return fmt.Errorf("resolving redis password: %w", err)
+	}
+	env := buildTTSEnv(instance, false, redisPassword)
 
 	deploy := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
@@ -135,6 +153,8 @@ func (r *GammaInstanceReconciler) reconcileTTSWorkerDeployment(ctx context.Conte
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
 				Spec: corev1.PodSpec{
+					// D8: restricted Pod Security (image runs as non-root gamma).
+					SecurityContext: restrictedPodSecurityContext(nil),
 					Containers: []corev1.Container{
 						{
 							Name:  "tts-worker",
@@ -144,6 +164,8 @@ func (r *GammaInstanceReconciler) reconcileTTSWorkerDeployment(ctx context.Conte
 								{Name: "health", ContainerPort: healthPort, Protocol: corev1.ProtocolTCP},
 							},
 							Resources: instance.Spec.TTS.Worker.Resources,
+							// D8: restricted container security (image USER gamma).
+							SecurityContext: restrictedContainerSecurityContext(nil),
 							ReadinessProbe: &corev1.Probe{
 								ProbeHandler: corev1.ProbeHandler{
 									HTTPGet: &corev1.HTTPGetAction{
@@ -175,19 +197,22 @@ func (r *GammaInstanceReconciler) reconcileTTSWorkerDeployment(ctx context.Conte
 	})
 }
 
-func buildTTSEnv(instance *gammav1alpha1.GammaInstance, isAPI bool) []corev1.EnvVar {
+func buildTTSEnv(instance *gammav1alpha1.GammaInstance, isAPI bool, redisPassword string) []corev1.EnvVar {
 	objectStoreEndpoint := objectStoreServiceEndpoint(instance)
+	// D1: source object-store creds from the user SecretRef or the
+	// operator-generated auth Secret (never the baked-in defaults).
 	env := []corev1.EnvVar{
-		{Name: "REDIS_URL", Value: redisServiceURL(instance)},
+		{Name: "REDIS_URL", Value: redisServiceURL(instance, redisPassword)},
 		{Name: "TTS_REDIS_KEY_PREFIX", Value: instance.Spec.TTS.Config.RedisKeyPrefixValue()},
 		{Name: "MINIO_ENDPOINT", Value: objectStoreEndpoint},
 		{Name: "MINIO_USE_SSL", Value: "false"},
-		instance.Spec.TTS.ObjectStore.Credentials.AccessKeyEnvVar(),
-		instance.Spec.TTS.ObjectStore.Credentials.SecretKeyEnvVar(),
-		{Name: "MINIO_BUCKET_NAME", Value: instance.Spec.TTS.Config.BucketNameValue()},
-		{Name: "TTS_MODEL_VERSION", Value: instance.Spec.TTS.Config.ModelVersionValue()},
-		{Name: "TTS_VOICE_MANIFEST_PATH", Value: "/app/voices/manifest.json"},
 	}
+	env = append(env, objectStoreCredEnvVars(objectStoreSecretName(instance))...)
+	env = append(env,
+		corev1.EnvVar{Name: "MINIO_BUCKET_NAME", Value: instance.Spec.TTS.Config.BucketNameValue()},
+		corev1.EnvVar{Name: "TTS_MODEL_VERSION", Value: instance.Spec.TTS.Config.ModelVersionValue()},
+		corev1.EnvVar{Name: "TTS_VOICE_MANIFEST_PATH", Value: "/app/voices/manifest.json"},
+	)
 
 	// Rename the env var names for API/worker containers
 	for i := range env {

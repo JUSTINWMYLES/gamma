@@ -37,7 +37,12 @@ function createRoomHarness() {
   room.game = null;
   room.pendingReconnects = new Map();
   room.messageRateMap = new Map();
+  room.customizeLastAt = new Map();
   room.viewScreenSessionId = null;
+  // Instance fields normally initialised by the constructor (skipped here):
+  // view-screen set (S65), tracked slot-cleanup timers (S14).
+  room.viewScreenSessionIds = new Set();
+  room._slotCleanupTimers = new Map();
   room.allowReconnection = vi.fn();
 
   return room;

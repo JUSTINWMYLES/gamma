@@ -29,6 +29,8 @@
 import { Room, Client } from "@colyseus/core";
 import { RoomState, Phase } from "../schema/RoomState";
 import { PlayerState } from "../schema/PlayerState";
+import { BracketState, Heat } from "../schema/BracketState";
+import { resolveHeatFixed, advanceWave, isWaveComplete, type Finisher } from "../utils/bracket";
 import { meter, tracer } from "../telemetry";
 import { RECONNECT_GRACE_MS, ACTIVE_WAIT_TOLERANCE_MS } from "../config";
 
@@ -48,6 +50,33 @@ const gameProgressGauge = meter.createHistogram("gamma.game.progress_percent", {
   unit: "%",
 });
 
+/** Options for {@link BaseGame.runBracketWaves}. */
+export interface BracketWaveOptions {
+  /**
+   * Run every heat in `waveIndex` (the wave's heats are passed as `heats`)
+   * and return a map of `heatId → Finisher[]` (ordered best-first is not
+   * required — `resolveHeatFixed` ranks via `pickTopN`). The runner has
+   * already marked each heat `in_progress` and set the phase to `in_round`
+   * before this is called. Return finishers for every heat; the runner
+   * resolves them with `resolveHeatFixed(state, heat.id, finishers)`.
+   */
+  runWave: (waveIndex: number, heats: Heat[]) => Promise<Map<string, Finisher[]>>;
+  /** Reveal delay before the countdown starts (ms). Default 2000. */
+  revealMs?: number;
+  /** Shared countdown duration (ms). Default 3000. */
+  countdownMs?: number;
+  /** Delay between wave completion and the next wave's reveal (ms). Default 3000. */
+  betweenWavesMs?: number;
+  /** Champion reveal hold duration (ms). Default 6000. */
+  championRevealMs?: number;
+  /**
+   * Optional game-specific champion broadcast. The runner always emits
+   * `bracket_champion` with `{ championId, championName }`; use this for
+   * extra game-specific payload (e.g. runner-up, score bonuses).
+   */
+  onChampion?: (championId: string) => void;
+}
+
 export abstract class BaseGame {
   // ── Plugin metadata (set on subclass, not instances) ─────────────────────
 
@@ -56,6 +85,29 @@ export abstract class BaseGame {
 
   /** If true, this game supports the 1v1 bracket match mode. */
   static supportsBracket: boolean = false;
+
+  /**
+   * If true, this game is wired onto the fixed-tree bracket runner
+   * (`runBracketWaves` + `buildFixedBracket` + `resolveHeatFixed`). Distinct
+   * from `supportsBracket` (legacy round-by-round bracket) so the viewer can
+   * render the fixed-tree BracketTV component for these games. Design §3.5.
+   */
+  static bracketCapable: boolean = false;
+
+  /**
+   * Minimum number of connected players required to start this game.
+   * Enforced by GammaRoom._startGame (S17). 0 means "no game-specific minimum"
+   * (the room still requires ≥1 connected player). Plugins that already
+   * declare local MIN_PLAYERS constants should mirror them here.
+   */
+  static minPlayers: number = 0;
+
+  /**
+   * Maximum number of players this game supports. Enforced by GammaRoom as a
+   * lobby upper bound (S17): once reached, fresh joins are rejected instead of
+   * growing state.players unbounded. 0 means "no game-specific cap".
+   */
+  static maxPlayers: number = 0;
 
   /** Default round count. Host can override via GameConfig. */
   static defaultRoundCount: number = 1;
@@ -269,6 +321,155 @@ export abstract class BaseGame {
     this.setPhase("round_end");
     await this.delay(4000);
     if (this.isCancelled()) return;
+  }
+
+  // ── Fixed-tree bracket wave runner (§3.3) ─────────────────────────────────
+  //
+  // Reusable wave lifecycle for bracket-capable games so they don't reimplement
+  // it. Flow: reveal active wave's heats → shared countdown → run all heats
+  // in the wave → resolve each via `resolveHeatFixed` (writes advancers into
+  // precomputed `nextHeatId` slots) → `advanceWave` → reveal next → … →
+  // champion reveal. Every `delay`/timer is registered via the tracked-timer
+  // pattern (`this.delay`), so `teardown()` clears them (S14/S15/S16).
+  //
+  // Games override `runRounds` to call `await this.runBracketWaves(opts)` with
+  // a `runWave` callback that runs the wave's game mechanic for all heats and
+  // returns `Finisher[]` per heat id. The runner handles the phase transitions,
+  // broadcasts, wave advancement, and champion reveal.
+
+  /** Options for {@link BaseGame.runBracketWaves}. See {@link BracketWaveOptions}. */
+
+
+  /**
+   * Drive the fixed-tree bracket (`this.room.state.bracket`) wave by wave.
+   * Games call this from an overridden `runRounds` instead of reimplementing
+   * the wave loop. Uses `this.delay` for every wait so `teardown()` clears all
+   * timers (S14/S15/S16). Cancels early if the room tears down mid-bracket.
+   */
+  protected async runBracketWaves(opts: BracketWaveOptions): Promise<void> {
+    const bracket = this.room.state.bracket;
+    if (!bracket || bracket.totalWaves <= 0) return;
+
+    const revealMs = opts.revealMs ?? 2000;
+    const countdownMs = opts.countdownMs ?? 3000;
+    const betweenWavesMs = opts.betweenWavesMs ?? 3000;
+    const championRevealMs = opts.championRevealMs ?? 6000;
+
+    this.setPhase("in_round");
+    this.room.state.phaseStartedAt = Date.now();
+    // Let clients mount the game/bracket component before we broadcast.
+    await this.delay(500);
+    if (this.isCancelled()) return;
+
+    for (let w = 0; w < bracket.totalWaves; w++) {
+      if (this.isCancelled()) return;
+      const round = bracket.rounds[w];
+      if (!round) break;
+
+      const heats = [...round.heats].filter((h): h is Heat => !!h);
+      if (heats.length === 0) {
+        // Vacuous wave (e.g. lighter side already done) — advance and continue.
+        advanceWave(bracket);
+        continue;
+      }
+
+      // ── Reveal the active wave's heats ────────────────────────────────────
+      this.room.state.currentRound = w + 1;
+      this.broadcast("bracket_wave_reveal", {
+        wave: w,
+        totalWaves: bracket.totalWaves,
+        heats: heats.map((h) => ({
+          id: h.id,
+          side: h.side,
+          level: h.level,
+          slot: h.slot,
+          playerIds: [...h.playerIds],
+          advancerCount: h.advancerCount,
+          status: h.status,
+        })),
+      });
+      await this.delay(revealMs);
+      if (this.isCancelled()) return;
+
+      // ── Shared countdown ──────────────────────────────────────────────────
+      this.setPhase("countdown");
+      this.broadcast("bracket_countdown", { seconds: Math.round(countdownMs / 1000) });
+      await this.delay(countdownMs);
+      if (this.isCancelled()) return;
+
+      // ── Start all heats in the wave ───────────────────────────────────────
+      this.setPhase("in_round");
+      this.room.state.phaseStartedAt = Date.now();
+      await this.delay(500); // mount/transition grace
+      if (this.isCancelled()) return;
+
+      for (const h of heats) h.status = "in_progress";
+
+      let finishersByHeat: Map<string, Finisher[]>;
+      try {
+        finishersByHeat = await opts.runWave(w, heats);
+      } catch (err) {
+        console.error("[BaseGame] runWave threw — aborting bracket:", err);
+        return;
+      }
+      if (this.isCancelled()) return;
+
+      // ── Resolve each heat via the fixed-tree resolver ─────────────────────
+      // resolveHeatFixed picks the top `advancerCount` with the deterministic
+      // tiebreak and writes them into the precomputed nextHeatId/nextHeatSlot.
+      for (const h of heats) {
+        const finishers = finishersByHeat.get(h.id) ?? [];
+        resolveHeatFixed(bracket, h.id, finishers);
+      }
+
+      // Mark non-advancers eliminated for games that read isEliminated.
+      const advancing = new Set<string>();
+      for (const h of heats) for (const aid of h.advancingIds) if (aid) advancing.add(aid);
+      for (const h of heats) {
+        for (const pid of h.playerIds) {
+          if (pid && !advancing.has(pid)) {
+            const p = this.room.state.players.get(pid);
+            if (p && !p.isEliminated) p.isEliminated = true;
+          }
+        }
+      }
+
+      // ── Wave complete → advance ───────────────────────────────────────────
+      if (!isWaveComplete(bracket, w)) {
+        // Defensive: a runWave implementation left a heat unresolved. Mark any
+        // unresolved heats complete with no advancers so the bracket can't wedge.
+        for (const h of heats) {
+          if (h.status !== "complete") {
+            h.status = "complete";
+            h.advancingIds.clear();
+          }
+        }
+      }
+      advanceWave(bracket);
+
+      this.broadcast("bracket_wave_advance", {
+        completedWave: w,
+        nextWave: w + 1 < bracket.totalWaves ? w + 1 : null,
+        championId: bracket.championId || null,
+      });
+
+      if (w + 1 < bracket.totalWaves) {
+        await this.delay(betweenWavesMs);
+        if (this.isCancelled()) return;
+      }
+    }
+
+    // ── Champion reveal ─────────────────────────────────────────────────────
+    const championId = bracket.championId;
+    if (championId) {
+      const champPlayer = this.room.state.players.get(championId);
+      this.broadcast("bracket_champion", {
+        championId,
+        championName: champPlayer?.name ?? "Unknown",
+      });
+      opts.onChampion?.(championId);
+      await this.delay(championRevealMs);
+    }
   }
 
   // ── Utilities ─────────────────────────────────────────────────────────────

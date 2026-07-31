@@ -32,6 +32,7 @@
 
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
+import { seededRng, stringSeed } from "../../utils/rng";
 import {
   selectWord,
   splitWordIntoFragments,
@@ -105,6 +106,9 @@ export default class WordBuildGame extends BaseGame {
   private usedWords: Set<string> = new Set();
   private pendingScores: Map<string, number> = new Map();
   private _extraTimers: ReturnType<typeof setTimeout>[] = [];
+  // S57: confirm-phase poll interval must be cleared on teardown, otherwise it
+  // keeps ticking against the captured (then-nulled) `rd` every 200ms forever.
+  private _extraIntervals: ReturnType<typeof setInterval>[] = [];
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -146,7 +150,8 @@ export default class WordBuildGame extends BaseGame {
 
     for (const team of teams) {
       const fragments = splitWordIntoFragments(wordEntry.word, team.playerIds.length);
-      const doneButtonIndex = Math.floor(Math.random() * team.playerIds.length);
+      const doneRng = seededRng(stringSeed(`${this.room.state.roomCode}:${roundNum}:done:${team.teamId}`));
+      const doneButtonIndex = Math.floor(doneRng() * team.playerIds.length);
 
       for (let i = 0; i < team.playerIds.length; i++) {
         assignments.set(team.playerIds[i], {
@@ -258,9 +263,35 @@ export default class WordBuildGame extends BaseGame {
     super.teardown();
     for (const t of this._extraTimers) clearTimeout(t);
     this._extraTimers = [];
+    for (const i of this._extraIntervals) clearInterval(i);
+    this._extraIntervals = [];
     this.round = null;
     this.roundResolve = null;
     this.pendingScores.clear();
+  }
+
+  override onPlayerReconnected(oldId: string, newId: string): void {
+    // Migrate sessionId-keyed round state so a page refresh mid-round keeps the
+    // player's assignment (including done-button holder) and pending score.
+    // Without this, the holder's refresh made _handleDone/_handleConfirm find no
+    // assignment and the team stalled to the full timeout every round (S52).
+    if (this.round) {
+      if (this.round.assignments.has(oldId)) {
+        const assignment = this.round.assignments.get(oldId)!;
+        this.round.assignments.delete(oldId);
+        this.round.assignments.set(newId, { ...assignment, sessionId: newId });
+      }
+      for (const team of this.round.teams) {
+        for (let i = 0; i < team.playerIds.length; i++) {
+          if (team.playerIds[i] === oldId) team.playerIds[i] = newId;
+        }
+      }
+    }
+    if (this.pendingScores.has(oldId)) {
+      const score = this.pendingScores.get(oldId) ?? 0;
+      this.pendingScores.delete(oldId);
+      this.pendingScores.set(newId, (this.pendingScores.get(newId) ?? 0) + score);
+    }
   }
 
   // ── Input handlers ────────────────────────────────────────────────────────
@@ -336,6 +367,7 @@ export default class WordBuildGame extends BaseGame {
           resolve();
         }
       }, 200);
+      this._extraIntervals.push(checkInterval);
 
       const timeout = setTimeout(() => {
         clearInterval(checkInterval);

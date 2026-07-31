@@ -49,6 +49,7 @@
 
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
+import { seededRng, stringSeed } from "../../utils/rng";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -108,6 +109,9 @@ interface RoundData {
 
   /** Whether voting phase is active. */
   votingOpen: boolean;
+
+  /** Round number (used to seed per-round RNG picks). */
+  roundNum: number;
 }
 
 // ── Input types ───────────────────────────────────────────────────────────────
@@ -141,6 +145,9 @@ export default class HotPotatoGame extends BaseGame {
 
   /** Extra timers tracked for cleanup. */
   private _extraTimers: ReturnType<typeof setTimeout>[] = [];
+  /** Extra intervals tracked for cleanup (S43: voting poll interval must not
+   * outlive teardown, since `_allVotesIn()` checks nulled `this.round`). */
+  private _extraIntervals: ReturnType<typeof setInterval>[] = [];
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -167,8 +174,9 @@ export default class HotPotatoGame extends BaseGame {
     );
 
     // ── 2. Pick the potato device (random player's phone) ──────────────────
-    const potatoPlayer = this._randomPlayer(players);
-    const firstTarget = this._randomPlayerExcluding(players, [potatoPlayer.id]);
+    const holderRng = seededRng(stringSeed(`${this.room.state.roomCode}:${roundNum}:holder`));
+    const potatoPlayer = this._randomPlayer(players, holderRng);
+    const firstTarget = this._randomPlayerExcluding(players, [potatoPlayer.id], holderRng);
 
     const now = Date.now();
     this.round = {
@@ -181,6 +189,7 @@ export default class HotPotatoGame extends BaseGame {
       passCounts: new Map(),
       votes: new Map(),
       votingOpen: false,
+      roundNum,
     };
 
     // ── 3. Notify all clients about the round starting ─────────────────────
@@ -248,6 +257,8 @@ export default class HotPotatoGame extends BaseGame {
     this._clearTimerInterval();
     for (const t of this._extraTimers) clearTimeout(t);
     this._extraTimers = [];
+    for (const i of this._extraIntervals) clearInterval(i);
+    this._extraIntervals = [];
     this.round = null;
     this.roundResolve = null;
     this.pendingScores.clear();
@@ -340,7 +351,8 @@ export default class HotPotatoGame extends BaseGame {
     const players = this._activePlayers();
     if (players.length < 2) return;
 
-    const newTarget = this._randomPlayerExcluding(players, [rd.holderId]);
+    const targetRng = seededRng(stringSeed(`${this.room.state.roomCode}:${rd.roundNum}:holder`));
+    const newTarget = this._randomPlayerExcluding(players, [rd.holderId], targetRng);
     rd.targetId = newTarget.id;
 
     // Show the new target on the potato device
@@ -468,6 +480,7 @@ export default class HotPotatoGame extends BaseGame {
           resolve();
         }
       }, 200);
+      this._extraIntervals.push(checkInterval);
 
       const timeout = setTimeout(() => {
         clearInterval(checkInterval);
@@ -575,17 +588,18 @@ export default class HotPotatoGame extends BaseGame {
     );
   }
 
-  private _randomPlayer<T>(players: T[]): T {
-    return players[Math.floor(Math.random() * players.length)];
+  private _randomPlayer<T>(players: T[], rng: () => number): T {
+    return players[Math.floor(rng() * players.length)];
   }
 
   private _randomPlayerExcluding(
     players: { id: string; name: string }[],
     excludeIds: string[],
+    rng: () => number,
   ) {
     const eligible = players.filter((p) => !excludeIds.includes(p.id));
     if (eligible.length === 0) return players[0];
-    return eligible[Math.floor(Math.random() * eligible.length)];
+    return eligible[Math.floor(rng() * eligible.length)];
   }
 
   private _clearTimerInterval(): void {

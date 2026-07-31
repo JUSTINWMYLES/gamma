@@ -158,12 +158,18 @@ export async function hostRoom(): Promise<Colyseus.Room> {
  */
 export async function joinAsViewer(roomCode: string): Promise<Colyseus.Room> {
   const client = getClient();
-  const available = await client.getAvailableRooms("gamma_room");
-  const match = available.find(
-    (r) => (r.metadata as { roomCode?: string })?.roomCode === roomCode.toUpperCase(),
-  );
-  if (!match) throw new Error(`Room "${roomCode}" not found`);
-  return withConnectionTimeout(client.joinById(match.roomId, { role: "view_screen" }));
+  // C25: wrap the whole listing + joinById flow in the connect timeout. The
+  // room-listing HTTP call (getAvailableRooms) previously ran unguarded before
+  // withConnectionTimeout, so a stalled listing request left the viewer stuck
+  // on "Connecting..." indefinitely, defeating ROOM_CONNECT_TIMEOUT_MS.
+  return withConnectionTimeout((async () => {
+    const available = await client.getAvailableRooms("gamma_room");
+    const match = available.find(
+      (r) => (r.metadata as { roomCode?: string })?.roomCode === roomCode.toUpperCase(),
+    );
+    if (!match) throw new Error(`Room "${roomCode}" not found`);
+    return client.joinById(match.roomId, { role: "view_screen" });
+  })());
 }
 
 /**
@@ -187,10 +193,13 @@ export async function joinRoom(roomCode: string, name: string): Promise<Colyseus
   // Colyseus rooms are identified by their Colyseus room ID.
   // We use filterBy metadata to find the room with a matching code.
   const client = getClient();
-  const available = await client.getAvailableRooms("gamma_room");
-  const match = available.find(
-    (r) => (r.metadata as { roomCode?: string })?.roomCode === roomCode.toUpperCase(),
-  );
-  if (!match) throw new Error(`Room "${roomCode}" not found`);
-  return withConnectionTimeout(client.joinById(match.roomId, { role: "player", name }));
+  // C25: wrap the listing + joinById in the connect timeout (see joinAsViewer).
+  return withConnectionTimeout((async () => {
+    const available = await client.getAvailableRooms("gamma_room");
+    const match = available.find(
+      (r) => (r.metadata as { roomCode?: string })?.roomCode === roomCode.toUpperCase(),
+    );
+    if (!match) throw new Error(`Room "${roomCode}" not found`);
+    return client.joinById(match.roomId, { role: "player", name });
+  })());
 }

@@ -21,6 +21,9 @@
   export let room: Room;
   export let state: RoomState;
 
+  interface Unsubscribe { (): void; }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Sub-phase state ──────────────────────────────────────────────
 
   type SubPhase =
@@ -172,17 +175,21 @@
   // ── Lifecycle ───────────────────────────────────────────────────
 
   onMount(() => {
-    room.onMessage("potato_round_start", onPotatoRoundStart);
-    room.onMessage("potato_accepted", onPotatoAccepted);
-    room.onMessage("potato_exploded", onPotatoExploded);
-    room.onMessage("potato_vote_start", onPotatoVoteStart);
-    room.onMessage("potato_vote_update", onPotatoVoteUpdate);
-    room.onMessage("potato_result", onPotatoResult);
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      room.onMessage("potato_round_start", onPotatoRoundStart),
+      room.onMessage("potato_accepted", onPotatoAccepted),
+      room.onMessage("potato_exploded", onPotatoExploded),
+      room.onMessage("potato_vote_start", onPotatoVoteStart),
+      room.onMessage("potato_vote_update", onPotatoVoteUpdate),
+      room.onMessage("potato_result", onPotatoResult),
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
   });
 
   onDestroy(() => {
     clearAllTimers();
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   // ── Derived values ──────────────────────────────────────────────

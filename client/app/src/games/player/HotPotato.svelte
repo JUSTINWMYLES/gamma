@@ -25,6 +25,13 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
+  /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
+   * every room.onMessage handler (the player side leaked all 10). */
+  interface Unsubscribe {
+    (): void;
+  }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Sub-phase state ──────────────────────────────────────────────
 
   type SubPhase =
@@ -246,20 +253,26 @@
   // ── Lifecycle ──────────────────────────────────────────────────
 
   onMount(() => {
-    room.onMessage("potato_round_start", onPotatoRoundStart);
-    room.onMessage("potato_show_target", onPotatoShowTarget);
-    room.onMessage("potato_accepted", onPotatoAccepted);
-    room.onMessage("potato_exploded", onPotatoExploded);
-    room.onMessage("potato_play_sound", onPotatoPlaySound);
-    room.onMessage("potato_vote_start", onPotatoVoteStart);
-    room.onMessage("potato_vote_confirmed", onPotatoVoteConfirmed);
-    room.onMessage("potato_vote_update", onPotatoVoteUpdate);
-    room.onMessage("potato_result", onPotatoResult);
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      room.onMessage("potato_round_start", onPotatoRoundStart),
+      room.onMessage("potato_show_target", onPotatoShowTarget),
+      room.onMessage("potato_accepted", onPotatoAccepted),
+      room.onMessage("potato_exploded", onPotatoExploded),
+      room.onMessage("potato_play_sound", onPotatoPlaySound),
+      room.onMessage("potato_vote_start", onPotatoVoteStart),
+      room.onMessage("potato_vote_confirmed", onPotatoVoteConfirmed),
+      room.onMessage("potato_vote_update", onPotatoVoteUpdate),
+      room.onMessage("potato_result", onPotatoResult),
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
   });
 
   onDestroy(() => {
     clearAllTimers();
+    // C9: deregister every room.onMessage handler so stale closures don't run
+    // against destroyed state across playlist games / phase remounts.
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   // ── Derived ────────────────────────────────────────────────────

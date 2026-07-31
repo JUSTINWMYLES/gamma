@@ -35,19 +35,30 @@
 
   // Control mode — persisted in localStorage per device
   type ControlMode = "joystick" | "tilt";
-  let controlMode: ControlMode = (localStorage.getItem("gamma_control_mode") as ControlMode) ?? "joystick";
+  // C26: guard storage access (throws where storage is blocked) and validate
+  // the stored value against the two valid modes instead of casting any
+  // garbage string to ControlMode.
+  function loadControlMode(): ControlMode {
+    let stored: string | null = null;
+    try { stored = localStorage.getItem("gamma_control_mode"); } catch { /* storage blocked */ }
+    return stored === "tilt" || stored === "joystick" ? (stored as ControlMode) : "joystick";
+  }
+  function saveControlMode(m: ControlMode): void {
+    try { localStorage.setItem("gamma_control_mode", m); } catch { /* storage blocked */ }
+  }
+  let controlMode: ControlMode = loadControlMode();
 
   function setControlMode(m: ControlMode) {
     if (m === "tilt" && !tiltAllowed) {
       controlMode = "joystick";
       tiltError = "Enable motion in the lobby before using tilt controls.";
       stopTilt();
-      localStorage.setItem("gamma_control_mode", "joystick");
+      saveControlMode("joystick");
       return;
     }
 
     controlMode = m;
-    localStorage.setItem("gamma_control_mode", m);
+    saveControlMode(m);
     if (m === "tilt") {
       tiltNeedsPermission = false;
       tiltError = "";

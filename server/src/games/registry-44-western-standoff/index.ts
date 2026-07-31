@@ -180,11 +180,19 @@ export default class WesternStandoffGame extends BaseGame {
 
       for (const heat of pendingHeats) {
         const [player1Id, player2Id] = getMatchPlayers(heat);
-        if (!player1Id || !player2Id) continue;
 
-        const player1 = this.room.state.players.get(player1Id);
-        const player2 = this.room.state.players.get(player2Id);
-        if (!player1 || !player2) continue;
+        const player1 = player1Id ? this.room.state.players.get(player1Id) : undefined;
+        const player2 = player2Id ? this.room.state.players.get(player2Id) : undefined;
+
+        // A player in this heat is permanently gone (reconnect grace expired).
+        // Resolve the heat by forfeit instead of skipping it — skipping left the
+        // heat pending, so pendingHeats never shrank and the while(true) loop
+        // re-entered the same stale heat with no await between iterations,
+        // pinning a CPU core in a synchronous infinite loop (S34).
+        if (!player1 || !player2) {
+          this._forfeitHeat(heat, !player1 ? player1Id : player2Id);
+          continue;
+        }
 
         this.room.state.currentRound = bracket.currentRound + 1;
         player1.currentMatchOpponentId = player2Id;
@@ -319,6 +327,50 @@ export default class WesternStandoffGame extends BaseGame {
     }
 
     this._replaceBracketPlayerId(oldId, newId);
+  }
+
+  override onPlayerDropped(sessionId: string): void {
+    const bracket = this.room.state.bracket;
+    if (!bracket) return;
+    // A player's reconnect grace expired — they are gone for good. Resolve any
+    // *pending* heat that still references their stale sessionId by forfeit so
+    // the bracket loop never sees a heat it can't fill. Without this the loop's
+    // "skip missing player" path left the heat pending forever, and once all
+    // remaining heats were stale the while(true) re-entered them with no await
+    // between iterations — a synchronous infinite loop pinning a CPU core and
+    // hanging the room (S34). In-progress heats are left untouched; their duel's
+    // own timeout handles a mid-duel disconnect.
+    for (const round of bracket.rounds) {
+      for (const heat of round.heats) {
+        if (heat.status !== "pending") continue;
+        if (!heat.playerIds.includes(sessionId)) continue;
+        this._forfeitHeat(heat, sessionId);
+      }
+    }
+  }
+
+  /**
+   * Resolve a heat by forfeit when one of its players is permanently gone.
+   * Advances the surviving opponent(s) (up to the bracket's advance count),
+   * awards the 1v1 win to the survivor for scoreboard consistency, and marks
+   * the heat complete. If no player remains present, the heat completes with
+   * no advancer. Safe to call from both onPlayerDropped and the runRounds loop.
+   */
+  private _forfeitHeat(heat: Heat, droppedId: string): void {
+    if (heat.status === "complete") return;
+    const present = heat.playerIds.filter(
+      (pid) => pid !== droppedId && this.room.state.players.has(pid),
+    );
+    if (present.length > 0) {
+      const advanceCount = this.room.state.bracket?.advanceCount || 1;
+      for (const pid of present.slice(0, advanceCount)) {
+        heat.advancingIds.push(pid);
+      }
+      if (heat.playerIds.length === 2) {
+        this._addScore(present[0], MATCH_WIN_POINTS);
+      }
+    }
+    heat.status = "complete";
   }
 
   private async _runPracticeDuel(): Promise<void> {
@@ -495,6 +547,11 @@ export default class WesternStandoffGame extends BaseGame {
       this.matchResolve = resolve;
 
       this.liveMonitorInterval = setInterval(() => this._monitorCurrentMatch(), LIVE_TICK_MS);
+      // S50: track the live-monitor interval alongside the other intervals so
+      // teardown's defensive `extraIntervals` clear covers it too (it is also
+      // explicitly cleared via _clearLiveMonitor, but this matches the pattern
+      // used by every other interval in the file).
+      this.extraIntervals.push(this.liveMonitorInterval);
 
       this.liveResolutionTimeout = setTimeout(() => {
         if (this.currentMatch !== match || match.ended) return;

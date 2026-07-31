@@ -45,6 +45,7 @@ import {
   type PhoneAssignment,
   type SpeedTapPlayerResult,
 } from "./gridTapLogic";
+import { seededRng, stringSeed } from "../../utils/rng";
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -242,6 +243,25 @@ export default class GridTapColorsGame extends BaseGame {
     this.gridSetupComplete = false;
   }
 
+  override onPlayerReconnected(oldId: string, newId: string): void {
+    // Remap the reconnecting player's phone assignment, group membership, and
+    // any in-progress speed-tap state so taps are no longer rejected on
+    // phoneId !== sessionId and lights are sent to the live id (S52).
+    for (const a of this.phoneAssignments) {
+      if (a.phoneId === oldId) a.phoneId = newId;
+    }
+    for (const group of this.playerGroups) {
+      for (let i = 0; i < group.length; i++) {
+        if (group[i] === oldId) group[i] = newId;
+      }
+    }
+    if (this.activeSpeedTaps.has(oldId)) {
+      const st = this.activeSpeedTaps.get(oldId)!;
+      this.activeSpeedTaps.delete(oldId);
+      this.activeSpeedTaps.set(newId, { ...st, playerId: newId });
+    }
+  }
+
   // ── Mode 1: Speed Tap ──────────────────────────────────────────
 
   private async _runSpeedTapRound(round: number): Promise<void> {
@@ -314,10 +334,10 @@ export default class GridTapColorsGame extends BaseGame {
 
   private async _runSpeedTapGroup(
     playerIds: string[],
-    _round: number,
+    round: number,
   ): Promise<SpeedTapPlayerResult[]> {
     for (const playerId of playerIds) {
-      const sequence = this._buildTapSequence();
+      const sequence = this._buildTapSequence(round, playerId);
       const state: ActiveSpeedTap = {
         playerId,
         currentPhoneIndex: sequence[0] ?? 0,
@@ -513,7 +533,8 @@ export default class GridTapColorsGame extends BaseGame {
 
   // ── Utilities ─────────────────────────────────────────────────────
 
-  private _buildTapSequence(): number[] {
+  private _buildTapSequence(round: number, playerId: string): number[] {
+    const rng = seededRng(stringSeed(`${this.room.state.roomCode}:${round}:seq:${playerId}`));
     const sequence: number[] = [];
     const phoneCount = this.phoneAssignments.length;
     let previousPhoneIndex = -1;
@@ -521,7 +542,7 @@ export default class GridTapColorsGame extends BaseGame {
     for (let i = 0; i < this.totalTaps; i++) {
       let nextPhoneIndex = previousPhoneIndex;
       while (phoneCount > 1 && nextPhoneIndex === previousPhoneIndex) {
-        nextPhoneIndex = Math.floor(Math.random() * phoneCount);
+        nextPhoneIndex = Math.floor(rng() * phoneCount);
       }
       if (phoneCount === 1) {
         nextPhoneIndex = 0;

@@ -49,6 +49,10 @@ type GameConstructor = {
   defaultTimeLimitSecs?: number;
   hasInstructionsPhase: boolean;
   instructionsDelivery: string;
+  /** Minimum connected players to start (S17); 0 = no game-specific minimum. */
+  minPlayers: number;
+  /** Maximum supported players (S17); 0 = no game-specific cap. */
+  maxPlayers: number;
 };
 
 /** In-memory cache so repeated room creates don't re-require the module. */

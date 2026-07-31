@@ -16,6 +16,9 @@
   export let room: Room;
   export let state: RoomState;
 
+  interface Unsubscribe { (): void; }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Sub-phase state ──────────────────────────────────────────────
   type SubPhase =
     | "waiting"
@@ -127,15 +130,19 @@
 
   // ── Lifecycle ───────────────────────────────────────────────────
   onMount(() => {
-    room.onMessage("wb_round_go", onRoundGo);
-    room.onMessage("wb_team_done", onTeamDone);
-    room.onMessage("wb_round_reveal", onRoundReveal);
-    room.onMessage("wb_round_result", onRoundResult);
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      room.onMessage("wb_round_go", onRoundGo),
+      room.onMessage("wb_team_done", onTeamDone),
+      room.onMessage("wb_round_reveal", onRoundReveal),
+      room.onMessage("wb_round_result", onRoundResult),
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
   });
 
   onDestroy(() => {
     clearTimer();
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   // ── Derived ─────────────────────────────────────────────────────

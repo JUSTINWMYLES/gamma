@@ -46,16 +46,20 @@
   // Podium display order: 2nd, 1st, 3rd (left-to-right on stage)
   $: podiumOrder = [top3[1], top3[0], top3[2]].filter(Boolean) as PlayerState[];
 
-  const PODIUM_COLORS = ["bg-gray-400", "bg-yellow-400", "bg-amber-600"];
-  const LABEL_COLORS = ["text-gray-300", "text-yellow-300", "text-amber-400"];
-
-  // Map from sortedPlayers index to podium visual slot
-  function podiumSlot(p: PlayerState): number {
-    const idx = top3.indexOf(p);
-    // podiumOrder positions: slot 0 = 2nd place, slot 1 = 1st, slot 2 = 3rd
-    if (idx === 0) return 1; // 1st → centre
-    if (idx === 1) return 0; // 2nd → left
-    return 2;               // 3rd → right
+  // C5: bar/label colors must be keyed off the player's resolved RANK, not the
+  // fixed visual slot — otherwise two players tied for 1st render as gold + silver
+  // while both badges read "🥇 1st".
+  function podiumColor(rank: number): string {
+    if (rank === 1) return "bg-yellow-400";
+    if (rank === 2) return "bg-gray-400";
+    if (rank === 3) return "bg-amber-600";
+    return "bg-gray-600";
+  }
+  function podiumLabelColor(rank: number): string {
+    if (rank === 1) return "text-yellow-300";
+    if (rank === 2) return "text-gray-300";
+    if (rank === 3) return "text-amber-400";
+    return "text-gray-400";
   }
 
   $: topFinalists = sortedPlayers.slice(0, TV_STANDINGS_LIMIT);
@@ -74,15 +78,15 @@
         <div class="flex flex-col items-center justify-end gap-2 flex-1">
           <!-- Name + score above bar -->
           <PlayerIcon player={p} size={40} />
-          <p class="font-bold text-center text-sm leading-tight {LABEL_COLORS[slot]}">{p.name}</p>
-          <p class="font-mono text-lg font-black {LABEL_COLORS[slot]}">{p.score}</p>
+          <p class="font-bold text-center text-sm leading-tight {podiumLabelColor(resolvedRank)}">{p.name}</p>
+          <p class="font-mono text-lg font-black {podiumLabelColor(resolvedRank)}">{p.score}</p>
           <!-- The bar -->
           <div
-            class="w-full rounded-t-xl {PODIUM_COLORS[slot]} transition-all duration-700"
+            class="w-full rounded-t-xl {podiumColor(resolvedRank)} transition-all duration-700"
             style="height: {h}%;"
           ></div>
           <!-- Podium label below -->
-          <p class="text-sm font-bold {LABEL_COLORS[slot]}">{rankBadge(resolvedRank)} {ordinal(resolvedRank)}</p>
+          <p class="text-sm font-bold {podiumLabelColor(resolvedRank)}">{rankBadge(resolvedRank)} {ordinal(resolvedRank)}</p>
         </div>
       {/each}
     </div>

@@ -7,6 +7,9 @@
   export let room: Room;
   export let state: RoomState;
 
+  interface Unsubscribe { (): void; }
+  let unsubs: Unsubscribe[] = [];
+
   type SubPhase =
     | "setup"
     | "waiting_admin"
@@ -210,21 +213,25 @@
   }
 
   onMount(() => {
-    room.onMessage("grid_setup", onSetup);
-    room.onMessage("grid_round_start", onRoundStart);
-    room.onMessage("grid_group_start", onGroupStart);
-    room.onMessage("grid_phone_state", onPhoneState);
-    room.onMessage("grid_tap_progress", onTapProgress);
-    room.onMessage("grid_player_complete", onPlayerComplete);
-    room.onMessage("grid_group_results", onGroupResults);
-    room.onMessage("grid_round_scores", onRoundScores);
-    room.onMessage("grid_music", onMusic);
-    room.onMessage("grid_player_announce", onPlayerAnnounce);
-    room.onMessage("grid_waiting_for_admin", onWaitingForAdmin);
+    unsubs = [
+      room.onMessage("grid_setup", onSetup),
+      room.onMessage("grid_round_start", onRoundStart),
+      room.onMessage("grid_group_start", onGroupStart),
+      room.onMessage("grid_phone_state", onPhoneState),
+      room.onMessage("grid_tap_progress", onTapProgress),
+      room.onMessage("grid_player_complete", onPlayerComplete),
+      room.onMessage("grid_group_results", onGroupResults),
+      room.onMessage("grid_round_scores", onRoundScores),
+      room.onMessage("grid_music", onMusic),
+      room.onMessage("grid_player_announce", onPlayerAnnounce),
+      room.onMessage("grid_waiting_for_admin", onWaitingForAdmin),
+    ];
   });
 
   onDestroy(() => {
     clearAnnounceTimer();
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 </script>
 

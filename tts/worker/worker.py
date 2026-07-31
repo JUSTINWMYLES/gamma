@@ -5,7 +5,7 @@ import signal
 import threading
 import traceback
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 try:  # pragma: no cover - import path compatibility
     from .audio import encode_mp3, waveform_duration_ms
@@ -42,6 +42,10 @@ except ImportError:  # pragma: no cover - direct script execution
 
 
 LOGGER = logging.getLogger("gamma.tts.worker")
+
+# T26: minimum backoff floor (seconds) so a misconfigured backoff base can't
+# produce an immediate/negative retry that triggers a retry storm.
+RETRY_BACKOFF_MIN_SECONDS = 1.0
 
 
 @dataclass(slots=True)
@@ -83,6 +87,13 @@ class WorkerService:
     def __init__(self, config: WorkerConfig) -> None:
         self.config = config
         self.stop_event = threading.Event()
+        # T32: drain state. `stop_event` stops the poll loop from CLAIMING new
+        # jobs; the heartbeat loop keeps renewing the in-flight job's lease
+        # until the job completes or `drain_timeout` elapses, so a SIGTERM mid
+        # synthesis doesn't requeue and re-synthesize the job (2x Azure chars).
+        self._shutdown_at: datetime | None = None
+        self._drain_tick = threading.Event()  # never set; cadence timer for drain waits
+        self._heartbeat_thread: threading.Thread | None = None
         self.lease_state = LeaseState()
 
         self.store = RedisStore(config)
@@ -119,7 +130,10 @@ class WorkerService:
             health_file=str(self.config.health_file),
         )
         self._health_server.start()
-        threading.Thread(target=self._heartbeat_loop, name="tts-heartbeat", daemon=True).start()
+        self._heartbeat_thread = threading.Thread(
+            target=self._heartbeat_loop, name="tts-heartbeat", daemon=True
+        )
+        self._heartbeat_thread.start()
         LOGGER.info(
             "worker ready worker_id=%s model_dir=%s cpu_threads=%s ort_inter_op_threads=%s sample_mode=%s do_sample=%s",
             self.config.worker_id,
@@ -142,18 +156,56 @@ class WorkerService:
             except Exception:
                 LOGGER.exception("worker loop iteration failed")
                 self.stop_event.wait(self.config.poll_interval.total_seconds())
+        # T32: the poll loop has stopped claiming. If a job was in flight when
+        # SIGTERM arrived, _process_job has now returned (run() is blocked in
+        # it synchronously) and the heartbeat loop will exit on its next tick.
+        # Join the heartbeat thread so the process doesn't tear it down mid
+        # Redis call; bound the wait so a wedged heartbeat can't hang shutdown.
+        if self._heartbeat_thread is not None:
+            join_timeout = self.config.heartbeat_interval.total_seconds() + max(
+                1.0, self.config.redis_socket_timeout
+            )
+            self._heartbeat_thread.join(timeout=join_timeout)
+            if self._heartbeat_thread.is_alive():
+                LOGGER.warning("heartbeat thread did not stop within %.1fs", join_timeout)
 
     def shutdown(self) -> None:
+        # T32: stop CLAIMING new jobs (the poll loop checks stop_event) but do
+        # NOT stop the heartbeat loop here — it must keep renewing the lease
+        # for any in-flight job until _process_job returns (or drain_timeout).
         self.stop_event.set()
+        self._shutdown_at = utc_now()
         if self._health_server:
             self._health_server.stop()
 
+    def _drain_deadline_passed(self) -> bool:
+        if self._shutdown_at is None:
+            return False
+        return utc_now() - self._shutdown_at >= self.config.drain_timeout
+
     def _heartbeat_loop(self) -> None:
-        while not self.stop_event.is_set():
+        while True:
+            current = self.lease_state.snapshot()
+            draining = self.stop_event.is_set()
+            if draining:
+                # T32: on SIGTERM the poll loop stops claiming new jobs (run()
+                # checks stop_event) but the heartbeat loop KEEPS renewing the
+                # lease for the in-flight job until the job completes or
+                # drain_timeout elapses, so a long synthesis isn't requeued and
+                # synthesized twice. Once no job is in flight, exit.
+                if not current.job_id:
+                    return
+                if self._drain_deadline_passed():
+                    LOGGER.warning(
+                        "drain timeout exceeded while job %s still in flight; "
+                        "stopping lease renewal (job will be requeued)",
+                        current.job_id,
+                    )
+                    self.lease_state.mark_lost(current.job_id)
+                    return
             try:
                 self.store.write_heartbeat(self.config.worker_id, self.config.heartbeat_ttl)
                 self._touch_health_file()
-                current = self.lease_state.snapshot()
                 if current.job_id:
                     renewed = self.store.renew_lease(
                         current.job_id,
@@ -165,7 +217,14 @@ class WorkerService:
                         self.lease_state.mark_lost(current.job_id)
             except Exception:
                 LOGGER.exception("heartbeat loop failed")
-            self.stop_event.wait(self.config.heartbeat_interval.total_seconds())
+            # During normal operation, stop_event.wait wakes promptly on
+            # shutdown. During drain, stop_event is already set (wait returns
+            # immediately), so sleep on a never-set event to keep the renewal
+            # cadence and avoid a tight busy loop hammering Redis.
+            if draining:
+                self._drain_tick.wait(self.config.heartbeat_interval.total_seconds())
+            else:
+                self.stop_event.wait(self.config.heartbeat_interval.total_seconds())
 
     def _touch_health_file(self) -> None:
         try:
@@ -197,8 +256,17 @@ class WorkerService:
         self.lease_state.set(job.id)
         try:
             result = self._synthesize_job(job)
+            # T20: do NOT discard completed synthesis on lease loss. The
+            # artifact is reusable (dedup) and last-writer-wins is tolerable per
+            # the audit, so upload the waveform even if the lease was lost and
+            # let mark_ready's ownership check decide. Previously a Redis hiccup
+            # longer than the heartbeat threw away the whole waveform and
+            # re-ran it elsewhere (2x Azure chars).
             if self.lease_state.is_lost(job.id):
-                raise RetryableJobError("job lease was lost before artifact upload")
+                LOGGER.warning(
+                    "job %s lease was lost before upload; uploading artifact anyway",
+                    job.id,
+                )
 
             mime_type = job.mime_type or "audio/mpeg"
             if not job.artifact_key:
@@ -211,7 +279,10 @@ class WorkerService:
             )
 
             if self.lease_state.is_lost(job.id):
-                raise RetryableJobError("job lease was lost after synthesis completed")
+                LOGGER.warning(
+                    "job %s lease was lost after synthesis; uploading artifact anyway",
+                    job.id,
+                )
 
             artifact_bytes = self.object_store.put_bytes(
                 job.artifact_key,
@@ -236,7 +307,21 @@ class WorkerService:
                 model_version=job.model_version or self.config.model_version,
             )
             if updated_job is None:
-                LOGGER.warning("job %s finished but lease ownership was lost before ready update", job.id)
+                # T19: mark_ready returning None orphans the uploaded artifact.
+                # Clean up the object (best-effort, swallow NoSuchKey) and mark
+                # the job failed_retryable so it re-synthesizes cleanly, rather
+                # than silently returning and leaving the artifact orphaned
+                # while the job is re-queued elsewhere.
+                # NOTE: artifact_key is per-job (UUID-based) today; if content-
+                # hash dedup (T1) is ever wired, this delete would remove a
+                # shared key and must be revisited.
+                LOGGER.warning(
+                    "job %s lease ownership lost after upload; cleaning up "
+                    "orphaned artifact and marking failed_retryable",
+                    job.id,
+                )
+                self._delete_artifact_best_effort(job.artifact_key)
+                self._fail_job(job, "lease ownership lost after artifact upload", retryable=True)
                 return
             LOGGER.info(
                 "job ready id=%s durationMs=%s artifactBytes=%s chunks=%s",
@@ -255,6 +340,18 @@ class WorkerService:
             self._fail_job(job, str(exc) or exc.__class__.__name__, retryable=True)
         finally:
             self.lease_state.clear(job.id)
+
+    def _delete_artifact_best_effort(self, artifact_key: str) -> None:
+        """Best-effort delete of an orphaned artifact (T19).
+
+        object_store.delete already swallows NoSuchKey (T6), so this is safe
+        against an already-reaped object; any other error is logged and
+        swallowed so cleanup can't mask the retryable failure we just recorded.
+        """
+        try:
+            self.object_store.delete(artifact_key)
+        except Exception:
+            LOGGER.exception("failed to delete orphaned artifact key=%s", artifact_key)
 
     def _synthesize_job(self, job: Job) -> MossSynthesisResult:
         resolved_voice = self.voice_registry.resolve_for_job(job)
@@ -344,6 +441,12 @@ class WorkerService:
         base_seconds = self.config.retry_backoff_base.total_seconds()
         max_seconds = self.config.retry_backoff_max.total_seconds()
         delay_seconds = min(max_seconds, base_seconds * (2 ** max(0, retry_count - 1)))
+        # T26: clamp to a non-negative floor so a misconfigured (negative)
+        # backoff base can't produce an immediate/negative backoff that turns
+        # into a retry storm and exhausts Azure F0 monthly chars. env_duration
+        # already clamps negative inputs to the fallback; this is belt-and-
+        # suspenders plus a small minimum so retries never fire instantly.
+        delay_seconds = max(delay_seconds, RETRY_BACKOFF_MIN_SECONDS)
         return utc_now() + timedelta(seconds=delay_seconds)
 
     @staticmethod

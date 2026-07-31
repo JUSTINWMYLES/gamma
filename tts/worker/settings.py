@@ -46,9 +46,14 @@ class WorkerConfig:
     mp3_bitrate_kbps: int
     warmup_enabled: bool
     random_seed: int | None
+    ready_retention: timedelta
     log_level: str
     health_file: Path
     health_server_port: int
+    redis_socket_timeout: float
+    redis_connect_timeout: float
+    redis_health_check_interval: float
+    drain_timeout: timedelta
 
 
 def load_config() -> WorkerConfig:
@@ -61,6 +66,31 @@ def load_config() -> WorkerConfig:
         "TTS_WORKER_HEARTBEAT_TTL",
         max(heartbeat_interval * 3, heartbeat_max_age),
     )
+
+    # T2: deterministic synthesis defaults. Content-hash dedup (T1) is only sound
+    # when the same text+voice+modelVersion yields identical bytes, so sampling is
+    # disabled by default and the seed is pinned when unset. Setting TTS_DO_SAMPLE
+    # (or TTS_RANDOM_SEED explicitly) opts back into stochastic output — note that
+    # enabling sampling effectively opts out of dedup.
+    random_seed = env_optional_int("TTS_RANDOM_SEED")
+    if random_seed is None:
+        random_seed = 0
+
+    # T3: retention applied on top of ExpiresAt when a job transitions to ready,
+    # so artifacts live `ready_retention` from completion (not creation). Reuses
+    # the same TTS_RETENTION env as the Go API so operators set one variable.
+    ready_retention = env_duration("TTS_RETENTION", timedelta(hours=2))
+
+    # T33: explicit Redis socket/connect timeouts so a half-open connection
+    # can't wedge claim_next_job / renew_lease / mark_ready (and the health
+    # `ping`) indefinitely. Defaults match go-redis v9 (3s).
+    redis_socket_timeout = env_duration_seconds("TTS_REDIS_SOCKET_TIMEOUT", 3.0)
+    redis_connect_timeout = env_duration_seconds("TTS_REDIS_CONNECT_TIMEOUT", 3.0)
+    redis_health_check_interval = env_duration_seconds("TTS_REDIS_HEALTH_CHECK_INTERVAL", 30.0)
+
+    # T32: bound how long shutdown waits for an in-flight synthesis to finish
+    # (while still renewing its lease) before forcing the worker to stop.
+    drain_timeout = env_duration("TTS_WORKER_DRAIN_TIMEOUT", timedelta(seconds=120))
 
     return WorkerConfig(
         worker_id=env_string("TTS_WORKER_ID", f"{socket.gethostname()}-{os.getpid()}"),
@@ -88,17 +118,22 @@ def load_config() -> WorkerConfig:
         cpu_threads=max(1, env_int("TTS_CPU_THREADS", cpu_default)),
         ort_inter_op_threads=max(1, env_int("TTS_ORT_INTER_OP_THREADS", ort_inter_op_default)),
         sample_mode=env_string("TTS_SAMPLE_MODE", "fixed"),
-        do_sample=env_bool("TTS_DO_SAMPLE", True),
+        do_sample=env_bool("TTS_DO_SAMPLE", False),
         voice_clone_max_text_tokens=max(1, env_int("TTS_VOICE_CLONE_MAX_TEXT_TOKENS", 75)),
         max_new_frames=max(1, env_int("TTS_MAX_NEW_FRAMES", 375)),
         enable_wetext_processing=env_bool("TTS_ENABLE_WETEXT_PROCESSING", True),
         enable_normalize_tts_text=env_bool("TTS_ENABLE_NORMALIZE_TTS_TEXT", True),
         mp3_bitrate_kbps=max(32, env_int("TTS_MP3_BITRATE_KBPS", 128)),
         warmup_enabled=env_bool("TTS_WARMUP_ENABLED", True),
-        random_seed=env_optional_int("TTS_RANDOM_SEED"),
+        random_seed=random_seed,
+        ready_retention=ready_retention,
         log_level=env_string("TTS_LOG_LEVEL", "INFO"),
         health_file=env_path("TTS_WORKER_HEALTH_FILE", Path("/tmp/gamma-tts-worker-health")),
         health_server_port=env_int("TTS_WORKER_HEALTH_PORT", 8091),
+        redis_socket_timeout=redis_socket_timeout,
+        redis_connect_timeout=redis_connect_timeout,
+        redis_health_check_interval=redis_health_check_interval,
+        drain_timeout=drain_timeout,
     )
 
 
@@ -155,7 +190,26 @@ def env_duration(name: str, fallback: timedelta) -> timedelta:
         seconds = amount * 3600.0
     else:
         seconds = amount
+    # T26: clamp negative durations to the fallback so a misconfigured env var
+    # can't produce a negative/immediate backoff that turns into a retry storm
+    # (which would exhaust Azure F0 monthly chars in minutes).
+    if seconds < 0:
+        return fallback
     return timedelta(seconds=seconds)
+
+
+def env_duration_seconds(name: str, fallback: float) -> float:
+    """Parse a duration env var and return seconds as a non-negative float.
+
+    T26: like :func:`env_duration`, never returns a negative value — negatives
+    fall back to ``fallback``. Used for Redis socket timeouts (T33) where a
+    negative timeout is nonsensical.
+    """
+    td = env_duration(name, timedelta(seconds=fallback))
+    seconds = td.total_seconds()
+    if seconds < 0:
+        return fallback
+    return seconds
 
 
 def env_path(name: str, fallback: Path) -> Path:

@@ -28,10 +28,10 @@
   $: densePlayerList = state.players.size >= 13;
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10">
+<div class={`flex-1 flex flex-col items-center justify-center ${densePlayerList ? 'gap-4 p-6' : 'gap-8 p-10'}`}>
   <!-- Room code — big and prominent for players to join -->
   <div class="text-center">
-    <p class="text-8xl font-black tracking-widest font-mono text-indigo-400" data-testid="room-code">{state.roomCode}</p>
+    <p class={`${densePlayerList ? 'text-6xl' : 'text-8xl'} font-black tracking-widest font-mono text-indigo-400`} data-testid="room-code">{state.roomCode}</p>
   </div>
 
   {#if !setupDone}
@@ -71,7 +71,7 @@
         </div>
         <div>
           <h2 class="text-lg font-semibold text-gray-300 mb-3">Players ({state.players.size})</h2>
-          <ul class={densePlayerList ? "grid grid-cols-2 gap-2" : "space-y-2"} data-testid="player-list">
+          <ul class={densePlayerList ? "grid grid-cols-2 gap-2 max-h-[55vh] overflow-y-auto pr-1" : "space-y-2 max-h-[55vh] overflow-y-auto pr-1"} data-testid="player-list">
             {#each [...state.players.values()] as player (player.id)}
               <li class={`flex items-center gap-2 bg-gray-800 rounded-lg ${densePlayerList ? "px-3 py-1.5" : "px-4 py-2"}`}>
                 <PlayerIcon player={player} size={densePlayerList ? 26 : 32} />

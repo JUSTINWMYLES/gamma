@@ -18,6 +18,13 @@
   $: micGranted = permissionPlayer?.micPermission === "granted";
   $: motionGranted = permissionPlayer?.motionPermission === "granted";
 
+  /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
+   * every room.onMessage handler (the player side leaked all 5). */
+  interface Unsubscribe {
+    (): void;
+  }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Stage / phase state ───────────────────────────────────────────────────
   type FireStage = "strike" | "blow" | "shake" | "extinguish";
   type GamePhase = "waiting" | "active" | "finished" | "round_end";
@@ -214,7 +221,7 @@
       motionMsg = "Enable motion in the lobby to play the shake stage.";
     }
 
-    room.onMessage("fire_round_start", (d: {
+    unsubs.push(room.onMessage("fire_round_start", (d: {
       totalStages: number;
       totalDurationMs: number;
       serverTimestamp: number;
@@ -251,9 +258,9 @@
       }
 
       startTimer(d.totalDurationMs, d.serverTimestamp);
-    });
+    }));
 
-    room.onMessage("fire_update", (d: {
+    unsubs.push(room.onMessage("fire_update", (d: {
       timeLeftMs: number;
       players: { playerId: string; stageIndex: number; stage: string | null; current: number; target: number; totalContribution: number; finished: boolean; invertedProgress: boolean }[];
     }) => {
@@ -276,27 +283,27 @@
           void startMic();
         }
       }
-    });
+    }));
 
-    room.onMessage("fire_player_stage_complete", (d: { stage: string; stageIndex: number }) => {
+    unsubs.push(room.onMessage("fire_player_stage_complete", (d: { stage: string; stageIndex: number }) => {
       // My stage was completed; the server already advanced me.
       // Reset local tap counters.
       if (d.stage === "blow") {
         stopMic();
       }
-    });
+    }));
 
-    room.onMessage("fire_player_finished", () => {
+    unsubs.push(room.onMessage("fire_player_finished", () => {
       myFinished = true;
       phase = "finished";
       stopMic();
-    });
+    }));
 
-    room.onMessage("fire_round_end", () => {
+    unsubs.push(room.onMessage("fire_round_end", () => {
       phase = "round_end";
       clearTimerInterval();
       stopMic();
-    });
+    }));
 
     window.addEventListener("devicemotion", onMotion);
   });
@@ -305,6 +312,10 @@
     clearTimerInterval();
     stopMic();
     window.removeEventListener("devicemotion", onMotion);
+    // C9: deregister every room.onMessage handler so stale closures don't run
+    // against destroyed state across playlist games / phase remounts.
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   // ── Derived ───────────────────────────────────────────────────────────────

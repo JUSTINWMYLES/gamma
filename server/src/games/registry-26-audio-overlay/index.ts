@@ -52,6 +52,7 @@
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
 import { seededRng } from "../../utils/rng";
+import { topTied } from "../../utils/ranking";
 import {
   buildAudioOverlayClipProxyPath,
   deleteAudioOverlayClips,
@@ -330,6 +331,13 @@ export default class AudioOverlayGame extends BaseGame {
 
   private session: SessionData | null = null;
   private readonly storedClipIds = new Set<string>();
+  // S16: wait-loop poll intervals + fallback timeouts are not self-guarded against
+  // teardown. Once `session` is nulled the interval conditions stay falsy (never
+  // resolve) but keep firing every 200-300ms against `_recordingEligiblePlayers()`
+  // / `_currentVotingEligibleVoterIds()` → a real busy-loop leak. Register them so
+  // teardown clears them.
+  private _extraIntervals: ReturnType<typeof setInterval>[] = [];
+  private _extraTimeouts: ReturnType<typeof setTimeout>[] = [];
 
   private currentMode(): AudioOverlayMode {
     return this.room.state.gameConfig.gameMode === "record_own" ? "record_own" : "randomized";
@@ -606,8 +614,12 @@ export default class AudioOverlayGame extends BaseGame {
     }
   }
 
-  override teardown(): void {
+  override async teardown(): Promise<void> {
     super.teardown();
+    for (const i of this._extraIntervals) clearInterval(i);
+    this._extraIntervals = [];
+    for (const t of this._extraTimeouts) clearTimeout(t);
+    this._extraTimeouts = [];
     // Resolve any pending waits
     if (this.session?.recordingWait?.resolve) {
       this.session.recordingWait.resolve();
@@ -619,7 +631,17 @@ export default class AudioOverlayGame extends BaseGame {
     this.session = null;
     const clipIds = [...this.storedClipIds];
     this.storedClipIds.clear();
-    void deleteAudioOverlayClips(clipIds);
+    // T14: await clip deletes instead of fire-and-forget so failures surface as
+    // warnings without crashing teardown. The framework calls teardown()
+    // synchronously and does not await the returned promise, but awaiting here
+    // ensures the delete is bounded and logged rather than dropped. The R2
+    // lifecycle rule (Layer 3) is the backstop if the process dies first.
+    if (clipIds.length === 0) return;
+    try {
+      await deleteAudioOverlayClips(clipIds);
+    } catch (error) {
+      console.warn("[AudioOverlay] teardown deleteAudioOverlayClips failed:", error);
+    }
   }
 
   override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
@@ -931,12 +953,13 @@ export default class AudioOverlayGame extends BaseGame {
       if (this.session) {
         this.session.categoryResolve = resolve;
       }
-      setTimeout(() => {
+      const fallback = setTimeout(() => {
         if (this.session) {
           this.session.categoryResolve = null;
         }
         resolve();
       }, timeoutMs);
+      this._extraTimeouts.push(fallback);
     });
   }
 
@@ -952,10 +975,12 @@ export default class AudioOverlayGame extends BaseGame {
           resolve();
         }
       }, 300);
-      setTimeout(() => {
+      this._extraIntervals.push(check);
+      const fallback = setTimeout(() => {
         clearInterval(check);
         resolve();
       }, timeoutMs);
+      this._extraTimeouts.push(fallback);
     });
   }
 
@@ -982,7 +1007,7 @@ export default class AudioOverlayGame extends BaseGame {
         };
       }
 
-      setTimeout(() => {
+      const fallback = setTimeout(() => {
         const recordingWait = this.session?.recordingWait;
         if (
           this.session &&
@@ -994,6 +1019,7 @@ export default class AudioOverlayGame extends BaseGame {
         }
         resolve();
       }, timeoutMs + 6000); // +6s grace for encoding/network jitter on slower phones
+      this._extraTimeouts.push(fallback);
     });
   }
 
@@ -1015,10 +1041,12 @@ export default class AudioOverlayGame extends BaseGame {
           resolve();
         }
       }, 200);
-      setTimeout(() => {
+      this._extraIntervals.push(check);
+      const fallback = setTimeout(() => {
         clearInterval(check);
         resolve();
       }, timeoutMs);
+      this._extraTimeouts.push(fallback);
     });
   }
 
@@ -1055,7 +1083,6 @@ export default class AudioOverlayGame extends BaseGame {
         scores[a.playerId] = PARTICIPATION_POINTS + vc * POINTS_PER_VOTE;
         if (vc > maxVotes) {
           maxVotes = vc;
-          winner = a.playerId;
         }
         return {
           playerId: a.playerId,
@@ -1066,9 +1093,16 @@ export default class AudioOverlayGame extends BaseGame {
         };
       });
 
-    // Winner bonus
-    if (winner && maxVotes > 0) {
-      scores[winner] += WINNER_BONUS;
+    // Winner bonus: award to ALL players tied at the top vote count, not a
+    // single arbitrary one (S13). `winner` is a deterministic representative
+    // (first by playerId) of the tied set for client display.
+    if (maxVotes > 0) {
+      const tied = topTied(entries, (e) => e.voteCount);
+      for (const entry of tied) {
+        scores[entry.playerId] += WINNER_BONUS;
+      }
+      tied.sort((a, b) => (a.playerId < b.playerId ? -1 : 1));
+      winner = tied[0]?.playerId ?? null;
     }
 
     // Non-submitters get 0

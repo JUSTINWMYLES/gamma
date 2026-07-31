@@ -62,6 +62,8 @@
 
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
+import { topTied } from "../../utils/ranking";
+import { seededRng, seededShuffle, stringSeed } from "../../utils/rng";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -1839,6 +1841,12 @@ export default class LowballMarketplaceGame extends BaseGame {
   private fmRoundData: FmRoundData | null = null;
   /** Items already used this session to avoid repeats. */
   private usedItemIndices: Set<number> = new Set();
+  // S44: wait-loop poll intervals + fallback timeouts must be cleared on
+  // teardown; otherwise they keep ticking against nulled roundData/fmRoundData
+  // (the interval condition goes falsy but never resolves → bounded leak up
+  // to timeoutMs, which can be 182s for an FM browse window).
+  private _extraIntervals: ReturnType<typeof setInterval>[] = [];
+  private _extraTimeouts: ReturnType<typeof setTimeout>[] = [];
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -1898,6 +1906,10 @@ export default class LowballMarketplaceGame extends BaseGame {
 
   override teardown(): void {
     super.teardown();
+    for (const i of this._extraIntervals) clearInterval(i);
+    this._extraIntervals = [];
+    for (const t of this._extraTimeouts) clearTimeout(t);
+    this._extraTimeouts = [];
     this.roundData = null;
     if (this.fmRoundData?.votingResolve) {
       this.fmRoundData.votingResolve();
@@ -1954,7 +1966,7 @@ export default class LowballMarketplaceGame extends BaseGame {
   // MODE 1: CLASSIC BIDDING
   // ═══════════════════════════════════════════════════════════════════════════
 
-  private async _runClassicRound(_round: number): Promise<void> {
+  private async _runClassicRound(round: number): Promise<void> {
     const players = this._activePlayers();
     if (players.length < 2) {
       this.broadcast("round_skipped", { reason: "Need at least 2 players" });
@@ -1962,7 +1974,7 @@ export default class LowballMarketplaceGame extends BaseGame {
     }
 
     // Pick a random unused item
-    const item = this._pickItem();
+    const item = this._pickItem(round);
     const characteristics = getCharacteristics(item);
     const reserve = computeReserve(item);
 
@@ -2083,10 +2095,12 @@ export default class LowballMarketplaceGame extends BaseGame {
           resolve();
         }
       }, 300);
-      setTimeout(() => {
+      this._extraIntervals.push(check);
+      const fallback = setTimeout(() => {
         clearInterval(check);
         resolve();
       }, timeoutMs);
+      this._extraTimeouts.push(fallback);
     });
   }
 
@@ -2191,7 +2205,7 @@ export default class LowballMarketplaceGame extends BaseGame {
   // MODE 2: FUNNY MESSAGES
   // ═══════════════════════════════════════════════════════════════════════════
 
-  private async _runFunnyMessagesRound(_round: number): Promise<void> {
+  private async _runFunnyMessagesRound(round: number): Promise<void> {
     const players = this._activePlayers();
     if (players.length < 2) {
       this.broadcast("round_skipped", { reason: "Need at least 2 players" });
@@ -2201,7 +2215,7 @@ export default class LowballMarketplaceGame extends BaseGame {
     // Pick items for this round
     const itemPool: FmItem[] = [];
     for (let i = 0; i < FM_ITEMS_PER_ROUND; i++) {
-      const mi = this._pickItem();
+      const mi = this._pickItem(round);
       itemPool.push({
         name: mi.name,
         description: mi.description,
@@ -2251,9 +2265,10 @@ export default class LowballMarketplaceGame extends BaseGame {
     const rd = this.fmRoundData;
     if (!rd) return;
 
+    const autoPickRng = seededRng(stringSeed(`${this.room.state.roomCode}:${round}:autopick`));
     for (const p of this._activePlayers()) {
       if (!rd.picks.has(p.id)) {
-        rd.picks.set(p.id, Math.floor(Math.random() * itemPool.length));
+        rd.picks.set(p.id, Math.floor(autoPickRng() * itemPool.length));
       }
       if (!rd.entries.has(p.id)) {
         const itemIndex = rd.picks.get(p.id) ?? 0;
@@ -2269,12 +2284,10 @@ export default class LowballMarketplaceGame extends BaseGame {
     }
 
     // ── Phase 3: Reveal Messages ────────────────────────────────────
-    const entries = [...rd.entries.values()];
-    // Shuffle reveal order
-    for (let i = entries.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [entries[i], entries[j]] = [entries[j], entries[i]];
-    }
+    const entries = seededShuffle(
+      [...rd.entries.values()],
+      stringSeed(`${this.room.state.roomCode}:${round}:shuffle`),
+    );
 
     for (const entry of entries) {
       this.broadcast("fm_reveal_entry", {
@@ -2458,7 +2471,6 @@ export default class LowballMarketplaceGame extends BaseGame {
       scores[e.playerId] = FM_PARTICIPATION_POINTS + vc * FM_POINTS_PER_VOTE;
       if (vc > maxVotes) {
         maxVotes = vc;
-        winner = e.playerId;
       }
       return {
         playerId: e.playerId,
@@ -2471,9 +2483,16 @@ export default class LowballMarketplaceGame extends BaseGame {
       };
     });
 
-    // Winner bonus
-    if (winner && maxVotes > 0) {
-      scores[winner] += FM_WINNER_BONUS;
+    // S45: award the winner bonus to ALL players tied at the top vote count,
+    // not a single arbitrary one (strict `>` only kept the first submitter).
+    // `winner` is a deterministic representative (first by playerId) for display.
+    if (maxVotes > 0) {
+      const tied = topTied(entries, (e) => e.voteCount);
+      for (const entry of tied) {
+        scores[entry.playerId] += FM_WINNER_BONUS;
+      }
+      tied.sort((a, b) => (a.playerId < b.playerId ? -1 : 1));
+      winner = tied[0]?.playerId ?? null;
     }
 
     // Non-submitters get 0
@@ -2496,7 +2515,7 @@ export default class LowballMarketplaceGame extends BaseGame {
     );
   }
 
-  private _pickItem(): MarketItem {
+  private _pickItem(round: number): MarketItem {
     const available = ITEM_CATALOGUE.map((item, i) => ({ item, i })).filter(
       ({ i }) => !this.usedItemIndices.has(i),
     );
@@ -2504,10 +2523,11 @@ export default class LowballMarketplaceGame extends BaseGame {
     // If we've used all items, reset
     if (available.length === 0) {
       this.usedItemIndices.clear();
-      return this._pickItem();
+      return this._pickItem(round);
     }
 
-    const pick = available[Math.floor(Math.random() * available.length)];
+    const rng = seededRng(stringSeed(`${this.room.state.roomCode}:${round}:item`));
+    const pick = available[Math.floor(rng() * available.length)];
     this.usedItemIndices.add(pick.i);
     return pick.item;
   }
@@ -2524,10 +2544,12 @@ export default class LowballMarketplaceGame extends BaseGame {
           resolve();
         }
       }, 300);
-      setTimeout(() => {
+      this._extraIntervals.push(check);
+      const fallback = setTimeout(() => {
         clearInterval(check);
         resolve();
       }, timeoutMs);
+      this._extraTimeouts.push(fallback);
     });
   }
 

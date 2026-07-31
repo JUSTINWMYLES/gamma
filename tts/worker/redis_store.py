@@ -113,12 +113,21 @@ end
 if ARGV[8] ~= '' then
   job['modelVersion'] = ARGV[8]
 end
+-- T3: extend ExpiresAt to now + retention so the artifact lives `retention`
+-- from completion, not from creation. The Go API sets ExpiresAt at create time;
+-- this overrides it on success and refreshes the :expiries ZSET score to match.
+if ARGV[9] ~= '' then
+  job['expiresAt'] = ARGV[9]
+end
 local encoded = cjson.encode(job)
 redis.call('SET', KEYS[1], encoded)
 redis.call('ZREM', KEYS[2], ARGV[1])
 redis.call('ZREM', KEYS[3], ARGV[1])
 redis.call('ZREM', KEYS[4], ARGV[1])
 redis.call('ZREM', KEYS[5], ARGV[1])
+if ARGV[10] ~= '' then
+  redis.call('ZADD', KEYS[6], ARGV[10], ARGV[1])
+end
 return encoded
 """
 
@@ -169,7 +178,21 @@ return encoded
 class RedisStore:
     def __init__(self, config: WorkerConfig) -> None:
         self.prefix = config.redis_key_prefix
-        self.client = redis.Redis.from_url(config.redis_url, decode_responses=True)
+        self.ready_retention = config.ready_retention
+        # T33: redis-py defaults leave socket_timeout=None, so a half-open
+        # connection blocks claim_next_job / renew_lease / mark_ready (and the
+        # health `ping`) indefinitely — the worker loop and heartbeat thread
+        # both wedge, the lease expires, and the job is resurrected elsewhere
+        # while the stuck worker only recovers via a k8s liveness restart. Set
+        # explicit socket/connect timeouts + a health-check interval so the
+        # client reconnects proactively. go-redis v9 defaults to 3s.
+        self.client = redis.Redis.from_url(
+            config.redis_url,
+            decode_responses=True,
+            socket_timeout=config.redis_socket_timeout,
+            socket_connect_timeout=config.redis_connect_timeout,
+            health_check_interval=config.redis_health_check_interval,
+        )
         self._claim_script = self.client.register_script(_CLAIM_JOB_LUA)
         self._renew_lease_script = self.client.register_script(_RENEW_LEASE_LUA)
         self._mark_ready_script = self.client.register_script(_MARK_READY_LUA)
@@ -189,6 +212,9 @@ class RedisStore:
 
     def leases_key(self) -> str:
         return f"{self.prefix}:leases"
+
+    def expiries_key(self) -> str:
+        return f"{self.prefix}:expiries"
 
     def worker_heartbeat_key(self, worker_id: str) -> str:
         return f"{self.prefix}:worker:heartbeat:{worker_id}"
@@ -261,6 +287,10 @@ class RedisStore:
         model_version: str,
     ) -> Job | None:
         now = utc_now()
+        # T3: extend ExpiresAt to now + retention so the cleanup loop (which
+        # deletes jobs whose ExpiresAt has passed) can't reap a job that sat in
+        # the queue for the whole retention window before being synthesized.
+        new_expires_at = now + self.ready_retention
         payload = self._mark_ready_script(
             keys=[
                 self.job_key(job_id),
@@ -268,6 +298,7 @@ class RedisStore:
                 self.queue_key(PRIORITY_BLOCKER),
                 self.queue_key(PRIORITY_NEXT),
                 self.queue_key(PRIORITY_BACKGROUND),
+                self.expiries_key(),
             ],
             args=[
                 job_id,
@@ -278,6 +309,8 @@ class RedisStore:
                 int(duration_ms),
                 mime_type or "",
                 model_version or "",
+                format_timestamp(new_expires_at) or "",
+                int(new_expires_at.timestamp() * 1000),
             ],
         )
         if not payload:

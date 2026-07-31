@@ -124,6 +124,14 @@ export class MusicManager {
   private audio: HTMLAudioElement | null = null;
   private currentTrack: TrackId | null = null;
   private userHasInteracted = false;
+  // C18: serialize sync() calls so the newest invocation wins and an in-flight
+  // older sync abandons once a newer one arrives. Without this, a second
+  // sync() during a back-to-back phase transition (countdown→in_round→
+  // round_end) can pause() and swap `src` before the first sync()'s
+  // `await play()` resolves, leaving the element paused with a stale track
+  // until the next user gesture.
+  private syncGen = 0;
+  private syncChain: Promise<void> = Promise.resolve();
 
   bind(audio: HTMLAudioElement | null): void {
     this.audio = audio;
@@ -146,7 +154,26 @@ export class MusicManager {
     }
   }
 
-  async sync(
+  sync(
+    role: string,
+    phase: Phase,
+    selectedGame: string,
+    viewerTrackOverride: TrackId | null | undefined,
+    connecting: boolean,
+    error: string,
+    statePresent: boolean,
+  ): Promise<void> {
+    // C18: chain syncs so they run in arrival order; each impl checks its gen
+    // token and abandons if a newer sync landed. The newest always wins.
+    const gen = ++this.syncGen;
+    const run = (): Promise<void> =>
+      this._syncImpl(gen, role, phase, selectedGame, viewerTrackOverride, connecting, error, statePresent);
+    this.syncChain = this.syncChain.then(run, run);
+    return this.syncChain;
+  }
+
+  private async _syncImpl(
+    gen: number,
     role: string,
     phase: Phase,
     selectedGame: string,
@@ -156,7 +183,24 @@ export class MusicManager {
     statePresent: boolean,
   ): Promise<void> {
     if (!this.audio) return;
-    if (role !== "viewer" || connecting || error || !statePresent) {
+    if (gen !== this.syncGen) return; // superseded by a newer sync before we started
+
+    if (role !== "viewer" || error || !statePresent) {
+      // C13: terminal/non-viewer — stop AND drop the track entirely (clear
+      // `src`), not just pause. Otherwise a later user interaction (e.g.
+      // clicking "Back to Start" after a kick/disconnect) resumes the stale
+      // track audibly before the screen transitions, because onUserInteraction
+      // plays whenever `audio.src` is set.
+      this.pause();
+      this.currentTrack = null;
+      this.audio.src = "";
+      this.audio.load();
+      return;
+    }
+
+    if (connecting) {
+      // Brief in-progress reconnect — pause but keep the track buffered so it
+      // can resume cleanly when the room returns.
       this.pause();
       this.currentTrack = null;
       return;
@@ -198,6 +242,20 @@ export class MusicManager {
       // Browser blocked playback; keep the intended track so attribution and
       // the next user interaction can still recover playback.
     }
+
+    // C18: a newer sync may have pause()d/swapped `src` while we were awaiting
+    // play(). If superseded, leave state to the newer sync. If still current
+    // but playback didn't actually start (the await was raced by a concurrent
+    // pause), retry once.
+    if (gen !== this.syncGen) return;
+    if (!this.audio.paused) return;
+    if (this.audio.src && this.currentTrack === next) {
+      try {
+        await this.audio.play();
+      } catch {
+        // give up; next user gesture / sync will retry
+      }
+    }
   }
 
   onMusicEnded(
@@ -211,9 +269,12 @@ export class MusicManager {
     const next = desiredTrack(role, phase, selectedGame, viewerTrackOverride);
     if (!next || this.currentTrack !== next) return;
 
-    const config = TRACK_CONFIG[next];
-    if (config.loop === false) return;
-
+    // C16: this handler only fires for `loop:false` tracks — native looping
+    // suppresses the `ended` event for `loop:true` tracks. Restart so the
+    // track keeps playing for the phase rather than falling silent. The
+    // previous `if (config.loop === false) return` made the entire handler
+    // dead code (it only ever fired for loop:false tracks, then bailed) and
+    // would silently no-op any future non-looping track that expected replay.
     this.audio.currentTime = 0;
     this.audio.play().catch(() => {
       // Browser blocked replay — next state sync or user gesture will retry.

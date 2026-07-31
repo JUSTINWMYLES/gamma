@@ -24,6 +24,13 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
+  /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
+   * every room.onMessage handler (the player side leaked both). */
+  interface Unsubscribe {
+    (): void;
+  }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Yak canvas virtual dimensions (must match server YAK_W / YAK_H) ──
   const YAK_W = 300;
   const YAK_H = 280;
@@ -659,18 +666,23 @@
     scene.add(ground);
 
     // Pointer events
-    renderer.domElement.addEventListener("pointerdown", onPointerDown);
-    renderer.domElement.addEventListener("pointermove", (e) => {
+    // C10: use a named pointermove handler so every listener can be removed on
+    // teardown (the previous inline closure was un-removable).
+    const onPointerMoveEvent = (e: PointerEvent) => {
       const hit = getUVFromPointer(e.clientX, e.clientY);
       onPointerMove(e, hit);
       onMissSwipe(e, hit);
-    });
+    };
+    renderer.domElement.addEventListener("pointerdown", onPointerDown);
+    renderer.domElement.addEventListener("pointermove", onPointerMoveEvent);
     renderer.domElement.addEventListener("pointerup", onPointerUp);
     renderer.domElement.style.touchAction = "none"; // prevent browser scroll
 
     // Server messages
-    room.onMessage("shave_update", onShaveUpdate);
-    room.onMessage("yak_nudge", onYakNudge);
+    unsubs = [
+      room.onMessage("shave_update", onShaveUpdate),
+      room.onMessage("yak_nudge", onYakNudge),
+    ];
 
     // Timer
     timerInterval = setInterval(() => {
@@ -694,6 +706,10 @@
 
     return () => {
       window.removeEventListener("resize", onResize);
+      // C10: remove the pointer listeners added to the canvas above.
+      renderer.domElement.removeEventListener("pointerdown", onPointerDown);
+      renderer.domElement.removeEventListener("pointermove", onPointerMoveEvent);
+      renderer.domElement.removeEventListener("pointerup", onPointerUp);
     };
   });
 
@@ -713,6 +729,10 @@
     particlePool.length = 0;
     particleGeometry?.dispose();
     particleGeometry = null;
+    // C9: deregister every room.onMessage handler so stale closures don't run
+    // against destroyed state across playlist games / phase remounts.
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   // ── Derived values ────────────────────────────────────────────────────

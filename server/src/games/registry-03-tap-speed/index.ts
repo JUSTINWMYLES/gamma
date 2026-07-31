@@ -33,8 +33,9 @@
 
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
-import { buildBracket, advanceBracket, getMatchPlayers, resolveHeat1v1 } from "../../utils/bracket";
+import { buildFixedBracket, resolveHeatFixed, advanceWave, isWaveComplete, getMatchPlayers, type Finisher } from "../../utils/bracket";
 import { BracketState, Heat } from "../../schema/BracketState";
+import { seededRng, stringSeed } from "../../utils/rng";
 
 const RECONNECT_GRACE_SECONDS = Number(process.env.RECONNECT_GRACE_SECONDS ?? 60);
 const RECONNECT_GRACE_MS = RECONNECT_GRACE_SECONDS * 1000;
@@ -102,6 +103,24 @@ interface MatchOutcome {
   forfeitedPlayerId: string;
 }
 
+/**
+ * N-player tap race (3p→2 / 3p→1 opening heats in the fixed tree). Distinct
+ * from the 1v1 `MatchState` so the existing 1v1 cadence tests stay green.
+ */
+interface MultiPlayer {
+  id: string;
+  taps: number;
+  lastTapAt: number;
+  disconnectedAt: number;
+}
+interface MultiMatchState {
+  heatId: string;
+  players: MultiPlayer[];
+  durationMs: number;
+  startedAt: number;
+  ended: boolean;
+}
+
 // ── Input types ───────────────────────────────────────────────────────────────
 
 interface TapSpeedInput {
@@ -113,6 +132,10 @@ interface TapSpeedInput {
 export default class TapSpeedGame extends BaseGame {
   static override requiresTV = false;
   static override supportsBracket = true;
+  static override bracketCapable = true;
+  /** 1v1 + 3p tap duels need at least 2 entrants; fixed tree supports up to 20. */
+  static override minPlayers = 2;
+  static override maxPlayers = 20;
   static override defaultRoundCount = 1; // bracket-driven, not round-driven
   static override minRounds = 1;
   static override maxRounds = 1;
@@ -123,8 +146,11 @@ export default class TapSpeedGame extends BaseGame {
   static override requiresSameRoom = false;
   static override requiresSecondaryDisplay = false;
 
-  /** Current active match state (null when no match is in progress). */
+  /** Current active 1v1 match state (null when no 1v1 match is in progress). */
   private currentMatch: MatchState | null = null;
+
+  /** Current active N-player heat (3p→2 / 3p→1); null for 1v1 heats. */
+  private currentMultiMatch: MultiMatchState | null = null;
 
   /** Interval for disconnect / timeout checks during a live match. */
   private matchMonitorInterval: ReturnType<typeof setInterval> | null = null;
@@ -158,14 +184,18 @@ export default class TapSpeedGame extends BaseGame {
       p.currentMatchOpponentId = "";
     }
 
-    this.bracketSeed = Date.now();
+    // S2/S36: deterministic per-session bracket seed (room code) instead of
+    // Date.now(), so bracket draws are reproducible/auditable.
+    this.bracketSeed = stringSeed(`${this.room.state.roomCode}:bracket`);
 
-    // Build the bracket from active player IDs
+    // Build the fixed-tree bracket from active player IDs (§3.5). The fixed
+    // tree supports 2-20 entrants and emits 3p→2/3p→1 opening heats in the
+    // documented bands; tap-speed now handles those via `_runMultiMatch`.
     const playerIds = this._activePlayers().map((p) => p.id);
-    const bracket = buildBracket(playerIds, this.bracketSeed);
-
-    // Assign bracket to room state so clients can render it
-    this.room.state.bracket = bracket;
+    if (playerIds.length >= 2) {
+      const bracket = buildFixedBracket(playerIds, this.bracketSeed);
+      this.room.state.bracket = bracket;
+    }
   }
 
   /**
@@ -187,7 +217,7 @@ export default class TapSpeedGame extends BaseGame {
     const playerIds = this._activePlayers().map((p) => p.id);
     this.broadcast("tap_bracket_init", {
       totalPlayers: playerIds.length,
-      totalRounds: this._estimateBracketRounds(playerIds.length),
+      totalWaves: bracket.totalWaves,
     });
 
     // Brief pause to show bracket overview
@@ -198,140 +228,93 @@ export default class TapSpeedGame extends BaseGame {
       this.room.state.isPracticeRound = false;
     }
 
-    while (true) {
-      const bracketRoundIndex = bracket.currentRound;
-      const currentBracketRound = bracket.rounds[bracketRoundIndex];
-      if (!currentBracketRound) break;
+    while (bracket.currentRound < bracket.totalWaves) {
+      const waveIndex = bracket.currentRound;
+      const currentWave = bracket.rounds[waveIndex];
+      if (!currentWave) break;
 
-      const pendingHeats = currentBracketRound.heats.filter(
+      const pendingHeats = currentWave.heats.filter(
         (h: Heat) => h.status !== "complete",
       );
-
+      // Empty/vacuous wave (e.g. lighter side already done) — advance.
       if (pendingHeats.length === 0) {
-        // All heats done in this round — check if we should advance
-        const advancers: string[] = [];
-        for (const h of currentBracketRound.heats) {
-          for (const aid of h.advancingIds) {
-            if (aid) advancers.push(aid);
-          }
+        if (!isWaveComplete(bracket, waveIndex)) {
+          // Mark any stragglers complete so advanceWave can proceed.
+          for (const h of currentWave.heats) h.status = "complete";
         }
-
-        if (advancers.length <= 1) {
-          // Tournament complete — one champion
-          break;
-        }
-
-        // Advance to next bracket round
-        advanceBracket(bracket, this.bracketSeed);
-
+        advanceWave(bracket);
+        if (bracket.championId) break;
         this.broadcast("tap_bracket_round_advance", {
           newRound: bracket.currentRound + 1,
         });
-
         await this.delay(BRACKET_ROUND_DELAY_MS);
         continue;
       }
 
-      // Run each pending heat in this bracket round sequentially
+      // Run each pending heat in this wave sequentially.
       for (const heat of pendingHeats) {
-        // Skip byes (already complete — shouldn't appear since we filtered, but guard)
-        const [heatP1, heatP2] = getMatchPlayers(heat);
-        if (!heatP2 || heatP2 === "") continue;
+        const heatPlayers = [...heat.playerIds].filter((id): id is string => !!id);
+        if (heatPlayers.length < 2) {
+          // No real contest (shouldn't happen in the fixed tree, but guard).
+          heat.status = "complete";
+          continue;
+        }
 
-        // Update room state round number for UI display
-        this.room.state.currentRound = bracketRoundIndex + 1;
-
-        // Set opponents on player state
-        const p1 = this.room.state.players.get(heatP1);
-        const p2 = this.room.state.players.get(heatP2);
-        if (p1) p1.currentMatchOpponentId = heatP2;
-        if (p2) p2.currentMatchOpponentId = heatP1;
-
-        // Announce upcoming match
+        this.room.state.currentRound = waveIndex + 1;
         heat.status = "in_progress";
-        this.broadcast("tap_match_start", {
-          matchId: heat.id,
-          player1Id: heatP1,
-          player1Name: p1?.name ?? "Unknown",
-          player2Id: heatP2,
-          player2Name: p2?.name ?? "Unknown",
-          bracketRound: bracketRoundIndex + 1,
-        });
 
-        // Show match preview for a moment before countdown
-        await this.delay(2000);
-
-        // Broadcast countdown within the game component (no phase change)
-        this.broadcast("tap_countdown", { seconds: 3 });
-        await this.delay(3000);
-
-        // Run the match (stay in "in_round" phase the whole time)
-        await this._runMatch(heat.id, heatP1, heatP2);
-
-        // Determine winner
-        const cm = this.currentMatch!;
-        const outcome = this._resolveMatchOutcome(cm);
-        const { winnerId, loserId, winnerTaps, loserTaps } = outcome;
-
-        // Record winner in bracket state
-        resolveHeat1v1(heat, winnerId);
-
-        // Mark loser as eliminated
-        const loser = this.room.state.players.get(loserId);
-        if (loser) loser.isEliminated = true;
-
-        // Award scores
-        this._addScore(winnerId, MATCH_WIN_POINTS + winnerTaps * POINTS_PER_TAP);
-        this._addScore(loserId, loserTaps * POINTS_PER_TAP);
-
-        // Broadcast match result
-        const winner = this.room.state.players.get(winnerId);
-        this.broadcast("tap_match_result", {
-          matchId: heat.id,
-          winnerId,
-          winnerName: winner?.name ?? "Unknown",
-          loserId,
-          loserName: loser?.name ?? "Unknown",
-          winnerTaps,
-          loserTaps,
-          forfeitedPlayerId: outcome.forfeitedPlayerId,
-          durationMs: cm.durationMs,
-        });
-
-        // Clear opponents
-        if (p1) p1.currentMatchOpponentId = "";
-        if (p2) p2.currentMatchOpponentId = "";
+        if (heatPlayers.length === 2) {
+          await this._run1v1Heat(heat, heatPlayers[0]!, heatPlayers[1]!, waveIndex);
+        } else {
+          await this._runMultiHeat(heat, heatPlayers, waveIndex);
+        }
 
         this.currentMatch = null;
+        this.currentMultiMatch = null;
 
-        // Stay in "in_round" phase — the match_result message drives the
-        // client sub-phase. Just delay to let players see the result.
         await this.delay(MATCH_RESULT_DELAY_MS);
 
-        // Inter-match delay if more heats remain
-        const remainingInRound = currentBracketRound.heats.filter(
+        const remainingInWave = currentWave.heats.filter(
           (h: Heat) => h.status !== "complete",
         );
-        if (remainingInRound.length > 0) {
+        if (remainingInWave.length > 0) {
           await this.delay(INTER_MATCH_DELAY_MS);
         }
       }
 
-      // After running all heats in this bracket round, loop back to
-      // check if we need to advance or if the tournament is over
+      // Wave fully resolved → advance the fixed tree.
+      if (!isWaveComplete(bracket, waveIndex)) {
+        for (const h of currentWave.heats) {
+          if (h.status !== "complete") {
+            h.status = "complete";
+            h.advancingIds.clear();
+          }
+        }
+      }
+      advanceWave(bracket);
+      if (bracket.championId) break;
+
+      this.broadcast("tap_bracket_round_advance", {
+        newRound: bracket.currentRound + 1,
+      });
+      await this.delay(BRACKET_ROUND_DELAY_MS);
     }
 
     // ── Tournament complete ────────────────────────────────────────────────
-    const finalRound = bracket.rounds[bracket.currentRound];
-    const finalHeat = finalRound?.heats[0];
-    const champion = finalHeat?.advancingIds[0] ?? "";
-
+    const champion = bracket.championId;
     if (champion) {
       this._addScore(champion, CHAMPION_BONUS);
 
-      // Find runner-up (loser of final heat)
-      const [fp1, fp2] = finalHeat ? getMatchPlayers(finalHeat) : ["", ""];
-      const runnerUp = fp1 === champion ? fp2 : fp1;
+      // Runner-up: the other finalist. For 1v1 grand finals, derive from the
+      // final heat's entrants; for 3p grand finals, the next-best finisher.
+      const finalWave = bracket.rounds[bracket.totalWaves - 1];
+      const finalHeat = finalWave?.heats[0];
+      let runnerUp = "";
+      if (finalHeat) {
+        for (const pid of finalHeat.playerIds) {
+          if (pid && pid !== champion) { runnerUp = pid; break; }
+        }
+      }
       if (runnerUp && runnerUp !== "") {
         this._addScore(runnerUp, RUNNER_UP_BONUS);
       }
@@ -359,6 +342,218 @@ export default class TapSpeedGame extends BaseGame {
   }
 
   /**
+   * Run a 1v1 tap duel and resolve the heat via the fixed-tree resolver.
+   * Kept structurally identical to the legacy flow so the 1v1 cadence tests
+   * continue to pass; the only change is `resolveHeat1v1` → `resolveHeatFixed`.
+   */
+  private async _run1v1Heat(
+    heat: Heat,
+    heatP1: string,
+    heatP2: string,
+    waveIndex: number,
+  ): Promise<void> {
+    const bracket = this.room.state.bracket;
+
+    const p1 = this.room.state.players.get(heatP1);
+    const p2 = this.room.state.players.get(heatP2);
+    if (p1) p1.currentMatchOpponentId = heatP2;
+    if (p2) p2.currentMatchOpponentId = heatP1;
+
+    this.broadcast("tap_match_start", {
+      matchId: heat.id,
+      player1Id: heatP1,
+      player1Name: p1?.name ?? "Unknown",
+      player2Id: heatP2,
+      player2Name: p2?.name ?? "Unknown",
+      bracketRound: waveIndex + 1,
+    });
+
+    await this.delay(2000);
+    this.broadcast("tap_countdown", { seconds: 3 });
+    await this.delay(3000);
+
+    await this._runMatch(heat.id, heatP1, heatP2);
+
+    const cm = this.currentMatch!;
+    const outcome = this._resolveMatchOutcome(cm);
+    const { winnerId, loserId, winnerTaps, loserTaps } = outcome;
+
+    // Resolve via the fixed-tree resolver so advancers flow into the
+    // precomputed nextHeatId/nextHeatSlot (§3.5). Taps are the sort key.
+    const finishers: Finisher[] = [
+      { playerId: winnerId, score: winnerTaps },
+      { playerId: loserId, score: loserTaps },
+    ];
+    resolveHeatFixed(bracket, heat.id, finishers);
+
+    const loser = this.room.state.players.get(loserId);
+    if (loser) loser.isEliminated = true;
+
+    this._addScore(winnerId, MATCH_WIN_POINTS + winnerTaps * POINTS_PER_TAP);
+    this._addScore(loserId, loserTaps * POINTS_PER_TAP);
+
+    const winner = this.room.state.players.get(winnerId);
+    this.broadcast("tap_match_result", {
+      matchId: heat.id,
+      winnerId,
+      winnerName: winner?.name ?? "Unknown",
+      loserId,
+      loserName: loser?.name ?? "Unknown",
+      winnerTaps,
+      loserTaps,
+      forfeitedPlayerId: outcome.forfeitedPlayerId,
+      durationMs: cm.durationMs,
+    });
+
+    if (p1) p1.currentMatchOpponentId = "";
+    if (p2) p2.currentMatchOpponentId = "";
+  }
+
+  /**
+   * Run an N-player (3p→2 / 3p→1) tap race and resolve the heat via the
+   * fixed-tree resolver. The top `advancerCount` by tap count advance; ties at
+   * the cut are broken deterministically by `resolveHeatFixed`'s seeded RNG.
+   */
+  private async _runMultiHeat(
+    heat: Heat,
+    heatPlayers: string[],
+    waveIndex: number,
+  ): Promise<void> {
+    const bracket = this.room.state.bracket;
+
+    this.broadcast("tap_multi_start", {
+      matchId: heat.id,
+      playerIds: heatPlayers,
+      playerNames: heatPlayers.map((id) => this.room.state.players.get(id)?.name ?? "Unknown"),
+      advancerCount: heat.advancerCount,
+      bracketRound: waveIndex + 1,
+    });
+
+    await this.delay(2000);
+    this.broadcast("tap_countdown", { seconds: 3 });
+    await this.delay(3000);
+
+    await this._runMultiMatch(heat.id, heatPlayers);
+
+    const mm = this.currentMultiMatch!;
+    const finishers: Finisher[] = mm.players.map((pl) => ({
+      playerId: pl.id,
+      score: pl.taps,
+    }));
+    resolveHeatFixed(bracket, heat.id, finishers);
+
+    // Award scores: advancers get a win bonus + taps; non-advancers get taps.
+    const advancing = new Set([...heat.advancingIds]);
+    for (const pl of mm.players) {
+      this._addScore(pl.id, pl.taps * POINTS_PER_TAP);
+      if (advancing.has(pl.id)) {
+        this._addScore(pl.id, MATCH_WIN_POINTS);
+      } else {
+        const loser = this.room.state.players.get(pl.id);
+        if (loser) loser.isEliminated = true;
+      }
+    }
+
+    this.broadcast("tap_multi_result", {
+      matchId: heat.id,
+      advancingIds: [...heat.advancingIds],
+      standings: mm.players
+        .map((pl) => ({ playerId: pl.id, taps: pl.taps }))
+        .sort((a, b) => b.taps - a.taps),
+    });
+  }
+
+  /**
+   * Run an N-player tap race. Resolves when the timer expires. Disconnected
+   * players simply accrue no taps; the resolver's deterministic tiebreak
+   * handles all-zero outcomes.
+   */
+  private async _runMultiMatch(heatId: string, playerIds: string[]): Promise<void> {
+    const durationRng = seededRng(stringSeed(`${this.room.state.roomCode}:${heatId}:duration`));
+    const durationMs =
+      MIN_MATCH_DURATION_MS +
+      Math.floor(durationRng() * (MAX_MATCH_DURATION_MS - MIN_MATCH_DURATION_MS + 1));
+
+    const now = Date.now();
+    const endsAt = now + durationMs;
+    this.currentMultiMatch = {
+      heatId,
+      players: playerIds.map((id) => ({
+        id,
+        taps: 0,
+        lastTapAt: 0,
+        disconnectedAt: 0,
+      })),
+      durationMs,
+      startedAt: now,
+      ended: false,
+    };
+
+    this.room.state.roundDurationSecs = Math.ceil(durationMs / 1000);
+
+    for (const id of playerIds) {
+      this.send(id, "tap_go", { durationMs, endsAt });
+    }
+    this.broadcast("tap_match_timer_start", { matchId: heatId, durationMs, endsAt });
+
+    this.liveCountsDirty = false;
+    this.matchMonitorInterval = setInterval(() => this._multiMatchTimerTick(), MATCH_MONITOR_TICK_MS);
+    this.liveCountInterval = setInterval(
+      () => this._flushMultiLiveCountBroadcast(),
+      LIVE_COUNT_BROADCAST_INTERVAL_MS,
+    );
+
+    await new Promise<void>((resolve) => {
+      this.matchResolve = resolve;
+      const timeout = setTimeout(() => this._endMultiMatch(), durationMs);
+      this._extraTimers.push(timeout);
+    });
+  }
+
+  private _multiMatchTimerTick(): void {
+    const mm = this.currentMultiMatch;
+    if (!mm || mm.ended) return;
+    for (const pl of mm.players) {
+      const p = this.room.state.players.get(pl.id);
+      if (p && !p.isConnected) {
+        if (pl.disconnectedAt === 0) pl.disconnectedAt = Date.now();
+      } else {
+        pl.disconnectedAt = 0;
+      }
+    }
+    if (Date.now() >= mm.startedAt + mm.durationMs) this._endMultiMatch();
+  }
+
+  private _endMultiMatch(): void {
+    const mm = this.currentMultiMatch;
+    if (!mm || mm.ended) return;
+    mm.ended = true;
+    this._clearMatchIntervals();
+    this.broadcast("tap_match_end", {
+      matchId: mm.heatId,
+      players: mm.players.map((pl) => ({ playerId: pl.id, taps: pl.taps })),
+    });
+    if (this.matchResolve) {
+      this.matchResolve();
+      this.matchResolve = null;
+    }
+  }
+
+  private _flushMultiLiveCountBroadcast(): void {
+    const mm = this.currentMultiMatch;
+    if (!mm || mm.ended) {
+      this.liveCountsDirty = false;
+      return;
+    }
+    if (!this.liveCountsDirty) return;
+    this.liveCountsDirty = false;
+    this.broadcast("tap_counts", {
+      matchId: mm.heatId,
+      players: mm.players.map((pl) => ({ playerId: pl.id, taps: pl.taps })),
+    });
+  }
+
+  /**
    * runRound() is required by the abstract class but we don't use it —
    * our bracket loop handles everything in runRounds().
    */
@@ -374,35 +569,42 @@ export default class TapSpeedGame extends BaseGame {
     const input = data as TapSpeedInput;
     if (!input || input.action !== "tap") return;
 
-    const cm = this.currentMatch;
-    if (!cm || cm.ended) return;
-
     const now = Date.now();
     const sessionId = client.sessionId;
 
-    if (sessionId === cm.player1Id) {
-      // Debounce check
-      if (now - cm.player1LastTapAt < TAP_DEBOUNCE_MS) return;
-      cm.player1Taps++;
-      cm.player1LastTapAt = now;
-    } else if (sessionId === cm.player2Id) {
-      if (now - cm.player2LastTapAt < TAP_DEBOUNCE_MS) return;
-      cm.player2Taps++;
-      cm.player2LastTapAt = now;
-    } else {
-      // Not in this match — ignore
+    // 1v1 path
+    const cm = this.currentMatch;
+    if (cm && !cm.ended) {
+      if (sessionId === cm.player1Id) {
+        if (now - cm.player1LastTapAt < TAP_DEBOUNCE_MS) return;
+        cm.player1Taps++;
+        cm.player1LastTapAt = now;
+      } else if (sessionId === cm.player2Id) {
+        if (now - cm.player2LastTapAt < TAP_DEBOUNCE_MS) return;
+        cm.player2Taps++;
+        cm.player2LastTapAt = now;
+      } else {
+        return;
+      }
+      this.send(sessionId, "tap_confirmed", {
+        tapCount: sessionId === cm.player1Id ? cm.player1Taps : cm.player2Taps,
+      });
+      this.liveCountsDirty = true;
       return;
     }
 
-    // Send tap confirmation to the tapping player
-    this.send(sessionId, "tap_confirmed", {
-      tapCount: sessionId === cm.player1Id ? cm.player1Taps : cm.player2Taps,
-    });
-
-    // Coalesce live tap-count updates — the tapping player already has an
-    // immediate private confirmation, so everyone else only needs a short,
-    // human-visible live cadence rather than a broadcast on every tap.
-    this.liveCountsDirty = true;
+    // N-player (3p) path
+    const mm = this.currentMultiMatch;
+    if (mm && !mm.ended) {
+      const pl = mm.players.find((p) => p.id === sessionId);
+      if (!pl) return;
+      if (now - pl.lastTapAt < TAP_DEBOUNCE_MS) return;
+      pl.taps++;
+      pl.lastTapAt = now;
+      this.send(sessionId, "tap_confirmed", { tapCount: pl.taps });
+      this.liveCountsDirty = true;
+      return;
+    }
   }
 
   override teardown(): void {
@@ -411,6 +613,7 @@ export default class TapSpeedGame extends BaseGame {
     for (const t of this._extraTimers) clearTimeout(t);
     this._extraTimers = [];
     this.currentMatch = null;
+    this.currentMultiMatch = null;
     this.matchResolve = null;
     this.pendingScores.clear();
   }
@@ -424,6 +627,14 @@ export default class TapSpeedGame extends BaseGame {
       if (this.currentMatch.player2Id === oldId) {
         this.currentMatch.player2Id = newId;
         this.currentMatch.player2DisconnectedAt = 0;
+      }
+    }
+    if (this.currentMultiMatch) {
+      for (const pl of this.currentMultiMatch.players) {
+        if (pl.id === oldId) {
+          pl.id = newId;
+          pl.disconnectedAt = 0;
+        }
       }
     }
 
@@ -449,9 +660,10 @@ export default class TapSpeedGame extends BaseGame {
     player2Id: string,
   ): Promise<void> {
     // Random duration between 5–20 seconds
+    const durationRng = seededRng(stringSeed(`${this.room.state.roomCode}:${matchId}:duration`));
     const durationMs =
       MIN_MATCH_DURATION_MS +
-      Math.floor(Math.random() * (MAX_MATCH_DURATION_MS - MIN_MATCH_DURATION_MS + 1));
+      Math.floor(durationRng() * (MAX_MATCH_DURATION_MS - MIN_MATCH_DURATION_MS + 1));
 
     const now = Date.now();
     const endsAt = now + durationMs;
@@ -683,7 +895,8 @@ export default class TapSpeedGame extends BaseGame {
       };
     }
 
-    const winnerId = Math.random() < 0.5 ? cm.player1Id : cm.player2Id;
+    const tiebreakRng = seededRng(stringSeed(`${this.room.state.roomCode}:${cm.matchId}:tiebreak`));
+    const winnerId = tiebreakRng() < 0.5 ? cm.player1Id : cm.player2Id;
     const loserId = winnerId === cm.player1Id ? cm.player2Id : cm.player1Id;
 
     return {

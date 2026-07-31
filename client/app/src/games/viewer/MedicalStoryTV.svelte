@@ -24,6 +24,9 @@
   export let room: Room;
   export let state: RoomState;
 
+  interface Unsubscribe { (): void; }
+  let unsubs: Unsubscribe[] = [];
+
   // ── Sub-phase tracking ──────────────────────────────────────────────
   type SubPhase =
     | "waiting"
@@ -443,19 +446,23 @@
   // ── Lifecycle ────────────────────────────────────────────────────────
 
   onMount(() => {
-    room.onMessage("ms_role_phase", onRolePhase);
-    room.onMessage("ms_roles_assigned", onRolesAssigned);
-    room.onMessage("ms_phase_preview", onPhasePreview);
-    room.onMessage("ms_submission_phase", onSubmissionPhase);
-    room.onMessage("ms_voting_phase", onVotingPhase);
-    room.onMessage("ms_results_pending", onResultsPending);
-    room.onMessage("ms_phase_result", onPhaseResult);
-    room.onMessage("ms_round_recap", onRoundRecap);
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      room.onMessage("ms_role_phase", onRolePhase),
+      room.onMessage("ms_roles_assigned", onRolesAssigned),
+      room.onMessage("ms_phase_preview", onPhasePreview),
+      room.onMessage("ms_submission_phase", onSubmissionPhase),
+      room.onMessage("ms_voting_phase", onVotingPhase),
+      room.onMessage("ms_results_pending", onResultsPending),
+      room.onMessage("ms_phase_result", onPhaseResult),
+      room.onMessage("ms_round_recap", onRoundRecap),
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
   });
 
   onDestroy(() => {
     clearAllTimers();
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 </script>
 

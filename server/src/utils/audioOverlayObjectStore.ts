@@ -6,6 +6,26 @@ const DEFAULT_PREFIX = "audio-overlay-clips";
 const DEFAULT_CACHE_CONTROL = "private, max-age=300";
 const CLIP_ID_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,127})$/;
 
+/**
+ * Hard cap on a stored clip's byte length (S22). Callers cap their inbound
+ * payload (~2.8 MB) today, but the store itself must enforce its own bound so
+ * a future caller cannot push unbounded bytes into object storage.
+ */
+const MAX_CLIP_BYTES = 3 * 1024 * 1024;
+
+/** Allowed audio MIME types for stored clips (S22). Rejects arbitrary strings. */
+const ALLOWED_AUDIO_CONTENT_TYPES = new Set([
+  "audio/webm",
+  "audio/ogg",
+  "audio/mp4",
+  "audio/mpeg",
+  "audio/wav",
+  "audio/x-wav",
+  "audio/wave",
+  "audio/aac",
+  "audio/flac",
+]);
+
 export interface AudioOverlayObjectStoreConfig {
   endpoint: string;
   useSSL: boolean;
@@ -43,6 +63,28 @@ function readEnvString(env: NodeJS.ProcessEnv, name: string): string | null {
 function parseBoolean(value: string | null, fallback: boolean): boolean {
   if (!value) return fallback;
   return /^(1|true|yes|on)$/i.test(value);
+}
+
+/**
+ * Parse a duration string ("ms"|"s"|"m"|"h", default seconds) into ms.
+ * Used by the T14 sweep config (TTL + interval). Falls back on parse error.
+ */
+function parseDurationMs(value: string | null, fallbackMs: number): number {
+  if (!value) return fallbackMs;
+  const match = /^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h)?\s*$/i.exec(value);
+  if (!match) return fallbackMs;
+  const amount = Number(match[1]);
+  const unit = (match[2] || "s").toLowerCase();
+  const scale =
+    unit === "ms" ? 1 : unit === "s" ? 1000 : unit === "m" ? 60_000 : 3_600_000;
+  return Math.max(1, Math.round(amount * scale));
+}
+
+function readEnvInt(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const raw = env[name]?.trim();
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 function normalizePrefix(value: string | null): string {
@@ -200,6 +242,21 @@ class AudioOverlayObjectStore {
   async storeClip(bytes: Buffer, contentType: string = "audio/webm"): Promise<{ clipId: string } | null> {
     if (!this.client || !this.config) return null;
 
+    // S22: the store enforces its own size + content-type bound rather than
+    // trusting the caller. Reject oversized payloads and non-audio MIME types
+    // before they reach object storage.
+    if (!Buffer.isBuffer(bytes) || bytes.byteLength <= 0) {
+      console.warn("[audioOverlayObjectStore] storeClip rejected — empty/non-buffer payload");
+      return null;
+    }
+    if (bytes.byteLength > MAX_CLIP_BYTES) {
+      console.warn(`[audioOverlayObjectStore] storeClip rejected — ${bytes.byteLength} > MAX_CLIP_BYTES`);
+      return null;
+    }
+    const safeContentType = ALLOWED_AUDIO_CONTENT_TYPES.has(contentType)
+      ? contentType
+      : "audio/webm";
+
     await this.ensureBucket();
 
     const clipId = randomUUID();
@@ -209,7 +266,7 @@ class AudioOverlayObjectStore {
       bytes,
       bytes.byteLength,
       {
-        "Content-Type": contentType,
+        "Content-Type": safeContentType,
         "Cache-Control": DEFAULT_CACHE_CONTROL,
       },
     );
@@ -271,6 +328,58 @@ class AudioOverlayObjectStore {
         }),
     );
   }
+
+  /**
+   * T14: best-effort scheduled sweep that lists objects under the audio-overlay
+   * prefix and deletes those older than the configured TTL. This is the app-side
+   * backstop for crash-orphaned clips; the R2 bucket lifecycle rule (Layer 3) is
+   * the authoritative guarantee. Kept Class-A-light: run infrequently and cap
+   * deletes per run. Returns the number of objects deleted.
+   */
+  async sweepExpiredClips(): Promise<number> {
+    if (!this.client || !this.config) return 0;
+    const client = this.client;
+    const bucket = this.config.bucket;
+    const prefix = this.config.prefix ?? DEFAULT_PREFIX;
+    const ttlMs = parseDurationMs(
+      readEnvString(process.env, "AUDIO_OVERLAY_CLIP_TTL"),
+      24 * 60 * 60 * 1000,
+    );
+    const maxPerRun = readEnvInt(process.env, "AUDIO_OVERLAY_SWEEP_MAX_PER_RUN", 200);
+    const cutoff = Date.now() - ttlMs;
+
+    const candidates: { name: string; lastModified: Date }[] = [];
+    const listStream = client.listObjects(bucket, prefix, true);
+    await new Promise<void>((resolve, reject) => {
+      listStream.on("data", (obj) => {
+        if (!obj || typeof obj.name !== "string") return;
+        const lastModified = obj.lastModified instanceof Date ? obj.lastModified : null;
+        if (lastModified && lastModified.getTime() < cutoff) {
+          candidates.push({ name: obj.name, lastModified });
+        }
+      });
+      listStream.on("end", resolve);
+      listStream.on("error", reject);
+    }).catch((error) => {
+      console.warn("[audioOverlayObjectStore] sweep list failed:", error);
+      return;
+    });
+
+    let deleted = 0;
+    for (const candidate of candidates) {
+      if (deleted >= maxPerRun) break;
+      try {
+        await client.removeObject(bucket, candidate.name);
+        deleted++;
+      } catch (error) {
+        if (isKnownObjectStoreErrorCode(error, "NotFound", "NoSuchKey", "NoSuchBucket")) {
+          continue;
+        }
+        console.warn(`[audioOverlayObjectStore] sweep delete failed for ${candidate.name}:`, error);
+      }
+    }
+    return deleted;
+  }
 }
 
 const audioOverlayObjectStore = new AudioOverlayObjectStore();
@@ -294,4 +403,46 @@ export async function fetchAudioOverlayClip(
 
 export async function deleteAudioOverlayClips(clipIds: string[]): Promise<void> {
   await audioOverlayObjectStore.deleteClips(clipIds);
+}
+
+/**
+ * T14: start the best-effort audio-overlay clip sweep on an interval. Opt-in:
+ * only starts when AUDIO_OVERLAY_SWEEP_ENABLED is truthy (default false) and the
+ * object store is configured. Runs infrequently (AUDIO_OVERLAY_SWEEP_INTERVAL,
+ * default 1h) and caps deletes per run (AUDIO_OVERLAY_SWEEP_MAX_PER_RUN, default
+ * 200) to stay within R2 Class A/B list budgets. Returns a handle to stop the
+ * sweep, or null if it was not started.
+ */
+export function startAudioOverlaySweep(): { stop: () => void } | null {
+  const enabled = parseBoolean(
+    readEnvString(process.env, "AUDIO_OVERLAY_SWEEP_ENABLED"),
+    false,
+  );
+  if (!enabled || !audioOverlayObjectStore.isEnabled()) return null;
+
+  const intervalMs = parseDurationMs(
+    readEnvString(process.env, "AUDIO_OVERLAY_SWEEP_INTERVAL"),
+    60 * 60 * 1000,
+  );
+
+  const run = async () => {
+    try {
+      const deleted = await audioOverlayObjectStore.sweepExpiredClips();
+      if (deleted > 0) {
+        console.log(`[audioOverlayObjectStore] sweep deleted ${deleted} expired clip(s)`);
+      }
+    } catch (error) {
+      console.warn("[audioOverlayObjectStore] sweep run failed:", error);
+    }
+  };
+
+  const timer = setInterval(() => {
+    void run();
+  }, intervalMs);
+  // Don't keep the process alive solely for the sweep timer.
+  if (typeof timer.unref === "function") timer.unref();
+
+  return {
+    stop: () => clearInterval(timer),
+  };
 }

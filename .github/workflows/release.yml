@@ -7,8 +7,41 @@ on:
 permissions:
   contents: write
   packages: write
+  actions: read
 
 jobs:
+  # ── Require a green CI run for this commit before releasing (D24) ───────────
+  # Release previously triggered on every push to main and built/pushed images
+  # plus cut a GitHub release with no dependency on ci.yml passing — a commit
+  # that failed lint/test/e2e still shipped :latest and a public release. Gate
+  # the whole release on CI success for the exact pushed SHA.
+  require-ci:
+    name: Require CI green
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for CI to pass for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 40); do
+            conclusion=$(gh run list --workflow=ci.yml --branch=main \
+              --json status,conclusion,headSha \
+              --jq --arg sha "$TARGET_SHA" \
+              '[.[] | select(.headSha==$sha)] | (.[0].conclusion // "")')
+            echo "attempt $i: conclusion=$conclusion"
+            case "$conclusion" in
+              success) echo "CI passed for $TARGET_SHA"; exit 0 ;;
+              failure|cancelled|timed_out|action_required)
+                echo "::error::CI conclusion was '$conclusion' for $TARGET_SHA — refusing to release a failed build"
+                exit 1 ;;
+              "") sleep 30 ;;
+              *) sleep 30 ;;
+            esac
+          done
+          echo "::error::CI did not complete in time for $TARGET_SHA"; exit 1
+
   # ── Determine next version from conventional commits ────────────────────────
   version:
     name: Compute Version
@@ -95,7 +128,7 @@ jobs:
   # ── Create git tag ─────────────────────────────────────────────────────────
   tag:
     name: Create Tag
-    needs: version
+    needs: [version, require-ci]
     if: needs.version.outputs.skip != 'true'
     runs-on: ubuntu-latest
     steps:
@@ -106,8 +139,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           VERSION="v${{ needs.version.outputs.new_version }}"
+          # D26: never force-push a release tag — clobbering an existing tag
+          # silently rewrites a published release. Create the tag (tolerating a
+          # re-run where it already exists) and push it non-fatally.
           git tag -a "$VERSION" -m "Release $VERSION" || true
-          git push --force origin "$VERSION"
+          git push origin "$VERSION" || true
 
   # ── Build and push all Docker images ───────────────────────────────────────
   build-push-images:

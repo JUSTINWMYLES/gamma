@@ -9,6 +9,9 @@
   export let room: Room;
   export let state: RoomState;
 
+  interface Unsubscribe { (): void; }
+  let unsubs: Unsubscribe[] = [];
+
   type SubPhase = "waiting" | "character_creation" | "submission" | "reveal" | "voting" | "result";
   type PosterData = WantedPosterViewData & { submittedAt: number };
 
@@ -145,21 +148,25 @@
   }
 
   onMount(() => {
-    room.onMessage("wa_character_creation_start", onCharacterCreationStart);
-    room.onMessage("wa_character_progress", onCharacterProgress);
-    room.onMessage("wa_submission_start", onSubmissionStart);
-    room.onMessage("wa_submission_progress", onSubmissionProgress);
-    room.onMessage("wa_reveal_start", onRevealStart);
-    room.onMessage("wa_reveal_poster", onRevealPoster);
-    room.onMessage("wa_voting_start", onVotingStart);
-    room.onMessage("wa_vote_update", onVoteUpdate);
-    room.onMessage("wa_round_result", onRoundResult);
-    room.onMessage("round_skipped", onRoundSkipped);
+    unsubs = [
+      room.onMessage("wa_character_creation_start", onCharacterCreationStart),
+      room.onMessage("wa_character_progress", onCharacterProgress),
+      room.onMessage("wa_submission_start", onSubmissionStart),
+      room.onMessage("wa_submission_progress", onSubmissionProgress),
+      room.onMessage("wa_reveal_start", onRevealStart),
+      room.onMessage("wa_reveal_poster", onRevealPoster),
+      room.onMessage("wa_voting_start", onVotingStart),
+      room.onMessage("wa_vote_update", onVoteUpdate),
+      room.onMessage("wa_round_result", onRoundResult),
+      room.onMessage("round_skipped", onRoundSkipped),
+    ];
   });
 
   onDestroy(() => {
     clearTimer();
     clearVotingRotation();
+    for (const unsub of unsubs) unsub();
+    unsubs = [];
   });
 
   $: timerDisplay = String(Math.max(0, Math.ceil(timeLeft))).padStart(2, "0");

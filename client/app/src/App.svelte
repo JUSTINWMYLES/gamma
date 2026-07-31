@@ -82,6 +82,11 @@
   let connecting = false;
   let leavingVoluntarily = false;
   let showLeaveConfirm = false;
+  // C14: timer for the centralized error-overlay auto-return (see reactive
+  // block below). The error overlay says "Returning to start…"; the join/host
+  // catch blocks set `error` directly with no timeout, so without this nothing
+  // auto-returned and the text was misleading.
+  let errorReturnTimer: ReturnType<typeof setTimeout> | undefined;
   let viewerTrackOverride: TrackId | null | undefined = undefined;
   let activeTrackAttribution = "";
   let savedPlayerName = "";
@@ -329,6 +334,10 @@
           });
       } else if (saved.role === "viewer" && saved.roomCode) {
         role = "viewer";
+        // C17: set connecting before the (async) join so the first viewer render
+        // shows "Connecting…" instead of flashing the manual "Join a Room as
+        // Display" form for a frame.
+        connecting = true;
         viewerJoinRoom(saved.roomCode);
       }
     }
@@ -360,6 +369,15 @@
 
   $: if (viewerTrackOverride !== undefined && !gamesWithViewerMusicOverrides.has(state?.selectedGame ?? "")) {
     viewerTrackOverride = undefined;
+  }
+
+  // C14: every `error` path auto-returns to the start screen after 4s, so the
+  // overlay's "Returning to start…" text is accurate for join/host failures
+  // too (not only the onError/onLeave paths, which already had their own
+  // setTimeout). resetToRoleSelect clears `error`, which cancels future fires.
+  $: if (error) {
+    clearTimeout(errorReturnTimer);
+    errorReturnTimer = setTimeout(() => { if (error) resetToRoleSelect(); }, 4000);
   }
 
   // Keep viewer music in sync with room phase + selected game.

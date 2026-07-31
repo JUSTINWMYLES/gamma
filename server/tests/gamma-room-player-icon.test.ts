@@ -22,6 +22,9 @@ function createRoomHarness(phase: string = "lobby") {
   room.onMessage = (type: string, handler: (client: { sessionId: string }, data: any) => void) => {
     handlers.set(type, handler);
   };
+  // Instance fields normally initialised by the GammaRoom constructor, which
+  // Object.create() skips. customize_player now throttles via customizeLastAt.
+  room.customizeLastAt = new Map();
 
   room._registerMessages();
 

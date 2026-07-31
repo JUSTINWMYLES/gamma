@@ -47,6 +47,7 @@ func (r *GammaInstanceReconciler) reconcileClientDeployment(ctx context.Context,
 					Labels: labels,
 				},
 				Spec: corev1.PodSpec{
+					SecurityContext: restrictedPodSecurityContext(nil),
 					Containers: []corev1.Container{
 						{
 							Name:  "client",
@@ -54,17 +55,20 @@ func (r *GammaInstanceReconciler) reconcileClientDeployment(ctx context.Context,
 							Ports: []corev1.ContainerPort{
 								{
 									Name:          "http",
-									ContainerPort: 80,
+									ContainerPort: 8080,
 									Protocol:      corev1.ProtocolTCP,
 								},
 							},
 							Env:       clientEnv,
 							Resources: instance.Spec.Client.Resources,
+							// D8: restricted Pod Security. The client image
+							// (nginx-unprivileged) runs as uid 101.
+							SecurityContext: restrictedContainerSecurityContext(int64Ptr(101)),
 							ReadinessProbe: &corev1.Probe{
 								ProbeHandler: corev1.ProbeHandler{
 									HTTPGet: &corev1.HTTPGetAction{
 										Path: "/",
-										Port: intstr.FromInt32(80),
+										Port: intstr.FromInt32(8080),
 									},
 								},
 								InitialDelaySeconds: 5,
@@ -74,7 +78,7 @@ func (r *GammaInstanceReconciler) reconcileClientDeployment(ctx context.Context,
 								ProbeHandler: corev1.ProbeHandler{
 									HTTPGet: &corev1.HTTPGetAction{
 										Path: "/",
-										Port: intstr.FromInt32(80),
+										Port: intstr.FromInt32(8080),
 									},
 								},
 								InitialDelaySeconds: 10,
@@ -118,18 +122,18 @@ func (r *GammaInstanceReconciler) reconcileClientService(ctx context.Context, in
 
 	return r.createOrUpdate(ctx, instance, svc, func() error {
 		svc.Labels = labelsForComponent(instance, "client")
-		svc.Spec = corev1.ServiceSpec{
+		applyServiceSpec(svc, corev1.ServiceSpec{
 			Type: corev1.ServiceTypeClusterIP,
 			Ports: []corev1.ServicePort{
 				{
 					Name:       "http",
 					Port:       80,
-					TargetPort: intstr.FromInt32(80),
+					TargetPort: intstr.FromInt32(8080),
 					Protocol:   corev1.ProtocolTCP,
 				},
 			},
 			Selector: selectorLabelsForComponent(instance, "client"),
-		}
+		})
 		return nil
 	})
 }

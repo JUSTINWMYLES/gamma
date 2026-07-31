@@ -253,15 +253,40 @@ export function computeRoundPoints(results: BroadcastResult[]): Map<string, numb
   return scores;
 }
 
+/**
+ * Accept a media URL only if it is http(s) or a site-relative URL (S20).
+ * `previewUrl`/`playbackUrl`/`fallbackImageUrl` are rendered on TV/phone
+ * clients, so a crafted `javascript:`/`data:`/`file:` URL is a stored-XSS
+ * surface. Empty/whitespace values pass through (allowed to be absent); a
+ * non-string or disallowed scheme collapses to "" so the entry is rejected
+ * downstream if it was the only URL.
+ */
+export function safeMediaUrl(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim().slice(0, 500);
+  if (trimmed === "") return "";
+  // Allow relative URLs (no scheme) and protocol-relative `//host`.
+  if (/^[/#]/.test(trimmed) || !/:/.test(trimmed.split(/[/?#]/)[0] ?? "")) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") return trimmed;
+  } catch {
+    /* not a valid absolute URL — fall through to reject */
+  }
+  return "";
+}
+
 export function normalizeMediaEntry(value: unknown): NormalizedMediaEntry | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
   const provider = typeof raw.provider === "string" ? raw.provider.trim().slice(0, 40) : "";
   const providerAssetId = typeof raw.providerAssetId === "string" ? raw.providerAssetId.trim().slice(0, 100) : "";
   const label = typeof raw.label === "string" ? raw.label.trim().slice(0, 120) : "";
-  const previewUrl = typeof raw.previewUrl === "string" ? raw.previewUrl.trim().slice(0, 500) : "";
-  const playbackUrl = typeof raw.playbackUrl === "string" ? raw.playbackUrl.trim().slice(0, 500) : "";
-  const fallbackImageUrl = typeof raw.fallbackImageUrl === "string" ? raw.fallbackImageUrl.trim().slice(0, 500) : "";
+  const previewUrl = safeMediaUrl(raw.previewUrl);
+  const playbackUrl = safeMediaUrl(raw.playbackUrl);
+  const fallbackImageUrl = safeMediaUrl(raw.fallbackImageUrl);
   const mimeType = typeof raw.mimeType === "string" ? raw.mimeType.trim().slice(0, 120) : "";
 
   if (!provider || !providerAssetId || !label) return null;

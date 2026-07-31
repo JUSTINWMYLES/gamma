@@ -45,6 +45,34 @@ export interface PlayerState {
   timesCaught: number;
 }
 
+/**
+ * Central default for `PlayerState`. Spread this anywhere a synthetic,
+ * non-schema-backed player is constructed (previews, test harnesses) so a
+ * newly-added required field only needs to be added here in one place rather
+ * than breaking every call site at compile time (C20).
+ */
+export const DEFAULT_PLAYER_STATE: PlayerState = {
+  id: "",
+  name: "",
+  score: 0,
+  isReady: false,
+  isConnected: false,
+  isEliminated: false,
+  bracketSeed: 0,
+  currentMatchOpponentId: "",
+  iconEmoji: "",
+  iconText: "",
+  iconBgColor: "",
+  iconDesign: "",
+  micPermission: "unknown",
+  motionPermission: "unknown",
+  x: 0,
+  y: 0,
+  isDetected: false,
+  detectionMeter: 0,
+  timesCaught: 0,
+};
+
 export interface GameConfig {
   roundCount: number;
   practiceRoundEnabled: boolean;
@@ -81,6 +109,8 @@ export interface RoomState {
   mapTiles: string;
   mapWidth: number;
   mapHeight: number;
+  /** Fixed-tree tournament bracket. Populated by bracket-capable games. */
+  bracket: BracketState;
   // Playlist / game queue
   /** Ordered list of game IDs to play through. Empty = single-game mode. */
   gameQueue: string[];
@@ -91,6 +121,37 @@ export interface RoomState {
   activityLevel: "none" | "some" | "full" | "";
   hasSecondaryDisplay: boolean;
   setupStep: number;
+}
+
+/** A single heat (match) in the fixed-tree bracket. */
+export interface Heat {
+  id: string;
+  playerIds: string[];
+  advancingIds: string[];
+  status: "pending" | "in_progress" | "complete";
+  side: "left" | "right" | "center";
+  level: number;
+  slot: number;
+  nextHeatId: string;
+  nextHeatSlot: number;
+  advancerCount: number;
+}
+
+/** One synchronous wave / one TV column of the bracket. */
+export interface BracketRound {
+  heats: Heat[];
+  waveIndex: number;
+  status: "pending" | "in_progress" | "complete";
+}
+
+/** Fixed-tree tournament bracket state (replicated from the server). */
+export interface BracketState {
+  rounds: BracketRound[];
+  currentRound: number;
+  heatSize: number;
+  advanceCount: number;
+  totalWaves: number;
+  championId: string;
 }
 
 export type NewsBroadcastStage =

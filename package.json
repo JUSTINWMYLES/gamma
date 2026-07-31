@@ -13,7 +13,7 @@
     "dev:server": "npm run dev --workspace=server",
     "dev:client": "npm run dev --workspace=client/app",
     "build": "npm run build --workspace=server && npm run build --workspace=client/app",
-    "test": "npm run test --workspace=server",
+    "test": "npm run test --workspace=server && npm run test --workspace=client/app",
     "test:e2e": "npx playwright test",
     "smoke": "node scripts/smoke-test.mjs",
     "lint": "eslint 'server/src/**/*.ts' 'client/**/*.{ts,svelte}'"

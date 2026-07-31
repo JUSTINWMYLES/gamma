@@ -32,7 +32,9 @@
 
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
-import { buildBracket, advanceBracket, resolveHeat } from "../../utils/bracket";
+import { buildFixedBracket, type Finisher } from "../../utils/bracket";
+import { rankWithTies, pickTopN } from "../../utils/ranking";
+import { stringSeed } from "../../utils/rng";
 import { Heat } from "../../schema/BracketState";
 import {
   createYakMask,
@@ -94,6 +96,10 @@ interface PlayerRound {
 export default class ShaveYakGame extends BaseGame {
   static override requiresTV = false;
   static override supportsBracket = true;
+  static override bracketCapable = true;
+  /** Bracket needs at least 2 entrants; the fixed tree supports up to 20. */
+  static override minPlayers = 2;
+  static override maxPlayers = 20;
   static override defaultRoundCount = 1;
   static override minRounds = 1;
   static override maxRounds = 3;
@@ -123,23 +129,26 @@ export default class ShaveYakGame extends BaseGame {
       p.isEliminated = false;
     }
 
-    this.bracketSeed = Date.now();
+    // S53: deterministic per-session bracket seed (room code) instead of
+    // Date.now(), so bracket draws are reproducible/auditable.
+    this.bracketSeed = stringSeed(`${this.room.state.roomCode}:bracket`);
 
-    // If bracket mode, build the bracket
+    // If bracket mode, build the fixed-tree bracket (§3.5)
     if (this.room.state.gameConfig.matchMode === "1v1_bracket") {
       const playerIds = [...this.room.state.players.values()]
         .filter((p) => this.isPlayerActive(p))
         .map((p) => p.id);
-      const heatSize = playerIds.length <= 6 ? 2 : 3;
-      const bracket = buildBracket(playerIds, this.bracketSeed, { heatSize, advanceCount: 1 });
-      this.room.state.bracket = bracket;
+      if (playerIds.length >= 2) {
+        const bracket = buildFixedBracket(playerIds, this.bracketSeed);
+        this.room.state.bracket = bracket;
+      }
     }
   }
 
   /**
-   * Override runRounds for bracket mode.
-   * All players in the current bracket round play simultaneously.
-   * After scoring, each heat is resolved by shaved percentage ranking.
+   * Override runRounds for bracket mode: drive the fixed-tree wave runner.
+   * All players in the current wave play simultaneously; after scoring, each
+   * heat is resolved by shaved-percentage ranking via `resolveHeatFixed`.
    */
   protected override async runRounds(): Promise<void> {
     if (this.room.state.gameConfig.matchMode !== "1v1_bracket") {
@@ -147,6 +156,7 @@ export default class ShaveYakGame extends BaseGame {
     }
 
     const bracket = this.room.state.bracket;
+    if (!bracket || bracket.totalWaves <= 0) return;
 
     if (this.hasPracticeRound()) {
       await this._runBracketPracticeRound();
@@ -154,101 +164,33 @@ export default class ShaveYakGame extends BaseGame {
 
     this.broadcast("bracket_init", {
       totalPlayers: [...this.room.state.players.values()].filter((p) => this.isPlayerActive(p)).length,
-      heatSize: bracket.heatSize,
+      totalWaves: bracket.totalWaves,
     });
 
-    let bracketRoundNum = 0;
+    await this.runBracketWaves({
+      runWave: async (waveIndex, heats) => {
+        const waveRoundNum = waveIndex + 1;
+        await this.runRound(waveRoundNum);
+        this.scoreRound(waveRoundNum);
 
-    while (true) {
-      const currentBracketRound = bracket.rounds[bracket.currentRound];
-      if (!currentBracketRound) break;
-
-      const pendingHeats = currentBracketRound.heats.filter(
-        (h: Heat) => h.status !== "complete",
-      );
-
-      if (pendingHeats.length === 0) {
-        const advancers: string[] = [];
-        for (const h of currentBracketRound.heats) {
-          for (const aid of h.advancingIds) {
-            if (aid) advancers.push(aid);
-          }
+        const finishersByHeat = new Map<string, Finisher[]>();
+        for (const h of heats) {
+          const heatPlayerIds = [...h.playerIds].filter((id): id is string => !!id);
+          const finishers: Finisher[] = heatPlayerIds.map((pid) => {
+            const pr = this.playerRounds.get(pid);
+            const pct = pr ? this._computeLiveShavedPercent(pr) : 0;
+            return { playerId: pid, score: pct }; // higher shave % is better
+          });
+          finishersByHeat.set(h.id, finishers);
         }
-
-        if (advancers.length <= 1) break;
-
-        for (const p of this.room.state.players.values()) {
-          if (!p.isEliminated && !advancers.includes(p.id)) {
-            p.isEliminated = true;
-          }
-        }
-
-        advanceBracket(bracket, this.bracketSeed);
-
-        this.broadcast("bracket_round_advance", {
-          newRound: bracket.currentRound + 1,
-          remainingPlayers: advancers.length,
-        });
-
-        await this.delay(3000);
-        continue;
-      }
-
-      bracketRoundNum++;
-      this.room.state.currentRound = bracketRoundNum;
-
-      this.broadcast("bracket_heat_round", {
-        bracketRound: bracket.currentRound + 1,
-        heats: ([...currentBracketRound.heats] as Heat[]).map((h) => ({
-          id: h.id,
-          playerIds: [...h.playerIds],
-          status: h.status,
-        })),
-      });
-
-      for (const h of pendingHeats) {
-        h.status = "in_progress";
-      }
-
-      this.setPhase("countdown");
-      await this.delay(3000);
-
-      this.setPhase("in_round");
-      this.room.state.phaseStartedAt = Date.now();
-      await this.delay(500);
-
-      await this.runRound(bracketRoundNum);
-      this.scoreRound(bracketRoundNum);
-
-      // Resolve each heat by shaved percentage
-      for (const heat of pendingHeats) {
-        const heatPlayerIds = [...heat.playerIds].filter((id): id is string => !!id);
-        const ranked = this._rankPlayersForBracket(heatPlayerIds);
-
-        if (ranked.length > 0) {
-          const advanceCount = bracket.advanceCount;
-          const advancing = ranked.slice(0, advanceCount).map((r) => r.playerId);
-          resolveHeat(heat, advancing);
-        } else {
-          heat.status = "complete";
-        }
-      }
-
-      this.setPhase("round_end");
-      await this.delay(4000);
-    }
-
-    const finalRound = bracket.rounds[bracket.currentRound];
-    if (finalRound) {
-      const champion = finalRound.heats[0]?.advancingIds[0];
-      if (champion) {
-        const champPlayer = this.room.state.players.get(champion);
-        this.broadcast("bracket_champion", {
-          championId: champion,
-          championName: champPlayer?.name ?? "Unknown",
-        });
-      }
-    }
+        return finishersByHeat;
+      },
+      onChampion: (championId) => {
+        // Award the champion a bonus via the existing score helper.
+        const champ = this.room.state.players.get(championId);
+        if (champ) champ.score += 200;
+      },
+    });
 
     this.room.state.isPracticeRound = false;
     this.setPhase("scoreboard");
@@ -305,8 +247,14 @@ export default class ShaveYakGame extends BaseGame {
     }
 
     const ranked = rankLeaderboard(results);
-    const rankings = ranked.map((r, i) => ({
-      place: i + 1,
+    // Tie-aware placement: equal scores share a place (S10), instead of the
+    // previous strict `i + 1` that gave tied players fake distinct places.
+    const placeSlots = rankWithTies(ranked, (r) => r.score);
+    const placeByPlayer = new Map<string, number>();
+    for (const slot of placeSlots) placeByPlayer.set(slot.item.playerId, slot.rank);
+
+    const rankings = ranked.map((r) => ({
+      place: placeByPlayer.get(r.playerId) ?? 1,
       playerId: r.playerId,
       playerName: this.room.state.players.get(r.playerId)?.name ?? r.playerId,
       rank: assignRank(r.shavedPercent),
@@ -403,24 +351,61 @@ export default class ShaveYakGame extends BaseGame {
     this.playerRounds.clear();
   }
 
+  override onPlayerReconnected(oldId: string, newId: string): void {
+    // Migrate per-player round state and bracket entries so a page refresh
+    // mid-round keeps the player's swipes/progress and bracket placement (S52).
+    // Without this, playerRounds was keyed by the old id → the player couldn't
+    // swipe and scoreRound read a stale map, losing their points.
+    if (this.playerRounds.has(oldId)) {
+      const pr = this.playerRounds.get(oldId)!;
+      this.playerRounds.delete(oldId);
+      this.playerRounds.set(newId, pr);
+    }
+    this._replaceBracketPlayerId(oldId, newId);
+  }
+
+  /** Remap a player's sessionId across all bracket heats/advancers. */
+  private _replaceBracketPlayerId(oldId: string, newId: string): void {
+    const bracket = this.room.state.bracket;
+    if (!bracket) return;
+    for (const round of bracket.rounds) {
+      for (const heat of round.heats) {
+        for (let i = 0; i < heat.playerIds.length; i++) {
+          if (heat.playerIds[i] === oldId) heat.playerIds[i] = newId;
+        }
+        for (let i = 0; i < heat.advancingIds.length; i++) {
+          if (heat.advancingIds[i] === oldId) heat.advancingIds[i] = newId;
+        }
+      }
+    }
+  }
+
   // ── Helpers ────────────────────────────────────────────────────────────────
 
   /**
-   * Rank players within a heat by their shaved percentage (descending).
-   * Uses the playerRounds map to compute shaved % for each player.
+   * Pick exactly `advanceCount` advancers from a heat, breaking ties at the cut
+   * deterministically with the bracket seed (S58: previously iteration order
+   * silently decided who advanced among tied shave %).
    */
-  private _rankPlayersForBracket(
+  private _pickHeatAdvancers(
+    heatId: string,
     playerIds: string[],
-  ): { playerId: string; rank: number }[] {
-    const results = playerIds.map((pid) => {
+    advanceCount: number,
+  ): string[] {
+    const pctByPlayer = new Map<string, number>();
+    for (const pid of playerIds) {
       const pr = this.playerRounds.get(pid);
-      const pct = pr ? this._computeLiveShavedPercent(pr) : 0;
-      return { playerId: pid, shavedPercent: pct };
-    });
-
-    results.sort((a, b) => b.shavedPercent - a.shavedPercent);
-
-    return results.map((r, i) => ({ playerId: r.playerId, rank: i + 1 }));
+      pctByPlayer.set(pid, pr ? this._computeLiveShavedPercent(pr) : 0);
+    }
+    // Seed the tiebreak from the bracket seed + heat id so different heats
+    // break ties independently but reproducibly.
+    const seed = this.bracketSeed + stringSeed(heatId);
+    return pickTopN(
+      playerIds,
+      (pid) => pctByPlayer.get(pid) ?? 0,
+      advanceCount,
+      seed,
+    );
   }
 
   private _handleMiss(

@@ -11,7 +11,10 @@
 image:
   repository: ghcr.io/gamma/gamma-operator
   tag: latest
-  pullPolicy: IfNotPresent
+  # D27: the default tag is the mutable :latest, so the operator must always
+  # pull to avoid running a stale cached image. If you pin `tag` to an
+  # immutable version/digest, switch this back to IfNotPresent.
+  pullPolicy: Always
 
 # ── Replica count for the operator deployment ─────────────────────────────────
 replicaCount: 1

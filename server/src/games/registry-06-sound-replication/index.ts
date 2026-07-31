@@ -44,6 +44,7 @@
 
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
+import { seededShuffle, stringSeed } from "../../utils/rng";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -209,12 +210,10 @@ export default class SoundReplicationGame extends BaseGame {
     this.attempts.clear();
 
     // ── 1. Determine turn order (shuffle) ──────────────────────────
-    this.turnOrder = players.map((p) => p.id);
-    // Simple shuffle
-    for (let i = this.turnOrder.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [this.turnOrder[i], this.turnOrder[j]] = [this.turnOrder[j], this.turnOrder[i]];
-    }
+    this.turnOrder = seededShuffle(
+      players.map((p) => p.id),
+      stringSeed(`${this.room.state.roomCode}:${round}:shuffle`),
+    );
 
     // ── 2. Play target sound on TV ─────────────────────────────────
     this.broadcast("sound_target_play", {
@@ -440,6 +439,26 @@ export default class SoundReplicationGame extends BaseGame {
     this.attempts.clear();
     this.turnResolve = null;
     this.pendingScores.clear();
+  }
+
+  override onPlayerReconnected(oldId: string, newId: string): void {
+    // Migrate turn order, the in-flight attempt, and pending score so a page
+    // refresh mid-round keeps the player's turn instead of rejecting their
+    // submission (turnOrder[currentTurnIndex] was the old id) and auto-scoring
+    // an empty attempt 0 (S52).
+    for (let i = 0; i < this.turnOrder.length; i++) {
+      if (this.turnOrder[i] === oldId) this.turnOrder[i] = newId;
+    }
+    if (this.attempts.has(oldId)) {
+      const attempt = this.attempts.get(oldId)!;
+      this.attempts.delete(oldId);
+      this.attempts.set(newId, { ...attempt, playerId: newId });
+    }
+    if (this.pendingScores.has(oldId)) {
+      const score = this.pendingScores.get(oldId) ?? 0;
+      this.pendingScores.delete(oldId);
+      this.pendingScores.set(newId, (this.pendingScores.get(newId) ?? 0) + score);
+    }
   }
 
   // ── Turn waiting ──────────────────────────────────────────────────────────

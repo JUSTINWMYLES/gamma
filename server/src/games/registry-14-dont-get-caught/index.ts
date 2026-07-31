@@ -41,7 +41,8 @@
 
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
-import { buildBracket, advanceBracket, resolveHeat } from "../../utils/bracket";
+import { buildFixedBracket, type Finisher } from "../../utils/bracket";
+import { pickTopNSorted } from "../../utils/ranking";
 import { Heat, BracketState } from "../../schema/BracketState";
 import {
   GAME_MAP,
@@ -59,7 +60,7 @@ import {
 } from "../../utils/tilemap";
 import { canGuardSeeTarget, hasLineOfSight } from "../../utils/los";
 import { GuardState } from "../../schema/GuardState";
-import { seededRng, seededShuffle } from "../../utils/rng";
+import { seededRng, seededShuffle, stringSeed } from "../../utils/rng";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -155,6 +156,9 @@ function lerpAngle(current: number, target: number, t: number): number {
 export default class DontGetCaughtGame extends BaseGame {
   static override requiresTV = false;
   static override supportsBracket = true;
+  static override bracketCapable = true;
+  static override minPlayers = 2;
+  static override maxPlayers = 20;
   static override defaultRoundCount = 3;
   static override minRounds = 1;
   static override maxRounds = 5;
@@ -197,24 +201,25 @@ export default class DontGetCaughtGame extends BaseGame {
       p.isReady = false;
     }
 
-    this.bracketSeed = Date.now();
+    this.bracketSeed = stringSeed(`${this.room.state.roomCode}:bracket`);
 
-    // If bracket mode, build the bracket
+    // If bracket mode, build the fixed-tree bracket (§3.5)
     if (this.room.state.gameConfig.matchMode === "1v1_bracket") {
       const playerIds = [...this.room.state.players.values()]
         .filter((p) => this.isPlayerActive(p))
         .map((p) => p.id);
-      // Use 3-4 player heats depending on count
-      const heatSize = playerIds.length <= 6 ? 2 : playerIds.length <= 12 ? 3 : 4;
-      const bracket = buildBracket(playerIds, this.bracketSeed, { heatSize, advanceCount: 1 });
-      this.room.state.bracket = bracket;
+      if (playerIds.length >= 2) {
+        const bracket = buildFixedBracket(playerIds, this.bracketSeed);
+        this.room.state.bracket = bracket;
+      }
     }
   }
 
   /**
-   * Override runRounds for bracket mode.
-   * All players in the bracket round play simultaneously on the same map.
-   * After scoring, each heat is resolved: the player with fewest catches advances.
+   * Override runRounds for bracket mode: drive the fixed-tree wave runner.
+   * All players in the current wave play simultaneously on the same map;
+   * after scoring, each heat is resolved by survival (fewest catches, lowest
+   * detection) via `resolveHeatFixed` (deterministic tiebreak — S11).
    */
   protected override async runRounds(): Promise<void> {
     if (this.room.state.gameConfig.matchMode !== "1v1_bracket") {
@@ -222,6 +227,7 @@ export default class DontGetCaughtGame extends BaseGame {
     }
 
     const bracket = this.room.state.bracket;
+    if (!bracket || bracket.totalWaves <= 0) return;
 
     if (this.hasPracticeRound()) {
       await this._runBracketPracticeRound();
@@ -229,123 +235,54 @@ export default class DontGetCaughtGame extends BaseGame {
 
     this.broadcast("bracket_init", {
       totalPlayers: [...this.room.state.players.values()].filter((p) => this.isPlayerActive(p)).length,
-      heatSize: bracket.heatSize,
+      totalWaves: bracket.totalWaves,
     });
 
-    let bracketRoundNum = 0;
+    await this.runBracketWaves({
+      runWave: async (waveIndex, heats) => {
+        const waveRoundNum = waveIndex + 1;
 
-    while (true) {
-      const currentBracketRound = bracket.rounds[bracket.currentRound];
-      if (!currentBracketRound) break;
-
-      const pendingHeats = currentBracketRound.heats.filter(
-        (h: Heat) => h.status !== "complete",
-      );
-
-      if (pendingHeats.length === 0) {
-        const advancers: string[] = [];
-        for (const h of currentBracketRound.heats) {
-          for (const aid of h.advancingIds) {
-            if (aid) advancers.push(aid);
-          }
-        }
-
-        if (advancers.length <= 1) break;
-
+        // Reset per-round elimination fields for active players (bracket
+        // uses its own elimination, not in-round elimination).
         for (const p of this.room.state.players.values()) {
-          if (!p.isEliminated && !advancers.includes(p.id)) {
-            p.isEliminated = true;
+          if (!p.isEliminated) {
+            p.timesCaught = 0;
+            p.detectionMeter = 0;
+            p.isDetected = false;
           }
         }
 
-        advanceBracket(bracket, this.bracketSeed);
+        await this.runRound(waveRoundNum);
+        this.scoreRound(waveRoundNum);
 
-        this.broadcast("bracket_round_advance", {
-          newRound: bracket.currentRound + 1,
-          remainingPlayers: advancers.length,
-        });
-
-        await this.delay(3000);
-        continue;
-      }
-
-      bracketRoundNum++;
-      this.room.state.currentRound = bracketRoundNum;
-
-      this.broadcast("bracket_heat_round", {
-        bracketRound: bracket.currentRound + 1,
-        heats: ([...currentBracketRound.heats] as Heat[]).map((h) => ({
-          id: h.id,
-          playerIds: [...h.playerIds],
-          status: h.status,
-        })),
-      });
-
-      for (const h of pendingHeats) {
-        h.status = "in_progress";
-      }
-
-      // Reset per-round elimination (bracket uses its own elimination, not in-round elimination)
-      for (const p of this.room.state.players.values()) {
-        if (!p.isEliminated) {
-          p.timesCaught = 0;
-          p.detectionMeter = 0;
-          p.isDetected = false;
-        }
-      }
-
-      this.setPhase("countdown");
-      await this.delay(3000);
-
-      this.setPhase("in_round");
-      this.room.state.phaseStartedAt = Date.now();
-      await this.delay(500);
-
-      await this.runRound(bracketRoundNum);
-      this.scoreRound(bracketRoundNum);
-
-      // Resolve heats: rank by survival (fewer catches, lower detection)
-      for (const heat of pendingHeats) {
-        const heatPlayerIds = [...heat.playerIds].filter((id): id is string => !!id);
-        const ranked = this._rankPlayersForBracket(heatPlayerIds);
-
-        if (ranked.length > 0) {
-          const advanceCount = bracket.advanceCount;
-          const advancing = ranked.slice(0, advanceCount).map((r) => r.playerId);
-          resolveHeat(heat, advancing);
-        } else {
-          heat.status = "complete";
-        }
-      }
-
-      // Un-eliminate players who were caught out during the round (bracket handles real elimination)
-      for (const p of this.room.state.players.values()) {
-        // Keep bracket-eliminated players eliminated, but restore round-eliminated ones
-        // (we'll re-eliminate bracket losers in the advance step above)
-        if (p.isEliminated) {
-          // Check if this player is still in any pending/upcoming heat
-          const stillInBracket = this._isPlayerInBracket(p.id, bracket);
-          if (stillInBracket) {
+        // Un-eliminate players caught out during the round who still appear
+        // in an upcoming heat — bracket elimination is driven by the runner
+        // after `resolveHeatFixed`, not by in-round catches.
+        for (const p of this.room.state.players.values()) {
+          if (p.isEliminated && this._isPlayerInBracket(p.id, bracket)) {
             p.isEliminated = false;
           }
         }
-      }
 
-      this.setPhase("round_end");
-      await this.delay(4000);
-    }
-
-    const finalRound = bracket.rounds[bracket.currentRound];
-    if (finalRound) {
-      const champion = finalRound.heats[0]?.advancingIds[0];
-      if (champion) {
-        const champPlayer = this.room.state.players.get(champion);
-        this.broadcast("bracket_champion", {
-          championId: champion,
-          championName: champPlayer?.name ?? "Unknown",
-        });
-      }
-    }
+        const finishersByHeat = new Map<string, Finisher[]>();
+        for (const h of heats) {
+          const heatPlayerIds = [...h.playerIds].filter((id): id is string => !!id);
+          // Composite score folds the multi-key ordering (non-eliminated →
+          // fewest catches → lowest detection) into one numeric key so
+          // `resolveHeatFixed` reproduces `_pickHeatAdvancers`. Higher is better.
+          const finishers: Finisher[] = heatPlayerIds.map((pid) => {
+            const catches = this.caughtThisRound.get(pid) ?? 0;
+            const player = this.room.state.players.get(pid);
+            const meter = player?.detectionMeter ?? 100;
+            const eliminated = player?.isEliminated ?? true;
+            const score = (eliminated ? 0 : 1e12) - catches * 1e6 - meter;
+            return { playerId: pid, score };
+          });
+          finishersByHeat.set(h.id, finishers);
+        }
+        return finishersByHeat;
+      },
+    });
 
     this.room.state.isPracticeRound = false;
     this.setPhase("scoreboard");
@@ -362,7 +299,7 @@ export default class DontGetCaughtGame extends BaseGame {
     }
 
     // Refresh the fixed map exports each round so all clients receive the same layout
-    const seed = Date.now() + round * 1_000_003;
+    const seed = stringSeed(`${this.room.state.roomCode}:${round}:map`);
     this.guardPatrolSeed = seed ^ 0x9e3779b9;
     this.guardDecisionRng = seededRng(this.guardPatrolSeed);
     resetMap(seed);
@@ -446,6 +383,35 @@ export default class DontGetCaughtGame extends BaseGame {
       this.roundTimeout = null;
     }
     this.room.state.guards.clear();
+  }
+
+  override onPlayerReconnected(oldId: string, newId: string): void {
+    // Migrate the player's accumulated catch count and bracket entries so a
+    // page refresh mid-round preserves their catch penalty instead of
+    // resetting it to 0 (which was a scoring advantage) and keeps their
+    // bracket placement (S52).
+    if (this.caughtThisRound.has(oldId)) {
+      const catches = this.caughtThisRound.get(oldId)!;
+      this.caughtThisRound.delete(oldId);
+      this.caughtThisRound.set(newId, (this.caughtThisRound.get(newId) ?? 0) + catches);
+    }
+    this._replaceBracketPlayerId(oldId, newId);
+  }
+
+  /** Remap a player's sessionId across all bracket heats/advancers. */
+  private _replaceBracketPlayerId(oldId: string, newId: string): void {
+    const bracket = this.room.state.bracket;
+    if (!bracket) return;
+    for (const round of bracket.rounds) {
+      for (const heat of round.heats) {
+        for (let i = 0; i < heat.playerIds.length; i++) {
+          if (heat.playerIds[i] === oldId) heat.playerIds[i] = newId;
+        }
+        for (let i = 0; i < heat.advancingIds.length; i++) {
+          if (heat.advancingIds[i] === oldId) heat.advancingIds[i] = newId;
+        }
+      }
+    }
   }
 
   // ── Guard spawning ────────────────────────────────────────────────────────
@@ -1076,12 +1042,15 @@ export default class DontGetCaughtGame extends BaseGame {
   // ── Bracket helpers ───────────────────────────────────────────────────────
 
   /**
-   * Rank players within a bracket heat by survival performance.
-   * Best rank (1) = fewest catches, then lowest detection meter as tiebreak.
+   * Pick exactly `advanceCount` advancers from a heat by survival performance
+   * (non-eliminated first, then fewest catches, then lowest detection meter),
+   * breaking ties at the cut deterministically with the bracket seed (S11).
    */
-  private _rankPlayersForBracket(
+  private _pickHeatAdvancers(
+    heatId: string,
     playerIds: string[],
-  ): { playerId: string; rank: number }[] {
+    advanceCount: number,
+  ): string[] {
     const results = playerIds.map((pid) => {
       const catches = this.caughtThisRound.get(pid) ?? 0;
       const player = this.room.state.players.get(pid);
@@ -1097,7 +1066,14 @@ export default class DontGetCaughtGame extends BaseGame {
       return a.meter - b.meter;
     });
 
-    return results.map((r, i) => ({ playerId: r.playerId, rank: i + 1 }));
+    const samePerformance = (
+      a: (typeof results)[number],
+      b: (typeof results)[number],
+    ): boolean => a.eliminated === b.eliminated && a.catches === b.catches && a.meter === b.meter;
+
+    const seed = this.bracketSeed + stringSeed(heatId);
+    const picked = pickTopNSorted(results, samePerformance, advanceCount, seed);
+    return picked.map((r) => r.playerId);
   }
 
   /**
