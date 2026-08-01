@@ -26,14 +26,19 @@ jobs:
         run: |
           set -euo pipefail
           for i in $(seq 1 40); do
+            # gh run list --commit filters server-side; --json gives us the
+            # fields we need. We then pick the ci.yml run for this SHA with
+            # jq. The `--jq` flag on `gh run list` does NOT accept jq's own
+            # `--arg` option, so we pipe through jq explicitly.
             conclusion=$(gh run list --workflow=ci.yml --branch=main \
+              --commit="$TARGET_SHA" \
               --json status,conclusion,headSha \
-              --jq --arg sha "$TARGET_SHA" \
-              '[.[] | select(.headSha==$sha)] | (.[0].conclusion // "")')
+              | jq -r --arg sha "$TARGET_SHA" \
+                '[.[] | select(.headSha==$sha)] | (.[0].conclusion // "")')
             echo "attempt $i: conclusion=$conclusion"
             case "$conclusion" in
               success) echo "CI passed for $TARGET_SHA"; exit 0 ;;
-              failure|cancelled|timed_out|action_required)
+              failure|cancelled|timed_out|action_required|neutral|skipped)
                 echo "::error::CI conclusion was '$conclusion' for $TARGET_SHA — refusing to release a failed build"
                 exit 1 ;;
               "") sleep 30 ;;
@@ -245,7 +250,7 @@ jobs:
           cache: "npm"
 
       - name: Install root workspace dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build server
         run: npm run build --workspace=server
