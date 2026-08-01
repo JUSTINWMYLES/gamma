@@ -43,6 +43,10 @@ FROM nginxinc/nginx-unprivileged:1.25-alpine@sha256:8265b1df5a89cc1a0a067e472bf4
 
 COPY --from=builder /app/client/app/dist /usr/share/nginx/html
 
+# The nginx-unprivileged base image sets USER 101 by default, so package
+# installs must run as root. Drop back to 101 after the chown below.
+USER root
+
 RUN apk add --no-cache gettext
 
 COPY client/app/docker/config.js.template /etc/gamma/config.js.template
