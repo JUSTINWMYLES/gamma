@@ -571,18 +571,18 @@
   }
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-6 p-6" data-testid="lowball-marketplace">
+<div class="flex-1 flex flex-col items-center justify-center gap-6 p-6" style="--game-accent: #22c55e; --game-accent-strong: #16a34a;" data-testid="lowball-marketplace">
 
   {#if roundSkipped}
     <div class="text-center space-y-3">
       <h2 class="text-xl font-black text-yellow-400">Round Skipped</h2>
-      <p class="text-gray-300">{skipReason}</p>
+      <p class="text-app-secondary">{skipReason}</p>
     </div>
 
   {:else if subPhase === "waiting"}
     <div class="text-center space-y-3">
-      <p class="text-gray-400">Browsing the marketplace...</p>
-      <p class="text-xs text-gray-500">A new listing is coming up</p>
+      <p class="text-app-muted">Browsing the marketplace...</p>
+      <p class="text-xs text-app-faint">A new listing is coming up</p>
     </div>
 
   <!-- ═══════════════════════════════════════════════════════════════ -->
@@ -592,22 +592,22 @@
   {:else if subPhase === "bidding"}
     <div class="w-full max-w-sm space-y-5">
       {#if item}
-        <div class="bg-gray-800 border border-gray-700 rounded-xl p-4 space-y-2">
+        <div class="bg-app-surface-alt border border-app rounded-xl p-4 space-y-2">
           <div class="flex justify-between items-start">
             <div>
               <p class="text-xs text-emerald-400 uppercase tracking-widest">{item.category}</p>
-              <h3 class="text-lg font-black text-white mt-1">{item.name}</h3>
+              <h3 class="text-lg font-black text-app-primary mt-1">{item.name}</h3>
             </div>
             <p class="text-2xl font-black text-emerald-400">{formatPrice(askingPrice)}</p>
           </div>
-          <p class="text-sm text-gray-400">{item.description}</p>
+          <p class="text-sm text-app-muted">{item.description}</p>
 
           {#if characteristics.length > 0}
             <div class="flex flex-wrap gap-2 pt-1">
               {#each characteristics as trait}
-                <span class="inline-flex items-center gap-1 bg-gray-700 border border-gray-600 rounded-full px-2.5 py-1 text-xs">
-                  <span class="text-gray-400">{trait.label}:</span>
-                  <span class="text-white font-semibold">{trait.value}</span>
+                <span class="inline-flex items-center gap-1 bg-app-surface-dim border border-app rounded-full px-2.5 py-1 text-xs">
+                  <span class="text-app-muted">{trait.label}:</span>
+                  <span class="text-app-primary font-semibold">{trait.value}</span>
                 </span>
               {/each}
             </div>
@@ -615,10 +615,10 @@
         </div>
 
         <div class="text-center">
-          <p class="text-3xl font-mono font-black {biddingTimeLeft < 5 ? 'text-red-400' : 'text-white'}">
+          <p class="text-3xl font-mono font-black {biddingTimeLeft < 5 ? 'text-red-400' : 'text-app-primary'}">
             {Math.ceil(biddingTimeLeft)}s
           </p>
-          <p class="text-xs text-gray-500 mt-1">
+          <p class="text-xs text-app-faint mt-1">
             {#if bidsIn > 0}
               {bidsIn}/{totalBidders} bids placed
             {:else}
@@ -629,8 +629,8 @@
 
         <div class="space-y-3">
           <div class="flex justify-between items-baseline">
-            <p class="text-sm text-gray-400">Your offer:</p>
-            <p class="text-2xl font-black text-white">{formatPrice(computedBidAmount)}</p>
+            <p class="text-sm text-app-muted">Your offer:</p>
+            <p class="text-2xl font-black text-app-primary">{formatPrice(computedBidAmount)}</p>
           </div>
 
           <input
@@ -639,14 +639,14 @@
             max="95"
             step="1"
             bind:value={sliderValue}
-            class="w-full h-3 bg-gray-700 rounded-full appearance-none cursor-pointer
+            class="w-full h-3 bg-app-surface-dim rounded-full appearance-none cursor-pointer
               [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-7
               [&::-webkit-slider-thumb]:h-7 [&::-webkit-slider-thumb]:rounded-full
               [&::-webkit-slider-thumb]:bg-emerald-500 [&::-webkit-slider-thumb]:border-2
               [&::-webkit-slider-thumb]:border-emerald-300 [&::-webkit-slider-thumb]:shadow-lg"
           />
 
-          <div class="flex justify-between text-xs text-gray-500">
+          <div class="flex justify-between text-xs text-app-faint">
             <span>{formatPrice(Math.round(askingPrice * 0.05))}</span>
             <span class="text-emerald-500 font-bold">{sliderValue}% of asking</span>
             <span>{formatPrice(Math.round(askingPrice * 0.95))}</span>
@@ -654,14 +654,14 @@
         </div>
 
         <button
-          class="w-full py-4 rounded-xl text-lg font-bold bg-emerald-600 text-white
+          class="w-full py-4 rounded-xl text-lg font-bold bg-emerald-600 text-app-primary
             active:bg-emerald-500 transition-all active:scale-95"
           on:click={placeBid}
         >
           Offer {formatPrice(computedBidAmount)}
         </button>
 
-        <p class="text-xs text-gray-500 text-center">
+        <p class="text-xs text-app-faint text-center">
           Bid low... but not TOO low, or the seller will reject your offer!
         </p>
       {/if}
@@ -673,16 +673,16 @@
         <p class="text-emerald-200 font-bold">Bid Placed!</p>
         <p class="text-2xl font-black text-emerald-300 mt-2">{formatPrice(confirmedBidAmount)}</p>
       </div>
-      <p class="text-gray-400">Waiting for other players...</p>
+      <p class="text-app-muted">Waiting for other players...</p>
       {#if bidsIn > 0}
-        <p class="text-sm text-gray-500">{bidsIn}/{totalBidders} bids in</p>
+        <p class="text-sm text-app-faint">{bidsIn}/{totalBidders} bids in</p>
       {/if}
     </div>
 
   {:else if subPhase === "reveal"}
     <div class="w-full max-w-sm space-y-4 text-center">
       <h2 class="text-xl font-black text-emerald-400">The Bids Are In!</h2>
-      <p class="text-sm text-gray-400">Watch the TV for the dramatic reveal...</p>
+      <p class="text-sm text-app-muted">Watch the TV for the dramatic reveal...</p>
 
       {#if revealReserve > 0}
         <div class="bg-yellow-900/40 border border-yellow-600 rounded-xl p-3">
@@ -694,23 +694,23 @@
 
   {:else if subPhase === "results"}
     <div class="w-full max-w-sm space-y-4 overflow-y-auto max-h-[85vh]">
-      <div class="text-center sticky top-0 bg-gray-900 pb-2 z-10">
+      <div class="text-center sticky top-0 bg-app-surface pb-2 z-10">
         <h2 class="text-xl font-black text-emerald-400">Round Results</h2>
       </div>
 
       <!-- Item details -->
       {#if resultItem}
-        <div class="bg-gray-800 border border-gray-700 rounded-xl p-4">
+        <div class="bg-app-surface-alt border border-app rounded-xl p-4">
           <div class="flex items-center gap-3 mb-2">
             <span class="text-3xl">{emojiFor(resultItem.imageHint)}</span>
             <div class="flex-1 min-w-0">
-              <p class="font-black text-white text-lg leading-tight">{resultItem.name}</p>
+              <p class="font-black text-app-primary text-lg leading-tight">{resultItem.name}</p>
               <p class="text-xs text-emerald-400 font-bold">{resultItem.category}</p>
             </div>
           </div>
-          <p class="text-sm text-gray-300 mb-2">{resultItem.description}</p>
-          <div class="flex items-center gap-4 text-xs text-gray-400">
-            <span>Asking: <span class="text-white font-bold">{formatPrice(resultItem.askingPrice)}</span></span>
+          <p class="text-sm text-app-secondary mb-2">{resultItem.description}</p>
+          <div class="flex items-center gap-4 text-xs text-app-muted">
+            <span>Asking: <span class="text-app-primary font-bold">{formatPrice(resultItem.askingPrice)}</span></span>
             <span>Reserve: <span class="text-yellow-400 font-bold">{formatPrice(resultReserve)}</span></span>
           </div>
         </div>
@@ -718,8 +718,8 @@
 
       <!-- My result highlight -->
       {#if myRanking}
-        <div class="bg-gray-800 rounded-xl p-4 text-center">
-          <p class="text-xs text-gray-400 uppercase tracking-widest mb-1">Your Bid</p>
+        <div class="bg-app-surface-alt rounded-xl p-4 text-center">
+          <p class="text-xs text-app-muted uppercase tracking-widest mb-1">Your Bid</p>
           <p class="text-2xl font-black {myRanking.accepted ? 'text-emerald-400' : 'text-red-400'}">
             {formatPrice(myRanking.amount)}
           </p>
@@ -728,7 +728,7 @@
               ? myRanking.rank === 1 ? 'BEST DEAL! Winner!' : `Accepted - Rank #${myRanking.rank}`
               : 'REJECTED - Below reserve'}
           </p>
-          <p class="text-2xl font-black mt-2 {myScore > 0 ? 'text-green-400' : 'text-gray-500'}">
+          <p class="text-2xl font-black mt-2 {myScore > 0 ? 'text-green-400' : 'text-app-faint'}">
             +{myScore}
           </p>
         </div>
@@ -736,13 +736,13 @@
 
       <!-- All bids -->
       {#if rankings.length > 0}
-        <div class="bg-gray-800/50 rounded-xl p-3 space-y-2">
-          <p class="text-xs text-gray-400 uppercase tracking-widest text-center mb-1">All Bids</p>
+        <div class="bg-app-overlay rounded-xl p-3 space-y-2">
+          <p class="text-xs text-app-muted uppercase tracking-widest text-center mb-1">All Bids</p>
           {#each rankings.filter(r => r.accepted) as r}
             <div class="flex items-center gap-2 px-2 py-1.5 rounded-lg
               {r.playerId === me?.id ? 'bg-emerald-900/30 border border-emerald-700' : ''}">
               <span class="text-xs text-emerald-400 font-bold w-6">#{r.rank}</span>
-              <span class="flex-1 text-sm text-white truncate
+              <span class="flex-1 text-sm text-app-primary truncate
                 {r.rank === 1 ? 'font-black' : 'font-medium'}">
                 {r.playerName}
                 {#if r.rank === 1}<span class="text-yellow-400 text-xs ml-1">WINNER</span>{/if}
@@ -761,9 +761,9 @@
             <div class="flex items-center gap-2 px-2 py-1.5 rounded-lg opacity-50
               {r.playerId === me?.id ? 'bg-red-900/30 border border-red-800' : ''}">
               <span class="text-xs text-red-400 font-bold w-6">x</span>
-              <span class="flex-1 text-sm text-gray-300 truncate">{r.playerName}</span>
+              <span class="flex-1 text-sm text-app-secondary truncate">{r.playerName}</span>
               <span class="text-sm font-mono text-red-400">{formatPrice(r.amount)}</span>
-              <span class="text-xs text-gray-500">+0</span>
+              <span class="text-xs text-app-faint">+0</span>
             </div>
           {/each}
         </div>
@@ -777,12 +777,12 @@
   {:else if subPhase === "fm_browsing"}
     <!-- Browse & pick an item -->
     <div class="w-full max-w-md space-y-4 overflow-y-auto max-h-[85vh]">
-      <div class="text-center sticky top-0 bg-gray-900 pb-2 z-10">
+      <div class="text-center sticky top-0 bg-app-surface pb-2 z-10">
         <h2 class="text-xl font-black text-emerald-400">Pick a Listing!</h2>
-        <p class="text-sm text-gray-400 mt-1">
+        <p class="text-sm text-app-muted mt-1">
           {Math.ceil(fmBrowseTimeLeft)}s remaining
           {#if fmTotalPickers > 0}
-            <span class="ml-1 text-gray-500">({fmPicksIn}/{fmTotalPickers} picked)</span>
+            <span class="ml-1 text-app-faint">({fmPicksIn}/{fmTotalPickers} picked)</span>
           {/if}
         </p>
       </div>
@@ -794,13 +794,13 @@
               class="text-left rounded-xl border p-2 transition-all active:scale-[0.98]
                 {fmSelectedIndex === i
                   ? 'border-emerald-500 bg-emerald-900/30'
-                  : 'border-gray-700 bg-gray-800 active:border-emerald-500'}"
+                  : 'border-app bg-app-surface-alt active:border-emerald-500'}"
               on:click={() => fmOpenListing(i)}
             >
-              <div class="h-24 rounded-lg bg-gray-700 border border-gray-600 flex items-center justify-center mb-2">
+              <div class="h-24 rounded-lg bg-app-surface-dim border border-app flex items-center justify-center mb-2">
                 <span class="text-4xl">{emojiFor(fmItem.imageHint)}</span>
               </div>
-              <p class="text-sm font-bold text-white line-clamp-1">{fmItem.name}</p>
+              <p class="text-sm font-bold text-app-primary line-clamp-1">{fmItem.name}</p>
               <p class="text-xs text-emerald-400 font-bold mt-1">{formatPrice(fmItem.askingPrice)}</p>
             </button>
           {/each}
@@ -808,11 +808,11 @@
       {:else}
         {@const listing = fmItems[fmDetailIndex]}
         {#if listing}
-          <div class="bg-gray-800 border border-gray-700 rounded-xl overflow-hidden space-y-0">
+          <div class="bg-app-surface-alt border border-app rounded-xl overflow-hidden space-y-0">
             <!-- Image hero -->
-            <div class="h-44 bg-gray-700 border-b border-gray-600 flex items-center justify-center relative">
+            <div class="h-44 bg-app-surface-dim border-b border-app flex items-center justify-center relative">
               <span class="text-7xl">{emojiFor(listing.imageHint)}</span>
-              <span class="absolute top-2 right-2 bg-black/60 text-xs text-gray-300 px-2 py-0.5 rounded-full">
+              <span class="absolute top-2 right-2 bg-black/60 text-xs text-app-secondary px-2 py-0.5 rounded-full">
                 {fakeViews(listing.imageHint)} views
               </span>
               <span class="absolute top-2 left-2 bg-emerald-700/80 text-xs text-emerald-200 px-2 py-0.5 rounded-full">
@@ -824,38 +824,38 @@
               <!-- Title + Price -->
               <div>
                 <p class="text-xs text-emerald-400 uppercase tracking-widest">{listing.category}</p>
-                <h3 class="text-xl font-black text-white mt-1">{listing.name}</h3>
+                <h3 class="text-xl font-black text-app-primary mt-1">{listing.name}</h3>
                 <p class="text-2xl font-black text-emerald-400 mt-1">{formatPrice(listing.askingPrice)}</p>
-                <p class="text-xs text-gray-500 mt-0.5">or best offer &bull; {fakeSaves(listing.imageHint)} saves</p>
+                <p class="text-xs text-app-faint mt-0.5">or best offer &bull; {fakeSaves(listing.imageHint)} saves</p>
               </div>
 
               <!-- Description -->
-              <p class="text-sm text-gray-400">{listing.description}</p>
+              <p class="text-sm text-app-muted">{listing.description}</p>
 
               <!-- Details grid -->
               <div class="grid grid-cols-2 gap-2 text-xs">
-                <div class="bg-gray-700/60 rounded-lg p-2">
-                  <p class="text-gray-500 uppercase tracking-wider">Condition</p>
+                <div class="bg-app-overlay rounded-lg p-2">
+                  <p class="text-app-faint uppercase tracking-wider">Condition</p>
                   <p class="text-yellow-400 font-semibold mt-0.5">{fakeCondition(listing.imageHint)}</p>
                 </div>
-                <div class="bg-gray-700/60 rounded-lg p-2">
-                  <p class="text-gray-500 uppercase tracking-wider">Shipping</p>
-                  <p class="text-gray-300 font-semibold mt-0.5">{fakeShipping(listing.imageHint)}</p>
+                <div class="bg-app-overlay rounded-lg p-2">
+                  <p class="text-app-faint uppercase tracking-wider">Shipping</p>
+                  <p class="text-app-secondary font-semibold mt-0.5">{fakeShipping(listing.imageHint)}</p>
                 </div>
-                <div class="bg-gray-700/60 rounded-lg p-2 col-span-2">
-                  <p class="text-gray-500 uppercase tracking-wider">Location</p>
-                  <p class="text-gray-300 font-semibold mt-0.5">{fakeLocation(listing.imageHint)}</p>
+                <div class="bg-app-overlay rounded-lg p-2 col-span-2">
+                  <p class="text-app-faint uppercase tracking-wider">Location</p>
+                  <p class="text-app-secondary font-semibold mt-0.5">{fakeLocation(listing.imageHint)}</p>
                 </div>
               </div>
 
               <!-- Seller info -->
-              <div class="flex items-center gap-3 border-t border-gray-700 pt-3">
-                <div class="w-9 h-9 bg-gray-600 rounded-full flex items-center justify-center flex-shrink-0">
+              <div class="flex items-center gap-3 border-t border-app pt-3">
+                <div class="w-9 h-9 bg-app-surface-dim rounded-full flex items-center justify-center flex-shrink-0">
                   <span class="text-sm">🤷</span>
                 </div>
                 <div class="flex-1 min-w-0">
-                  <p class="text-sm font-semibold text-gray-300 truncate">{fakeSellerName(listing.imageHint)}</p>
-                  <p class="text-xs text-gray-500">
+                  <p class="text-sm font-semibold text-app-secondary truncate">{fakeSellerName(listing.imageHint)}</p>
+                  <p class="text-xs text-app-faint">
                     {fakeRating(listing.imageHint)} ({fakeReviewCount(listing.imageHint)} reviews)
                   </p>
                 </div>
@@ -864,12 +864,12 @@
               <!-- Action buttons -->
               <div class="grid grid-cols-2 gap-2 pt-1">
                 <button
-                  class="py-3 rounded-lg bg-gray-700 text-gray-200 font-bold active:bg-gray-600"
+                  class="py-3 rounded-lg bg-app-surface-dim text-app-secondary font-bold active:bg-app-dim"
                   on:click={fmBackToGrid}
                 >Back to List</button>
                 <button
                   class="py-3 rounded-lg font-bold transition-all active:scale-95
-                    bg-emerald-600 text-white active:bg-emerald-500"
+                    bg-emerald-600 text-app-primary active:bg-emerald-500"
                   on:click={fmConfirmPick}
                 >Send Message</button>
               </div>
@@ -887,13 +887,13 @@
         <p class="text-emerald-400 text-sm mt-1">Waiting for other players...</p>
       </div>
       {#if fmSelectedIndex != null && fmItems[fmSelectedIndex]}
-        <div class="bg-gray-800 rounded-xl p-3">
+        <div class="bg-app-surface-alt rounded-xl p-3">
           <span class="text-2xl">{emojiFor(fmItems[fmSelectedIndex].imageHint)}</span>
-          <p class="font-bold text-white mt-1">{fmItems[fmSelectedIndex].name}</p>
+          <p class="font-bold text-app-primary mt-1">{fmItems[fmSelectedIndex].name}</p>
         </div>
       {/if}
       {#if fmTotalPickers > 0}
-        <p class="text-sm text-gray-400">{fmPicksIn}/{fmTotalPickers} have picked</p>
+        <p class="text-sm text-app-muted">{fmPicksIn}/{fmTotalPickers} have picked</p>
       {/if}
     </div>
 
@@ -902,45 +902,45 @@
     <div class="w-full max-w-sm space-y-4">
       <div class="text-center">
         <h2 class="text-xl font-black text-emerald-400">Write to the Seller!</h2>
-        <p class="text-sm text-gray-400 mt-1">
+        <p class="text-sm text-app-muted mt-1">
           {Math.ceil(fmWriteTimeLeft)}s remaining
         </p>
       </div>
 
       {#if fmWriteItem}
-        <div class="bg-gray-800 border border-gray-700 rounded-xl p-3 flex items-center gap-3">
+        <div class="bg-app-surface-alt border border-app rounded-xl p-3 flex items-center gap-3">
           <span class="text-3xl">{emojiFor(fmWriteItem.imageHint)}</span>
           <div class="flex-1 min-w-0">
-            <p class="font-bold text-white">{fmWriteItem.name}</p>
+            <p class="font-bold text-app-primary">{fmWriteItem.name}</p>
             <p class="text-xs text-emerald-400">{formatPrice(fmWriteItem.askingPrice)}</p>
           </div>
           <button
-            class="text-xs text-gray-400 underline flex-shrink-0 active:text-white"
+            class="text-xs text-app-muted underline flex-shrink-0 hover:text-app-primary"
             on:click={fmBackToBrowsing}
           >Change</button>
         </div>
       {/if}
 
       <textarea
-        class="w-full h-28 bg-gray-800 border border-gray-600 rounded-xl p-3
-          text-white placeholder-gray-500 resize-none focus:border-emerald-500 focus:outline-none"
+        class="w-full h-28 bg-app-surface-alt border border-app rounded-xl p-3
+          text-app-primary placeholder-app resize-none focus:border-emerald-500 focus:outline-none"
         placeholder="Write your funniest message to the seller..."
         maxlength="200"
         bind:value={fmMessageText}
       ></textarea>
 
       <div class="flex justify-between items-center">
-        <p class="text-xs text-gray-500">{fmMessageText.length}/200</p>
+        <p class="text-xs text-app-faint">{fmMessageText.length}/200</p>
         {#if fmTotalWriters > 0}
-          <p class="text-xs text-gray-500">{fmWrittenIn}/{fmTotalWriters} submitted</p>
+          <p class="text-xs text-app-faint">{fmWrittenIn}/{fmTotalWriters} submitted</p>
         {/if}
       </div>
 
       <button
         class="w-full py-4 rounded-xl text-lg font-bold transition-all active:scale-95
           {fmMessageText.trim()
-            ? 'bg-emerald-600 text-white active:bg-emerald-500'
-            : 'bg-gray-700 text-gray-500 cursor-not-allowed'}"
+            ? 'bg-emerald-600 text-app-primary active:bg-emerald-500'
+            : 'bg-app-surface-dim text-app-faint cursor-not-allowed'}"
         disabled={!fmMessageText.trim()}
         on:click={fmSubmitMessage}
       >Send Message</button>
@@ -954,7 +954,7 @@
         <p class="text-emerald-400 text-sm mt-1">Waiting for others...</p>
       </div>
       {#if fmTotalWriters > 0}
-        <p class="text-sm text-gray-400">{fmWrittenIn}/{fmTotalWriters} submitted</p>
+        <p class="text-sm text-app-muted">{fmWrittenIn}/{fmTotalWriters} submitted</p>
       {/if}
     </div>
 
@@ -963,12 +963,12 @@
     <div class="text-center space-y-4">
       <h2 class="text-xl font-black text-emerald-400">Message Reveal!</h2>
       {#if fmRevealPlayerName}
-        <p class="text-lg text-gray-300">
-          <span class="font-bold text-white">{fmRevealPlayerName}</span>
+        <p class="text-lg text-app-secondary">
+          <span class="font-bold text-app-primary">{fmRevealPlayerName}</span>
           wrote about <span class="text-emerald-400">{fmRevealItemName}</span>
         </p>
       {/if}
-      <p class="text-gray-500 text-sm">Watch the TV!</p>
+      <p class="text-app-faint text-sm">Watch the TV!</p>
     </div>
 
   {:else if subPhase === "fm_voting"}
@@ -976,10 +976,10 @@
     <div class="w-full max-w-sm space-y-4">
       <div class="text-center">
         <h2 class="text-xl font-black text-emerald-400">Vote for the Funniest!</h2>
-        <p class="text-sm text-gray-400 mt-1">
+        <p class="text-sm text-app-muted mt-1">
           {Math.ceil(fmVotingTimeLeft)}s remaining
           {#if fmVotesIn > 0}
-            <span class="ml-2 text-gray-500">({fmVotesIn}/{fmTotalVoters} voted)</span>
+            <span class="ml-2 text-app-faint">({fmVotesIn}/{fmTotalVoters} voted)</span>
           {/if}
         </p>
       </div>
@@ -995,23 +995,23 @@
             <button
               class="w-full text-left px-4 py-3 rounded-xl border transition-colors active:scale-[0.98]
                 {fmMyVote === entry.playerId
-                  ? 'border-emerald-500 bg-emerald-900 text-white'
-                  : 'border-gray-700 bg-gray-800 text-gray-300 active:border-emerald-500'}"
+                  ? 'border-emerald-500 bg-emerald-900 text-app-primary'
+                  : 'border-app bg-app-surface-alt text-app-secondary active:border-emerald-500'}"
               on:click={() => fmCastVote(entry.playerId)}
               disabled={!!fmMyVote}
             >
               <div class="flex items-start gap-3">
-                <div class="w-14 h-14 rounded-xl bg-gray-700 border border-gray-600 flex items-center justify-center flex-shrink-0">
+                <div class="w-14 h-14 rounded-xl bg-app-surface-dim border border-app flex items-center justify-center flex-shrink-0">
                   <span class="text-3xl">{emojiFor(entry.item.imageHint)}</span>
                 </div>
                 <div class="flex-1 min-w-0 space-y-1">
                   <div class="flex items-center gap-2">
-                    <p class="font-semibold text-white truncate">{entry.playerName}</p>
+                    <p class="font-semibold text-app-primary truncate">{entry.playerName}</p>
                     <span class="text-[10px] uppercase tracking-widest text-emerald-400">{entry.item.category}</span>
                   </div>
-                  <p class="text-sm font-bold text-gray-100 truncate">{entry.item.name}</p>
-                  <p class="text-xs text-gray-400 line-clamp-2">{entry.item.description}</p>
-                  <p class="text-sm text-gray-200 italic line-clamp-3">"{entry.message}"</p>
+                  <p class="text-sm font-bold text-app-primary truncate">{entry.item.name}</p>
+                  <p class="text-xs text-app-muted line-clamp-2">{entry.item.description}</p>
+                  <p class="text-sm text-app-secondary italic line-clamp-3">"{entry.message}"</p>
                 </div>
               </div>
             </button>
@@ -1023,7 +1023,7 @@
   {:else if subPhase === "fm_results"}
     <!-- Funny Messages results -->
     <div class="w-full max-w-sm space-y-4 overflow-y-auto max-h-[85vh]">
-      <div class="text-center sticky top-0 bg-gray-900 pb-2 z-10">
+      <div class="text-center sticky top-0 bg-app-surface pb-2 z-10">
         <h2 class="text-xl font-black text-emerald-400">Results</h2>
       </div>
 
@@ -1042,13 +1042,13 @@
         {/if}
 
         <!-- My score -->
-        <div class="bg-gray-800 rounded-xl p-4 text-center">
-          <p class="text-xs text-gray-400 uppercase tracking-widest mb-1">Your Score</p>
-          <p class="text-3xl font-black {fmMyScore > 0 ? 'text-green-400' : 'text-gray-500'}">
+        <div class="bg-app-surface-alt rounded-xl p-4 text-center">
+          <p class="text-xs text-app-muted uppercase tracking-widest mb-1">Your Score</p>
+          <p class="text-3xl font-black {fmMyScore > 0 ? 'text-green-400' : 'text-app-faint'}">
             +{fmMyScore}
           </p>
           {#if fmMyEntry}
-            <p class="text-xs text-gray-500 mt-1">
+            <p class="text-xs text-app-faint mt-1">
               {fmMyEntry.voteCount} vote{fmMyEntry.voteCount !== 1 ? 's' : ''} received
             </p>
           {/if}
@@ -1057,13 +1057,13 @@
         <!-- All entries -->
         {#if fmResults.entries.length > 0}
           <div class="space-y-2">
-            <p class="text-xs text-gray-400 uppercase tracking-widest text-center">All Messages</p>
+            <p class="text-xs text-app-muted uppercase tracking-widest text-center">All Messages</p>
             {#each [...fmResults.entries].sort((a, b) => b.voteCount - a.voteCount) as entry, i}
-              <div class="bg-gray-800/50 rounded-xl p-3
-                {entry.playerId === me?.id ? 'border border-emerald-700 bg-emerald-900/20' : 'border border-gray-700/50'}">
+              <div class="bg-app-overlay rounded-xl p-3
+                {entry.playerId === me?.id ? 'border border-emerald-700 bg-emerald-900/20' : 'border border-app'}">
                 <div class="flex items-center gap-2 mb-1">
-                  <span class="text-xs text-gray-500 font-mono w-5">#{i + 1}</span>
-                  <span class="flex-1 text-sm font-bold text-white truncate">
+                  <span class="text-xs text-app-faint font-mono w-5">#{i + 1}</span>
+                  <span class="flex-1 text-sm font-bold text-app-primary truncate">
                     {entry.playerName}
                     {#if entry.playerId === fmResults.winner}
                       <span class="text-yellow-400 text-xs ml-1">WINNER</span>
@@ -1072,8 +1072,8 @@
                   <span class="text-xs text-emerald-400 font-bold">{entry.voteCount}v</span>
                   <span class="text-xs text-green-400">+{fmResults.scores[entry.playerId] ?? 0}</span>
                 </div>
-                <p class="text-xs text-gray-400 mb-1">{entry.itemName} &middot; {entry.itemCategory}</p>
-                <p class="text-sm text-gray-200 italic">"{entry.message}"</p>
+                <p class="text-xs text-app-muted mb-1">{entry.itemName} &middot; {entry.itemCategory}</p>
+                <p class="text-sm text-app-secondary italic">"{entry.message}"</p>
               </div>
             {/each}
           </div>

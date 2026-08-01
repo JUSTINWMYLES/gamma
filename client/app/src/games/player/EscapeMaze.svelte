@@ -277,41 +277,41 @@
 
 {#if subPhase === "waiting"}
   <!-- Waiting for maze generation -->
-  <div class="flex-1 flex flex-col items-center justify-center p-6">
-    <div class="w-16 h-16 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin mb-4"></div>
-    <p class="text-gray-400 text-lg">Generating maze...</p>
+  <div class="flex-1 flex flex-col items-center justify-center p-6" style="--game-accent: #10b981; --game-accent-strong: #059669;">
+    <div class="w-16 h-16 border-4 border-game-accent border-t-transparent rounded-full animate-spin mb-4"></div>
+    <p class="text-app-muted text-lg">Generating maze...</p>
   </div>
 
 {:else if subPhase === "escaped"}
   <!-- Escaped! -->
-  <div class="flex-1 flex flex-col items-center justify-center p-6 bg-gradient-to-b from-green-900/30 to-gray-900">
+  <div class="flex-1 flex flex-col items-center justify-center p-6 bg-gradient-to-b from-green-900/30 to-gray-900" style="--game-accent: #10b981; --game-accent-strong: #059669;">
     <div class="text-6xl mb-4">&#x1f3c6;</div>
     <h2 class="text-3xl font-black text-green-400 mb-2">ESCAPED!</h2>
-    <p class="text-gray-300 text-lg">
+    <p class="text-app-secondary text-lg">
       #{escapeOrder} finish &mdash; {(escapeTimeMs / 1000).toFixed(1)}s
     </p>
-    <p class="text-gray-500 text-sm mt-4">Waiting for others...</p>
+    <p class="text-app-faint text-sm mt-4">Waiting for others...</p>
   </div>
 
 {:else if subPhase === "time_up"}
   <!-- Time's up -->
-  <div class="flex-1 flex flex-col items-center justify-center p-6">
+  <div class="flex-1 flex flex-col items-center justify-center p-6" style="--game-accent: #10b981; --game-accent-strong: #059669;">
     <div class="text-5xl mb-4">&#x23F0;</div>
     <h2 class="text-2xl font-black text-red-400 mb-2">TIME'S UP</h2>
-    <p class="text-gray-400">You didn't escape this time.</p>
+    <p class="text-app-muted">You didn't escape this time.</p>
   </div>
 
 {:else if subPhase === "playing" && gameMode === "individual"}
   <!-- Individual mode: D-pad controls -->
-  <div class="flex-1 flex flex-col select-none" data-testid="maze-individual">
+  <div class="flex-1 flex flex-col select-none" style="--game-accent: #10b981; --game-accent-strong: #059669;" data-testid="maze-individual">
     <!-- Top HUD -->
-    <div class="px-4 py-3 bg-gray-900/80 flex items-center gap-3">
+    <div class="px-4 py-3 bg-app-overlay flex items-center gap-3">
       <div class="flex-1">
-        <p class="text-xs text-gray-400">Escaped</p>
+        <p class="text-xs text-app-muted">Escaped</p>
         <p class="text-sm font-bold text-green-400">{finishCount}</p>
       </div>
       <div class="text-right">
-        <p class="text-2xl font-mono font-black {timeLeftSecs < 10 ? 'text-red-400' : 'text-white'}">{timeLeftSecs}</p>
+        <p class="text-2xl font-mono font-black {timeLeftSecs < 10 ? 'text-red-400' : 'text-app-primary'}">{timeLeftSecs}</p>
       </div>
     </div>
 
@@ -333,28 +333,28 @@
       on:keydown={handleKeydown}
     >
       <!-- Visual direction hints (subtle arrows at edges) -->
-      <div class="absolute top-3 left-1/2 -translate-x-1/2 text-gray-600 text-xl pointer-events-none select-none">&#x25B2;</div>
-      <div class="absolute bottom-3 left-1/2 -translate-x-1/2 text-gray-600 text-xl pointer-events-none select-none">&#x25BC;</div>
-      <div class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-600 text-xl pointer-events-none select-none">&#x25C0;</div>
-      <div class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-600 text-xl pointer-events-none select-none">&#x25B6;</div>
+      <div class="absolute top-3 left-1/2 -translate-x-1/2 text-app-dim text-xl pointer-events-none select-none">&#x25B2;</div>
+      <div class="absolute bottom-3 left-1/2 -translate-x-1/2 text-app-dim text-xl pointer-events-none select-none">&#x25BC;</div>
+      <div class="absolute left-3 top-1/2 -translate-y-1/2 text-app-dim text-xl pointer-events-none select-none">&#x25C0;</div>
+      <div class="absolute right-3 top-1/2 -translate-y-1/2 text-app-dim text-xl pointer-events-none select-none">&#x25B6;</div>
 
       <!-- Center tap indicator -->
-      <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-12 h-12 rounded-full bg-gray-800/60 border border-gray-700 flex items-center justify-center pointer-events-none">
-        <span class="text-xs text-gray-500">+</span>
+      <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-12 h-12 rounded-full bg-app-overlay border border-app flex items-center justify-center pointer-events-none">
+        <span class="text-xs text-app-faint">+</span>
       </div>
     </div>
   </div>
 
 {:else if subPhase === "playing" && gameMode === "team"}
   <!-- Team mode: shake controls -->
-  <div class="flex-1 flex flex-col select-none" data-testid="maze-team">
+  <div class="flex-1 flex flex-col select-none" style="--game-accent: #10b981; --game-accent-strong: #059669;" data-testid="maze-team">
     <!-- Top HUD -->
-    <div class="px-4 py-3 bg-gray-900/80 flex items-center gap-3">
+    <div class="px-4 py-3 bg-app-overlay flex items-center gap-3">
       <div class="flex-1">
-        <p class="text-xs text-gray-400">Team {teamId + 1}</p>
+        <p class="text-xs text-app-muted">Team {teamId + 1}</p>
       </div>
       <div class="text-right">
-        <p class="text-2xl font-mono font-black {timeLeftSecs < 10 ? 'text-red-400' : 'text-white'}">{timeLeftSecs}</p>
+        <p class="text-2xl font-mono font-black {timeLeftSecs < 10 ? 'text-red-400' : 'text-app-primary'}">{timeLeftSecs}</p>
       </div>
     </div>
 
@@ -372,8 +372,8 @@
       </div>
 
       <div class="text-center">
-        <h2 class="text-2xl font-black text-white mb-1">You move {directionLabel}</h2>
-        <p class="text-gray-400 text-sm">
+        <h2 class="text-2xl font-black text-app-primary mb-1">You move {directionLabel}</h2>
+        <p class="text-app-muted text-sm">
           {motionGranted ? 'Shake your phone to move!' : 'Motion was not enabled in the lobby.'}
         </p>
       </div>
@@ -388,8 +388,8 @@
       <button
         class="px-8 py-4 rounded-2xl text-lg shadow-lg transition-transform
           {motionGranted
-            ? 'bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-400 text-white font-bold active:scale-95'
-            : 'bg-gray-800 text-gray-500 cursor-not-allowed font-semibold'}"
+            ? 'bg-game-accent hover:bg-game-accent-strong font-bold active:scale-95'
+            : 'bg-app-surface-alt text-app-faint cursor-not-allowed font-semibold'}"
         style="touch-action:manipulation"
         on:touchstart|preventDefault={() => room.send("game_input", { action: "shake" })}
         on:click={() => room.send("game_input", { action: "shake" })}
@@ -399,15 +399,15 @@
       </button>
 
       <!-- Team roster -->
-      <div class="w-full max-w-xs bg-gray-800/60 rounded-xl p-3">
-        <p class="text-xs text-gray-400 uppercase tracking-widest mb-2">Your Team</p>
+      <div class="w-full max-w-xs bg-app-overlay rounded-xl p-3">
+        <p class="text-xs text-app-muted uppercase tracking-widest mb-2">Your Team</p>
         {#each teamMembers as member}
-          <div class="flex items-center gap-2 py-1 {member.id === me?.id ? 'text-indigo-400 font-bold' : 'text-gray-300'}">
+          <div class="flex items-center gap-2 py-1 {member.id === me?.id ? 'text-game-accent font-bold' : 'text-app-secondary'}">
             <span class="w-6 text-center font-mono">
               {member.direction === "up" ? "^" : member.direction === "down" ? "v" : member.direction === "left" ? "<" : ">"}
             </span>
             <span class="text-sm">{member.name}</span>
-            <span class="text-xs text-gray-500 ml-auto">{member.direction}</span>
+            <span class="text-xs text-app-faint ml-auto">{member.direction}</span>
           </div>
         {/each}
       </div>

@@ -212,7 +212,7 @@
   $: player2 = state.players.get(player2Id);
 </script>
 
-<div class="western-standoff-theme flex flex-1 flex-col bg-[radial-gradient(circle_at_top,rgba(251,191,36,0.18),transparent_35%),linear-gradient(180deg,#1c0f07_0%,#09090b_100%)] p-10 text-white" data-testid="western-standoff-tv">
+<div class="western-standoff-theme flex flex-1 flex-col bg-[radial-gradient(circle_at_top,rgba(251,191,36,0.18),transparent_35%),linear-gradient(180deg,#1c0f07_0%,#09090b_100%)] p-10 text-white" data-testid="western-standoff-tv" style="--game-accent: #f59e0b; --game-accent-strong: #d97706;">
   <div class="mb-8 flex items-start justify-between">
     <div>
       <p class="text-sm uppercase tracking-[0.4em] text-amber-300">Western Standoff</p>

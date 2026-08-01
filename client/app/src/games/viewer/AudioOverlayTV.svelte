@@ -388,43 +388,43 @@
   }
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" data-testid="audio-overlay-tv">
+<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" style="--game-accent: #a855f7; --game-accent-strong: #9333ea;" data-testid="audio-overlay-tv">
 
   <!-- Round header -->
-  <p class="text-sm text-gray-400 uppercase tracking-widest">
+  <p class="text-sm text-app-muted uppercase tracking-widest">
     Audio Overlay
   </p>
 
   {#if roundSkipped}
     <div class="text-center space-y-4">
       <h1 class="text-3xl font-black text-yellow-400">Round Skipped</h1>
-      <p class="text-xl text-gray-300">{skipReason}</p>
+      <p class="text-xl text-app-secondary">{skipReason}</p>
     </div>
 
   {:else if subPhase === "waiting"}
     <div class="text-center space-y-4">
       <h1 class="text-4xl font-black text-purple-400">Audio Overlay</h1>
-      <p class="text-xl text-gray-300">Getting ready...</p>
+      <p class="text-xl text-app-secondary">Getting ready...</p>
     </div>
 
   {:else if subPhase === "category_selection"}
     <!-- Category Selection — TV shows who is choosing + available categories -->
     <div class="text-center space-y-8 w-full max-w-4xl">
       <h1 class="text-4xl font-black text-purple-400">Choose a Category!</h1>
-      <p class="text-2xl text-gray-300">
-        <span class="font-bold text-white">{categoryChooserName}</span> is picking the theme...
+      <p class="text-2xl text-app-secondary">
+        <span class="font-bold text-app-primary">{categoryChooserName}</span> is picking the theme...
       </p>
-      <p class="text-6xl font-mono font-black text-white">
+      <p class="text-6xl font-mono font-black text-app-primary">
         {Math.ceil(categoryTimeLeft)}
       </p>
 
       <!-- Available categories grid -->
       <div class="grid grid-cols-4 gap-4 max-w-3xl mx-auto">
         {#each categories as cat}
-          <div class="bg-gray-800 rounded-2xl p-5 text-center space-y-2 border-2 border-gray-700 transition-all hover:border-purple-500">
+          <div class="bg-app-surface-alt rounded-2xl p-5 text-center space-y-2 border-2 border-app transition-all hover:border-purple-500">
             <span class="text-4xl block">{CATEGORY_ICONS[cat.icon] ?? '?'}</span>
-            <p class="font-bold text-white text-lg">{cat.name}</p>
-            <p class="text-xs text-gray-400">{cat.description}</p>
+            <p class="font-bold text-app-primary text-lg">{cat.name}</p>
+            <p class="text-xs text-app-muted">{cat.description}</p>
           </div>
         {/each}
       </div>
@@ -433,7 +433,7 @@
   {:else if subPhase === "category_reveal"}
     <!-- Category Reveal — big animated display of chosen category -->
     <div class="text-center space-y-6">
-      <p class="text-xl text-gray-400">
+      <p class="text-xl text-app-muted">
         {categoryChooserName} chose...
       </p>
       {#if chosenCategory}
@@ -441,7 +441,7 @@
           <span class="text-[120px] block">{CATEGORY_ICONS[chosenCategory.icon] ?? '?'}</span>
         </div>
         <h1 class="text-6xl font-black text-purple-400">{chosenCategory.name}</h1>
-        <p class="text-xl text-gray-300">{chosenCategory.description}</p>
+        <p class="text-xl text-app-secondary">{chosenCategory.description}</p>
       {/if}
     </div>
 
@@ -454,16 +454,16 @@
           {CATEGORY_ICONS[gifCategoryInfo.icon] ?? ''} {gifCategoryInfo.name}
         </p>
       {/if}
-      <p class="text-7xl font-mono font-black text-white">
+      <p class="text-7xl font-mono font-black text-app-primary">
         {Math.ceil(selectionTimeLeft)}
       </p>
-      <p class="text-xl text-gray-300">Players are browsing the GIF pool on their phones...</p>
+      <p class="text-xl text-app-secondary">Players are browsing the GIF pool on their phones...</p>
 
       <!-- Player status -->
       <div class="flex gap-4 justify-center flex-wrap">
         {#each [...state.players.values()] as p}
-          <div class="px-5 py-3 bg-gray-800 rounded-xl text-center min-w-[120px]">
-            <p class="font-semibold text-white">{p.name}</p>
+          <div class="px-5 py-3 bg-app-surface-alt rounded-xl text-center min-w-[120px]">
+            <p class="font-semibold text-app-primary">{p.name}</p>
             <p class="text-xs mt-1 {p.isReady ? 'text-green-400' : 'text-yellow-400 animate-pulse'}">
               {p.isReady ? 'Picked!' : 'Browsing...'}
             </p>
@@ -473,11 +473,11 @@
 
       <!-- Progress -->
       <div class="w-full max-w-md mx-auto">
-        <div class="flex justify-between text-sm text-gray-400 mb-1">
+        <div class="flex justify-between text-sm text-app-muted mb-1">
           <span>Selections</span>
           <span>{selectionsSubmitted} / {selectionsTotal}</span>
         </div>
-        <div class="h-4 bg-gray-700 rounded-full overflow-hidden">
+        <div class="h-4 bg-app-surface-dim rounded-full overflow-hidden">
           <div
             class="h-full bg-purple-500 rounded-full transition-all"
             style="width:{selectionsTotal > 0 ? (selectionsSubmitted / selectionsTotal) * 100 : 0}%"
@@ -491,28 +491,28 @@
     <div class="text-center space-y-6 w-full max-w-3xl">
       <h1 class="text-3xl font-black text-red-400 animate-pulse">Recording Live!</h1>
 
-      <div class="rounded-2xl bg-gray-800 shadow-2xl p-10 space-y-6">
-        <p class="text-sm text-gray-400 uppercase tracking-widest">Now dubbing...</p>
-        <p class="text-5xl font-black text-white">{recorderName}</p>
-        <p class="text-lg text-gray-400">
+      <div class="rounded-2xl bg-app-surface-alt shadow-2xl p-10 space-y-6">
+        <p class="text-sm text-app-muted uppercase tracking-widest">Now dubbing...</p>
+        <p class="text-5xl font-black text-app-primary">{recorderName}</p>
+        <p class="text-lg text-app-muted">
           Recording their audio {recordingMode === 'record_own' ? 'for their own GIF' : 'for a shuffled GIF'}...
         </p>
 
         <!-- Recording indicator -->
         <div class="flex items-center justify-center gap-2">
           <div class="px-4 py-2 bg-red-600 rounded-full flex items-center gap-2">
-            <div class="w-3 h-3 rounded-full bg-white animate-pulse"></div>
-            <span class="text-white text-sm font-bold">
+            <div class="w-3 h-3 rounded-full bg-app-inverse animate-pulse"></div>
+            <span class="text-app-primary text-sm font-bold">
               {recorderSubmitted ? 'DONE' : 'REC'}
             </span>
           </div>
         </div>
 
-        <p class="text-sm text-gray-500">Each take can be up to {Math.ceil(maxClipDurationMs / 1000)} seconds.</p>
+        <p class="text-sm text-app-faint">Each take can be up to {Math.ceil(maxClipDurationMs / 1000)} seconds.</p>
       </div>
 
       <!-- Timer -->
-      <p class="text-5xl font-mono font-black {recordingTimeLeft < 10 ? 'text-red-400' : 'text-white'}">
+      <p class="text-5xl font-mono font-black {recordingTimeLeft < 10 ? 'text-red-400' : 'text-app-primary'}">
         {Math.ceil(recordingTimeLeft)}
       </p>
 
@@ -534,22 +534,22 @@
   {:else if subPhase === "recording_prepare"}
     <div class="text-center space-y-6 w-full max-w-3xl">
       <p class="text-sm uppercase tracking-[0.35em] text-yellow-400">Get Ready</p>
-      <h1 class="text-5xl font-black text-white">{recorderName}</h1>
-      <p class="text-xl text-gray-300">is up next to record</p>
-      <p class="text-7xl font-mono font-black text-white">{Math.ceil(recordingTimeLeft)}</p>
-      <p class="text-gray-500">They can hold to record and retry as many times as they want in their 60 second turn.</p>
+      <h1 class="text-5xl font-black text-app-primary">{recorderName}</h1>
+      <p class="text-xl text-app-secondary">is up next to record</p>
+      <p class="text-7xl font-mono font-black text-app-primary">{Math.ceil(recordingTimeLeft)}</p>
+      <p class="text-app-faint">They can hold to record and retry as many times as they want in their 60 second turn.</p>
     </div>
 
   {:else if subPhase === "playback"}
     <!-- Playback: show GIF + play audio -->
     <div class="w-full max-w-3xl text-center space-y-4">
-      <p class="text-sm text-gray-400 uppercase tracking-widest">Presenting...</p>
-      <h2 class="text-4xl font-black text-white">{playbackName}</h2>
-      <p class="text-gray-400">
+      <p class="text-sm text-app-muted uppercase tracking-widest">Presenting...</p>
+      <h2 class="text-4xl font-black text-app-primary">{playbackName}</h2>
+      <p class="text-app-muted">
         {playbackIntroOnly ? 'Intro: watch the GIF first' : `Audio playing now (${(playbackAudioDurationMs / 1000).toFixed(1)}s)`}
       </p>
 
-      <div class="relative rounded-2xl overflow-hidden bg-gray-800 shadow-2xl">
+      <div class="relative rounded-2xl overflow-hidden bg-app-surface-alt shadow-2xl">
         {#if playbackGifUrl}
           <img
             src={playbackGifUrl}
@@ -576,26 +576,26 @@
   {:else if subPhase === "playback_done"}
     <div class="text-center space-y-4">
       <h1 class="text-3xl font-bold text-purple-400">All Entries Played!</h1>
-      <p class="text-xl text-gray-300">Time to vote...</p>
+      <p class="text-xl text-app-secondary">Time to vote...</p>
     </div>
 
   {:else if subPhase === "voting"}
     <!-- Voting in progress -->
     <div class="text-center space-y-6 w-full max-w-2xl">
       <h1 class="text-3xl font-bold text-purple-400">Vote Now!</h1>
-      <p class="text-6xl font-mono font-black {votingTimeLeft < 5 ? 'text-red-400' : 'text-white'}">
+      <p class="text-6xl font-mono font-black {votingTimeLeft < 5 ? 'text-red-400' : 'text-app-primary'}">
         {Math.ceil(votingTimeLeft)}
       </p>
-      <p class="text-xl text-gray-300">Who had the best audio overlay?</p>
+      <p class="text-xl text-app-secondary">Who had the best audio overlay?</p>
 
       <!-- Contestants -->
       <div class="flex gap-4 justify-center flex-wrap">
         {#each votingEntries as entry}
-          <div class="w-52 bg-gray-800 rounded-xl overflow-hidden text-center">
+          <div class="w-52 bg-app-surface-alt rounded-xl overflow-hidden text-center">
             <img src={entry.gifUrl} alt={entry.gifLabel} class="w-full h-28 object-cover" />
             <div class="px-4 py-3">
-              <p class="font-bold text-white text-lg">{entry.playerName}</p>
-              <p class="text-xs text-gray-400 truncate mt-1">{entry.gifLabel}</p>
+              <p class="font-bold text-app-primary text-lg">{entry.playerName}</p>
+              <p class="text-xs text-app-muted truncate mt-1">{entry.gifLabel}</p>
             </div>
           </div>
         {/each}
@@ -603,11 +603,11 @@
 
       <!-- Vote progress bar -->
       <div class="w-full max-w-md mx-auto">
-        <div class="flex justify-between text-sm text-gray-400 mb-1">
+        <div class="flex justify-between text-sm text-app-muted mb-1">
           <span>Votes in</span>
           <span>{votesIn} / {totalVoters}</span>
         </div>
-        <div class="h-4 bg-gray-700 rounded-full overflow-hidden">
+        <div class="h-4 bg-app-surface-dim rounded-full overflow-hidden">
           <div
             class="h-full bg-purple-500 rounded-full transition-all"
             style="width:{totalVoters > 0 ? (votesIn / totalVoters) * 100 : 0}%"
@@ -643,34 +643,34 @@
         {/if}
 
         <!-- All entries ranked -->
-        <div class="bg-gray-800 rounded-xl p-4">
-          <p class="text-xs text-gray-400 uppercase tracking-widest mb-3 text-center">Scores</p>
+        <div class="bg-app-surface-alt rounded-xl p-4">
+          <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">Scores</p>
           <div class="space-y-2">
             {#each sortedResults as entry, i}
               {@const score = results.scores[entry.playerId] ?? 0}
               {@const isWinner = entry.playerId === results.winner}
               {@const resultPlayer = state.players.get(entry.playerId)}
               <div class="flex items-center gap-3">
-                <span class="w-6 text-center text-gray-500 font-mono text-sm">{i + 1}.</span>
+                <span class="w-6 text-center text-app-faint font-mono text-sm">{i + 1}.</span>
                 {#if resultPlayer}
                   <PlayerIcon player={resultPlayer} size={28} />
                 {:else}
-                  <div class="w-7 h-7 rounded-full bg-gray-700"></div>
+                  <div class="w-7 h-7 rounded-full bg-app-surface-dim"></div>
                 {/if}
-                <span class="w-28 truncate font-semibold text-white">
+                <span class="w-28 truncate font-semibold text-app-primary">
                   {entry.playerName}
                   {#if isWinner}
                     <span class="text-yellow-400 text-xs ml-1">★</span>
                   {/if}
                 </span>
-                <div class="flex-1 h-6 bg-gray-700 rounded-full overflow-hidden">
+                <div class="flex-1 h-6 bg-app-surface-dim rounded-full overflow-hidden">
                   <div
-                    class="h-full rounded-full transition-all {isWinner ? 'bg-yellow-500' : score > 0 ? 'bg-purple-500' : 'bg-gray-600'}"
+                    class="h-full rounded-full transition-all {isWinner ? 'bg-yellow-500' : score > 0 ? 'bg-purple-500' : 'bg-app-surface-dim'}"
                     style="width:{score > 0 ? Math.min(100, (score / 200) * 100) : 0}%"
                   ></div>
                 </div>
-                <span class="w-10 text-right text-xs text-gray-400">{entry.voteCount}v</span>
-                <span class="w-16 text-right font-mono {score > 0 ? 'text-green-400' : 'text-gray-500'}">
+                <span class="w-10 text-right text-xs text-app-muted">{entry.voteCount}v</span>
+                <span class="w-16 text-right font-mono {score > 0 ? 'text-green-400' : 'text-app-faint'}">
                   +{score}
                 </span>
               </div>
@@ -679,15 +679,15 @@
         </div>
 
         <!-- Overall standings -->
-        <div class="bg-gray-800 rounded-xl p-4">
-          <p class="text-xs text-gray-400 uppercase tracking-widest mb-3 text-center">Top 5 Overall Standings</p>
+        <div class="bg-app-surface-alt rounded-xl p-4">
+          <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">Top 5 Overall Standings</p>
           <div class="space-y-1">
             {#each topFivePlayers as p, i}
               <div class="flex items-center gap-3">
-                <span class="w-6 text-center text-gray-500 font-mono text-sm">{i + 1}.</span>
+                <span class="w-6 text-center text-app-faint font-mono text-sm">{i + 1}.</span>
                 <PlayerIcon player={p} size={24} />
-                <span class="flex-1 truncate font-semibold text-white">{p.name}</span>
-                <span class="font-mono text-lg font-bold text-white">{p.score}</span>
+                <span class="flex-1 truncate font-semibold text-app-primary">{p.name}</span>
+                <span class="font-mono text-lg font-bold text-app-primary">{p.score}</span>
               </div>
             {/each}
           </div>

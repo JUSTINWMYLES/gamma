@@ -233,18 +233,18 @@
   $: canVote = myRole === "normal" && votingOpen && !voteConfirmed;
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-6 p-6" data-testid="odd-one-out">
+<div class="flex-1 flex flex-col items-center justify-center gap-6 p-6" style="--game-accent: #d946ef; --game-accent-strong: #c026d3;" data-testid="odd-one-out">
 
   {#if roundSkipped}
     <!-- Round was skipped (e.g. not enough players) -->
     <div class="text-center space-y-3">
       <h2 class="text-xl font-black text-yellow-400">Round Skipped</h2>
-      <p class="text-gray-300">{skipReason}</p>
+      <p class="text-app-secondary">{skipReason}</p>
     </div>
 
   {:else if subPhase === "waiting"}
     <!-- Waiting for server to assign prompt -->
-    <p class="text-gray-400 text-center">Getting ready...</p>
+    <p class="text-app-muted text-center">Getting ready...</p>
 
   {:else if subPhase === "prompt"}
     <!-- Prompt display + acknowledge -->
@@ -254,30 +254,30 @@
         <h2 class="text-xl font-black text-red-400">You Are the Odd One Out!</h2>
         <div class="bg-red-900/40 border border-red-600 rounded-xl p-6">
           <p class="text-xs text-red-400 uppercase tracking-widest mb-2">Your Secret Action</p>
-          <p class="text-lg font-semibold text-white">{myPrompt}</p>
+          <p class="text-lg font-semibold text-app-primary">{myPrompt}</p>
         </div>
-        <p class="text-xs text-gray-400">
+        <p class="text-xs text-app-muted">
           Perform this action during observation windows. Try not to get caught!
           You earn points when others guess wrong.
         </p>
       {:else}
         <!-- NORMAL player: no action prompt, just told they're normal -->
-        <h2 class="text-xl font-black text-indigo-400">You Are Normal</h2>
+        <h2 class="text-xl font-black text-game-accent">You Are Normal</h2>
         <div class="bg-indigo-900/40 border border-indigo-600 rounded-xl p-6">
-          <p class="text-lg font-semibold text-white">Watch everyone carefully!</p>
-          <p class="text-sm text-gray-400 mt-2">
+          <p class="text-lg font-semibold text-app-primary">Watch everyone carefully!</p>
+          <p class="text-sm text-app-muted mt-2">
             One or more players have a secret action. Spot who's doing something different.
           </p>
         </div>
-        <p class="text-xs text-gray-400">
+        <p class="text-xs text-app-muted">
           You can vote at any time during the observation windows.
         </p>
       {/if}
-      <p class="text-xs text-gray-500">
+      <p class="text-xs text-app-faint">
         There will be {windowCount} observation windows of {windowDurationMs / 1000}s each.
       </p>
       <button
-        class="w-full py-4 rounded-xl text-lg font-bold bg-indigo-600 active:bg-indigo-500 text-white transition-all active:scale-95"
+        class="w-full py-4 rounded-xl text-lg font-bold bg-game-accent transition-all active:scale-95"
         on:click={acknowledgePrompt}
       >Got it!</button>
     </div>
@@ -286,10 +286,10 @@
     <!-- Observation window -->
     <div class="w-full max-w-sm space-y-4">
       <div class="text-center">
-        <p class="text-xs text-gray-400 uppercase tracking-widest">
+        <p class="text-xs text-app-muted uppercase tracking-widest">
           Window {currentWindow} / {totalWindows}
         </p>
-        <p class="text-5xl font-mono font-black text-white mt-2" data-testid="window-timer">
+        <p class="text-5xl font-mono font-black text-app-primary mt-2" data-testid="window-timer">
           {Math.ceil(windowTimeLeft)}
         </p>
       </div>
@@ -298,22 +298,22 @@
         <!-- ODD: show their action reminder -->
         <div class="bg-red-900/40 border border-red-600 rounded-xl p-4 text-center">
           <p class="text-xs text-red-400 uppercase tracking-widest mb-1">Your Action</p>
-          <p class="text-sm text-white font-medium">{myPrompt}</p>
+          <p class="text-sm text-app-primary font-medium">{myPrompt}</p>
         </div>
-        <p class="text-xs text-gray-500 text-center">Perform your action. Don't get caught!</p>
+        <p class="text-xs text-app-faint text-center">Perform your action. Don't get caught!</p>
       {:else}
         <!-- NORMAL: show the odd prompt (what to look for) + vote buttons -->
         {#if oddPrompt}
           <div class="bg-indigo-900/50 border border-indigo-600 rounded-xl p-3 text-center">
-            <p class="text-xs text-indigo-400 uppercase tracking-widest mb-1">Look For This Action</p>
+            <p class="text-xs text-game-accent uppercase tracking-widest mb-1">Look For This Action</p>
             <p class="text-sm text-indigo-200 font-medium">{oddPrompt}</p>
           </div>
         {/if}
 
         <!-- Inline voting during observation -->
         {#if canVote}
-          <div class="border-t border-gray-700 pt-3">
-            <p class="text-xs text-indigo-400 uppercase tracking-widest text-center mb-2">
+          <div class="border-t border-app pt-3">
+            <p class="text-xs text-game-accent uppercase tracking-widest text-center mb-2">
               Vote when you're ready
             </p>
             <div class="space-y-2">
@@ -321,8 +321,8 @@
                 <button
                   class="w-full text-left px-4 py-2 rounded-lg border transition-colors text-sm
                     {myVote === player.id
-                      ? 'border-indigo-500 bg-indigo-900 text-white'
-                      : 'border-gray-700 bg-gray-800 text-gray-300 active:border-indigo-500'}"
+                      ? 'border-game-accent bg-indigo-900 text-app-primary'
+                      : 'border-app bg-app-surface-alt text-app-secondary active:border-indigo-500'}"
                   on:click={() => castVote(player.id)}
                   disabled={!!myVote}
                 >
@@ -340,27 +340,27 @@
 
       <!-- Vote progress (shown to all) -->
       {#if votesIn > 0}
-        <p class="text-xs text-gray-500 text-center">{votesIn}/{totalVoters} votes in</p>
+        <p class="text-xs text-app-faint text-center">{votesIn}/{totalVoters} votes in</p>
       {/if}
     </div>
 
   {:else if subPhase === "paused"}
     <!-- Between windows -->
     <div class="text-center space-y-3">
-      <p class="text-gray-400">Next window in...</p>
-      <p class="text-4xl font-mono font-black text-indigo-400">
+      <p class="text-app-muted">Next window in...</p>
+      <p class="text-4xl font-mono font-black text-game-accent">
         {Math.ceil(pauseTimeLeft)}
       </p>
 
       {#if isOdd}
-        <p class="text-xs text-gray-500">Get ready to perform your action again</p>
+        <p class="text-xs text-app-faint">Get ready to perform your action again</p>
       {:else if canVote}
-        <p class="text-xs text-indigo-400">You can still vote below</p>
+        <p class="text-xs text-game-accent">You can still vote below</p>
         <div class="space-y-2 max-w-xs mx-auto">
           {#each votablePlayers as player}
             <button
               class="w-full text-left px-4 py-2 rounded-lg border transition-colors text-sm
-                border-gray-700 bg-gray-800 text-gray-300 active:border-indigo-500"
+                border-app bg-app-surface-alt text-app-secondary active:border-indigo-500"
               on:click={() => castVote(player.id)}
               disabled={!!myVote}
             >
@@ -379,13 +379,13 @@
     <!-- Final voting window (last chance) -->
     <div class="w-full max-w-sm space-y-4">
       <div class="text-center">
-        <h2 class="text-xl font-black text-indigo-400">
+        <h2 class="text-xl font-black text-game-accent">
           {isOdd ? "Survive!" : "Last Chance to Vote!"}
         </h2>
-        <p class="text-sm text-gray-400 mt-1">
+        <p class="text-sm text-app-muted mt-1">
           {Math.ceil(votingTimeLeft)}s remaining
           {#if votesIn > 0}
-            <span class="ml-2 text-gray-500">({votesIn}/{totalVoters} voted)</span>
+            <span class="ml-2 text-app-faint">({votesIn}/{totalVoters} voted)</span>
           {/if}
         </p>
       </div>
@@ -409,8 +409,8 @@
             <button
               class="w-full text-left px-4 py-3 rounded-lg border transition-colors
                 {myVote === player.id
-                  ? 'border-indigo-500 bg-indigo-900 text-white'
-                  : 'border-gray-700 bg-gray-800 text-gray-300 active:border-indigo-500'}"
+                  ? 'border-game-accent bg-indigo-900 text-app-primary'
+                  : 'border-app bg-app-surface-alt text-app-secondary active:border-indigo-500'}"
               on:click={() => castVote(player.id)}
               disabled={!!myVote}
             >
@@ -424,16 +424,16 @@
   {:else if subPhase === "results"}
     <!-- Round results -->
     <div class="w-full max-w-sm space-y-4 text-center">
-      <h2 class="text-xl font-black text-indigo-400">Round Results</h2>
+      <h2 class="text-xl font-black text-game-accent">Round Results</h2>
 
       {#if results}
         <!-- Who was odd -->
-        <div class="bg-gray-800 rounded-xl p-4">
-          <p class="text-xs text-gray-400 uppercase tracking-widest mb-2">The odd one(s) out:</p>
+        <div class="bg-app-surface-alt rounded-xl p-4">
+          <p class="text-xs text-app-muted uppercase tracking-widest mb-2">The odd one(s) out:</p>
           <div class="flex gap-2 justify-center flex-wrap">
             {#each results.oddPlayerIds as oddId}
               {@const oddPlayer = state.players.get(oddId)}
-              <span class="px-3 py-1 bg-indigo-900 border border-indigo-500 rounded-full text-sm font-bold text-white">
+              <span class="px-3 py-1 bg-indigo-900 border border-game-accent rounded-full text-sm font-bold text-app-primary">
                 {oddPlayer?.name ?? oddId}
               </span>
             {/each}
@@ -441,23 +441,23 @@
         </div>
 
         <!-- Prompts -->
-        <div class="bg-gray-800 rounded-xl p-4 text-sm space-y-2">
+        <div class="bg-app-surface-alt rounded-xl p-4 text-sm space-y-2">
           <div class="text-left">
-            <span class="text-gray-400">Normal:</span>
-            <span class="text-gray-200 ml-1">(no action — just observe)</span>
+            <span class="text-app-muted">Normal:</span>
+            <span class="text-app-secondary ml-1">(no action — just observe)</span>
           </div>
           <div class="text-left">
-            <span class="text-gray-400">Odd:</span>
+            <span class="text-app-muted">Odd:</span>
             <span class="text-indigo-300 ml-1">{results.promptPair.odd}</span>
           </div>
         </div>
 
         <!-- Your score -->
-        <div class="bg-gray-800 rounded-xl p-4">
-          <p class="text-xs text-gray-400 uppercase tracking-widest mb-1">
+        <div class="bg-app-surface-alt rounded-xl p-4">
+          <p class="text-xs text-app-muted uppercase tracking-widest mb-1">
             {wasOdd ? "You were the odd one!" : "You were normal"}
           </p>
-          <p class="text-3xl font-black {myScore > 0 ? 'text-green-400' : 'text-gray-500'}">
+          <p class="text-3xl font-black {myScore > 0 ? 'text-green-400' : 'text-app-faint'}">
             +{myScore}
           </p>
         </div>

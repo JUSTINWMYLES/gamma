@@ -281,19 +281,19 @@
   $: iWasLoser = resultLoserId === me?.id;
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-6 p-6" data-testid="hot-potato">
+<div class="flex-1 flex flex-col items-center justify-center gap-6 p-6" style="--game-accent: #f97316; --game-accent-strong: #ea580c;" data-testid="hot-potato">
 
   {#if roundSkipped}
     <div class="text-center space-y-3">
       <h2 class="text-xl font-black text-yellow-400">Round Skipped</h2>
-      <p class="text-gray-300">{skipReason}</p>
+      <p class="text-app-secondary">{skipReason}</p>
     </div>
 
   {:else if subPhase === "waiting"}
     <div class="text-center space-y-3">
       <p class="text-5xl">🥔</p>
-      <p class="text-gray-400">Get ready...</p>
-      <p class="text-xs text-gray-500">A phone is about to become the hot potato!</p>
+      <p class="text-app-muted">Get ready...</p>
+      <p class="text-xs text-app-faint">A phone is about to become the hot potato!</p>
     </div>
 
   {:else if subPhase === "i_am_potato"}
@@ -311,7 +311,7 @@
         <!-- First pass: instruct the potato device owner -->
         <div class="space-y-2">
           <p class="text-lg font-black text-red-400">YOUR PHONE IS THE POTATO!</p>
-          <p class="text-base text-gray-300">
+          <p class="text-base text-app-secondary">
             Hand this phone to
           </p>
           <p class="text-3xl font-black text-orange-400">{targetName}</p>
@@ -332,7 +332,7 @@
         I'M {targetName.toUpperCase()} — I HAVE IT!
       </button>
 
-      <p class="text-xs text-gray-500">
+      <p class="text-xs text-app-faint">
         {passNumber} pass{passNumber !== 1 ? "es" : ""} so far
       </p>
     </div>
@@ -340,24 +340,24 @@
   {:else if subPhase === "spectating"}
     <!-- My phone is NOT the potato — waiting screen -->
     <div class="w-full max-w-sm space-y-5 text-center">
-      <div class="mx-auto w-24 h-24 bg-gray-800 border-2 border-gray-600 rounded-full flex items-center justify-center">
+      <div class="mx-auto w-24 h-24 bg-app-surface-alt border-2 border-app rounded-full flex items-center justify-center">
         <span class="text-4xl opacity-50">🥔</span>
       </div>
 
       <div class="space-y-2">
-        <p class="text-lg text-gray-400">The potato is being passed around...</p>
-        <p class="text-sm text-gray-500">
+        <p class="text-lg text-app-muted">The potato is being passed around...</p>
+        <p class="text-sm text-app-faint">
           <span class="font-bold text-orange-400">{potatoDeviceName}</span>'s phone is the potato
         </p>
         {#if lastAcceptorName}
-          <p class="text-sm text-gray-500">
-            Last accepted by <span class="text-white font-semibold">{lastAcceptorName}</span>
+          <p class="text-sm text-app-faint">
+            Last accepted by <span class="text-app-primary font-semibold">{lastAcceptorName}</span>
           </p>
         {/if}
-        <p class="text-xs text-gray-600">{passNumber} pass{passNumber !== 1 ? "es" : ""} so far</p>
+        <p class="text-xs text-app-dim">{passNumber} pass{passNumber !== 1 ? "es" : ""} so far</p>
       </div>
 
-      <p class="text-xs text-gray-600 italic">
+      <p class="text-xs text-app-dim italic">
         Wait for the potato to explode, then you'll vote!
       </p>
     </div>
@@ -367,18 +367,18 @@
     <div class="w-full max-w-sm space-y-5 text-center">
       <div class="text-7xl animate-bounce">💥</div>
       <h2 class="text-3xl font-black text-red-400">BOOM!</h2>
-      <p class="text-lg text-gray-300">
+      <p class="text-lg text-app-secondary">
         The potato exploded after <span class="font-bold text-orange-400">{explodedPassCount}</span> passes!
       </p>
-      <div class="bg-gray-800 rounded-xl p-4 space-y-2">
-        <p class="text-sm text-gray-400">
-          <span class="font-bold text-white">{explodedHolderName}</span> was holding it
+      <div class="bg-app-surface-alt rounded-xl p-4 space-y-2">
+        <p class="text-sm text-app-muted">
+          <span class="font-bold text-app-primary">{explodedHolderName}</span> was holding it
         </p>
-        <p class="text-sm text-gray-400">
-          <span class="font-bold text-white">{explodedTargetName}</span> was supposed to receive it
+        <p class="text-sm text-app-muted">
+          <span class="font-bold text-app-primary">{explodedTargetName}</span> was supposed to receive it
         </p>
       </div>
-      <p class="text-sm text-gray-500">Get ready to vote...</p>
+      <p class="text-sm text-app-faint">Get ready to vote...</p>
     </div>
 
   {:else if subPhase === "voting"}
@@ -386,13 +386,13 @@
     <div class="w-full max-w-sm space-y-4">
       <div class="text-center">
         <h2 class="text-xl font-black text-orange-400">Who Should Lose Points?</h2>
-        <p class="text-sm text-gray-400 mt-1">
+        <p class="text-sm text-app-muted mt-1">
           Was it the holder's fault or the receiver's?
         </p>
-        <p class="text-sm text-gray-500 mt-1">
+        <p class="text-sm text-app-faint mt-1">
           {Math.ceil(votingTimeLeft)}s remaining
           {#if votesIn > 0}
-            <span class="ml-2 text-gray-500">({votesIn}/{totalVoters} voted)</span>
+            <span class="ml-2 text-app-faint">({votesIn}/{totalVoters} voted)</span>
           {/if}
         </p>
       </div>
@@ -408,32 +408,32 @@
           <button
             class="w-full text-left px-4 py-4 rounded-lg border transition-colors active:scale-[0.98]
               {myVote === voteHolderId
-                ? 'border-red-500 bg-red-900 text-white'
-                : 'border-gray-700 bg-gray-800 text-gray-300 active:border-red-500'}"
+                ? 'border-red-500 bg-red-900 text-app-primary'
+                : 'border-app bg-app-surface-alt text-app-secondary active:border-red-500'}"
             on:click={() => castVote(voteHolderId)}
             disabled={!!myVote}
           >
             <p class="font-semibold text-lg">{voteHolderName}</p>
-            <p class="text-xs text-gray-400 mt-1">Was holding the potato</p>
+            <p class="text-xs text-app-muted mt-1">Was holding the potato</p>
           </button>
 
-          <div class="text-center text-xs text-gray-600 uppercase tracking-widest">or</div>
+          <div class="text-center text-xs text-app-dim uppercase tracking-widest">or</div>
 
           <!-- Vote for the target -->
           <button
             class="w-full text-left px-4 py-4 rounded-lg border transition-colors active:scale-[0.98]
               {myVote === voteTargetId
-                ? 'border-yellow-500 bg-yellow-900 text-white'
-                : 'border-gray-700 bg-gray-800 text-gray-300 active:border-yellow-500'}"
+                ? 'border-yellow-500 bg-yellow-900 text-app-primary'
+                : 'border-app bg-app-surface-alt text-app-secondary active:border-yellow-500'}"
             on:click={() => castVote(voteTargetId)}
             disabled={!!myVote}
           >
             <p class="font-semibold text-lg">{voteTargetName}</p>
-            <p class="text-xs text-gray-400 mt-1">Was supposed to receive it</p>
+            <p class="text-xs text-app-muted mt-1">Was supposed to receive it</p>
           </button>
         </div>
 
-        <p class="text-xs text-gray-600 text-center">
+        <p class="text-xs text-app-dim text-center">
           The most-voted player loses points
         </p>
       {/if}
@@ -449,13 +449,13 @@
         <p class="text-xs text-red-400 uppercase tracking-widest mb-1">Voted Out</p>
         <p class="text-2xl font-black text-red-200">{resultLoserName}</p>
         <p class="text-red-400 font-bold text-lg mt-1">-{resultLoserPenalty}</p>
-        <p class="text-xs text-gray-400 mt-1">
+        <p class="text-xs text-app-muted mt-1">
           {resultHolderVotes} voted holder · {resultTargetVotes} voted receiver
         </p>
       </div>
 
       <!-- My score -->
-      <div class="bg-gray-800 rounded-xl p-4 space-y-2">
+      <div class="bg-app-surface-alt rounded-xl p-4 space-y-2">
         {#if iWasLoser}
           <p class="text-red-400 font-bold">You were voted out!</p>
         {:else}
@@ -467,12 +467,12 @@
       </div>
 
       <!-- Stats -->
-      <div class="bg-gray-800/50 rounded-xl p-3 space-y-1">
-        <p class="text-xs text-gray-500">
+      <div class="bg-app-overlay rounded-xl p-3 space-y-1">
+        <p class="text-xs text-app-faint">
           {resultPassCount} pass{resultPassCount !== 1 ? "es" : ""} this round
         </p>
         {#if resultPassLeaderName}
-          <p class="text-xs text-gray-500">
+          <p class="text-xs text-app-faint">
             Most passes: <span class="text-orange-400 font-bold">{resultPassLeaderName}</span>
             ({resultPassLeaderCount}, +25 bonus)
           </p>

@@ -174,10 +174,10 @@
   $: sortedPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" data-testid="odd-one-out-tv">
+<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" data-testid="odd-one-out-tv" style="--game-accent: #d946ef; --game-accent-strong: #c026d3;">
 
   <!-- Round header -->
-  <p class="text-sm text-gray-400 uppercase tracking-widest">
+  <p class="text-sm text-app-muted uppercase tracking-widest">
     Odd One Out — {getRoundProgressLabel(state)}
   </p>
 
@@ -185,19 +185,19 @@
     <!-- Round was skipped (e.g. not enough players) -->
     <div class="text-center space-y-4">
       <h1 class="text-3xl font-black text-yellow-400">Round Skipped</h1>
-      <p class="text-xl text-gray-300">{skipReason}</p>
+      <p class="text-xl text-app-secondary">{skipReason}</p>
     </div>
 
   {:else if subPhase === "waiting" || subPhase === "prompts"}
     <!-- Prompts being distributed -->
     <div class="text-center space-y-4">
-      <h1 class="text-4xl font-black text-indigo-400">Check your phones!</h1>
-      <p class="text-xl text-gray-300">Each player is receiving their role...</p>
+      <h1 class="text-4xl font-black text-game-accent">Check your phones!</h1>
+      <p class="text-xl text-app-secondary">Each player is receiving their role...</p>
       <div class="flex gap-3 justify-center flex-wrap mt-4">
         {#each [...state.players.values()] as p}
-          <div class="px-4 py-2 bg-gray-800 rounded-lg text-center min-w-[100px]">
-            <p class="font-semibold text-white">{p.name}</p>
-            <p class="text-xs {p.isReady ? 'text-green-400' : 'text-gray-500'}">
+          <div class="px-4 py-2 bg-app-surface-alt rounded-lg text-center min-w-[100px]">
+            <p class="font-semibold text-app-primary">{p.name}</p>
+            <p class="text-xs {p.isReady ? 'text-green-400' : 'text-app-faint'}">
               {p.isReady ? 'Ready' : 'Reading...'}
             </p>
           </div>
@@ -208,29 +208,29 @@
   {:else if subPhase === "observing"}
     <!-- Observation window -->
     <div class="text-center space-y-6">
-      <h1 class="text-3xl font-bold text-white">Observe!</h1>
-      <p class="text-gray-400">Window {currentWindow} of {totalWindows}</p>
-      <p class="text-8xl font-mono font-black text-white" data-testid="tv-window-timer">
+      <h1 class="text-3xl font-bold text-app-primary">Observe!</h1>
+      <p class="text-app-muted">Window {currentWindow} of {totalWindows}</p>
+      <p class="text-8xl font-mono font-black text-app-primary" data-testid="tv-window-timer">
         {Math.ceil(windowTimeLeft)}
       </p>
       {#if oddPrompt}
         <div class="bg-indigo-900/50 border border-indigo-600 rounded-xl p-4 max-w-md mx-auto">
-          <p class="text-xs text-indigo-400 uppercase tracking-widest mb-2">The Odd One Out's Action</p>
+          <p class="text-xs text-game-accent uppercase tracking-widest mb-2">The Odd One Out's Action</p>
           <p class="text-xl text-indigo-200 font-semibold">{oddPrompt}</p>
         </div>
       {/if}
-      <p class="text-lg text-gray-300">Watch each other carefully... vote on your phones when ready!</p>
+      <p class="text-lg text-app-secondary">Watch each other carefully... vote on your phones when ready!</p>
 
       <!-- Live vote progress during observation -->
       {#if votingOpen && totalVoters > 0}
         <div class="w-full max-w-md mx-auto">
-          <div class="flex justify-between text-sm text-gray-400 mb-1">
+          <div class="flex justify-between text-sm text-app-muted mb-1">
             <span>Votes in</span>
             <span>{votesIn} / {totalVoters}</span>
           </div>
-          <div class="h-4 bg-gray-700 rounded-full overflow-hidden">
+          <div class="h-4 bg-app-surface-dim rounded-full overflow-hidden">
             <div
-              class="h-full bg-indigo-500 rounded-full transition-all"
+              class="h-full bg-game-accent rounded-full transition-all"
               style="width:{totalVoters > 0 ? (votesIn / totalVoters) * 100 : 0}%"
             ></div>
           </div>
@@ -241,21 +241,21 @@
   {:else if subPhase === "paused"}
     <!-- Between windows -->
     <div class="text-center space-y-4">
-      <p class="text-2xl text-gray-300">Next window in...</p>
-      <p class="text-6xl font-mono font-black text-indigo-400">
+      <p class="text-2xl text-app-secondary">Next window in...</p>
+      <p class="text-6xl font-mono font-black text-game-accent">
         {Math.ceil(pauseTimeLeft)}
       </p>
 
       <!-- Vote progress during pause -->
       {#if votingOpen && totalVoters > 0}
         <div class="w-full max-w-md mx-auto">
-          <div class="flex justify-between text-sm text-gray-400 mb-1">
+          <div class="flex justify-between text-sm text-app-muted mb-1">
             <span>Votes in</span>
             <span>{votesIn} / {totalVoters}</span>
           </div>
-          <div class="h-4 bg-gray-700 rounded-full overflow-hidden">
+          <div class="h-4 bg-app-surface-dim rounded-full overflow-hidden">
             <div
-              class="h-full bg-indigo-500 rounded-full transition-all"
+              class="h-full bg-game-accent rounded-full transition-all"
               style="width:{totalVoters > 0 ? (votesIn / totalVoters) * 100 : 0}%"
             ></div>
           </div>
@@ -266,21 +266,21 @@
   {:else if subPhase === "voting_final"}
     <!-- Final voting window (last chance) -->
     <div class="text-center space-y-6">
-      <h1 class="text-3xl font-bold text-indigo-400">Last Chance to Vote!</h1>
-      <p class="text-6xl font-mono font-black {votingTimeLeft < 5 ? 'text-red-400' : 'text-white'}" data-testid="tv-voting-timer">
+      <h1 class="text-3xl font-bold text-game-accent">Last Chance to Vote!</h1>
+      <p class="text-6xl font-mono font-black {votingTimeLeft < 5 ? 'text-red-400' : 'text-app-primary'}" data-testid="tv-voting-timer">
         {Math.ceil(votingTimeLeft)}
       </p>
-      <p class="text-xl text-gray-300">Who is the odd one out?</p>
+      <p class="text-xl text-app-secondary">Who is the odd one out?</p>
 
       <!-- Vote progress bar -->
       <div class="w-full max-w-md mx-auto">
-        <div class="flex justify-between text-sm text-gray-400 mb-1">
+        <div class="flex justify-between text-sm text-app-muted mb-1">
           <span>Votes in</span>
           <span>{votesIn} / {totalVoters}</span>
         </div>
-        <div class="h-4 bg-gray-700 rounded-full overflow-hidden">
+        <div class="h-4 bg-app-surface-dim rounded-full overflow-hidden">
           <div
-            class="h-full bg-indigo-500 rounded-full transition-all"
+            class="h-full bg-game-accent rounded-full transition-all"
             style="width:{totalVoters > 0 ? (votesIn / totalVoters) * 100 : 0}%"
           ></div>
         </div>
@@ -290,16 +290,16 @@
   {:else if subPhase === "results"}
     <!-- Results -->
     <div class="w-full max-w-2xl space-y-6">
-      <h1 class="text-3xl font-bold text-center text-indigo-400">Results</h1>
+      <h1 class="text-3xl font-bold text-center text-game-accent">Results</h1>
 
       {#if results}
         <!-- Who was odd -->
         <div class="text-center">
-          <p class="text-sm text-gray-400 uppercase tracking-widest mb-3">The odd one(s) out:</p>
+          <p class="text-sm text-app-muted uppercase tracking-widest mb-3">The odd one(s) out:</p>
           <div class="flex gap-3 justify-center flex-wrap">
             {#each results.oddPlayerIds as oddId}
               {@const oddPlayer = state.players.get(oddId)}
-              <span class="flex items-center gap-3 px-5 py-2 bg-indigo-900 border-2 border-indigo-500 rounded-xl text-xl font-black text-white">
+              <span class="flex items-center gap-3 px-5 py-2 bg-indigo-900 border-2 border-game-accent rounded-xl text-xl font-black text-app-primary">
                 {#if oddPlayer}<PlayerIcon player={oddPlayer} size={30} />{/if}
                 <span>{oddPlayer?.name ?? oddId}</span>
               </span>
@@ -309,38 +309,38 @@
 
         <!-- Prompts revealed -->
         <div class="grid grid-cols-2 gap-4 max-w-lg mx-auto">
-          <div class="bg-gray-800 rounded-xl p-4 text-center">
-            <p class="text-xs text-gray-400 uppercase tracking-widest mb-2">Normal players</p>
-            <p class="text-white font-medium">(no action — just observe)</p>
+          <div class="bg-app-surface-alt rounded-xl p-4 text-center">
+            <p class="text-xs text-app-muted uppercase tracking-widest mb-2">Normal players</p>
+            <p class="text-app-primary font-medium">(no action — just observe)</p>
           </div>
           <div class="bg-indigo-900 rounded-xl p-4 text-center border border-indigo-600">
-            <p class="text-xs text-indigo-400 uppercase tracking-widest mb-2">Odd action</p>
-            <p class="text-white font-medium">{results.promptPair.odd}</p>
+            <p class="text-xs text-game-accent uppercase tracking-widest mb-2">Odd action</p>
+            <p class="text-app-primary font-medium">{results.promptPair.odd}</p>
           </div>
         </div>
 
         <!-- Scores this round -->
-        <div class="bg-gray-800 rounded-xl p-4">
-          <p class="text-xs text-gray-400 uppercase tracking-widest mb-3 text-center">Round Scores</p>
+        <div class="bg-app-surface-alt rounded-xl p-4">
+          <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">Round Scores</p>
           <div class="space-y-2">
             {#each sortedPlayers as p}
               {@const roundScore = results.scores[p.id] ?? 0}
               {@const isOdd = results.oddPlayerIds.includes(p.id)}
               <div class="flex items-center gap-3">
-                <div class="flex w-36 items-center gap-2 truncate font-semibold text-white">
+                <div class="flex w-36 items-center gap-2 truncate font-semibold text-app-primary">
                   <PlayerIcon player={p} size={24} />
                   <span class="truncate">{p.name}</span>
                   {#if isOdd}
-                    <span class="text-indigo-400 text-xs ml-1">(odd)</span>
+                    <span class="text-game-accent text-xs ml-1">(odd)</span>
                   {/if}
                 </div>
-                <div class="flex-1 h-6 bg-gray-700 rounded-full overflow-hidden">
+                <div class="flex-1 h-6 bg-app-surface-dim rounded-full overflow-hidden">
                   <div
-                    class="h-full rounded-full transition-all {roundScore > 0 ? 'bg-green-500' : 'bg-gray-600'}"
+                    class="h-full rounded-full transition-all {roundScore > 0 ? 'bg-green-500' : 'bg-app-surface-dim'}"
                     style="width:{roundScore > 0 ? Math.min(100, (roundScore / 150) * 100) : 0}%"
                   ></div>
                 </div>
-                <span class="w-16 text-right font-mono {roundScore > 0 ? 'text-green-400' : 'text-gray-500'}">
+                <span class="w-16 text-right font-mono {roundScore > 0 ? 'text-green-400' : 'text-app-faint'}">
                   +{roundScore}
                 </span>
               </div>

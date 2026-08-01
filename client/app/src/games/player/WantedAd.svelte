@@ -328,17 +328,17 @@
   $: myPosterResult = me ? resultPosters.find((poster) => poster.authorId === me.id) ?? null : null;
 </script>
 
-<div class="flex-1 flex flex-col gap-4 p-4 overflow-y-auto rounded-[28px] border border-amber-900/40 bg-gray-950" data-testid="wanted-ad-player">
+<div class="flex-1 flex flex-col gap-4 p-4 overflow-y-auto rounded-[28px] border border-amber-900/40 bg-app-base" style="--game-accent: #d97706; --game-accent-strong: #b45309;" data-testid="wanted-ad-player">
   {#if roundSkipped}
     <div class="text-center space-y-3 mt-8">
       <h2 class="text-xl font-black text-yellow-400">Round Skipped</h2>
-      <p class="text-gray-300">{skipReason}</p>
+      <p class="text-app-secondary">{skipReason}</p>
     </div>
 
   {:else if subPhase === "waiting"}
     <div class="text-center space-y-4 mt-8">
       <h2 class="text-3xl font-black text-amber-300 tracking-[0.2em]">WANTED AD</h2>
-      <p class="text-gray-300">Waiting for the sheriff to hand out the next assignment...</p>
+      <p class="text-app-secondary">Waiting for the sheriff to hand out the next assignment...</p>
     </div>
 
   {:else if subPhase === "character_creation" || subPhase === "character_submitted"}
@@ -349,7 +349,7 @@
             <p class="text-xs uppercase tracking-[0.3em] text-red-200/80">Create An Outlaw</p>
             <h2 class="text-2xl font-black text-red-100">Invent a western menace</h2>
           </div>
-          <p class:animate-pulse={timeLeft < 10} class="min-w-[2.5ch] text-right text-3xl font-black font-mono tabular-nums text-white">{timerDisplay}</p>
+          <p class:animate-pulse={timeLeft < 10} class="min-w-[2.5ch] text-right text-3xl font-black font-mono tabular-nums text-app-primary">{timerDisplay}</p>
         </div>
         <p class="text-sm text-red-50/80">Name them, sketch them, and give the next player enough detail to write a ridiculous bounty poster.</p>
         <div class="space-y-2">
@@ -365,9 +365,9 @@
 
       <WantedPosterCard poster={characterPreview} />
 
-      <div class="rounded-3xl border border-white/10 bg-gray-900/70 p-4 space-y-4">
+      <div class="rounded-3xl border border-white/10 bg-app-overlay p-4 space-y-4">
         <label class="block space-y-2">
-          <span class="text-sm font-bold uppercase tracking-[0.2em] text-gray-300">Outlaw name</span>
+          <span class="text-sm font-bold uppercase tracking-[0.2em] text-app-secondary">Outlaw name</span>
           <input
             bind:value={characterNameInput}
             maxlength="28"
@@ -378,7 +378,7 @@
         </label>
 
         <label class="block space-y-2">
-          <span class="text-sm font-bold uppercase tracking-[0.2em] text-gray-300">Short description</span>
+          <span class="text-sm font-bold uppercase tracking-[0.2em] text-app-secondary">Short description</span>
           <textarea
             bind:value={characterDescriptionInput}
             maxlength="120"
@@ -396,7 +396,7 @@
         {/if}
 
         {#if acceptedCharacter}
-          <p class="text-sm text-red-100/80">Submitted as <span class="font-black text-white">{acceptedCharacter.name}</span>. The sheriff is now shuffling outlaws between players.</p>
+          <p class="text-sm text-red-100/80">Submitted as <span class="font-black text-app-primary">{acceptedCharacter.name}</span>. The sheriff is now shuffling outlaws between players.</p>
         {/if}
 
         <button
@@ -415,7 +415,7 @@
             <p class="text-xs uppercase tracking-[0.3em] text-amber-200/80">Poster Assignment</p>
             <h2 class="text-2xl font-black text-amber-100">Write the bounty for {assignedCharacter?.name ?? "your assigned outlaw"}</h2>
           </div>
-          <p class:animate-pulse={timeLeft < 10} class="min-w-[2.5ch] text-right text-3xl font-black font-mono tabular-nums text-white">{timerDisplay}</p>
+          <p class:animate-pulse={timeLeft < 10} class="min-w-[2.5ch] text-right text-3xl font-black font-mono tabular-nums text-app-primary">{timerDisplay}</p>
         </div>
         <p class="text-sm text-amber-50/80">Keep the portrait, description, and name. You control the condition, bounty text, and accusation.</p>
         <div class="space-y-2">
@@ -431,9 +431,9 @@
 
       <WantedPosterCard poster={draftPoster} />
 
-      <div class="rounded-3xl border border-white/10 bg-gray-900/70 p-4 space-y-4">
+      <div class="rounded-3xl border border-white/10 bg-app-overlay p-4 space-y-4">
         <label class="block space-y-2">
-          <span class="text-sm font-bold uppercase tracking-[0.2em] text-gray-300">Condition</span>
+          <span class="text-sm font-bold uppercase tracking-[0.2em] text-app-secondary">Condition</span>
           <input
             bind:value={conditionInput}
             maxlength="28"
@@ -444,7 +444,7 @@
         </label>
 
         <label class="block space-y-2">
-          <span class="text-sm font-bold uppercase tracking-[0.2em] text-gray-300">Bounty text</span>
+          <span class="text-sm font-bold uppercase tracking-[0.2em] text-app-secondary">Bounty text</span>
           <input
             bind:value={bountyInput}
             maxlength={maxBountyLength}
@@ -452,11 +452,11 @@
             placeholder="Three horses, $4,500, and a warm pie"
             disabled={posterSubmitted}
           />
-          <p class="text-xs text-gray-400">Free-form. Use money, trade offers, threats, or whatever the town would pay.</p>
+          <p class="text-xs text-app-muted">Free-form. Use money, trade offers, threats, or whatever the town would pay.</p>
         </label>
 
         <label class="block space-y-2">
-          <span class="text-sm font-bold uppercase tracking-[0.2em] text-gray-300">Why are they wanted?</span>
+          <span class="text-sm font-bold uppercase tracking-[0.2em] text-app-secondary">Why are they wanted?</span>
           <textarea
             bind:value={reasonInput}
             maxlength="120"
@@ -484,7 +484,7 @@
       <div class="rounded-3xl border border-amber-500/30 bg-amber-950/30 p-4 text-center space-y-2">
         <p class="text-xs uppercase tracking-[0.3em] text-amber-200/80">Sheriff Showcase</p>
         <h2 class="text-2xl font-black text-amber-100">Poster {revealIndex} of {revealTotal}</h2>
-        <p class:animate-pulse={timeLeft < 4} class="min-w-[2.5ch] text-center text-4xl font-black font-mono tabular-nums text-white">{timerDisplay}</p>
+        <p class:animate-pulse={timeLeft < 4} class="min-w-[2.5ch] text-center text-4xl font-black font-mono tabular-nums text-app-primary">{timerDisplay}</p>
       </div>
 
       {#if revealPoster}
@@ -506,7 +506,7 @@
             <p class="text-xs uppercase tracking-[0.3em] text-purple-200/80">Vote</p>
             <h2 class="text-2xl font-black text-purple-100">Pick the best poster</h2>
           </div>
-          <p class:animate-pulse={timeLeft < 10} class="min-w-[2.5ch] text-right text-3xl font-black font-mono tabular-nums text-white">{timerDisplay}</p>
+          <p class:animate-pulse={timeLeft < 10} class="min-w-[2.5ch] text-right text-3xl font-black font-mono tabular-nums text-app-primary">{timerDisplay}</p>
         </div>
         <div class="flex items-center justify-between text-sm text-purple-100/80">
           <span>Votes in</span>
@@ -551,7 +551,7 @@
             ? `${winnerAuthorIds.map((id) => state.players.get(id)?.name ?? "Unknown Deputy").join(" & ")} won the vote`
             : "No winning poster this round"}
         </h2>
-        <p class="text-sm text-emerald-50/80">You earned <span class="font-black text-white">{myRoundScore}</span> points this round. Total votes cast: {totalVotes}.</p>
+        <p class="text-sm text-emerald-50/80">You earned <span class="font-black text-app-primary">{myRoundScore}</span> points this round. Total votes cast: {totalVotes}.</p>
         {#if myPosterResult}
           <p class="text-sm text-emerald-50/70">Your poster pulled in {myPosterResult.voteCount ?? 0} vote{(myPosterResult.voteCount ?? 0) === 1 ? "" : "s"}.</p>
         {/if}

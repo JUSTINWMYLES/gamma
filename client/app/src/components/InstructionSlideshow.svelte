@@ -160,7 +160,7 @@
     <div class="absolute inset-x-0 top-1/2 -translate-y-1/2 z-20 flex justify-between px-3 pointer-events-none">
       <button
         class="pointer-events-auto w-10 h-10 rounded-full bg-black/20 backdrop-blur-sm
-          flex items-center justify-center text-white/60 hover:text-white hover:bg-black/40
+          flex items-center justify-center text-white/60 hover:text-app-primary hover:bg-black/40
           transition-all active:scale-90 disabled:opacity-0"
         disabled={currentIndex === 0}
         on:click={prevSlide}
@@ -172,7 +172,7 @@
       </button>
       <button
         class="pointer-events-auto w-10 h-10 rounded-full bg-black/20 backdrop-blur-sm
-          flex items-center justify-center text-white/60 hover:text-white hover:bg-black/40
+          flex items-center justify-center text-white/60 hover:text-app-primary hover:bg-black/40
           transition-all active:scale-90 disabled:opacity-0"
         disabled={isLastSlide}
         on:click={nextSlide}
@@ -193,7 +193,7 @@
         {#each slides as _, i}
           <button
             class="{dotSize} rounded-full transition-all duration-300 {i === currentIndex
-              ? 'bg-white scale-125'
+              ? 'bg-app-inverse scale-125'
               : i < currentIndex
                 ? 'bg-white/60'
                 : 'bg-white/25'}"
@@ -224,7 +224,7 @@
       {:else}
         <button
           class="w-full max-w-xs py-4 rounded-xl text-lg font-bold
-            bg-white/20 backdrop-blur-sm text-white border border-white/30
+            bg-white/20 backdrop-blur-sm text-app-primary border border-white/30
             hover:bg-white/30 active:bg-white/40 active:scale-95 transition-all"
           on:click={handleConfirm}
           data-testid="got-it-btn"
@@ -240,7 +240,7 @@
         <div class="w-6 h-6 rounded-full border-3 border-white/50 border-t-transparent animate-spin"></div>
         <p class="{scale === 'large' ? 'text-xl' : 'text-base'}">
           Waiting for players...
-          <span class="text-white font-bold">{readyCount}/{totalCount}</span>
+          <span class="text-app-primary font-bold">{readyCount}/{totalCount}</span>
         </p>
       </div>
     {/if}

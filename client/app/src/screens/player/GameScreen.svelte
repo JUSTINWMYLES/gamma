@@ -239,11 +239,11 @@
   <!-- ── Registry-14: Don't Get Caught (default) ─────────────────── -->
   <div class="flex-1 flex flex-col select-none" data-testid="phone-game">
     <!-- Top HUD -->
-    <div class="px-4 py-3 bg-gray-900 flex items-center gap-3">
+    <div class="px-4 py-3 bg-app-surface flex items-center gap-3">
       <!-- Detection meter -->
       <div class="flex-1">
-        <p class="text-xs text-gray-400 mb-1">Detection</p>
-        <div class="h-3 bg-gray-700 rounded-full overflow-hidden" data-testid="detection-meter">
+        <p class="text-xs text-app-muted mb-1">Detection</p>
+        <div class="h-3 bg-app-surface-dim rounded-full overflow-hidden" data-testid="detection-meter">
           <div
             class="h-full rounded-full transition-all"
             style="width:{dgcMe?.detectionMeter ?? 0}%;
@@ -258,7 +258,7 @@
 
       <!-- Timer -->
       <div class="text-right">
-        <p class="text-2xl font-mono font-black {timeLeft < 10 ? 'text-red-400' : 'text-white'}"
+        <p class="text-2xl font-mono font-black {timeLeft < 10 ? 'text-red-400' : 'text-app-primary'}"
           data-testid="phone-timer">{Math.ceil(timeLeft)}</p>
       </div>
     </div>
@@ -281,21 +281,21 @@
         <div class="flex gap-2">
           {#each Array(3) as _, i}
             <div
-              class="w-8 h-8 rounded-full border-2 {i < (dgcMe?.timesCaught ?? 0) ? 'bg-red-500 border-red-500' : 'border-gray-600'}"
+              class="w-8 h-8 rounded-full border-2 {i < (dgcMe?.timesCaught ?? 0) ? 'bg-red-500 border-red-500' : 'border-app'}"
             ></div>
           {/each}
         </div>
 
         <!-- Control mode toggle -->
-        <div class="flex gap-2 rounded-xl overflow-hidden border border-gray-700">
+        <div class="flex gap-2 rounded-xl overflow-hidden border border-app">
           <button
             class="px-4 py-2 text-sm font-bold transition-colors
-              {controlMode === 'joystick' ? 'bg-indigo-600 text-white' : 'bg-gray-800 text-gray-400'}"
+              {controlMode === 'joystick' ? 'bg-indigo-600 text-app-primary' : 'bg-app-surface-alt text-app-muted'}"
             on:click={() => setControlMode("joystick")}
           >Joystick</button>
           <button
             class="px-4 py-2 text-sm font-bold transition-colors
-              {controlMode === 'tilt' ? 'bg-indigo-600 text-white' : 'bg-gray-800 text-gray-400'}"
+              {controlMode === 'tilt' ? 'bg-indigo-600 text-app-primary' : 'bg-app-surface-alt text-app-muted'}"
             on:click={() => setControlMode("tilt")}
             disabled={!tiltAllowed}
           >Tilt</button>
@@ -308,7 +308,7 @@
             <div
               bind:this={joystickEl}
               role="group"
-              class="absolute inset-0 rounded-full bg-gray-800 border-2 border-gray-600"
+              class="absolute inset-0 rounded-full bg-app-surface-alt border-2 border-app"
               on:touchstart|preventDefault={(e) => startJoystick(e)}
               on:mousedown={(e) => startJoystick(e)}
             >
@@ -325,11 +325,11 @@
           <div class="flex flex-col items-center gap-3">
             <div
               class="w-20 h-20 rounded-full border-4 flex items-center justify-center
-                {tiltEnabled ? 'border-indigo-500 bg-indigo-900/30' : 'border-gray-700 bg-gray-900'}"
+                {tiltEnabled ? 'border-indigo-500 bg-indigo-900/30' : 'border-app bg-app-surface'}"
             >
               <span class="text-3xl">{tiltEnabled ? "" : ""}</span>
             </div>
-            <p class="text-xs text-gray-500 text-center">
+            <p class="text-xs text-app-faint text-center">
               {tiltAllowed
                 ? (tiltEnabled ? 'Tilt your phone to move' : 'Starting tilt sensor...')
                 : 'Motion was not enabled in the lobby'}
@@ -340,7 +340,7 @@
           </div>
         {/if}
       {:else}
-        <p class="text-gray-400 text-center text-lg">You're out — watch the TV!</p>
+        <p class="text-app-muted text-center text-lg">You're out — watch the TV!</p>
       {/if}
     </div>
   </div>

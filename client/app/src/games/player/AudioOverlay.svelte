@@ -689,38 +689,38 @@
   $: myEntry = results?.entries.find((e) => e.playerId === me?.id);
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-6 p-6" data-testid="audio-overlay">
+<div class="flex-1 flex flex-col items-center justify-center gap-6 p-6" style="--game-accent: #a855f7; --game-accent-strong: #9333ea;" data-testid="audio-overlay">
 
   {#if roundSkipped}
     <div class="text-center space-y-3">
       <h2 class="text-xl font-black text-yellow-400">Round Skipped</h2>
-      <p class="text-gray-300">{skipReason}</p>
+      <p class="text-app-secondary">{skipReason}</p>
     </div>
 
   {:else if subPhase === "waiting"}
-    <p class="text-gray-400 text-center">Get ready...</p>
+    <p class="text-app-muted text-center">Get ready...</p>
 
   {:else if subPhase === "category_choosing"}
     <!-- I'm the chosen player — pick a category -->
     <div class="w-full max-w-sm space-y-4 overflow-y-auto max-h-[85vh]">
-      <div class="text-center sticky top-0 bg-gray-900 pb-2 z-10">
+      <div class="text-center sticky top-0 bg-app-surface pb-2 z-10">
         <h2 class="text-2xl font-black text-purple-400">You Choose!</h2>
-        <p class="text-sm text-gray-400 mt-1">Pick a GIF category for everyone</p>
-        <p class="text-lg font-mono text-white mt-2">{Math.ceil(categoryTimeLeft)}s</p>
+        <p class="text-sm text-app-muted mt-1">Pick a GIF category for everyone</p>
+        <p class="text-lg font-mono text-app-primary mt-2">{Math.ceil(categoryTimeLeft)}s</p>
       </div>
 
       <div class="space-y-2">
         {#each categories as cat}
           <button
             class="w-full text-left px-4 py-4 rounded-xl border-2 transition-all active:scale-[0.97]
-              border-gray-700 bg-gray-800 hover:border-purple-500 active:border-purple-400"
+              border-app bg-app-surface-alt hover:border-purple-500 active:border-purple-400"
             on:click={() => pickCategory(cat.id)}
           >
             <div class="flex items-center gap-3">
               <span class="text-3xl">{CATEGORY_ICONS[cat.icon] ?? '?'}</span>
               <div class="flex-1 min-w-0">
-                <p class="font-bold text-white text-lg">{cat.name}</p>
-                <p class="text-sm text-gray-400 truncate">{cat.description}</p>
+                <p class="font-bold text-app-primary text-lg">{cat.name}</p>
+                <p class="text-sm text-app-muted truncate">{cat.description}</p>
               </div>
             </div>
           </button>
@@ -737,22 +737,22 @@
           <span class="text-6xl">{CATEGORY_ICONS[chosenCategory.icon] ?? '?'}</span>
         </div>
         <h2 class="text-3xl font-black text-purple-400">{chosenCategory.name}</h2>
-        <p class="text-gray-400">Get ready to browse GIFs!</p>
+        <p class="text-app-muted">Get ready to browse GIFs!</p>
       {:else}
         <div class="space-y-4">
           <h2 class="text-xl font-black text-purple-400">Choosing Category...</h2>
-          <p class="text-lg text-gray-300">
-            <span class="font-bold text-white">{categoryChooserName}</span> is picking the theme
+          <p class="text-lg text-app-secondary">
+            <span class="font-bold text-app-primary">{categoryChooserName}</span> is picking the theme
           </p>
-          <p class="text-3xl font-mono text-white">{Math.ceil(categoryTimeLeft)}s</p>
+          <p class="text-3xl font-mono text-app-primary">{Math.ceil(categoryTimeLeft)}s</p>
         </div>
 
         <!-- Show available categories dimmed -->
         <div class="w-full max-w-xs space-y-1.5 opacity-60">
           {#each categories as cat}
-            <div class="flex items-center gap-2 px-3 py-2 bg-gray-800/50 rounded-lg">
+            <div class="flex items-center gap-2 px-3 py-2 bg-app-overlay rounded-lg">
               <span class="text-xl">{CATEGORY_ICONS[cat.icon] ?? '?'}</span>
-              <span class="text-sm text-gray-400">{cat.name}</span>
+              <span class="text-sm text-app-muted">{cat.name}</span>
             </div>
           {/each}
         </div>
@@ -762,17 +762,17 @@
   {:else if subPhase === "gif_browsing"}
     <!-- GIF Selection Phase — Search-based -->
     <div class="w-full max-w-sm space-y-4 overflow-y-auto max-h-[85vh]">
-      <div class="text-center sticky top-0 bg-gray-900 pb-2 z-10">
+      <div class="text-center sticky top-0 bg-app-surface pb-2 z-10">
         <h2 class="text-xl font-black text-purple-400">Pick a GIF!</h2>
         {#if gifCategoryInfo}
           <p class="text-xs text-purple-300 mt-0.5">
             {CATEGORY_ICONS[gifCategoryInfo.icon] ?? ''} {gifCategoryInfo.name}
           </p>
         {/if}
-        <p class="text-sm text-gray-400 mt-1">
+        <p class="text-sm text-app-muted mt-1">
           {Math.ceil(gifSelectionTimeLeft)}s remaining
           {#if selectionsTotal > 0}
-            <span class="ml-1 text-gray-500">({selectionsSubmitted}/{selectionsTotal} picked)</span>
+            <span class="ml-1 text-app-faint">({selectionsSubmitted}/{selectionsTotal} picked)</span>
           {/if}
         </p>
 
@@ -783,14 +783,14 @@
             bind:value={searchQuery}
             on:input={onSearchInput}
             placeholder="Search for GIFs..."
-            class="flex-1 px-3 py-2 rounded-lg bg-gray-800 border border-gray-600 text-white text-sm
-              placeholder-gray-500 focus:border-purple-500 focus:outline-none"
+            class="flex-1 px-3 py-2 rounded-lg bg-app-surface-alt border border-app text-app-primary text-sm
+              placeholder-app focus:border-purple-500 focus:outline-none"
           />
           <button
             class="px-3 py-2 rounded-lg text-sm font-bold transition-colors
               {searchQuery.trim().length >= 2
-                ? 'bg-purple-600 text-white active:bg-purple-500'
-                : 'bg-gray-700 text-gray-500 cursor-not-allowed'}"
+                ? 'bg-purple-600 text-app-primary active:bg-purple-500'
+                : 'bg-app-surface-dim text-app-faint cursor-not-allowed'}"
             disabled={searchQuery.trim().length < 2 || isSearching}
             on:click={searchGifs}
           >
@@ -802,12 +802,12 @@
       <!-- GIF grid -->
       {#if isSearching}
         <div class="text-center py-8">
-          <p class="text-gray-400">Searching...</p>
+          <p class="text-app-muted">Searching...</p>
         </div>
       {:else if gifPool.length === 0}
         <div class="text-center py-8 space-y-2">
-          <p class="text-gray-400">No GIFs found</p>
-          <p class="text-gray-500 text-sm">Try searching for something else</p>
+          <p class="text-app-muted">No GIFs found</p>
+          <p class="text-app-faint text-sm">Try searching for something else</p>
         </div>
       {:else}
         <div class="grid grid-cols-2 gap-2">
@@ -816,7 +816,7 @@
               class="rounded-lg overflow-hidden border-2 transition-all active:scale-95
                 {selectedGifUrl === gif.url
                   ? 'border-purple-500 ring-2 ring-purple-400'
-                  : 'border-gray-700 active:border-purple-500'}"
+                  : 'border-app active:border-purple-500'}"
               on:click={() => selectGif(gif.url, gif.label)}
             >
               <img
@@ -831,12 +831,12 @@
       {/if}
 
       <!-- Confirm button -->
-      <div class="sticky bottom-0 bg-gray-900 pt-2">
+      <div class="sticky bottom-0 bg-app-surface pt-2">
         <button
           class="w-full py-4 rounded-xl text-lg font-bold transition-all active:scale-95
             {selectedGifUrl
-              ? 'bg-purple-600 text-white active:bg-purple-500'
-              : 'bg-gray-700 text-gray-500 cursor-not-allowed'}"
+              ? 'bg-purple-600 text-app-primary active:bg-purple-500'
+              : 'bg-app-surface-dim text-app-faint cursor-not-allowed'}"
           disabled={!selectedGifUrl}
           on:click={confirmGifSelection}
         >Confirm Selection</button>
@@ -858,7 +858,7 @@
         />
       {/if}
       {#if selectionsTotal > 0}
-        <p class="text-sm text-gray-400">{selectionsSubmitted}/{selectionsTotal} have picked</p>
+        <p class="text-sm text-app-muted">{selectionsSubmitted}/{selectionsTotal} have picked</p>
       {/if}
 
       {#if micGranted}
@@ -877,11 +877,11 @@
     <!-- Watching another player record -->
     <div class="text-center space-y-4">
       <h2 class="text-xl font-black text-purple-400">Recording in Progress</h2>
-      <p class="text-lg text-gray-300">
-        <span class="font-bold text-white">{currentRecorderName}</span> is dubbing a GIF...
+      <p class="text-lg text-app-secondary">
+        <span class="font-bold text-app-primary">{currentRecorderName}</span> is dubbing a GIF...
       </p>
-      <p class="text-sm text-gray-500">{Math.ceil(recordingTimeLeft)}s remaining</p>
-      <p class="text-xs text-gray-600">Watch the TV!</p>
+      <p class="text-sm text-app-faint">{Math.ceil(recordingTimeLeft)}s remaining</p>
+      <p class="text-xs text-app-dim">Watch the TV!</p>
 
       {#if !micGranted}
         <div class="bg-red-950/60 border border-red-700 rounded-xl p-4 space-y-2 mt-4">
@@ -894,8 +894,8 @@
   {:else if subPhase === "recording_prepare"}
     <div class="w-full max-w-sm text-center space-y-4">
       <p class="text-xs uppercase tracking-[0.3em] text-yellow-400">Up Next</p>
-      <h2 class="text-3xl font-black text-white">Your turn starts soon</h2>
-      <p class="text-gray-300">You have 60 seconds for as many attempts as you want. Each take must stay under 10 seconds.</p>
+      <h2 class="text-3xl font-black text-app-primary">Your turn starts soon</h2>
+      <p class="text-app-secondary">You have 60 seconds for as many attempts as you want. Each take must stay under 10 seconds.</p>
 
       {#if assignedGifUrl}
         <img
@@ -905,9 +905,9 @@
         />
       {/if}
 
-      <div class="rounded-xl bg-gray-800 px-4 py-3">
-        <p class="text-4xl font-mono font-black text-white">{Math.ceil(recordingTimeLeft)}</p>
-        <p class="text-sm text-gray-400 mt-1">
+      <div class="rounded-xl bg-app-surface-alt px-4 py-3">
+        <p class="text-4xl font-mono font-black text-app-primary">{Math.ceil(recordingTimeLeft)}</p>
+        <p class="text-sm text-app-muted mt-1">
           {assignedMode === 'record_own'
             ? 'You are dubbing your own GIF.'
             : `You are dubbing ${assignedOriginalPicker}'s GIF.`}
@@ -919,9 +919,9 @@
     <!-- My turn to record -->
     <div class="w-full max-w-sm text-center space-y-4">
       <h2 class="text-2xl font-black text-red-400">Your Turn!</h2>
-      <p class="text-sm text-gray-400">
+      <p class="text-sm text-app-muted">
         Dub this GIF with your audio
-        <span class="text-gray-500">
+        <span class="text-app-faint">
           ({assignedMode === 'record_own' ? 'your pick' : `picked by ${assignedOriginalPicker}`})
         </span>
       </p>
@@ -941,24 +941,24 @@
         </div>
       {:else}
         <div class="grid grid-cols-2 gap-3 text-center">
-          <div class="rounded-xl bg-gray-800 px-4 py-3">
-            <p class="text-xs uppercase tracking-widest text-gray-500">Turn</p>
-            <p class="text-3xl font-mono font-black text-white">{Math.ceil(recordingTimeLeft)}</p>
+          <div class="rounded-xl bg-app-surface-alt px-4 py-3">
+            <p class="text-xs uppercase tracking-widest text-app-faint">Turn</p>
+            <p class="text-3xl font-mono font-black text-app-primary">{Math.ceil(recordingTimeLeft)}</p>
           </div>
-          <div class="rounded-xl bg-gray-800 px-4 py-3">
-            <p class="text-xs uppercase tracking-widest text-gray-500">Take Max</p>
+          <div class="rounded-xl bg-app-surface-alt px-4 py-3">
+            <p class="text-xs uppercase tracking-widest text-app-faint">Take Max</p>
             <p class="text-3xl font-mono font-black text-red-300">{clipTimeLeft.toFixed(1)}</p>
           </div>
         </div>
 
-        <p class="text-sm text-gray-400">Press and hold to record. Let go to stop. Re-record as many times as you want before the turn ends.</p>
+        <p class="text-sm text-app-muted">Press and hold to record. Let go to stop. Re-record as many times as you want before the turn ends.</p>
 
         <!-- Recording indicator -->
         <div class="flex flex-col items-center gap-3">
           <div class="relative">
             <div
               class="w-20 h-20 rounded-full flex items-center justify-center transition-all
-                {isRecording ? 'bg-red-600 animate-pulse' : 'bg-gray-700'}"
+                {isRecording ? 'bg-red-600 animate-pulse' : 'bg-app-surface-dim'}"
             >
               <span class="text-4xl">🎤</span>
             </div>
@@ -968,7 +968,7 @@
           </div>
 
           <!-- Progress bar -->
-          <div class="w-full h-2 bg-gray-700 rounded-full overflow-hidden">
+          <div class="w-full h-2 bg-app-surface-dim rounded-full overflow-hidden">
             <div
               class="h-full bg-red-500 rounded-full transition-all"
               style="width:{recordingProgress * 100}%"
@@ -978,8 +978,8 @@
           <button
             class="w-full py-5 rounded-xl font-black text-lg transition-all select-none
               {isRecording
-                ? 'bg-red-700 text-white scale-[0.98]'
-                : 'bg-red-600 text-white active:bg-red-500 active:scale-95'}"
+                ? 'bg-red-700 text-app-primary scale-[0.98]'
+                : 'bg-red-600 text-app-primary active:bg-red-500 active:scale-95'}"
             on:pointerdown|preventDefault={startHeldRecording}
             on:pointerup|preventDefault={stopHeldRecording}
             on:pointerleave={stopHeldRecording}
@@ -992,11 +992,11 @@
             <audio controls src={audioPreviewUrl} class="w-full"></audio>
             <div class="grid grid-cols-2 gap-3 w-full">
               <button
-                class="py-3 rounded-xl bg-gray-700 text-white font-bold active:bg-gray-600 transition-all active:scale-95"
+                class="py-3 rounded-xl bg-app-surface-dim text-app-primary font-bold active:bg-app-dim transition-all active:scale-95"
                 on:click={resetTakeState}
               >Re-record</button>
               <button
-                class="py-3 rounded-xl bg-green-600 text-white font-bold active:bg-green-500 transition-all active:scale-95"
+                class="py-3 rounded-xl bg-green-600 text-app-primary font-bold active:bg-green-500 transition-all active:scale-95"
                 on:click={submitRecording}
                 disabled={recordingSubmitted || recordingSubmitPending}
               >{recordingSubmitPending ? 'Submitting...' : 'Submit Take'}</button>
@@ -1023,11 +1023,11 @@
         <audio controls src={audioPreviewUrl} class="w-full"></audio>
       {/if}
 
-      <p class="text-sm text-gray-400">You can still re-record until the turn timer reaches zero.</p>
+      <p class="text-sm text-app-muted">You can still re-record until the turn timer reaches zero.</p>
 
       <button
         class="w-full py-4 rounded-xl text-lg font-bold transition-all active:scale-95
-          bg-gray-700 text-white active:bg-gray-600"
+          bg-app-surface-dim text-app-primary active:bg-app-dim"
         on:click={() => {
           resetTakeState();
           subPhase = 'my_recording';
@@ -1037,7 +1037,7 @@
 
       <button
         class="w-full py-4 rounded-xl text-lg font-bold transition-all active:scale-95
-          bg-green-600 text-white active:bg-green-500"
+          bg-green-600 text-app-primary active:bg-green-500"
         on:click={submitRecording}
         disabled={recordingSubmitted || recordingSubmitPending}
       >
@@ -1056,16 +1056,16 @@
     <div class="text-center space-y-4">
       <h2 class="text-xl font-black text-purple-400">Playback Time!</h2>
       {#if playbackPlayerName}
-        <p class="text-lg text-gray-300">Now playing: <span class="font-bold text-white">{playbackPlayerName}</span></p>
+        <p class="text-lg text-app-secondary">Now playing: <span class="font-bold text-app-primary">{playbackPlayerName}</span></p>
       {/if}
       {#if playbackGifUrl}
         <img
           src={playbackGifUrl}
           alt="Playing"
-          class="w-48 h-32 object-cover rounded-lg mx-auto border border-gray-600"
+          class="w-48 h-32 object-cover rounded-lg mx-auto border border-app"
         />
       {/if}
-      <p class="text-gray-500 text-sm">Watch the TV!</p>
+      <p class="text-app-faint text-sm">Watch the TV!</p>
     </div>
 
   {:else if subPhase === "voting"}
@@ -1073,10 +1073,10 @@
     <div class="w-full max-w-sm space-y-4">
       <div class="text-center">
         <h2 class="text-xl font-black text-purple-400">Vote for the Best!</h2>
-        <p class="text-sm text-gray-400 mt-1">
+        <p class="text-sm text-app-muted mt-1">
           {Math.ceil(votingTimeLeft)}s remaining
           {#if votesIn > 0}
-            <span class="ml-2 text-gray-500">({votesIn}/{totalVoters} voted)</span>
+            <span class="ml-2 text-app-faint">({votesIn}/{totalVoters} voted)</span>
           {/if}
         </p>
       </div>
@@ -1092,16 +1092,16 @@
             <button
               class="w-full text-left px-4 py-3 rounded-lg border transition-colors active:scale-[0.98]
                 {myVote === entry.playerId
-                  ? 'border-purple-500 bg-purple-900 text-white'
-                  : 'border-gray-700 bg-gray-800 text-gray-300 active:border-purple-500'}"
+                  ? 'border-purple-500 bg-purple-900 text-app-primary'
+                  : 'border-app bg-app-surface-alt text-app-secondary active:border-purple-500'}"
               on:click={() => castVote(entry.playerId)}
               disabled={!!myVote}
             >
               <div class="flex gap-3 items-center">
-                <img src={entry.gifUrl} alt={entry.gifLabel} class="w-20 h-14 rounded-lg object-cover border border-gray-700" />
+                <img src={entry.gifUrl} alt={entry.gifLabel} class="w-20 h-14 rounded-lg object-cover border border-app" />
                 <div class="min-w-0">
                   <p class="font-semibold">{entry.playerName}</p>
-                  <p class="text-xs text-gray-400 truncate">{entry.gifLabel}</p>
+                  <p class="text-xs text-app-muted truncate">{entry.gifLabel}</p>
                 </div>
               </div>
             </button>
@@ -1125,13 +1125,13 @@
           </div>
         {/if}
 
-        <div class="bg-gray-800 rounded-xl p-4">
-          <p class="text-xs text-gray-400 uppercase tracking-widest mb-1">Your Score</p>
-          <p class="text-3xl font-black {myScore > 0 ? 'text-green-400' : 'text-gray-500'}">
+        <div class="bg-app-surface-alt rounded-xl p-4">
+          <p class="text-xs text-app-muted uppercase tracking-widest mb-1">Your Score</p>
+          <p class="text-3xl font-black {myScore > 0 ? 'text-green-400' : 'text-app-faint'}">
             +{myScore}
           </p>
           {#if myEntry}
-            <p class="text-xs text-gray-500 mt-1">{myEntry.voteCount} vote{myEntry.voteCount !== 1 ? 's' : ''} received</p>
+            <p class="text-xs text-app-faint mt-1">{myEntry.voteCount} vote{myEntry.voteCount !== 1 ? 's' : ''} received</p>
           {/if}
         </div>
       {/if}

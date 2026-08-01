@@ -445,13 +445,13 @@
   });
 </script>
 
-<div class="flex-1 flex w-full flex-col items-center justify-start gap-4 overflow-y-auto rounded-[28px] border border-slate-800 bg-slate-950/90 p-4 pb-24 sm:justify-center" data-testid="medical-story">
+<div class="flex-1 flex w-full flex-col items-center justify-start gap-4 overflow-y-auto rounded-[28px] border border-app-strong bg-app-overlay p-4 pb-24 sm:justify-center" style="--game-accent: #14b8a6; --game-accent-strong: #0d9488;" data-testid="medical-story">
   {#if roundSkipped}
     <!-- ── Round skipped ────────────────────────────────────────── -->
     <div class="flex-1 flex items-center justify-center">
       <div class="text-center space-y-3">
         <h2 class="text-xl font-black text-yellow-400">Round Skipped</h2>
-        <p class="text-gray-300">{skipReason}</p>
+        <p class="text-app-secondary">{skipReason}</p>
       </div>
     </div>
 
@@ -460,7 +460,7 @@
     <div class="flex-1 flex items-center justify-center">
       <div class="text-center space-y-2">
         <p class="text-4xl">🚑</p>
-        <p class="text-gray-400">A patient is arriving...</p>
+        <p class="text-app-muted">A patient is arriving...</p>
       </div>
     </div>
 
@@ -469,10 +469,10 @@
     <div class="w-full max-w-sm space-y-4">
       <div class="text-center">
         <h2 class="text-xl font-black text-blue-400">Assign Roles</h2>
-        <p class="text-sm text-gray-400 mt-1">
+        <p class="text-sm text-app-muted mt-1">
           {Math.ceil(roleVoteTimeLeft)}s remaining
         </p>
-        <p class="mt-2 text-xs text-gray-500">
+        <p class="mt-2 text-xs text-app-faint">
           Pick one player for each job. Once someone is chosen, they are locked out of the other roles.
         </p>
       </div>
@@ -485,7 +485,7 @@
       {:else}
         {#each roleOptions as roleOption}
           <div class="space-y-1">
-            <p class="text-xs text-gray-400 uppercase tracking-widest">
+            <p class="text-xs text-app-muted uppercase tracking-widest">
               {roleOption.emoji} {roleOption.label}
             </p>
             <div class="flex flex-wrap gap-2">
@@ -506,13 +506,13 @@
                   class={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium border transition-colors ${
                     isSelected
                       ? roleOption.role === "patient"
-                        ? "border-red-400 bg-red-600 text-white shadow-[0_0_0_1px_rgba(248,113,113,0.45)]"
+                        ? "border-red-400 bg-red-600 text-app-primary shadow-[0_0_0_1px_rgba(248,113,113,0.45)]"
                         : roleOption.role === "doctor"
-                          ? "border-blue-400 bg-blue-600 text-white shadow-[0_0_0_1px_rgba(96,165,250,0.45)]"
-                          : "border-pink-400 bg-pink-600 text-white shadow-[0_0_0_1px_rgba(244,114,182,0.45)]"
+                          ? "border-blue-400 bg-blue-600 text-app-primary shadow-[0_0_0_1px_rgba(96,165,250,0.45)]"
+                          : "border-pink-400 bg-pink-600 text-app-primary shadow-[0_0_0_1px_rgba(244,114,182,0.45)]"
                       : isDisabled
-                        ? "border-gray-800 bg-gray-900/70 text-gray-600 cursor-not-allowed opacity-60"
-                        : "border-gray-700 bg-gray-800 text-gray-300 active:border-blue-500"
+                        ? "border-app-strong bg-app-overlay text-app-dim cursor-not-allowed opacity-60"
+                        : "border-app bg-app-surface-alt text-app-secondary active:border-blue-500"
                   }`}
                   aria-pressed={isSelected}
                   disabled={isDisabled}
@@ -531,7 +531,7 @@
         {#if selectedPatient || selectedDoctor || selectedNurse}
           <button
             type="button"
-            class="w-full py-2 rounded-xl text-sm font-medium text-gray-400 border border-gray-700 bg-gray-800/60 active:bg-gray-700 active:scale-95 transition-all"
+            class="w-full py-2 rounded-xl text-sm font-medium text-app-muted border border-app bg-app-overlay active:bg-app-dim active:scale-95 transition-all"
             on:click={() => { selectedPatient = ""; selectedDoctor = ""; selectedNurse = ""; }}
           >
             Reset Selections
@@ -541,8 +541,8 @@
         <button
           class="w-full py-3 rounded-xl font-bold transition-all
             {roleVoteValid
-              ? 'bg-blue-600 text-white active:bg-blue-500 active:scale-95'
-              : 'bg-gray-800 text-gray-600 cursor-not-allowed'}"
+              ? 'bg-blue-600 text-app-primary active:bg-blue-500 active:scale-95'
+              : 'bg-app-surface-alt text-app-dim cursor-not-allowed'}"
           disabled={!roleVoteValid}
           on:click={submitRoleVote}
         >
@@ -555,11 +555,11 @@
     <!-- ── Roles assigned ───────────────────────────────────────── -->
     <div class="w-full max-w-sm space-y-4 text-center">
       <h2 class="text-xl font-black text-emerald-400">Roles Assigned!</h2>
-      <div class="bg-gray-800 rounded-xl p-4 space-y-2">
+      <div class="bg-app-surface-alt rounded-xl p-4 space-y-2">
         {#each Object.entries(roles) as [playerId, role]}
           <div class="flex items-center justify-between">
-            <span class="text-sm text-gray-300">{getPlayerName(playerId)}</span>
-            <span class="text-sm font-bold {role === 'patient' ? 'text-red-400' : role === 'doctor' ? 'text-blue-400' : role === 'nurse' ? 'text-pink-400' : 'text-gray-500'}">
+            <span class="text-sm text-app-secondary">{getPlayerName(playerId)}</span>
+            <span class="text-sm font-bold {role === 'patient' ? 'text-red-400' : role === 'doctor' ? 'text-blue-400' : role === 'nurse' ? 'text-pink-400' : 'text-app-faint'}">
               {getRoleEmoji(role)} {role}
             </span>
           </div>
@@ -580,12 +580,12 @@
     <div class="w-full max-w-sm space-y-4 text-center">
       <p class="text-5xl">{phaseIcons[currentPhase]}</p>
       <h2 class="text-xl font-black text-amber-400">Next Up</h2>
-      <p class="text-lg font-bold text-white">{phaseLabels[currentPhase]}</p>
-      <p class="text-sm text-gray-300">{phasePrompts[currentPhase]}</p>
+      <p class="text-lg font-bold text-app-primary">{phaseLabels[currentPhase]}</p>
+      <p class="text-sm text-app-secondary">{phasePrompts[currentPhase]}</p>
       {#if getPhaseVoteBoost(currentPhase)}
         <p class="mt-1 text-xs font-semibold uppercase tracking-widest text-amber-300">{getPhaseVoteBoost(currentPhase)}</p>
       {/if}
-      <p class="text-gray-400">Get ready... {Math.ceil(previewTimeLeft)}s</p>
+      <p class="text-app-muted">Get ready... {Math.ceil(previewTimeLeft)}s</p>
     </div>
 
   {:else if subPhase === "submission"}
@@ -594,7 +594,7 @@
       <div class="text-center">
         <p class="text-3xl">{phaseIcons[currentPhase]}</p>
         <h2 class="text-lg font-black text-amber-400">{phaseLabels[currentPhase]}</h2>
-        <p class="text-sm text-gray-400 mt-1">
+        <p class="text-sm text-app-muted mt-1">
           {Math.ceil(submissionTimeLeft)}s remaining
         </p>
       </div>
@@ -606,8 +606,8 @@
         </div>
       {:else}
         <!-- Prompt -->
-        <div class="bg-gray-800 rounded-xl p-3 text-center">
-          <p class="text-sm text-gray-200">{phasePrompts[currentPhase]}</p>
+        <div class="bg-app-surface-alt rounded-xl p-3 text-center">
+          <p class="text-sm text-app-secondary">{phasePrompts[currentPhase]}</p>
           {#if getPhaseVoteBoost(currentPhase)}
             <p class="mt-2 text-xs font-semibold uppercase tracking-widest text-amber-300">
               {getPhaseVoteBoost(currentPhase)}
@@ -620,7 +620,7 @@
           {#if currentPhase === "catchphrase"}
             <div class="rounded-xl border border-indigo-700/60 bg-indigo-950/40 p-3 text-sm text-indigo-100">
               <p class="font-semibold">Finish the brag:</p>
-              <p class="mt-1 text-base font-black text-white">"That's why they call me ..."</p>
+              <p class="mt-1 text-base font-black text-app-primary">"That's why they call me ..."</p>
               {#if catchphraseExamples.length > 0}
                 <p class="mt-2 text-xs text-indigo-200">
                   Examples: {catchphraseExamples.join(" • ")}
@@ -633,16 +633,16 @@
             maxlength="60"
             placeholder={currentPhase === "catchphrase" ? "the coupon surgeon / Dr. Oops-But-It-Worked / ..." : "Type your answer..."}
             bind:value={submissionText}
-            class="w-full px-4 py-3 rounded-xl bg-gray-800 border border-gray-600 text-white placeholder-gray-500 focus:border-amber-500 focus:outline-none"
+            class="w-full px-4 py-3 rounded-xl bg-app-surface-alt border border-app text-app-primary placeholder-app focus:border-amber-500 focus:outline-none"
             on:keydown={submitEntryFromKeyboard}
           />
-          <p class="text-xs text-gray-500 text-right">{submissionText.length}/60</p>
+          <p class="text-xs text-app-faint text-right">{submissionText.length}/60</p>
         </div>
 
         <!-- Body part selector (complaint) -->
         {#if bodyParts.length > 0}
           <div class="space-y-2">
-            <p class="text-xs text-gray-400 uppercase tracking-widest">Select body part *</p>
+            <p class="text-xs text-app-muted uppercase tracking-widest">Select body part *</p>
             <MedicalStoryBodyModel
               allowedParts={bodyParts}
               bind:selectedPart={selectedBodyPart}
@@ -655,7 +655,7 @@
                   class="px-2 py-1 rounded text-xs font-medium border transition-colors
                     {selectedBodyPart === part
                       ? 'border-amber-500 bg-amber-900/60 text-amber-200'
-                      : 'border-gray-700 bg-gray-800 text-gray-400 active:border-amber-500'}"
+                      : 'border-app bg-app-surface-alt text-app-muted active:border-amber-500'}"
                   on:click={() => selectedBodyPart = part}
                 >
                   {part}
@@ -668,8 +668,8 @@
         {#if funnyTests.length > 0}
           <div class="space-y-2">
             <div class="flex items-center justify-between">
-              <p class="text-xs text-gray-400 uppercase tracking-widest">Funny tests run</p>
-              <p class="text-xs text-gray-500">Optional, up to 3</p>
+              <p class="text-xs text-app-muted uppercase tracking-widest">Funny tests run</p>
+              <p class="text-xs text-app-faint">Optional, up to 3</p>
             </div>
             <div class="flex flex-wrap gap-2">
               {#each funnyTests as test}
@@ -678,8 +678,8 @@
                     {selectedTests.includes(test)
                       ? 'border-cyan-400 bg-cyan-900/60 text-cyan-100'
                       : selectedTests.length >= 3
-                        ? 'border-gray-800 bg-gray-900/70 text-gray-600 cursor-not-allowed'
-                        : 'border-gray-700 bg-gray-800 text-gray-300 active:border-cyan-500'}"
+                        ? 'border-app-strong bg-app-overlay text-app-dim cursor-not-allowed'
+                        : 'border-app bg-app-surface-alt text-app-secondary active:border-cyan-500'}"
                   disabled={!selectedTests.includes(test) && selectedTests.length >= 3}
                   on:click={() => toggleFunnyTest(test)}
                 >
@@ -693,14 +693,14 @@
         <!-- Action selector (procedure) -->
         {#if actions.length > 0}
           <div class="space-y-2">
-            <p class="text-xs text-gray-400 uppercase tracking-widest">Select action *</p>
+            <p class="text-xs text-app-muted uppercase tracking-widest">Select action *</p>
             <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {#each actions as actionItem}
                 <button
                   class="px-2 py-3 rounded-xl text-sm font-bold border transition-colors
                     {selectedAction === actionItem
                       ? 'border-amber-500 bg-amber-900/60 text-amber-200'
-                      : 'border-gray-700 bg-gray-800 text-gray-400 active:border-amber-500'}"
+                      : 'border-app bg-app-surface-alt text-app-muted active:border-amber-500'}"
                   on:click={() => selectedAction = actionItem}
                 >
                   {actionItem}
@@ -718,8 +718,8 @@
           type="button"
           class="w-full py-3 rounded-xl font-bold transition-all
             {canSubmitEntry && !submitting
-              ? 'bg-amber-600 text-white active:bg-amber-500 active:scale-95'
-              : 'bg-gray-800 text-gray-600 cursor-not-allowed'}"
+              ? 'bg-amber-600 text-app-primary active:bg-amber-500 active:scale-95'
+              : 'bg-app-surface-alt text-app-dim cursor-not-allowed'}"
           disabled={!canSubmitEntry || submitting}
           on:click={submitEntry}
         >
@@ -739,7 +739,7 @@
       <div class="text-center">
         <p class="text-3xl">{phaseIcons[currentPhase]}</p>
         <h2 class="text-lg font-black text-indigo-400">Vote: {phaseLabels[currentPhase]}</h2>
-        <p class="text-sm text-gray-400 mt-1">
+        <p class="text-sm text-app-muted mt-1">
           {Math.ceil(votingTimeLeft)}s remaining
         </p>
         {#if getPhaseVoteBoost(currentPhase)}
@@ -754,7 +754,7 @@
           <p class="text-green-200 font-bold">Vote cast! ✅</p>
         </div>
       {:else if votingSubmissions.length === 0}
-        <p class="text-gray-400 text-center">No other submissions to vote on.</p>
+        <p class="text-app-muted text-center">No other submissions to vote on.</p>
       {:else}
         <!-- TODO: Replace with 3D scene for voting (Three.js) -->
         <div class="space-y-3">
@@ -762,20 +762,20 @@
             <button
               class="w-full text-left px-4 py-3 rounded-xl border transition-colors
                 {votedFor === sub.playerId
-                  ? 'border-indigo-500 bg-indigo-900 text-white'
-                  : 'border-gray-700 bg-gray-800 text-gray-300 active:border-indigo-500'}"
+                  ? 'border-indigo-500 bg-indigo-900 text-app-primary'
+                  : 'border-app bg-app-surface-alt text-app-secondary active:border-indigo-500'}"
               on:click={() => castVote(sub.playerId)}
               disabled={voteSubmitted}
             >
               <p class="font-semibold text-sm">"{sub.text}"</p>
               {#if sub.bodyPart}
-                <p class="text-xs text-gray-400 mt-1">📍 {sub.bodyPart}</p>
+                <p class="text-xs text-app-muted mt-1">📍 {sub.bodyPart}</p>
               {/if}
               {#if sub.action}
-                <p class="text-xs text-gray-400 mt-1">⚡ {sub.action}</p>
+                <p class="text-xs text-app-muted mt-1">⚡ {sub.action}</p>
               {/if}
               {#if sub.tests && sub.tests.length > 0}
-                <p class="text-xs text-gray-400 mt-1">🧪 {sub.tests.join(", ")}</p>
+                <p class="text-xs text-app-muted mt-1">🧪 {sub.tests.join(", ")}</p>
               {/if}
             </button>
           {/each}
@@ -789,7 +789,7 @@
       <div class="w-full max-w-sm space-y-4 text-center">
         <p class="text-4xl">{phaseIcons[currentPhase]}</p>
         <h2 class="text-2xl font-black text-emerald-300">The results are in...</h2>
-        <p class="text-sm text-gray-400">
+        <p class="text-sm text-app-muted">
           Revealing the winning {phaseLabels[currentPhase].toLowerCase()} next.
         </p>
       </div>
@@ -811,7 +811,7 @@
             />
           {/if}
           <p class="text-xs text-amber-400 uppercase tracking-widest">Winner</p>
-          <p class="text-lg font-bold text-white">"{phaseWinner.text}"</p>
+          <p class="text-lg font-bold text-app-primary">"{phaseWinner.text}"</p>
           {#if phaseWinner.bodyPart}
             <p class="text-sm text-amber-200">📍 {phaseWinner.bodyPart}</p>
           {/if}
@@ -821,35 +821,35 @@
           {#if phaseWinner.tests && phaseWinner.tests.length > 0}
             <p class="text-sm text-amber-200">🧪 {phaseWinner.tests.join(", ")}</p>
           {/if}
-          <p class="text-sm text-gray-300">by {getPlayerName(phaseWinner.playerId)}</p>
+          <p class="text-sm text-app-secondary">by {getPlayerName(phaseWinner.playerId)}</p>
           <p class="text-amber-300 font-bold">{phaseWinner.voteCount} vote{phaseWinner.voteCount !== 1 ? 's' : ''}</p>
         </div>
       {:else}
-        <p class="text-gray-400">No winner this round.</p>
+        <p class="text-app-muted">No winner this round.</p>
       {/if}
 
       {#if topPhaseResults.length > 0}
         <div class="space-y-2">
-          <p class="text-xs font-semibold uppercase tracking-widest text-gray-400">Top 3 Results</p>
+          <p class="text-xs font-semibold uppercase tracking-widest text-app-muted">Top 3 Results</p>
           {#each topPhaseResults as result, i}
-            <div class={`rounded-xl border p-3 text-left ${i === 0 ? "border-amber-500 bg-amber-950/20" : "border-gray-700 bg-gray-800/80"}`}>
+            <div class={`rounded-xl border p-3 text-left ${i === 0 ? "border-amber-500 bg-amber-950/20" : "border-app bg-app-overlay"}`}>
               <div class="flex items-start justify-between gap-3">
                 <div class="flex-1 min-w-0">
-                  <p class={`text-xs uppercase tracking-widest ${i === 0 ? "text-amber-300" : "text-gray-500"}`}>#{i + 1} · {getPlayerName(result.playerId)}</p>
-                  <p class="mt-1 text-sm font-semibold text-white break-words">"{result.text}"</p>
+                  <p class={`text-xs uppercase tracking-widest ${i === 0 ? "text-amber-300" : "text-app-faint"}`}>#{i + 1} · {getPlayerName(result.playerId)}</p>
+                  <p class="mt-1 text-sm font-semibold text-app-primary break-words">"{result.text}"</p>
                   {#if result.bodyPart}
-                    <p class="mt-1 text-xs text-gray-300">📍 {result.bodyPart}</p>
+                    <p class="mt-1 text-xs text-app-secondary">📍 {result.bodyPart}</p>
                   {/if}
                   {#if result.action}
-                    <p class="mt-1 text-xs text-gray-300">⚡ {result.action}</p>
+                    <p class="mt-1 text-xs text-app-secondary">⚡ {result.action}</p>
                   {/if}
                   {#if result.tests && result.tests.length > 0}
-                    <p class="mt-1 text-xs text-gray-300">🧪 {result.tests.join(", ")}</p>
+                    <p class="mt-1 text-xs text-app-secondary">🧪 {result.tests.join(", ")}</p>
                   {/if}
                 </div>
                 <div class="text-right text-xs whitespace-nowrap">
-                  <p class="font-bold text-gray-200">{result.voteCount}🗳️</p>
-                  <p class={`mt-1 font-semibold ${(phasePoints[result.playerId] ?? 0) > 0 ? "text-emerald-300" : "text-gray-500"}`}>+{phasePoints[result.playerId] ?? 0}</p>
+                  <p class="font-bold text-app-secondary">{result.voteCount}🗳️</p>
+                  <p class={`mt-1 font-semibold ${(phasePoints[result.playerId] ?? 0) > 0 ? "text-emerald-300" : "text-app-faint"}`}>+{phasePoints[result.playerId] ?? 0}</p>
                 </div>
               </div>
             </div>
@@ -862,17 +862,17 @@
           <p class="text-xs font-semibold uppercase tracking-widest text-emerald-300">Your result</p>
           <div class="mt-2 flex items-start justify-between gap-3">
             <div class="flex-1 min-w-0">
-              <p class="text-sm font-semibold text-white">#{myPhasePlacement} · "{myPhaseResult.text}"</p>
-              <p class="mt-1 text-xs text-gray-400">{myPhaseResult.voteCount} vote{myPhaseResult.voteCount !== 1 ? 's' : ''}</p>
+              <p class="text-sm font-semibold text-app-primary">#{myPhasePlacement} · "{myPhaseResult.text}"</p>
+              <p class="mt-1 text-xs text-app-muted">{myPhaseResult.voteCount} vote{myPhaseResult.voteCount !== 1 ? 's' : ''}</p>
             </div>
-            <p class={`text-sm font-bold ${((myPhasePoints ?? 0) > 0) ? "text-emerald-300" : "text-gray-500"}`}>+{myPhasePoints ?? 0}</p>
+            <p class={`text-sm font-bold ${((myPhasePoints ?? 0) > 0) ? "text-emerald-300" : "text-app-faint"}`}>+{myPhasePoints ?? 0}</p>
           </div>
         </div>
       {/if}
 
       <!-- My points -->
       {#if me && myPhasePoints !== undefined}
-        <p class={`text-2xl font-black ${(myPhasePoints ?? 0) > 0 ? "text-green-400" : "text-gray-500"}`}>+{myPhasePoints ?? 0} pts</p>
+        <p class={`text-2xl font-black ${(myPhasePoints ?? 0) > 0 ? "text-green-400" : "text-app-faint"}`}>+{myPhasePoints ?? 0} pts</p>
       {/if}
     </div>
 
@@ -883,21 +883,21 @@
 
       <div class="space-y-3">
         {#each allPhases as phase}
-          <div class="bg-gray-800 rounded-xl p-3 text-left">
-            <p class="text-xs text-gray-400 uppercase tracking-widest mb-1">
+          <div class="bg-app-surface-alt rounded-xl p-3 text-left">
+            <p class="text-xs text-app-muted uppercase tracking-widest mb-1">
               {phaseIcons[phase]} {phaseLabels[phase]}
             </p>
             {#if phaseWinners[phase]}
-              <p class="text-sm text-white font-medium">"{phaseWinners[phase]?.text}"</p>
+              <p class="text-sm text-app-primary font-medium">"{phaseWinners[phase]?.text}"</p>
               {#if phaseWinners[phase]?.tests && phaseWinners[phase]?.tests?.length}
-                <p class="text-xs text-gray-300 mt-1">🧪 {phaseWinners[phase]?.tests?.join(", ")}</p>
+                <p class="text-xs text-app-secondary mt-1">🧪 {phaseWinners[phase]?.tests?.join(", ")}</p>
               {/if}
               {#if phaseWinners[phase]?.action}
-                <p class="text-xs text-gray-300 mt-1">⚡ {phaseWinners[phase]?.action}</p>
+                <p class="text-xs text-app-secondary mt-1">⚡ {phaseWinners[phase]?.action}</p>
               {/if}
-              <p class="text-xs text-gray-400">by {getPlayerName(phaseWinners[phase]?.playerId ?? '')}</p>
+              <p class="text-xs text-app-muted">by {getPlayerName(phaseWinners[phase]?.playerId ?? '')}</p>
             {:else}
-              <p class="text-sm text-gray-500">No winner</p>
+              <p class="text-sm text-app-faint">No winner</p>
             {/if}
           </div>
         {/each}

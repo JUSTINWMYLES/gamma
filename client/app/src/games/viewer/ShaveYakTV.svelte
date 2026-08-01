@@ -102,17 +102,17 @@
   $: urgentTimer = timeLeft < 6;
 </script>
 
-<div class="flex-1 flex flex-col gap-6 p-8 bg-gradient-to-b from-sky-950 via-sky-900 to-emerald-950" data-testid="shave-yak-tv">
+<div class="flex-1 flex flex-col gap-6 p-8 bg-gradient-to-b from-sky-950 via-sky-900 to-emerald-950" data-testid="shave-yak-tv" style="--game-accent: #f43f5e; --game-accent-strong: #e11d48;">
   <!-- Header -->
   <div class="flex items-center justify-between">
     <div>
-      <h1 class="text-3xl font-black text-white">Shave the Yak</h1>
+      <h1 class="text-3xl font-black text-app-primary">Shave the Yak</h1>
       <p class="text-sm text-sky-300">{getRoundProgressLabel(state)}</p>
     </div>
 
     <div class="text-right">
       <p
-        class="text-5xl font-mono font-black transition-colors {urgentTimer ? 'text-red-400 animate-pulse' : 'text-white'}"
+        class="text-5xl font-mono font-black transition-colors {urgentTimer ? 'text-red-400 animate-pulse' : 'text-app-primary'}"
         data-testid="tv-yak-timer"
       >{Math.ceil(timeLeft)}</p>
       <p class="text-xs text-sky-400 uppercase tracking-widest">seconds</p>
@@ -137,12 +137,12 @@
           <!-- Player name -->
           <div class="mb-3 flex w-full items-center justify-center gap-2 text-center">
             {#if player}<PlayerIcon player={player} size={28} />{/if}
-            <p class="text-lg font-bold text-white truncate">{p.playerName}</p>
+            <p class="text-lg font-bold text-app-primary truncate">{p.playerName}</p>
           </div>
 
           <!-- Vertical progress bar -->
           <div class="flex-1 w-full flex flex-col items-center justify-end relative mb-3" style="min-height:180px;">
-            <div class="w-full rounded-xl overflow-hidden bg-gray-800/60 relative" style="height:100%;">
+            <div class="w-full rounded-xl overflow-hidden bg-app-overlay relative" style="height:100%;">
               <!-- Fill from bottom -->
               <div
                 class="absolute bottom-0 left-0 right-0 rounded-xl transition-all duration-500 ease-out"
@@ -150,7 +150,7 @@
               ></div>
               <!-- Percentage label in center of bar -->
               <div class="absolute inset-0 flex items-center justify-center">
-                <span class="text-2xl font-black text-white drop-shadow-lg">
+                <span class="text-2xl font-black text-app-primary drop-shadow-lg">
                   {p.shavedPercent.toFixed(0)}%
                 </span>
               </div>
@@ -171,7 +171,7 @@
           <!-- Combo -->
           {#if p.combo > 0}
             <div
-              class="mt-1 px-2 py-0.5 rounded-full text-xs font-black text-white animate-bounce"
+              class="mt-1 px-2 py-0.5 rounded-full text-xs font-black text-app-primary animate-bounce"
               style="background:{comboColor(p.combo)};"
             >
               x{p.combo}

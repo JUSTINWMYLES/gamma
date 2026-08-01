@@ -767,7 +767,7 @@
   $: winningEntries = results?.entries.filter((entry) => entry.isWinner) ?? [];
 </script>
 
-<div class="flex-1 flex w-full flex-col items-center justify-start gap-4 overflow-y-auto rounded-[28px] border border-slate-800 bg-slate-950/90 p-4 pb-24 sm:justify-center" data-testid="news-broadcast-player">
+<div class="flex-1 flex w-full flex-col items-center justify-start gap-4 overflow-y-auto rounded-[28px] border border-app-strong bg-app-overlay p-4 pb-24 sm:justify-center" style="--game-accent: #dc2626; --game-accent-strong: #b91c1c;" data-testid="news-broadcast-player">
   {#if roundSkipped}
     <div class="flex-1 flex items-center justify-center">
       <div class="w-full max-w-sm rounded-3xl border border-yellow-500/40 bg-yellow-950/30 p-6 text-center space-y-3">
@@ -779,10 +779,10 @@
 
   {:else if subPhase === "waiting"}
     <div class="flex-1 flex items-center justify-center">
-      <div class="w-full max-w-sm rounded-3xl border border-sky-500/20 bg-slate-900/80 p-6 text-center space-y-4">
+      <div class="w-full max-w-sm rounded-3xl border border-sky-500/20 bg-app-overlay p-6 text-center space-y-4">
         <p class="text-5xl">📰</p>
         <h2 class="text-2xl font-black text-sky-300">News Broadcast</h2>
-        <p class="text-sm text-slate-300">The control room is warming up. Keep your phone ready.</p>
+        <p class="text-sm text-app-secondary">The control room is warming up. Keep your phone ready.</p>
       </div>
     </div>
 
@@ -790,20 +790,20 @@
     <div class="w-full max-w-sm space-y-4">
       <div class="text-center space-y-2">
         <p class="text-xs uppercase tracking-[0.35em] text-sky-300/80">Newsroom Pitch</p>
-        <h2 class="text-2xl font-black text-white">Write a ridiculous breaking headline</h2>
-        <p class="text-sm text-slate-400">{Math.ceil(timeLeft)}s remaining</p>
+        <h2 class="text-2xl font-black text-app-primary">Write a ridiculous breaking headline</h2>
+        <p class="text-sm text-app-muted">{Math.ceil(timeLeft)}s remaining</p>
       </div>
 
-      <div class="rounded-3xl border border-sky-500/20 bg-slate-900/80 p-4 space-y-3">
+      <div class="rounded-3xl border border-sky-500/20 bg-app-overlay p-4 space-y-3">
         <textarea
           rows="4"
           maxlength={MAX_HEADLINE_LENGTH}
           bind:value={headlineInput}
           on:input={queueHeadlineDraftSync}
-          class="w-full rounded-2xl border border-slate-700 bg-slate-950 px-4 py-3 text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+          class="w-full rounded-2xl border border-app bg-app-base px-4 py-3 text-app-primary placeholder-app focus:border-sky-500 focus:outline-none"
           placeholder="Mayor denies rumors of secret alpaca emergency task force..."
         ></textarea>
-        <div class="flex items-center justify-between text-xs text-slate-500">
+        <div class="flex items-center justify-between text-xs text-app-faint">
           <span>At least two words.</span>
           <span>{headlineInput.length}/{MAX_HEADLINE_LENGTH}</span>
         </div>
@@ -820,7 +820,7 @@
 
         <button
           type="button"
-          class={`w-full rounded-2xl py-3 font-bold transition-all ${canSubmitHeadline ? "bg-sky-600 text-white active:scale-[0.98] active:bg-sky-500" : "bg-slate-800 text-slate-600"}`}
+          class={`w-full rounded-2xl py-3 font-bold transition-all ${canSubmitHeadline ? "bg-sky-600 text-app-primary active:scale-[0.98] active:bg-sky-500" : "bg-app-surface-alt text-app-dim"}`}
           disabled={!canSubmitHeadline}
           on:click={submitHeadline}
         >
@@ -828,12 +828,12 @@
         </button>
       </div>
 
-      <div class="rounded-3xl border border-slate-800 bg-slate-950/70 p-4 space-y-3">
-        <div class="flex items-center justify-between text-sm text-slate-300">
+      <div class="rounded-3xl border border-app-strong bg-app-overlay p-4 space-y-3">
+        <div class="flex items-center justify-between text-sm text-app-secondary">
           <span>Headlines in</span>
-          <span class="font-black text-white">{submittedCount} / {totalPlayers}</span>
+          <span class="font-black text-app-primary">{submittedCount} / {totalPlayers}</span>
         </div>
-        <div class="h-3 overflow-hidden rounded-full bg-slate-800">
+        <div class="h-3 overflow-hidden rounded-full bg-app-surface-alt">
           <div class="h-full bg-sky-500 transition-all duration-500" style="width:{totalPlayers > 0 ? (submittedCount / totalPlayers) * 100 : 0}%"></div>
         </div>
       </div>
@@ -843,13 +843,13 @@
     <div class="w-full max-w-sm space-y-4">
       <div class="text-center space-y-2">
         <p class="text-xs uppercase tracking-[0.35em] text-violet-300/80">Assignment Incoming</p>
-        <h2 class="text-2xl font-black text-white">You are reading someone else's headline</h2>
-        <p class="text-sm text-slate-400">{Math.ceil(timeLeft)}s remaining</p>
+        <h2 class="text-2xl font-black text-app-primary">You are reading someone else's headline</h2>
+        <p class="text-sm text-app-muted">{Math.ceil(timeLeft)}s remaining</p>
       </div>
 
       <div class="rounded-3xl border border-violet-500/25 bg-violet-950/25 p-5 space-y-3 text-center">
         <p class="text-xs uppercase tracking-[0.3em] text-violet-200/80">Your breaking story</p>
-        <p class="text-xl font-black text-white leading-snug">
+        <p class="text-xl font-black text-app-primary leading-snug">
           {assignedHeadline || "Checking the newsroom feed..."}
         </p>
         <p class="text-sm text-violet-100/80">Build the visual and write the anchor script on the next screen.</p>
@@ -860,47 +860,47 @@
     <div class="w-full max-w-md space-y-4">
       <div class="text-center space-y-2">
         <p class="text-xs uppercase tracking-[0.35em] text-fuchsia-300/80">Write Your Script</p>
-        <h2 class="text-2xl font-black text-white">Script + Voice</h2>
-        <p class="text-sm text-slate-400">{Math.ceil(timeLeft)}s remaining</p>
+        <h2 class="text-2xl font-black text-app-primary">Script + Voice</h2>
+        <p class="text-sm text-app-muted">{Math.ceil(timeLeft)}s remaining</p>
       </div>
 
-      <div class="rounded-3xl border border-fuchsia-500/20 bg-slate-900/80 p-4 space-y-3">
+      <div class="rounded-3xl border border-fuchsia-500/20 bg-app-overlay p-4 space-y-3">
         <p class="text-xs uppercase tracking-[0.3em] text-fuchsia-200/80">Assigned headline</p>
-        <p class="text-lg font-black text-white leading-snug">{assignedHeadline}</p>
+        <p class="text-lg font-black text-app-primary leading-snug">{assignedHeadline}</p>
       </div>
 
-      <div class="rounded-3xl border border-slate-800 bg-slate-950/70 p-4 space-y-3">
-        <div class="flex items-center justify-between text-sm text-slate-300">
+      <div class="rounded-3xl border border-app-strong bg-app-overlay p-4 space-y-3">
+        <div class="flex items-center justify-between text-sm text-app-secondary">
           <span>Scripts submitted</span>
-          <span class="font-black text-white">{submittedCount} / {totalPlayers}</span>
+          <span class="font-black text-app-primary">{submittedCount} / {totalPlayers}</span>
         </div>
-        <div class="h-3 overflow-hidden rounded-full bg-slate-800">
+        <div class="h-3 overflow-hidden rounded-full bg-app-surface-alt">
           <div class="h-full bg-fuchsia-500 transition-all duration-500" style="width:{totalPlayers > 0 ? (submittedCount / totalPlayers) * 100 : 0}%"></div>
         </div>
       </div>
 
-      <div class="rounded-3xl border border-slate-800 bg-slate-900/80 p-4 space-y-4">
+      <div class="rounded-3xl border border-app-strong bg-app-overlay p-4 space-y-4">
         <div class="space-y-2">
           <div class="flex items-center justify-between">
-            <p class="text-xs uppercase tracking-[0.3em] text-slate-400">Anchor script</p>
-            <span class={`text-xs ${scriptCharsLeft < 30 ? "text-amber-300" : "text-slate-500"}`}>{scriptInput.length}/{MAX_SCRIPT_LENGTH}</span>
+            <p class="text-xs uppercase tracking-[0.3em] text-app-muted">Anchor script</p>
+            <span class={`text-xs ${scriptCharsLeft < 30 ? "text-amber-300" : "text-app-faint"}`}>{scriptInput.length}/{MAX_SCRIPT_LENGTH}</span>
           </div>
           <textarea
             rows="4"
             maxlength={MAX_SCRIPT_LENGTH}
             bind:value={scriptInput}
             disabled={scriptVoiceSubmitted}
-            class="w-full rounded-2xl border border-slate-700 bg-slate-950 px-4 py-3 text-white placeholder-slate-500 focus:border-fuchsia-500 focus:outline-none disabled:opacity-50"
+            class="w-full rounded-2xl border border-app bg-app-base px-4 py-3 text-app-primary placeholder-app focus:border-fuchsia-500 focus:outline-none disabled:opacity-50"
             placeholder="Good evening. Witnesses say the raccoon accepted the award before anyone realized it was not an employee..."
           ></textarea>
-          <p class="text-xs text-slate-500">Write the line the anchor should read. Max {MAX_SCRIPT_LENGTH} characters.</p>
+          <p class="text-xs text-app-faint">Write the line the anchor should read. Max {MAX_SCRIPT_LENGTH} characters.</p>
         </div>
 
         <div class="space-y-2">
           <div class="flex items-center justify-between">
-            <p class="text-xs uppercase tracking-[0.3em] text-slate-400">Anchor voice</p>
+            <p class="text-xs uppercase tracking-[0.3em] text-app-muted">Anchor voice</p>
             {#if selectedVoice}
-              <span class="text-xs text-slate-500">{selectedVoice.label}</span>
+              <span class="text-xs text-app-faint">{selectedVoice.label}</span>
             {/if}
           </div>
           <div class="space-y-2">
@@ -909,16 +909,16 @@
                 type="button"
                 disabled={!voice.available || scriptVoiceSubmitted}
                 title={voice.available ? `${voice.label} — ${voice.tone}` : voice.availabilityReason ?? "Unavailable"}
-                class={`w-full rounded-2xl border px-4 py-3 text-left transition-colors ${voice.id === selectedVoicePresetId ? "border-fuchsia-400 bg-fuchsia-900/40" : voice.available ? "border-slate-600 bg-slate-900/80 active:border-fuchsia-500" : "border-slate-700 bg-slate-900/40 text-slate-500"} disabled:opacity-50`}
+                class={`w-full rounded-2xl border px-4 py-3 text-left transition-colors ${voice.id === selectedVoicePresetId ? "border-fuchsia-400 bg-fuchsia-900/40" : voice.available ? "border-app bg-app-overlay active:border-fuchsia-500" : "border-app bg-app-overlay text-app-faint"} disabled:opacity-50`}
                 on:click={() => chooseVoice(voice)}
               >
                 <div class="flex items-start justify-between gap-3">
                   <div>
-                    <p class={`font-semibold ${voice.available ? "text-white" : "text-slate-400"}`}>{voice.label}</p>
-                    <p class={`text-xs ${voice.available ? "text-slate-300" : "text-slate-500"}`}>{voice.tone}</p>
+                    <p class={`font-semibold ${voice.available ? "text-app-primary" : "text-app-muted"}`}>{voice.label}</p>
+                    <p class={`text-xs ${voice.available ? "text-app-secondary" : "text-app-faint"}`}>{voice.tone}</p>
                   </div>
                   {#if !voice.available}
-                    <span class="rounded-full border border-slate-600 px-2 py-1 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Soon</span>
+                    <span class="rounded-full border border-app px-2 py-1 text-[10px] font-bold uppercase tracking-[0.2em] text-app-muted">Soon</span>
                   {:else if voice.id === selectedVoicePresetId}
                     <span class="rounded-full border border-fuchsia-400/40 bg-fuchsia-900/40 px-2 py-1 text-[10px] font-bold uppercase tracking-[0.2em] text-fuchsia-200">Selected</span>
                   {/if}
@@ -946,7 +946,7 @@
 
         <button
           type="button"
-          class={`w-full rounded-2xl py-3 font-bold transition-all ${canSubmitScriptVoice && !scriptVoiceSubmitted ? "bg-fuchsia-600 text-white active:scale-[0.98] active:bg-fuchsia-500" : "bg-slate-800 text-slate-600"}`}
+          class={`w-full rounded-2xl py-3 font-bold transition-all ${canSubmitScriptVoice && !scriptVoiceSubmitted ? "bg-fuchsia-600 text-app-primary active:scale-[0.98] active:bg-fuchsia-500" : "bg-app-surface-alt text-app-dim"}`}
           disabled={!canSubmitScriptVoice || scriptVoiceSubmitted}
           on:click={submitScriptVoice}
         >
@@ -957,33 +957,33 @@
 
   {:else if subPhase === "gif_selection"}
     <div class="w-full max-w-md space-y-4">
-      <div class="sticky top-0 z-10 space-y-3 rounded-3xl border border-slate-800/80 bg-slate-950/95 p-4 backdrop-blur-sm">
+      <div class="sticky top-0 z-10 space-y-3 rounded-3xl border border-app-strong bg-app-overlay p-4 backdrop-blur-sm">
         <div class="text-center space-y-2">
           <p class="text-xs uppercase tracking-[0.35em] text-sky-300/80">Select Visual</p>
-          <h2 class="text-2xl font-black text-white">Pick a GIF</h2>
-          <p class="text-sm text-slate-400">{Math.ceil(timeLeft)}s remaining</p>
+          <h2 class="text-2xl font-black text-app-primary">Pick a GIF</h2>
+          <p class="text-sm text-app-muted">{Math.ceil(timeLeft)}s remaining</p>
         </div>
 
         <div class="rounded-2xl border border-sky-500/20 bg-sky-950/25 px-4 py-3 text-center">
           <p class="text-xs uppercase tracking-[0.3em] text-sky-200/80">Assigned headline</p>
-          <p class="mt-2 text-base font-black leading-snug text-white">{assignedHeadline || "Waiting for your headline..."}</p>
+          <p class="mt-2 text-base font-black leading-snug text-app-primary">{assignedHeadline || "Waiting for your headline..."}</p>
         </div>
       </div>
 
-      <div class="rounded-3xl border border-slate-800 bg-slate-950/70 p-4 space-y-3">
-        <div class="flex items-center justify-between text-sm text-slate-300">
+      <div class="rounded-3xl border border-app-strong bg-app-overlay p-4 space-y-3">
+        <div class="flex items-center justify-between text-sm text-app-secondary">
           <span>Visuals selected</span>
-          <span class="font-black text-white">{submittedCount} / {totalPlayers}</span>
+          <span class="font-black text-app-primary">{submittedCount} / {totalPlayers}</span>
         </div>
-        <div class="h-3 overflow-hidden rounded-full bg-slate-800">
+        <div class="h-3 overflow-hidden rounded-full bg-app-surface-alt">
           <div class="h-full bg-sky-500 transition-all duration-500" style="width:{totalPlayers > 0 ? (submittedCount / totalPlayers) * 100 : 0}%"></div>
         </div>
       </div>
 
-      <div class="rounded-3xl border border-slate-800 bg-slate-900/80 p-4 space-y-4">
-        <div class="space-y-3 rounded-2xl border border-slate-700 bg-slate-900/90 p-3">
+      <div class="rounded-3xl border border-app-strong bg-app-overlay p-4 space-y-4">
+        <div class="space-y-3 rounded-2xl border border-app bg-app-overlay p-3">
           <div class="flex items-center justify-between gap-3">
-            <p class="text-xs uppercase tracking-[0.3em] text-slate-300">Search visual library</p>
+            <p class="text-xs uppercase tracking-[0.3em] text-app-secondary">Search visual library</p>
             {#if isSearching}
               <span class="text-xs text-sky-300">Searching...</span>
             {/if}
@@ -995,11 +995,11 @@
               on:input={onSearchInput}
               disabled={gifSelected}
               placeholder="raccoon mayor, exploding cake, penguin traffic..."
-              class="flex-1 rounded-2xl border border-slate-600 bg-slate-800 px-4 py-3 text-white placeholder-slate-400 focus:border-sky-500 focus:outline-none disabled:opacity-50"
+              class="flex-1 rounded-2xl border border-app bg-app-surface-alt px-4 py-3 text-app-primary placeholder-app focus:border-sky-500 focus:outline-none disabled:opacity-50"
             />
             <button
               type="button"
-              class={`rounded-2xl px-4 py-3 font-bold sm:flex-shrink-0 ${mediaSearchQuery.trim().length >= 2 ? "bg-sky-600 text-white active:bg-sky-500" : "bg-slate-700 text-slate-400"}`}
+              class={`rounded-2xl px-4 py-3 font-bold sm:flex-shrink-0 ${mediaSearchQuery.trim().length >= 2 ? "bg-sky-600 text-app-primary active:bg-sky-500" : "bg-app-surface-dim text-app-muted"}`}
               disabled={mediaSearchQuery.trim().length < 2 || gifSelected}
               on:click={runMediaSearch}
             >Search</button>
@@ -1009,27 +1009,27 @@
         {#if selectedMedia && selectedMedia.providerAssetId !== FALLBACK_MEDIA.providerAssetId}
           <div class="space-y-2">
             <div class="flex items-center justify-between">
-              <p class="text-xs uppercase tracking-[0.3em] text-slate-400">Selected visual</p>
+              <p class="text-xs uppercase tracking-[0.3em] text-app-muted">Selected visual</p>
             </div>
-            <div class="overflow-hidden rounded-2xl border border-slate-800 bg-slate-950">
+            <div class="overflow-hidden rounded-2xl border border-app-strong bg-app-base">
               {#if isVideoMedia(selectedMedia)}
                 <video class="h-44 w-full object-cover" src={getPreviewUrl(selectedMedia)} autoplay muted loop playsinline></video>
               {:else}
                 <img class="h-44 w-full object-cover" src={getPreviewUrl(selectedMedia)} alt={selectedMedia.label} />
               {/if}
             </div>
-            <p class="text-sm font-semibold text-white">{selectedMedia.label}</p>
+            <p class="text-sm font-semibold text-app-primary">{selectedMedia.label}</p>
           </div>
         {/if}
 
         <div class="space-y-2">
           <div class="flex items-center justify-between">
-            <p class="text-xs uppercase tracking-[0.3em] text-slate-400">Search results</p>
-            <span class="text-xs text-slate-500">{mediaSearchResults.length} clips</span>
+            <p class="text-xs uppercase tracking-[0.3em] text-app-muted">Search results</p>
+            <span class="text-xs text-app-faint">{mediaSearchResults.length} clips</span>
           </div>
 
           {#if mediaSearchQuery.trim().length >= 2 && !isSearching && mediaSearchResults.length === 0}
-            <div class="rounded-2xl border border-dashed border-slate-600 bg-slate-900/70 p-4 text-sm text-slate-300">
+            <div class="rounded-2xl border border-dashed border-app bg-app-overlay p-4 text-sm text-app-secondary">
               No clips came back yet. Try another query.
             </div>
           {/if}
@@ -1040,7 +1040,7 @@
                 <button
                   type="button"
                   disabled={gifSelected}
-                  class={`overflow-hidden rounded-2xl border text-left transition-colors ${selectedMedia?.providerAssetId === media.providerAssetId ? "border-sky-400 bg-sky-900/40" : "border-slate-700 bg-slate-900/80 active:border-sky-500"} disabled:opacity-50`}
+                  class={`overflow-hidden rounded-2xl border text-left transition-colors ${selectedMedia?.providerAssetId === media.providerAssetId ? "border-sky-400 bg-sky-900/40" : "border-app bg-app-overlay active:border-sky-500"} disabled:opacity-50`}
                   on:click={() => selectGif(media)}
                 >
                   {#if isVideoMedia(media)}
@@ -1057,7 +1057,7 @@
         {#if selectedMedia && selectedMedia.providerAssetId !== FALLBACK_MEDIA.providerAssetId && !gifSelected}
           <button
             type="button"
-            class={`w-full rounded-2xl py-3 font-bold transition-all active:scale-[0.98] ${selectedMedia ? "bg-sky-600 text-white active:bg-sky-500" : "bg-slate-800 text-slate-600"}`}
+            class={`w-full rounded-2xl py-3 font-bold transition-all active:scale-[0.98] ${selectedMedia ? "bg-sky-600 text-app-primary active:bg-sky-500" : "bg-app-surface-alt text-app-dim"}`}
             disabled={!selectedMedia || gifSelected}
             on:click={submitGif}
           >
@@ -1081,24 +1081,24 @@
     <div class="w-full max-w-md space-y-4">
       <div class="text-center space-y-2">
         <p class="text-xs uppercase tracking-[0.35em] text-violet-300/80">Brand Your Broadcast</p>
-        <h2 class="text-2xl font-black text-white">News Company Logo</h2>
-        <p class="text-sm text-slate-400">{Math.ceil(timeLeft)}s remaining</p>
+        <h2 class="text-2xl font-black text-app-primary">News Company Logo</h2>
+        <p class="text-sm text-app-muted">{Math.ceil(timeLeft)}s remaining</p>
       </div>
 
-      <div class="rounded-3xl border border-slate-800 bg-slate-950/70 p-4 space-y-3">
-        <div class="flex items-center justify-between text-sm text-slate-300">
+      <div class="rounded-3xl border border-app-strong bg-app-overlay p-4 space-y-3">
+        <div class="flex items-center justify-between text-sm text-app-secondary">
           <span>Logos submitted</span>
-          <span class="font-black text-white">{submittedCount} / {totalPlayers}</span>
+          <span class="font-black text-app-primary">{submittedCount} / {totalPlayers}</span>
         </div>
-        <div class="h-3 overflow-hidden rounded-full bg-slate-800">
+        <div class="h-3 overflow-hidden rounded-full bg-app-surface-alt">
           <div class="h-full bg-violet-500 transition-all duration-500" style="width:{totalPlayers > 0 ? (submittedCount / totalPlayers) * 100 : 0}%"></div>
         </div>
       </div>
 
-      <div class="rounded-3xl border border-slate-800 bg-slate-900/80 p-4 space-y-4">
+      <div class="rounded-3xl border border-app-strong bg-app-overlay p-4 space-y-4">
         <div class="space-y-2">
-          <p class="text-xs uppercase tracking-[0.3em] text-slate-400">Design your logo</p>
-          <div class="rounded-2xl border border-slate-700 bg-slate-900/90 p-4">
+          <p class="text-xs uppercase tracking-[0.3em] text-app-muted">Design your logo</p>
+          <div class="rounded-2xl border border-app bg-app-overlay p-4">
             <IconDesignEditor
               bind:design={logoDesign}
               previewSize={120}
@@ -1119,7 +1119,7 @@
 
         <button
           type="button"
-          class={`w-full rounded-2xl py-3 font-bold transition-all ${!logoSubmitted ? "bg-violet-600 text-white active:scale-[0.98] active:bg-violet-500" : "bg-slate-800 text-slate-600"}`}
+          class={`w-full rounded-2xl py-3 font-bold transition-all ${!logoSubmitted ? "bg-violet-600 text-app-primary active:scale-[0.98] active:bg-violet-500" : "bg-app-surface-alt text-app-dim"}`}
           disabled={logoSubmitted}
           on:click={submitLogo}
         >
@@ -1130,51 +1130,51 @@
 
   {:else if subPhase === "buffering"}
     <div class="w-full max-w-sm space-y-4 text-center">
-      <div class="rounded-3xl border border-cyan-500/20 bg-slate-900/80 p-6 space-y-4">
+      <div class="rounded-3xl border border-cyan-500/20 bg-app-overlay p-6 space-y-4">
         <p class="text-5xl">📡</p>
         <h2 class="text-2xl font-black text-cyan-300">Cueing the control room</h2>
-        <p class="text-sm text-slate-300">We are lining up the first segments and getting the broadcast order ready.</p>
-        <p class="text-sm text-slate-400">{Math.ceil(timeLeft)}s remaining</p>
+        <p class="text-sm text-app-secondary">We are lining up the first segments and getting the broadcast order ready.</p>
+        <p class="text-sm text-app-muted">{Math.ceil(timeLeft)}s remaining</p>
         {#if bufferingTargetReadyCount > 0}
           <p class="text-xs uppercase tracking-[0.25em] text-cyan-200/80">Target: {bufferingTargetReadyCount} ready clip{bufferingTargetReadyCount === 1 ? "" : "s"}</p>
         {/if}
       </div>
 
-      <div class="rounded-3xl border border-slate-800 bg-slate-950/70 p-4 text-left space-y-2">
-        <p class="text-xs uppercase tracking-[0.3em] text-slate-400">Your headline</p>
-        <p class="font-semibold text-white">{assignedHeadline}</p>
+      <div class="rounded-3xl border border-app-strong bg-app-overlay p-4 text-left space-y-2">
+        <p class="text-xs uppercase tracking-[0.3em] text-app-muted">Your headline</p>
+        <p class="font-semibold text-app-primary">{assignedHeadline}</p>
       </div>
     </div>
 
   {:else if subPhase === "presentation"}
     <div class="w-full max-w-sm space-y-4">
-      <div class="rounded-3xl border border-indigo-500/20 bg-slate-900/80 p-6 text-center space-y-4">
+      <div class="rounded-3xl border border-indigo-500/20 bg-app-overlay p-6 text-center space-y-4">
         <p class="text-5xl">📺</p>
         <h2 class="text-2xl font-black text-indigo-300">Watch the TV</h2>
-        <p class="text-sm text-slate-300">The broadcast reel is running on the big screen.</p>
+        <p class="text-sm text-app-secondary">The broadcast reel is running on the big screen.</p>
         {#if timeLeft > 0}
-          <p class="text-sm text-slate-400">{Math.ceil(timeLeft)}s remaining</p>
+          <p class="text-sm text-app-muted">{Math.ceil(timeLeft)}s remaining</p>
         {/if}
       </div>
 
       {#if prepareState}
         <div class="rounded-3xl border border-indigo-500/20 bg-indigo-950/20 p-5 space-y-3 text-center">
           <p class="text-xs uppercase tracking-[0.3em] text-indigo-200/80">Up next</p>
-          <p class="text-lg font-black text-white">{prepareState.upNext.playerName}</p>
+          <p class="text-lg font-black text-app-primary">{prepareState.upNext.playerName}</p>
           <p class="text-sm text-indigo-100/85">{prepareState.upNext.assignedHeadline}</p>
-          <p class="text-xs text-slate-400">Segment {prepareState.index + 1} of {prepareState.total}</p>
+          <p class="text-xs text-app-muted">Segment {prepareState.index + 1} of {prepareState.total}</p>
         </div>
       {/if}
 
       {#if currentPresentation}
-        <div class="rounded-3xl border border-slate-800 bg-slate-950/70 p-5 space-y-3">
+        <div class="rounded-3xl border border-app-strong bg-app-overlay p-5 space-y-3">
           <div class="flex items-center justify-between gap-3">
-            <p class="text-xs uppercase tracking-[0.3em] text-slate-400">Now presenting</p>
-            <span class="text-xs text-slate-500">{currentPresentation.index + 1} / {currentPresentation.total}</span>
+            <p class="text-xs uppercase tracking-[0.3em] text-app-muted">Now presenting</p>
+            <span class="text-xs text-app-faint">{currentPresentation.index + 1} / {currentPresentation.total}</span>
           </div>
-          <p class="text-lg font-black text-white">{currentPresentation.entry.playerName}</p>
+          <p class="text-lg font-black text-app-primary">{currentPresentation.entry.playerName}</p>
           <p class="text-sm font-semibold text-indigo-200">{currentPresentation.entry.assignedHeadline}</p>
-          <p class="rounded-2xl bg-slate-900 px-4 py-3 text-sm text-slate-200 leading-relaxed">“{currentPresentation.entry.script}”</p>
+          <p class="rounded-2xl bg-app-surface px-4 py-3 text-sm text-app-secondary leading-relaxed">“{currentPresentation.entry.script}”</p>
           {#if currentPresentation.entry.playerId === me?.id}
             <div class="rounded-2xl border border-amber-500/30 bg-amber-950/30 px-4 py-3 text-sm text-amber-100">
               That's your segment on screen.
@@ -1188,16 +1188,16 @@
     <div class="w-full max-w-md space-y-4">
       <div class="text-center space-y-2">
         <p class="text-xs uppercase tracking-[0.35em] text-amber-300/80">Town Poll</p>
-        <h2 class="text-2xl font-black text-white">Vote for the best broadcast</h2>
-        <p class="text-sm text-slate-400">{Math.ceil(timeLeft)}s remaining</p>
+        <h2 class="text-2xl font-black text-app-primary">Vote for the best broadcast</h2>
+        <p class="text-sm text-app-muted">{Math.ceil(timeLeft)}s remaining</p>
       </div>
 
-      <div class="rounded-3xl border border-slate-800 bg-slate-950/70 p-4 space-y-3">
-        <div class="flex items-center justify-between text-sm text-slate-300">
+      <div class="rounded-3xl border border-app-strong bg-app-overlay p-4 space-y-3">
+        <div class="flex items-center justify-between text-sm text-app-secondary">
           <span>Votes in</span>
-          <span class="font-black text-white">{votesIn} / {totalVoters}</span>
+          <span class="font-black text-app-primary">{votesIn} / {totalVoters}</span>
         </div>
-        <div class="h-3 overflow-hidden rounded-full bg-slate-800">
+        <div class="h-3 overflow-hidden rounded-full bg-app-surface-alt">
           <div class="h-full bg-amber-500 transition-all duration-500" style="width:{totalVoters > 0 ? (votesIn / totalVoters) * 100 : 0}%"></div>
         </div>
       </div>
@@ -1209,7 +1209,7 @@
       {/if}
 
       {#if votingEntries.length === 0}
-        <div class="rounded-3xl border border-slate-800 bg-slate-900/80 p-5 text-center text-sm text-slate-400">
+        <div class="rounded-3xl border border-app-strong bg-app-overlay p-5 text-center text-sm text-app-muted">
           Nothing to vote on from this phone. Sit tight while the newsroom finishes the tally.
         </div>
       {:else}
@@ -1217,7 +1217,7 @@
           {#each votingEntries as entry}
             <button
               type="button"
-              class={`w-full rounded-3xl border text-left transition-colors ${myVote === entry.playerId ? "border-amber-400 bg-amber-900/40" : voteConfirmed ? "border-slate-700 bg-slate-900/50" : "border-slate-700 bg-slate-900/90 active:border-amber-500"}`}
+              class={`w-full rounded-3xl border text-left transition-colors ${myVote === entry.playerId ? "border-amber-400 bg-amber-900/40" : voteConfirmed ? "border-app bg-app-overlay" : "border-app bg-app-overlay active:border-amber-500"}`}
               disabled={voteConfirmed}
               on:click={() => castVote(entry.playerId)}
             >
@@ -1228,11 +1228,11 @@
               {/if}
               <div class="space-y-2 p-4">
                 <div class="flex items-center justify-between gap-3">
-                  <p class="font-black text-white">{entry.playerName}</p>
-                  <span class="text-[10px] uppercase tracking-[0.25em] text-slate-500">Segment</span>
+                  <p class="font-black text-app-primary">{entry.playerName}</p>
+                  <span class="text-[10px] uppercase tracking-[0.25em] text-app-faint">Segment</span>
                 </div>
                 <p class="text-sm font-semibold text-amber-200">{entry.assignedHeadline}</p>
-                <p class="text-xs text-slate-400">{entry.selectedMedia.label}</p>
+                <p class="text-xs text-app-muted">{entry.selectedMedia.label}</p>
               </div>
             </button>
           {/each}
@@ -1244,20 +1244,20 @@
     <div class="w-full max-w-md space-y-4">
       <div class="text-center space-y-2">
         <p class="text-xs uppercase tracking-[0.35em] text-emerald-300/80">Broadcast Results</p>
-        <h2 class="text-2xl font-black text-white">The newsroom has spoken</h2>
+        <h2 class="text-2xl font-black text-app-primary">The newsroom has spoken</h2>
         {#if winningEntries.length > 0}
-          <p class="text-sm text-slate-300">
+          <p class="text-sm text-app-secondary">
             Winner{winningEntries.length === 1 ? "" : "s"}: {winningEntries.map((entry) => entry.playerName).join(", ")}
           </p>
         {:else}
-          <p class="text-sm text-slate-400">No audience favorite this time.</p>
+          <p class="text-sm text-app-muted">No audience favorite this time.</p>
         {/if}
       </div>
 
       {#if myResult}
         <div class="rounded-3xl border border-emerald-500/25 bg-emerald-950/25 p-5 space-y-2">
           <p class="text-xs uppercase tracking-[0.3em] text-emerald-200/80">Your result</p>
-          <p class="text-lg font-black text-white">{myResult.assignedHeadline}</p>
+          <p class="text-lg font-black text-app-primary">{myResult.assignedHeadline}</p>
           <div class="flex items-center justify-between text-sm text-emerald-100">
             <span>{myResult.voteCount} vote{myResult.voteCount === 1 ? "" : "s"}</span>
             <span>+{results?.scores[myResult.playerId] ?? 0} pts</span>
@@ -1265,28 +1265,28 @@
         </div>
       {/if}
 
-      <div class="rounded-3xl border border-slate-800 bg-slate-900/80 p-4 space-y-3">
-        <div class="flex items-center justify-between text-sm text-slate-300">
+      <div class="rounded-3xl border border-app-strong bg-app-overlay p-4 space-y-3">
+        <div class="flex items-center justify-between text-sm text-app-secondary">
           <span>Total votes</span>
-          <span class="font-black text-white">{results?.totalVotes ?? 0}</span>
+          <span class="font-black text-app-primary">{results?.totalVotes ?? 0}</span>
         </div>
-        <div class="flex items-center justify-between text-sm text-slate-300">
+        <div class="flex items-center justify-between text-sm text-app-secondary">
           <span>Participation bonus</span>
-          <span class="font-black text-white">+{results?.participationPoints ?? 0}</span>
+          <span class="font-black text-app-primary">+{results?.participationPoints ?? 0}</span>
         </div>
       </div>
 
       <div class="space-y-3">
         {#each results?.entries ?? [] as entry, index}
-          <div class={`rounded-3xl border p-4 ${entry.isWinner ? "border-amber-400/40 bg-amber-950/20" : "border-slate-800 bg-slate-950/70"}`}>
+          <div class={`rounded-3xl border p-4 ${entry.isWinner ? "border-amber-400/40 bg-amber-950/20" : "border-app-strong bg-app-overlay"}`}>
             <div class="flex items-start justify-between gap-3">
               <div>
-                <p class="text-xs uppercase tracking-[0.25em] text-slate-500">#{index + 1}</p>
-                <p class="text-lg font-black text-white">{entry.playerName}</p>
-                <p class="text-sm font-semibold text-slate-300">{entry.assignedHeadline}</p>
+                <p class="text-xs uppercase tracking-[0.25em] text-app-faint">#{index + 1}</p>
+                <p class="text-lg font-black text-app-primary">{entry.playerName}</p>
+                <p class="text-sm font-semibold text-app-secondary">{entry.assignedHeadline}</p>
               </div>
               <div class="text-right text-sm">
-                <p class="font-bold text-white">{entry.voteCount} 🗳️</p>
+                <p class="font-bold text-app-primary">{entry.voteCount} 🗳️</p>
                 <p class="text-emerald-300">+{results?.scores[entry.playerId] ?? 0}</p>
               </div>
             </div>

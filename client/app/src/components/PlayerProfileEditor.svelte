@@ -67,19 +67,19 @@
 
 <div class="w-full max-w-sm mx-auto space-y-4">
   <div class="space-y-1 text-center">
-    <p class="text-xs text-gray-400 uppercase tracking-widest font-semibold">Player Profile</p>
-    <p class="text-sm text-gray-500">Saved on this phone for faster joins and reconnects.</p>
+    <p class="text-xs text-app-muted uppercase tracking-widest font-semibold">Player Profile</p>
+    <p class="text-sm text-app-faint">Saved on this phone for faster joins and reconnects.</p>
   </div>
 
   {#if showNameField}
     <label class="block space-y-2">
-      <span class="text-xs text-gray-500 uppercase tracking-widest">Name</span>
+      <span class="text-xs text-app-faint uppercase tracking-widest">Name</span>
       <input
         type="text"
         maxlength="20"
         autocomplete="name"
         bind:value={draftName}
-        class="w-full bg-gray-800 border border-gray-600 rounded-xl px-4 py-3 text-lg focus:outline-none focus:border-indigo-500"
+        class="w-full bg-app-surface-alt border border-app rounded-xl px-4 py-3 text-lg focus:outline-none focus:border-indigo-500"
         placeholder="Your Name"
         data-testid="profile-name-input"
       />
@@ -91,12 +91,12 @@
   <div class={`grid gap-2 ${showCancel ? 'grid-cols-2' : 'grid-cols-1'}`}>
     {#if showCancel}
       <button
-        class="py-3 rounded-xl text-sm font-semibold bg-gray-800 text-gray-300 active:bg-gray-700 transition-colors"
+        class="py-3 rounded-xl text-sm font-semibold bg-app-surface-alt text-app-secondary active:bg-app-dim transition-colors"
         on:click={() => dispatch("cancel")}
       >Cancel</button>
     {/if}
     <button
-      class="py-3 rounded-xl text-sm font-bold bg-indigo-600 text-white active:bg-indigo-500 transition-colors active:scale-[0.98]"
+      class="py-3 rounded-xl text-sm font-bold bg-indigo-600 text-app-primary active:bg-indigo-500 transition-colors active:scale-[0.98]"
       on:click={saveProfile}
       data-testid="profile-save-btn"
     >{saveLabel}</button>

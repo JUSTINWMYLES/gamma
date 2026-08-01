@@ -740,13 +740,13 @@
   $: urgentTimer = timeLeft < 6;
 </script>
 
-<div class="flex-1 flex flex-col select-none overflow-hidden bg-gradient-to-b from-sky-900 via-sky-800 to-emerald-900" data-testid="shave-yak-game">
+<div class="flex-1 flex flex-col select-none overflow-hidden bg-gradient-to-b from-sky-900 via-sky-800 to-emerald-900" style="--game-accent: #f43f5e; --game-accent-strong: #e11d48;" data-testid="shave-yak-game">
   <!-- Top HUD -->
   <div class="px-4 py-3 bg-black/40 flex items-center gap-3 z-10">
     <!-- Shaved % bar -->
     <div class="flex-1">
       <p class="text-xs text-sky-300 mb-1 font-bold tracking-wide">Shaved</p>
-      <div class="h-3 bg-gray-700 rounded-full overflow-hidden">
+      <div class="h-3 bg-app-surface-dim rounded-full overflow-hidden">
         <div
           class="h-full rounded-full transition-all duration-200"
           style="width:{shavedPercent}%;
@@ -771,7 +771,7 @@
     <!-- Timer -->
     <div class="text-right">
       <p
-        class="text-2xl font-mono font-black transition-colors {urgentTimer ? 'text-red-400 animate-pulse' : 'text-white'}"
+        class="text-2xl font-mono font-black transition-colors {urgentTimer ? 'text-red-400 animate-pulse' : 'text-app-primary'}"
         data-testid="yak-timer"
       >{Math.ceil(timeLeft)}</p>
     </div>

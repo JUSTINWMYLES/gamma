@@ -29,7 +29,7 @@
   {/if}
   <div class="w-full max-w-lg space-y-3">
     {#each topPlayers as p, i}
-      <div class="flex items-center gap-4 rounded-xl px-6 py-4 transition-all {i === 0 ? 'bg-indigo-700 scale-105 shadow-xl' : 'bg-gray-800'}">
+      <div class="flex items-center gap-4 rounded-xl px-6 py-4 transition-all {i === 0 ? 'bg-indigo-700 scale-105 shadow-xl' : 'bg-app-surface-alt'}">
         <span class="text-3xl">{displayRank(i, sortedPlayers)}</span>
         <PlayerIcon player={p} size={36} />
         <span class="flex-1 font-bold text-lg">{p.name}</span>
@@ -38,6 +38,6 @@
     {/each}
   </div>
   {#if sortedPlayers.length > TV_STANDINGS_LIMIT}
-    <p class="text-sm text-gray-400">Full standings are available on the players' phones.</p>
+    <p class="text-sm text-app-muted">Full standings are available on the players' phones.</p>
   {/if}
 </div>

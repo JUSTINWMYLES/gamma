@@ -214,39 +214,39 @@
   });
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-4 p-4 select-none" data-testid="grid-tap-colors">
+<div class="flex-1 flex flex-col items-center justify-center gap-4 p-4 select-none" style="--game-accent: #06b6d4; --game-accent-strong: #0891b2;" data-testid="grid-tap-colors">
   {#if subPhase === "setup"}
     <div class="text-center space-y-4">
-      <p class="text-xs text-gray-500 uppercase tracking-widest">Place this phone in the grid</p>
+      <p class="text-xs text-app-faint uppercase tracking-widest">Place this phone in the grid</p>
       <div
         class="mx-auto flex h-44 w-44 items-center justify-center rounded-3xl border-4 shadow-2xl"
         style="background: {myColor}22; border-color: {myColor}"
       >
         <p class="text-8xl font-black" style="color: {myColor}">{displayNumber || "?"}</p>
       </div>
-      <p class="text-sm text-gray-400">
+      <p class="text-sm text-app-muted">
         Position <strong style="color: {myColor}">{displayNumber}</strong> in the {gridLayout.cols}x{gridLayout.rows} grid
       </p>
     </div>
 
   {:else if subPhase === "waiting_admin"}
     <div class="text-center space-y-4">
-      <p class="text-sm text-gray-400">Phone placed in position <strong style="color: {myColor}">{displayNumber}</strong></p>
+      <p class="text-sm text-app-muted">Phone placed in position <strong style="color: {myColor}">{displayNumber}</strong></p>
       {#if isHost}
         <button
-          class="rounded-xl bg-cyan-500 px-8 py-3 text-lg font-bold text-white shadow-lg transition-colors hover:bg-cyan-400"
+          class="rounded-xl bg-cyan-500 px-8 py-3 text-lg font-bold text-app-primary shadow-lg transition-colors hover:bg-cyan-400"
           on:click={handleAdminGridReady}
         >
           Phones Are Ready
         </button>
       {:else}
-        <p class="text-sm text-gray-500 animate-pulse">Waiting for host to confirm...</p>
+        <p class="text-sm text-app-faint animate-pulse">Waiting for host to confirm...</p>
       {/if}
     </div>
 
   {:else if subPhase === "white_ready"}
-    <div class="flex h-full w-full flex-1 items-center justify-center rounded-2xl bg-white">
-      <p class="animate-pulse text-sm font-medium text-gray-800">Get Ready...</p>
+    <div class="flex h-full w-full flex-1 items-center justify-center rounded-2xl bg-app-inverse">
+      <p class="animate-pulse text-sm font-medium text-app-dim">Get Ready...</p>
     </div>
 
   {:else if subPhase === "player_announce"}
@@ -254,21 +254,21 @@
       {#if isMyTurn}
         <p class="text-xs font-bold uppercase tracking-widest text-cyan-400">Your Turn Next</p>
         <p class="text-5xl font-black text-cyan-400">{announceCountdown}s</p>
-        <p class="text-sm text-gray-400">Get in position at the grid</p>
+        <p class="text-sm text-app-muted">Get in position at the grid</p>
       {:else}
-        <p class="text-xs uppercase tracking-widest text-gray-500">Up Next</p>
+        <p class="text-xs uppercase tracking-widest text-app-faint">Up Next</p>
         {#each announcePlayerNames as name}
-          <p class="text-2xl font-black text-white">{name}</p>
+          <p class="text-2xl font-black text-app-primary">{name}</p>
         {/each}
-        <p class="text-xl font-bold text-gray-400">{announceCountdown}s</p>
+        <p class="text-xl font-bold text-app-muted">{announceCountdown}s</p>
       {/if}
     </div>
 
   {:else if subPhase === "countdown"}
     <div class="text-center space-y-4">
-      <p class="text-xs uppercase tracking-widest text-gray-500">Your turn</p>
+      <p class="text-xs uppercase tracking-widest text-app-faint">Your turn</p>
       <p class="animate-pulse text-6xl font-black text-cyan-400">Stand By</p>
-      <p class="text-sm text-gray-400">Wait for this phone to light up</p>
+      <p class="text-sm text-app-muted">Wait for this phone to light up</p>
     </div>
 
   {:else if subPhase === "speed_tap" || subPhase === "waiting"}
@@ -285,23 +285,23 @@
             class="mx-auto flex h-32 w-32 items-center justify-center rounded-full animate-pulse"
             style="background: {litColor}; box-shadow: 0 0 60px {litColor}"
           >
-            <p class="text-5xl font-black text-white">TAP!</p>
+            <p class="text-5xl font-black text-app-primary">TAP!</p>
           </div>
           <div class="mx-auto w-48">
-            <div class="h-2 overflow-hidden rounded-full bg-gray-700">
-              <div class="h-full rounded-full bg-white transition-all duration-150" style="width: {tapProgressPct}%"></div>
+            <div class="h-2 overflow-hidden rounded-full bg-app-surface-dim">
+              <div class="h-full rounded-full bg-app-inverse transition-all duration-150" style="width: {tapProgressPct}%"></div>
             </div>
-            <p class="mt-1 text-sm text-white">{myTapCount} / {totalTaps}</p>
+            <p class="mt-1 text-sm text-app-primary">{myTapCount} / {totalTaps}</p>
           </div>
           {#if lastTapTimeMs > 0}
-            <p class="text-xs text-white/80">{lastTapTimeMs}ms</p>
+            <p class="text-xs text-app-primary">{lastTapTimeMs}ms</p>
           {/if}
         </div>
       {:else}
         <div class="space-y-2 text-center">
-          <p class="text-lg text-gray-400">{isMyTurn ? "Waiting for next light..." : "Watch the TV"}</p>
+          <p class="text-lg text-app-muted">{isMyTurn ? "Waiting for next light..." : "Watch the TV"}</p>
           {#if musicPlaying}
-            <p class="text-xs text-gray-600">♪ Music playing...</p>
+            <p class="text-xs text-app-dim">♪ Music playing...</p>
           {/if}
         </div>
       {/if}
@@ -309,20 +309,20 @@
 
   {:else if subPhase === "group_results"}
     <div class="w-full max-w-sm space-y-4 text-center">
-      <p class="text-xs uppercase tracking-widest text-gray-500">Turn Results</p>
+      <p class="text-xs uppercase tracking-widest text-app-faint">Turn Results</p>
       <ul class="space-y-2">
         {#each groupResults as result}
-          <li class="rounded-lg bg-gray-800 px-4 py-3 text-left">
-            <p class="text-sm font-medium text-white">{result.playerName}</p>
-            <p class="text-xs text-gray-400">
+          <li class="rounded-lg bg-app-surface-alt px-4 py-3 text-left">
+            <p class="text-sm font-medium text-app-primary">{result.playerName}</p>
+            <p class="text-xs text-app-muted">
               {#if result.completed}
                 Overall {(Number(result.completionTimeMs) / 1000).toFixed(2)}s
               {:else}
                 Timed out
               {/if}
             </p>
-            <p class="text-xs text-gray-400">Avg {result.averageTapTimeMs ?? "-"}ms</p>
-            <p class="text-xs text-gray-400">Fastest {result.fastestTapTimeMs ?? "-"}ms</p>
+            <p class="text-xs text-app-muted">Avg {result.averageTapTimeMs ?? "-"}ms</p>
+            <p class="text-xs text-app-muted">Fastest {result.fastestTapTimeMs ?? "-"}ms</p>
           </li>
         {/each}
       </ul>
@@ -330,12 +330,12 @@
 
   {:else if subPhase === "round_scores"}
     <div class="w-full max-w-sm space-y-4 text-center">
-      <p class="text-xs uppercase tracking-widest text-gray-500">Round Score</p>
-      <div class="rounded-xl bg-gray-800 p-4">
+      <p class="text-xs uppercase tracking-widest text-app-faint">Round Score</p>
+      <div class="rounded-xl bg-app-surface-alt p-4">
         <p class="text-3xl font-black text-cyan-400">+{roundScores[me?.id ?? ""] ?? 0}</p>
-        <p class="mt-1 text-sm text-gray-400">points this round</p>
+        <p class="mt-1 text-sm text-app-muted">points this round</p>
       </div>
-      <p class="text-sm text-gray-500">Total: {me?.score ?? 0}</p>
+      <p class="text-sm text-app-faint">Total: {me?.score ?? 0}</p>
     </div>
   {/if}
 </div>

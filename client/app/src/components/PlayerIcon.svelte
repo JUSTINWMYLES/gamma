@@ -26,7 +26,7 @@
 </script>
 
 <span
-  class="relative inline-flex items-center justify-center rounded-full flex-shrink-0 overflow-hidden select-none border border-white/10 bg-gray-700"
+  class="relative inline-flex items-center justify-center rounded-full flex-shrink-0 overflow-hidden select-none border border-white/10 bg-app-surface-dim"
   style="width:{size}px;height:{size}px;background-color:{design.bgColor};"
   title={player.name}
 >
@@ -68,6 +68,6 @@
       >{design.text.value}</span>
     {/if}
   {:else}
-    <span class="font-bold text-white leading-none tracking-tight" style="font-size:{fontSize}px;">{fallbackText}</span>
+    <span class="font-bold text-app-primary leading-none tracking-tight" style="font-size:{fontSize}px;">{fallbackText}</span>
   {/if}
 </span>

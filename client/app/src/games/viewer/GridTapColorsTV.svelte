@@ -235,14 +235,14 @@
   });
 </script>
 
-<div class="flex flex-1 flex-col bg-gray-950 p-6 pt-16 pl-28 text-white" data-testid="grid-tap-colors-tv">
+<div class="flex flex-1 flex-col bg-app-base p-6 pt-16 pl-28 text-app-primary" data-testid="grid-tap-colors-tv" style="--game-accent: #06b6d4; --game-accent-strong: #0891b2;">
   <div class="mb-4 flex items-center justify-between">
     <div>
       <h1 class="text-2xl font-black text-cyan-400">Grid Tap Colors</h1>
-      <p class="text-sm text-gray-500">Sequential speed round{currentRound > 0 ? ` • Round ${currentRound}` : ""}</p>
+      <p class="text-sm text-app-faint">Sequential speed round{currentRound > 0 ? ` • Round ${currentRound}` : ""}</p>
     </div>
     {#if musicPlaying}
-      <span class="text-xs text-gray-600">♪ Ouroboros</span>
+      <span class="text-xs text-app-dim">♪ Ouroboros</span>
     {/if}
   </div>
 
@@ -250,8 +250,8 @@
     <div class="flex flex-1 items-center justify-center">
       {#if subPhase === "setup" || subPhase === "waiting_admin"}
         <div class="space-y-6 text-center">
-          <h2 class="text-3xl font-black text-white">Arrange Phones in This Grid</h2>
-          <p class="text-gray-400">{gridLayout.cols} x {gridLayout.rows} grid</p>
+          <h2 class="text-3xl font-black text-app-primary">Arrange Phones in This Grid</h2>
+          <p class="text-app-muted">{gridLayout.cols} x {gridLayout.rows} grid</p>
           <div class="mx-auto grid gap-3" style="grid-template-columns: repeat({gridCols}, minmax(0, 1fr)); max-width: {gridCols * 110}px">
             {#each phones as phone}
               <div class="aspect-[3/4] rounded-xl border-2" style="border-color: {phone.color}; background: {phone.color}15">
@@ -268,12 +268,12 @@
 
       {:else if subPhase === "player_announce"}
         <div class="space-y-6 text-center">
-          <p class="text-xs uppercase tracking-widest text-gray-500">Up Next</p>
+          <p class="text-xs uppercase tracking-widest text-app-faint">Up Next</p>
           {#each announcePlayerNames as name}
             <div class="rounded-2xl border-2 border-cyan-500/40 bg-cyan-500/20 px-8 py-3 text-3xl font-black text-cyan-400">{name}</div>
           {/each}
-          <p class="text-6xl font-black text-white">{announceCountdown}</p>
-          <p class="text-gray-400">Get in position at the grid</p>
+          <p class="text-6xl font-black text-app-primary">{announceCountdown}</p>
+          <p class="text-app-muted">Get in position at the grid</p>
         </div>
 
       {:else if subPhase === "turn_complete"}
@@ -286,8 +286,8 @@
               {/each}
             </div>
           {/if}
-          <p class="text-5xl font-black text-white">Done</p>
-          <p class="text-lg text-gray-400">Showing results next...</p>
+          <p class="text-5xl font-black text-app-primary">Done</p>
+          <p class="text-lg text-app-muted">Showing results next...</p>
         </div>
 
       {:else}
@@ -312,18 +312,18 @@
     <div class="flex w-72 flex-shrink-0 flex-col gap-4">
       {#if subPhase === "playing"}
         <div>
-          <p class="mb-2 text-xs uppercase tracking-widest text-gray-500">Now Playing</p>
+          <p class="mb-2 text-xs uppercase tracking-widest text-app-faint">Now Playing</p>
           {#each progressEntries as progress}
-            <div class="mb-2 rounded-lg bg-gray-800 p-3">
+            <div class="mb-2 rounded-lg bg-app-surface-alt p-3">
               <div class="mb-1 flex items-center justify-between">
-                <span class="text-sm font-bold text-white">{progress.playerName}</span>
-                <span class="text-xs text-gray-400">{progress.tapCount}/{progress.totalTaps}</span>
+                <span class="text-sm font-bold text-app-primary">{progress.playerName}</span>
+                <span class="text-xs text-app-muted">{progress.tapCount}/{progress.totalTaps}</span>
               </div>
-              <div class="h-2 overflow-hidden rounded-full bg-gray-700">
+              <div class="h-2 overflow-hidden rounded-full bg-app-surface-dim">
                 <div class="h-full rounded-full bg-cyan-500 transition-all duration-150" style="width: {progress.totalTaps > 0 ? (progress.tapCount / progress.totalTaps) * 100 : 0}%"></div>
               </div>
               {#if progress.lastTapTimeMs > 0}
-                <p class="mt-1 text-xs text-gray-500">Last press: {progress.lastTapTimeMs}ms</p>
+                <p class="mt-1 text-xs text-app-faint">Last press: {progress.lastTapTimeMs}ms</p>
               {/if}
             </div>
           {/each}
@@ -332,13 +332,13 @@
 
       {#if subPhase === "group_results"}
         <div>
-          <p class="mb-2 text-xs uppercase tracking-widest text-gray-500">Turn Results</p>
+          <p class="mb-2 text-xs uppercase tracking-widest text-app-faint">Turn Results</p>
           {#each groupResults as result}
-            <div class="mb-2 rounded-lg bg-gray-800 p-3">
-              <p class="text-sm font-bold text-white">{result.playerName}</p>
-              <p class="text-xs text-gray-400">Overall: {result.completed ? `${(Number(result.completionTimeMs) / 1000).toFixed(2)}s` : "Timed out"}</p>
-              <p class="text-xs text-gray-400">Average press: {result.averageTapTimeMs ?? "-"}ms</p>
-              <p class="text-xs text-gray-400">Fastest press: {result.fastestTapTimeMs ?? "-"}ms</p>
+            <div class="mb-2 rounded-lg bg-app-surface-alt p-3">
+              <p class="text-sm font-bold text-app-primary">{result.playerName}</p>
+              <p class="text-xs text-app-muted">Overall: {result.completed ? `${(Number(result.completionTimeMs) / 1000).toFixed(2)}s` : "Timed out"}</p>
+              <p class="text-xs text-app-muted">Average press: {result.averageTapTimeMs ?? "-"}ms</p>
+              <p class="text-xs text-app-muted">Fastest press: {result.fastestTapTimeMs ?? "-"}ms</p>
             </div>
           {/each}
         </div>
@@ -346,10 +346,10 @@
 
       {#if subPhase === "round_scores"}
         <div>
-          <p class="mb-2 text-xs uppercase tracking-widest text-gray-500">Round Scores</p>
+          <p class="mb-2 text-xs uppercase tracking-widest text-app-faint">Round Scores</p>
           {#each sortedPlayers as player}
-            <div class="mb-1 flex items-center justify-between rounded-lg bg-gray-800 px-3 py-2">
-              <div class="flex items-center gap-2 text-sm text-white">
+            <div class="mb-1 flex items-center justify-between rounded-lg bg-app-surface-alt px-3 py-2">
+              <div class="flex items-center gap-2 text-sm text-app-primary">
                 <PlayerIcon player={player} size={22} />
                 <span>{player.name}</span>
               </div>
@@ -357,7 +357,7 @@
                 {#if roundScores[player.id] !== undefined}
                   <span class="text-xs font-bold text-cyan-400">+{roundScores[player.id]}</span>
                 {/if}
-                <span class="ml-2 text-xs text-gray-400">{player.score}</span>
+                <span class="ml-2 text-xs text-app-muted">{player.score}</span>
               </div>
             </div>
           {/each}
@@ -365,13 +365,13 @@
       {/if}
 
       <div class="mt-auto">
-        <p class="mb-2 text-xs uppercase tracking-widest text-gray-500">Leaderboard</p>
+        <p class="mb-2 text-xs uppercase tracking-widest text-app-faint">Leaderboard</p>
         {#each sortedPlayers.slice(0, 8) as player, index}
           <div class="flex items-center gap-2 px-2 py-1">
-            <span class="w-4 font-mono text-xs text-gray-500">{index + 1}.</span>
+            <span class="w-4 font-mono text-xs text-app-faint">{index + 1}.</span>
             <PlayerIcon player={player} size={20} />
-            <span class="flex-1 truncate text-sm text-gray-300">{player.name}</span>
-            <span class="font-mono text-xs text-gray-400">{player.score}</span>
+            <span class="flex-1 truncate text-sm text-app-secondary">{player.name}</span>
+            <span class="font-mono text-xs text-app-muted">{player.score}</span>
           </div>
         {/each}
       </div>

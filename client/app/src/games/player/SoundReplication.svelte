@@ -397,24 +397,24 @@
   $: myTurnIndex = turnOrder.findIndex((t) => t.id === me?.id);
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-6 p-6" data-testid="sound-replication">
+<div class="flex-1 flex flex-col items-center justify-center gap-6 p-6" style="--game-accent: #8b5cf6; --game-accent-strong: #7c3aed;" data-testid="sound-replication">
 
   {#if roundSkipped}
     <div class="text-center space-y-3">
       <h2 class="text-xl font-black text-yellow-400">Round Skipped</h2>
-      <p class="text-gray-300">{skipReason}</p>
+      <p class="text-app-secondary">{skipReason}</p>
     </div>
 
   {:else if subPhase === "waiting"}
     <div class="text-center space-y-4">
       <h2 class="text-3xl font-black text-purple-400">Sound Replication</h2>
-      <p class="text-gray-400">Get ready to listen and mimic!</p>
+      <p class="text-app-muted">Get ready to listen and mimic!</p>
     </div>
 
   {:else if subPhase === "listening"}
     <div class="text-center space-y-4">
       <h2 class="text-2xl font-black text-purple-400">Listen Carefully!</h2>
-      <p class="text-gray-300">The target sound is playing on the TV...</p>
+      <p class="text-app-secondary">The target sound is playing on the TV...</p>
 
       <!-- Listening animation -->
       <div class="flex items-end gap-1 h-16 justify-center">
@@ -428,11 +428,11 @@
 
       <!-- Turn order preview -->
       <div class="mt-4">
-        <p class="text-xs text-gray-500 uppercase tracking-widest mb-2">Turn Order</p>
+        <p class="text-xs text-app-faint uppercase tracking-widest mb-2">Turn Order</p>
         <div class="flex gap-2 justify-center flex-wrap">
           {#each turnOrder as t, i}
             <span class="px-3 py-1 rounded-full text-xs font-semibold
-              {t.id === me?.id ? 'bg-purple-600 text-white' : 'bg-gray-800 text-gray-400'}">
+              {t.id === me?.id ? 'bg-purple-600 text-app-primary' : 'bg-app-surface-alt text-app-muted'}">
               {i + 1}. {t.name}
             </span>
           {/each}
@@ -452,13 +452,13 @@
   {:else if subPhase === "watching_others"}
     <div class="text-center space-y-4">
       <h2 class="text-xl font-bold text-purple-400">Recording in Progress</h2>
-      <p class="text-lg text-gray-300">
-        <span class="font-bold text-white">{currentTurnPlayerName}</span> is recording...
+      <p class="text-lg text-app-secondary">
+        <span class="font-bold text-app-primary">{currentTurnPlayerName}</span> is recording...
       </p>
-      <p class="text-sm text-gray-500">
+      <p class="text-sm text-app-faint">
         Turn {currentTurnIndex + 1} of {totalTurns}
       </p>
-      <p class="text-xs text-gray-600">Watch the TV!</p>
+      <p class="text-xs text-app-dim">Watch the TV!</p>
 
       {#if !micGranted}
         <div class="bg-red-950/60 border border-red-700 rounded-xl p-4 space-y-2 mt-4">
@@ -471,7 +471,7 @@
   {:else if subPhase === "preparing"}
     <div class="text-center space-y-4">
       <h2 class="text-2xl font-black text-yellow-400">Your Turn!</h2>
-      <p class="text-gray-300">Get ready to replicate the sound...</p>
+      <p class="text-app-secondary">Get ready to replicate the sound...</p>
       <div class="w-20 h-20 rounded-full bg-yellow-900 border-4 border-yellow-500 flex items-center justify-center mx-auto animate-pulse">
         <span class="text-3xl">🎵</span>
       </div>
@@ -479,14 +479,14 @@
 
   {:else if subPhase === "countdown"}
     <div class="text-center space-y-4">
-      <h2 class="text-xl font-bold text-gray-400">Get Ready...</h2>
-      <p class="text-6xl font-mono font-black text-white animate-pulse">3...2...1</p>
+      <h2 class="text-xl font-bold text-app-muted">Get Ready...</h2>
+      <p class="text-6xl font-mono font-black text-app-primary animate-pulse">3...2...1</p>
     </div>
 
   {:else if subPhase === "recording"}
     <div class="w-full max-w-sm text-center space-y-4">
       <h2 class="text-2xl font-black text-red-400">Recording!</h2>
-      <p class="text-sm text-gray-400">Make the sound!</p>
+      <p class="text-sm text-app-muted">Make the sound!</p>
 
       {#if !micGranted}
         <div class="rounded-xl border border-red-700 bg-red-950/60 px-4 py-3 text-sm text-red-200">
@@ -495,7 +495,7 @@
       {/if}
 
       <!-- Timer -->
-      <p class="text-4xl font-mono font-black text-white">{Math.ceil(recordingTimeLeft)}</p>
+      <p class="text-4xl font-mono font-black text-app-primary">{Math.ceil(recordingTimeLeft)}</p>
 
       <!-- Recording indicator -->
       <div class="flex flex-col items-center gap-3">
@@ -507,7 +507,7 @@
         </div>
 
         <!-- Progress bar -->
-        <div class="w-full h-2 bg-gray-700 rounded-full overflow-hidden">
+        <div class="w-full h-2 bg-app-surface-dim rounded-full overflow-hidden">
           <div
             class="h-full bg-red-500 rounded-full transition-all"
             style="width:{recordingProgress * 100}%"
@@ -516,7 +516,7 @@
 
         {#if isRecording}
           <button
-            class="px-6 py-3 rounded-xl bg-gray-700 text-white font-bold active:bg-gray-600 transition-all active:scale-95"
+            class="px-6 py-3 rounded-xl bg-app-surface-dim text-app-primary font-bold active:bg-app-dim transition-all active:scale-95"
             on:click={stopRecordingEarly}
           >Done Early</button>
         {/if}
@@ -530,7 +530,7 @@
       <div class="flex gap-3 justify-center">
         <button
           class="flex-1 py-4 rounded-xl text-lg font-bold transition-all active:scale-95
-            bg-green-600 text-white active:bg-green-500"
+            bg-green-600 text-app-primary active:bg-green-500"
           on:click={submitRecording}
           disabled={recordingSubmitted}
         >
@@ -540,7 +540,7 @@
         {#if retriesUsed < maxRetries}
           <button
             class="flex-1 py-4 rounded-xl text-lg font-bold transition-all active:scale-95
-              bg-orange-600 text-white active:bg-orange-500"
+              bg-orange-600 text-app-primary active:bg-orange-500"
             on:click={retryRecording}
           >
             Retry ({maxRetries - retriesUsed} left)
@@ -572,13 +572,13 @@
 
   {:else if subPhase === "results"}
     <div class="text-center space-y-4">
-      <p class="text-xs text-gray-500 uppercase tracking-widest">Result</p>
-      <h2 class="text-2xl font-black text-white">{revealPlayerName}</h2>
+      <p class="text-xs text-app-faint uppercase tracking-widest">Result</p>
+      <h2 class="text-2xl font-black text-app-primary">{revealPlayerName}</h2>
 
       <!-- Mini amplitude comparison -->
       {#if revealTargetProfile.length > 0 && revealRecordingProfile.length > 0}
         <div class="w-full max-w-xs mx-auto">
-          <div class="flex justify-between text-[10px] text-gray-500 px-1 mb-1">
+          <div class="flex justify-between text-[10px] text-app-faint px-1 mb-1">
             <span class="flex items-center gap-1">
               <span class="w-2 h-2 rounded-sm bg-purple-500 inline-block"></span> Target
             </span>
@@ -586,7 +586,7 @@
               <span class="w-2 h-2 rounded-sm bg-emerald-500 inline-block"></span> You
             </span>
           </div>
-           <div class="h-16 bg-gray-800 rounded-xl p-2 flex items-end gap-[1px]">
+           <div class="h-16 bg-app-surface-alt rounded-xl p-2 flex items-end gap-[1px]">
             {#each revealTargetProfile as targetVal, i}
               {@const recVal = revealRecordingProfile[i] ?? 0}
               <div class="flex-1 flex items-end gap-[1px] h-full">
@@ -606,13 +606,13 @@
         </div>
       {/if}
 
-      <div class="bg-gray-800 rounded-xl p-6 space-y-2">
-        <p class="text-xs text-gray-400 uppercase">Similarity</p>
+      <div class="bg-app-surface-alt rounded-xl p-6 space-y-2">
+        <p class="text-xs text-app-muted uppercase">Similarity</p>
         <p class="text-5xl font-black {revealScore >= 70 ? 'text-green-400' : revealScore >= 40 ? 'text-yellow-400' : 'text-red-400'}">
           {revealScore}%
         </p>
-        <p class="text-sm text-gray-400">+{revealPoints} points</p>
-        <p class="text-xs text-gray-500">Rank: {revealRank} of {revealTotal}</p>
+        <p class="text-sm text-app-muted">+{revealPoints} points</p>
+        <p class="text-xs text-app-faint">Rank: {revealRank} of {revealTotal}</p>
       </div>
     </div>
 
@@ -621,14 +621,14 @@
       <h2 class="text-xl font-black text-center text-purple-400">Round Results</h2>
       <div class="space-y-2">
         {#each leaderboard as entry}
-          <div class="flex items-center gap-3 bg-gray-800 rounded-lg px-4 py-2
+          <div class="flex items-center gap-3 bg-app-surface-alt rounded-lg px-4 py-2
             {entry.playerId === me?.id ? 'border border-purple-500' : ''}">
-            <span class="w-6 text-center font-mono text-gray-500">{entry.rank}.</span>
-            <span class="flex-1 font-semibold text-white truncate">{entry.playerName}</span>
+            <span class="w-6 text-center font-mono text-app-faint">{entry.rank}.</span>
+            <span class="flex-1 font-semibold text-app-primary truncate">{entry.playerName}</span>
             <span class="text-sm {entry.similarityScore >= 70 ? 'text-green-400' : entry.similarityScore >= 40 ? 'text-yellow-400' : 'text-red-400'}">
               {entry.similarityScore}%
             </span>
-            <span class="text-xs text-gray-400">+{entry.points}</span>
+            <span class="text-xs text-app-muted">+{entry.points}</span>
           </div>
         {/each}
       </div>

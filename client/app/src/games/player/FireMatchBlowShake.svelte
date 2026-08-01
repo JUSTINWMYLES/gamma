@@ -326,7 +326,7 @@
   const stageNames: FireStage[] = ["strike", "blow", "shake", "extinguish"];
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-between p-4 gap-3 overflow-hidden">
+<div class="flex-1 flex flex-col items-center justify-between p-4 gap-3 overflow-hidden" style="--game-accent: #fb923c; --game-accent-strong: #f97316;">
   <!-- Header -->
   <h2 class="text-xl font-black text-orange-400">Camp Fire</h2>
 
@@ -334,17 +334,17 @@
   <div class="flex items-center gap-2">
     {#each stageNames as sn, i}
       <div class="flex items-center gap-1">
-        <div class="w-3 h-3 rounded-full transition-all {i < myStageIndex ? 'bg-green-400' : i === myStageIndex && phase === 'active' && !myFinished ? 'bg-orange-400 animate-pulse' : myFinished ? 'bg-green-400' : 'bg-gray-600'}"></div>
-        <span class="text-[10px] text-gray-400 uppercase tracking-wide">{sn}</span>
+        <div class="w-3 h-3 rounded-full transition-all {i < myStageIndex ? 'bg-green-400' : i === myStageIndex && phase === 'active' && !myFinished ? 'bg-orange-400 animate-pulse' : myFinished ? 'bg-green-400' : 'bg-app-surface-dim'}"></div>
+        <span class="text-[10px] text-app-muted uppercase tracking-wide">{sn}</span>
       </div>
       {#if i < stageNames.length - 1}
-        <div class="w-4 h-px {i < myStageIndex ? 'bg-green-400' : 'bg-gray-700'}"></div>
+        <div class="w-4 h-px {i < myStageIndex ? 'bg-green-400' : 'bg-app-surface-dim'}"></div>
       {/if}
     {/each}
   </div>
 
   <!-- Total timer -->
-  <p class="text-center font-mono font-bold text-lg {timeLeft < 10 ? 'text-red-400' : 'text-white'}">
+  <p class="text-center font-mono font-bold text-lg {timeLeft < 10 ? 'text-red-400' : 'text-app-primary'}">
     {Math.ceil(timeLeft)}s
   </p>
 
@@ -357,16 +357,16 @@
   {#if phase === "active" && !myFinished}
     <div class="w-full max-w-sm space-y-2">
       <p class="text-center text-lg font-black text-yellow-300">{stageLabel}</p>
-      <p class="text-center text-xs text-gray-400">{stageInstruction}</p>
+      <p class="text-center text-xs text-app-muted">{stageInstruction}</p>
 
       <!-- Progress bar -->
-      <div class="h-3 bg-gray-700 rounded-full overflow-hidden">
+      <div class="h-3 bg-app-surface-dim rounded-full overflow-hidden">
         <div
           class="h-full transition-all duration-150 rounded-full bg-gradient-to-r from-orange-500 to-yellow-400"
           style="width:{percent}%"
         ></div>
       </div>
-      <div class="flex justify-between text-xs text-gray-500">
+      <div class="flex justify-between text-xs text-app-faint">
         <span>{Math.round(percent)}%</span>
         <span>Stage {myStageIndex + 1}/{totalStages}</span>
       </div>
@@ -376,7 +376,7 @@
     <div class="w-full max-w-sm">
       {#if myStage === "strike"}
         <button
-          class="w-full py-5 rounded-xl bg-amber-600 text-white font-black text-xl active:scale-95 active:bg-amber-500 transition-all select-none"
+          class="w-full py-5 rounded-xl bg-amber-600 text-app-primary font-black text-xl active:scale-95 active:bg-amber-500 transition-all select-none"
           style="touch-action:manipulation"
           on:pointerdown|preventDefault={sendStrike}
           on:keydown={(event) => handleTapButtonKeydown(event, sendStrike)}
@@ -392,7 +392,7 @@
             </div>
           {/if}
           {#if micMsg}
-            <p class="text-xs text-center {micActive ? 'text-green-400' : 'text-gray-400'}">{micMsg}</p>
+            <p class="text-xs text-center {micActive ? 'text-green-400' : 'text-app-muted'}">{micMsg}</p>
           {/if}
         </div>
 
@@ -404,13 +404,13 @@
             </div>
           {/if}
           {#if motionMsg}
-            <p class="text-xs text-center {motionEnabled ? 'text-green-400' : 'text-gray-400'}">{motionMsg}</p>
+            <p class="text-xs text-center {motionEnabled ? 'text-green-400' : 'text-app-muted'}">{motionMsg}</p>
           {/if}
         </div>
 
       {:else if myStage === "extinguish"}
         <button
-          class="w-full py-5 rounded-xl bg-red-600 text-white font-black text-xl active:scale-95 active:bg-red-500 transition-all select-none"
+          class="w-full py-5 rounded-xl bg-red-600 text-app-primary font-black text-xl active:scale-95 active:bg-red-500 transition-all select-none"
           style="touch-action:manipulation"
           on:pointerdown|preventDefault={sendExtinguish}
           on:keydown={(event) => handleTapButtonKeydown(event, sendExtinguish)}
@@ -423,7 +423,7 @@
   {:else if phase === "finished" || myFinished}
     <div class="text-center space-y-2">
       <p class="text-2xl font-black text-green-400">All stages complete!</p>
-      <p class="text-sm text-gray-400">Waiting for other players...</p>
+      <p class="text-sm text-app-muted">Waiting for other players...</p>
     </div>
 
   {:else if phase === "round_end"}
@@ -431,13 +431,13 @@
       <p class="text-2xl font-black {myFinished ? 'text-green-400' : 'text-red-400'}">
         {myFinished ? 'Round complete!' : "Time's up!"}
       </p>
-      <p class="text-sm text-gray-400">Stages completed: {Math.min(myStageIndex, totalStages)}/{totalStages}</p>
+      <p class="text-sm text-app-muted">Stages completed: {Math.min(myStageIndex, totalStages)}/{totalStages}</p>
     </div>
 
   {:else}
-    <p class="text-gray-400">Waiting for round...</p>
+    <p class="text-app-muted">Waiting for round...</p>
   {/if}
 
   <!-- Contribution -->
-  <p class="text-sm text-gray-400">Your effort: <span class="text-white font-bold">{myTotalContribution}</span></p>
+  <p class="text-sm text-app-muted">Your effort: <span class="text-app-primary font-bold">{myTotalContribution}</span></p>
 </div>

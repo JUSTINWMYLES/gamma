@@ -314,56 +314,56 @@
   $: isTied = myTaps === opponentTaps;
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-6 p-6" data-testid="tap-speed">
+<div class="flex-1 flex flex-col items-center justify-center gap-6 p-6" style="--game-accent: #38bdf8; --game-accent-strong: #0ea5e9;" data-testid="tap-speed">
 
   {#if roundSkipped}
     <div class="text-center space-y-3">
       <h2 class="text-xl font-black text-yellow-400">Round Skipped</h2>
-      <p class="text-gray-300">{skipReason}</p>
+      <p class="text-app-secondary">{skipReason}</p>
     </div>
 
   {:else if subPhase === "waiting" || subPhase === "bracket_init"}
     <div class="text-center space-y-4">
       <h2 class="text-3xl font-black text-cyan-400">Tap Speed</h2>
-      <p class="text-gray-300">1v1 Bracket Tournament</p>
+      <p class="text-app-secondary">1v1 Bracket Tournament</p>
       {#if totalPlayers > 0}
-        <p class="text-sm text-gray-500">{totalPlayers} players, {totalBracketRounds} rounds</p>
+        <p class="text-sm text-app-faint">{totalPlayers} players, {totalBracketRounds} rounds</p>
       {/if}
-      <p class="text-gray-400 text-sm">Waiting for your first match...</p>
+      <p class="text-app-muted text-sm">Waiting for your first match...</p>
     </div>
 
   {:else if subPhase === "match_preview"}
     <div class="text-center space-y-4">
-      <p class="text-xs text-gray-500 uppercase tracking-widest">Round {bracketRound}</p>
+      <p class="text-xs text-app-faint uppercase tracking-widest">Round {bracketRound}</p>
       {#if isInMatch}
         <h2 class="text-2xl font-black text-cyan-400">Your Match!</h2>
         <div class="flex items-center gap-4">
           <div class="text-center">
-            <p class="text-lg font-bold text-white">{me?.name ?? "You"}</p>
+            <p class="text-lg font-bold text-app-primary">{me?.name ?? "You"}</p>
           </div>
-          <p class="text-2xl font-black text-gray-500">VS</p>
+          <p class="text-2xl font-black text-app-faint">VS</p>
           <div class="text-center">
-            <p class="text-lg font-bold text-white">{opponentName}</p>
+            <p class="text-lg font-bold text-app-primary">{opponentName}</p>
           </div>
         </div>
-        <p class="text-gray-400 text-sm">Get ready to tap!</p>
+        <p class="text-app-muted text-sm">Get ready to tap!</p>
       {:else}
-        <h2 class="text-xl font-bold text-gray-400">Spectating</h2>
-        <p class="text-gray-500 text-sm">Watch the TV for live action!</p>
+        <h2 class="text-xl font-bold text-app-muted">Spectating</h2>
+        <p class="text-app-faint text-sm">Watch the TV for live action!</p>
       {/if}
     </div>
 
   {:else if subPhase === "countdown"}
     <div class="text-center space-y-6">
-      <p class="text-xs text-gray-500 uppercase tracking-widest">Round {bracketRound}</p>
+      <p class="text-xs text-app-faint uppercase tracking-widest">Round {bracketRound}</p>
       {#if isInMatch}
-        <p class="text-lg text-gray-300">{me?.name ?? "You"} <span class="text-gray-500">vs</span> {opponentName}</p>
+        <p class="text-lg text-app-secondary">{me?.name ?? "You"} <span class="text-app-faint">vs</span> {opponentName}</p>
         <p class="text-8xl font-black text-cyan-400 animate-pulse">{countdownValue > 0 ? countdownValue : 'GO!'}</p>
-        <p class="text-sm text-gray-400">Get ready to tap!</p>
+        <p class="text-sm text-app-muted">Get ready to tap!</p>
       {:else}
-        <h2 class="text-xl font-bold text-gray-400">Spectating</h2>
-        <p class="text-8xl font-black text-gray-500">{countdownValue > 0 ? countdownValue : 'GO!'}</p>
-        <p class="text-gray-500 text-sm">Watch the TV for live action!</p>
+        <h2 class="text-xl font-bold text-app-muted">Spectating</h2>
+        <p class="text-8xl font-black text-app-faint">{countdownValue > 0 ? countdownValue : 'GO!'}</p>
+        <p class="text-app-faint text-sm">Watch the TV for live action!</p>
       {/if}
     </div>
 
@@ -371,7 +371,7 @@
     <!-- Main tapping interface -->
     <div class="w-full max-w-sm text-center space-y-4">
       <!-- Timer bar -->
-      <div class="w-full h-3 bg-gray-700 rounded-full overflow-hidden">
+      <div class="w-full h-3 bg-app-surface-dim rounded-full overflow-hidden">
         <div
           class="h-full rounded-full transition-all duration-100
             {timeRemaining < 3 ? 'bg-red-500' : timeRemaining < 7 ? 'bg-yellow-500' : 'bg-cyan-500'}"
@@ -379,7 +379,7 @@
         ></div>
       </div>
       <p
-        class="text-4xl font-mono font-black {timeRemaining < 3 ? 'text-red-400' : 'text-white'}"
+        class="text-4xl font-mono font-black {timeRemaining < 3 ? 'text-red-400' : 'text-app-primary'}"
         data-testid="tap-speed-timer"
       >
         {timerDisplay}
@@ -388,18 +388,18 @@
       <!-- Score comparison -->
       <div class="flex justify-between items-center px-4">
         <div class="text-center">
-          <p class="text-xs text-gray-500 uppercase">You</p>
+          <p class="text-xs text-app-faint uppercase">You</p>
           <p
-            class="text-3xl font-black {isWinning ? 'text-green-400' : isTied ? 'text-white' : 'text-red-400'}"
+            class="text-3xl font-black {isWinning ? 'text-green-400' : isTied ? 'text-app-primary' : 'text-red-400'}"
             data-testid="tap-speed-my-count"
           >
             {myTaps}
           </p>
         </div>
-        <p class="text-lg text-gray-600">vs</p>
+        <p class="text-lg text-app-dim">vs</p>
         <div class="text-center">
-          <p class="text-xs text-gray-500 uppercase">{opponentName}</p>
-          <p class="text-3xl font-black text-gray-400" data-testid="tap-speed-opponent-count">{opponentTaps}</p>
+          <p class="text-xs text-app-faint uppercase">{opponentName}</p>
+          <p class="text-3xl font-black text-app-muted" data-testid="tap-speed-opponent-count">{opponentTaps}</p>
         </div>
       </div>
 
@@ -413,7 +413,7 @@
         on:mousedown={handleTap}
       >
         <div class="text-center pointer-events-none">
-          <p class="text-6xl font-black text-white">{myTaps}</p>
+          <p class="text-6xl font-black text-app-primary">{myTaps}</p>
           <p class="text-sm font-bold text-cyan-100 uppercase tracking-widest mt-2">TAP!</p>
         </div>
       </div>
@@ -421,7 +421,7 @@
 
   {:else if subPhase === "match_result"}
     <div class="text-center space-y-4">
-      <p class="text-xs text-gray-500 uppercase tracking-widest">Match Result</p>
+      <p class="text-xs text-app-faint uppercase tracking-widest">Match Result</p>
       {#if iWon}
         <h2 class="text-3xl font-black text-green-400">You Win!</h2>
       {:else}
@@ -430,19 +430,19 @@
 
       <div class="flex justify-center items-center gap-6">
         <div class="text-center">
-          <p class="text-sm text-gray-400">{resultWinnerName}</p>
+          <p class="text-sm text-app-muted">{resultWinnerName}</p>
           <p class="text-4xl font-black text-green-400">{resultWinnerTaps}</p>
-          <p class="text-xs text-gray-500">taps</p>
+          <p class="text-xs text-app-faint">taps</p>
         </div>
-        <p class="text-gray-600 text-lg">vs</p>
+        <p class="text-app-dim text-lg">vs</p>
         <div class="text-center">
-          <p class="text-sm text-gray-400">{resultLoserName}</p>
+          <p class="text-sm text-app-muted">{resultLoserName}</p>
           <p class="text-4xl font-black text-red-400">{resultLoserTaps}</p>
-          <p class="text-xs text-gray-500">taps</p>
+          <p class="text-xs text-app-faint">taps</p>
         </div>
       </div>
 
-      <p class="text-sm text-gray-500">
+      <p class="text-sm text-app-faint">
         {(resultDurationMs / 1000).toFixed(1)}s match
       </p>
     </div>
@@ -450,28 +450,28 @@
   {:else if subPhase === "bracket_advance"}
     <div class="text-center space-y-4">
       <h2 class="text-2xl font-black text-cyan-400">Next Round!</h2>
-      <p class="text-gray-300">Round {bracketRound} starting...</p>
-      <p class="text-sm text-gray-500">Get ready for your next match!</p>
+      <p class="text-app-secondary">Round {bracketRound} starting...</p>
+      <p class="text-sm text-app-faint">Get ready for your next match!</p>
     </div>
 
   {:else if subPhase === "eliminated"}
     <div class="text-center space-y-4">
-      <h2 class="text-2xl font-black text-gray-400">Eliminated</h2>
-      <p class="text-gray-500">Watch the remaining matches on TV!</p>
-      <p class="text-sm text-gray-600">Your score: {me?.score ?? 0}</p>
+      <h2 class="text-2xl font-black text-app-muted">Eliminated</h2>
+      <p class="text-app-faint">Watch the remaining matches on TV!</p>
+      <p class="text-sm text-app-dim">Your score: {me?.score ?? 0}</p>
     </div>
 
   {:else if subPhase === "tournament_complete"}
     <div class="text-center space-y-4">
-      <p class="text-xs text-gray-500 uppercase tracking-widest">Champion</p>
+      <p class="text-xs text-app-faint uppercase tracking-widest">Champion</p>
       <h2 class="text-4xl font-black text-yellow-400">{championName}</h2>
       {#if runnerUpName}
-        <p class="text-gray-400">Runner-up: {runnerUpName}</p>
+        <p class="text-app-muted">Runner-up: {runnerUpName}</p>
       {/if}
       {#if championId === me?.id}
         <p class="text-2xl text-yellow-300 font-bold">That's you!</p>
       {/if}
-      <p class="text-sm text-gray-500">Your final score: {me?.score ?? 0}</p>
+      <p class="text-sm text-app-faint">Your final score: {me?.score ?? 0}</p>
     </div>
   {/if}
 </div>

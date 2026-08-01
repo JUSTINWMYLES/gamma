@@ -197,24 +197,24 @@
   $: sortedPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" data-testid="hot-potato-tv">
+<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" data-testid="hot-potato-tv" style="--game-accent: #f97316; --game-accent-strong: #ea580c;">
 
   <!-- Round header -->
-  <p class="text-sm text-gray-400 uppercase tracking-widest">
+  <p class="text-sm text-app-muted uppercase tracking-widest">
     Hot Potato — {getRoundProgressLabel(state)}
   </p>
 
   {#if roundSkipped}
     <div class="text-center space-y-4">
       <h1 class="text-3xl font-black text-yellow-400">Round Skipped</h1>
-      <p class="text-xl text-gray-300">{skipReason}</p>
+      <p class="text-xl text-app-secondary">{skipReason}</p>
     </div>
 
   {:else if subPhase === "waiting"}
     <div class="text-center space-y-4">
       <div class="text-8xl">🥔</div>
       <h1 class="text-4xl font-black text-orange-400">Hot Potato</h1>
-      <p class="text-xl text-gray-300">Pass the phone before it blows!</p>
+      <p class="text-xl text-app-secondary">Pass the phone before it blows!</p>
     </div>
 
   {:else if subPhase === "active"}
@@ -232,20 +232,20 @@
 
       <!-- Info -->
       <div class="text-center space-y-3">
-        <p class="text-xl text-gray-400">
+        <p class="text-xl text-app-muted">
           <span class="font-bold text-orange-400">{potatoDeviceName}</span>'s phone is the potato
         </p>
 
         {#if lastAcceptorName}
-          <p class="text-lg text-gray-400">
-            Last accepted by <span class="font-bold text-white">{lastAcceptorName}</span>
+          <p class="text-lg text-app-muted">
+            Last accepted by <span class="font-bold text-app-primary">{lastAcceptorName}</span>
           </p>
         {/if}
 
-        <p class="text-6xl font-mono font-black text-white">
+        <p class="text-6xl font-mono font-black text-app-primary">
           {passCount}
         </p>
-        <p class="text-sm text-gray-500 uppercase tracking-widest">
+        <p class="text-sm text-app-faint uppercase tracking-widest">
           pass{passCount !== 1 ? "es" : ""}
         </p>
       </div>
@@ -256,7 +256,7 @@
     <div class="w-full max-w-2xl space-y-6 text-center">
       <div class="text-9xl animate-bounce">💥</div>
       <h1 class="text-5xl font-black text-red-400">BOOM!</h1>
-      <p class="text-xl text-gray-300">
+      <p class="text-xl text-app-secondary">
         After <span class="font-bold text-orange-400">{explodedPassCount}</span> passes!
       </p>
       <div class="flex items-center justify-center gap-8 mt-4">
@@ -264,26 +264,26 @@
           <div class="w-24 h-24 bg-red-900 border-2 border-red-600 rounded-full flex items-center justify-center mx-auto">
             <span class="text-4xl">🥔</span>
           </div>
-          <p class="text-xl font-bold text-white">{explodedHolderName}</p>
+          <p class="text-xl font-bold text-app-primary">{explodedHolderName}</p>
           <p class="text-sm text-red-400">Was holding it</p>
         </div>
-        <div class="text-3xl text-gray-600">→</div>
+        <div class="text-3xl text-app-dim">→</div>
         <div class="text-center space-y-2">
           <div class="w-24 h-24 bg-yellow-900 border-2 border-yellow-600 rounded-full flex items-center justify-center mx-auto">
             <span class="text-4xl">👤</span>
           </div>
-          <p class="text-xl font-bold text-white">{explodedTargetName}</p>
+          <p class="text-xl font-bold text-app-primary">{explodedTargetName}</p>
           <p class="text-sm text-yellow-400">Was next to receive</p>
         </div>
       </div>
-      <p class="text-lg text-gray-500 mt-4">Players are voting on their phones...</p>
+      <p class="text-lg text-app-faint mt-4">Players are voting on their phones...</p>
     </div>
 
   {:else if subPhase === "voting"}
     <!-- Voting phase -->
     <div class="w-full max-w-2xl space-y-6 text-center">
       <h1 class="text-3xl font-black text-orange-400">Who Should Lose Points?</h1>
-      <p class="text-lg text-gray-400">Players are voting on their phones</p>
+      <p class="text-lg text-app-muted">Players are voting on their phones</p>
 
       <!-- The two suspects -->
       <div class="flex items-center justify-center gap-12 mt-4">
@@ -291,36 +291,36 @@
           <div class="w-28 h-28 bg-red-900 border-2 border-red-600 rounded-full flex items-center justify-center mx-auto">
             <span class="text-5xl">🥔</span>
           </div>
-          <p class="text-2xl font-black text-white">{voteHolderName}</p>
+          <p class="text-2xl font-black text-app-primary">{voteHolderName}</p>
           <p class="text-sm text-red-400 font-bold">HOLDER</p>
         </div>
 
         <div class="text-center space-y-2">
-          <p class="text-2xl font-black text-gray-600">VS</p>
+          <p class="text-2xl font-black text-app-dim">VS</p>
         </div>
 
         <div class="text-center space-y-3">
           <div class="w-28 h-28 bg-yellow-900 border-2 border-yellow-600 rounded-full flex items-center justify-center mx-auto">
             <span class="text-5xl">👤</span>
           </div>
-          <p class="text-2xl font-black text-white">{voteTargetName}</p>
+          <p class="text-2xl font-black text-app-primary">{voteTargetName}</p>
           <p class="text-sm text-yellow-400 font-bold">RECEIVER</p>
         </div>
       </div>
 
       <!-- Timer -->
-      <p class="text-5xl font-mono font-black {votingTimeLeft < 5 ? 'text-red-400 animate-pulse' : 'text-white'}">
+      <p class="text-5xl font-mono font-black {votingTimeLeft < 5 ? 'text-red-400 animate-pulse' : 'text-app-primary'}">
         {Math.ceil(votingTimeLeft)}
       </p>
 
       <!-- Vote progress -->
       {#if totalVoters > 0}
         <div class="w-64 mx-auto">
-          <div class="flex justify-between text-sm text-gray-400 mb-1">
+          <div class="flex justify-between text-sm text-app-muted mb-1">
             <span>Votes in</span>
             <span>{votesIn} / {totalVoters}</span>
           </div>
-          <div class="h-3 bg-gray-700 rounded-full overflow-hidden">
+          <div class="h-3 bg-app-surface-dim rounded-full overflow-hidden">
             <div
               class="h-full bg-orange-500 rounded-full transition-all"
               style="width:{(votesIn / totalVoters) * 100}%"
@@ -340,34 +340,34 @@
         <p class="text-sm text-red-400 uppercase tracking-widest mb-2">Voted Out</p>
         <p class="text-4xl font-black text-red-200">{resultLoserName}</p>
         <p class="text-red-400 font-bold text-xl mt-2">-{resultLoserPenalty}</p>
-        <p class="text-sm text-gray-400 mt-2">
+        <p class="text-sm text-app-muted mt-2">
           {resultHolderVotes} voted holder · {resultTargetVotes} voted receiver
         </p>
       </div>
 
       <!-- Round stats -->
       <div class="flex items-center justify-center gap-6">
-        <div class="bg-gray-800 rounded-xl p-4 text-center">
+        <div class="bg-app-surface-alt rounded-xl p-4 text-center">
           <p class="text-3xl font-black text-orange-400">{resultPassCount}</p>
-          <p class="text-xs text-gray-500 uppercase tracking-widest mt-1">Passes</p>
+          <p class="text-xs text-app-faint uppercase tracking-widest mt-1">Passes</p>
         </div>
         {#if resultPassLeaderName}
-          <div class="bg-gray-800 rounded-xl p-4 text-center">
+          <div class="bg-app-surface-alt rounded-xl p-4 text-center">
             <p class="text-lg font-black text-orange-200">{resultPassLeaderName}</p>
-            <p class="text-xs text-gray-500 uppercase tracking-widest mt-1">Most Passes (+25)</p>
+            <p class="text-xs text-app-faint uppercase tracking-widest mt-1">Most Passes (+25)</p>
           </div>
         {/if}
       </div>
 
       <!-- Standings -->
-      <div class="bg-gray-800 rounded-xl p-4">
-        <p class="text-xs text-gray-400 uppercase tracking-widest mb-3 text-center">Standings</p>
+      <div class="bg-app-surface-alt rounded-xl p-4">
+        <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">Standings</p>
         <div class="space-y-1">
           {#each sortedPlayers as p, i}
             <div class="flex items-center gap-3">
-              <span class="w-6 text-center text-gray-500 font-mono text-sm">{i + 1}.</span>
+              <span class="w-6 text-center text-app-faint font-mono text-sm">{i + 1}.</span>
               <PlayerIcon player={p} size={24} />
-              <span class="flex-1 truncate font-semibold text-white
+              <span class="flex-1 truncate font-semibold text-app-primary
                 {p.id === resultLoserId ? 'text-red-400' : ''}">
                 {p.name}
                 {#if p.id === resultLoserId}
@@ -377,7 +377,7 @@
               <span class="text-sm font-mono {(resultScores[p.id] ?? 0) >= 0 ? 'text-green-400' : 'text-red-400'}">
                 {(resultScores[p.id] ?? 0) >= 0 ? "+" : ""}{resultScores[p.id] ?? 0}
               </span>
-              <span class="font-mono text-lg font-bold text-white">{p.score}</span>
+              <span class="font-mono text-lg font-bold text-app-primary">{p.score}</span>
             </div>
           {/each}
         </div>

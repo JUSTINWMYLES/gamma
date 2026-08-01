@@ -49,15 +49,15 @@
     if (heat.status === "in_progress") return "ring-yellow-400";
     if (heat.status === "complete") return "opacity-70";
     if (isFutureWave(heat)) return "opacity-40";
-    return "ring-gray-600";
+    return "ring-app";
   }
 </script>
 
 {#if hasBracket}
-<div class="flex h-full w-full flex-col gap-2 p-3 text-white select-none">
+<div class="flex h-full w-full flex-col gap-2 p-3 text-app-primary select-none">
   <div class="flex items-center justify-between">
     <h2 class="text-lg font-bold tracking-wide">Tournament Bracket</h2>
-    <span class="text-xs text-gray-300">
+    <span class="text-xs text-app-secondary">
       Wave {Math.min(currentWave + 1, bracket.totalWaves)} / {bracket.totalWaves}
     </span>
   </div>
@@ -77,10 +77,10 @@
   <div class="flex flex-1 min-h-0 gap-3 max-h-[72vh] overflow-y-auto pr-1">
     <!-- Left side column -->
     <div class="flex flex-col gap-2 min-w-0">
-      <span class="text-center text-xs uppercase tracking-widest text-gray-400">Left</span>
+      <span class="text-center text-xs uppercase tracking-widest text-app-muted">Left</span>
       {#each heatsBySide(bracket.rounds[currentWave] ?? bracket.rounds[0], "left") as heat}
-        <div class="rounded-lg border border-gray-700 p-2 bg-gray-800/80 {heatStatusClass(heat)} ring-1">
-          <div class="text-[10px] text-gray-400 mb-1">Heat {heat.slot + 1}</div>
+        <div class="rounded-lg border border-app p-2 bg-app-overlay {heatStatusClass(heat)} ring-1">
+          <div class="text-[10px] text-app-muted mb-1">Heat {heat.slot + 1}</div>
           {#each heat.playerIds as pid}
             <div class="flex items-center gap-1 text-sm truncate {heat.advancingIds.includes(pid) ? 'text-yellow-300 font-semibold' : ''}">
               <PlayerIcon player={players.get(pid)} size={18} />
@@ -94,10 +94,10 @@
 
     <!-- Center (grand final) column -->
     <div class="flex flex-col gap-2 min-w-0">
-      <span class="text-center text-xs uppercase tracking-widest text-gray-400">Final</span>
+      <span class="text-center text-xs uppercase tracking-widest text-app-muted">Final</span>
       {#each heatsBySide(bracket.rounds[bracket.totalWaves - 1] ?? bracket.rounds[0], "center") as heat}
-        <div class="rounded-lg border-2 border-yellow-500 p-2 bg-gray-800/80 {heatStatusClass(heat)} ring-1">
-          <div class="text-[10px] text-gray-400 mb-1">Grand Final</div>
+        <div class="rounded-lg border-2 border-yellow-500 p-2 bg-app-overlay {heatStatusClass(heat)} ring-1">
+          <div class="text-[10px] text-app-muted mb-1">Grand Final</div>
           {#each heat.playerIds as pid}
             <div class="flex items-center gap-1 text-sm truncate {heat.advancingIds.includes(pid) ? 'text-yellow-300 font-semibold' : ''}">
               <PlayerIcon player={players.get(pid)} size={20} />
@@ -111,10 +111,10 @@
 
     <!-- Right side column -->
     <div class="flex flex-col gap-2 min-w-0">
-      <span class="text-center text-xs uppercase tracking-widest text-gray-400">Right</span>
+      <span class="text-center text-xs uppercase tracking-widest text-app-muted">Right</span>
       {#each heatsBySide(bracket.rounds[currentWave] ?? bracket.rounds[0], "right") as heat}
-        <div class="rounded-lg border border-gray-700 p-2 bg-gray-800/80 {heatStatusClass(heat)} ring-1">
-          <div class="text-[10px] text-gray-400 mb-1">Heat {heat.slot + 1}</div>
+        <div class="rounded-lg border border-app p-2 bg-app-overlay {heatStatusClass(heat)} ring-1">
+          <div class="text-[10px] text-app-muted mb-1">Heat {heat.slot + 1}</div>
           {#each heat.playerIds as pid}
             <div class="flex items-center gap-1 text-sm truncate {heat.advancingIds.includes(pid) ? 'text-yellow-300 font-semibold' : ''}">
               <PlayerIcon player={players.get(pid)} size={18} />

@@ -284,21 +284,21 @@
   $: timeLeftSecs = Math.ceil(timeRemaining / 1000);
 </script>
 
-<div class="flex-1 flex" data-testid="maze-tv">
+<div class="flex-1 flex" data-testid="maze-tv" style="--game-accent: #10b981; --game-accent-strong: #059669;">
   <!-- Canvas area -->
-  <div class="flex-1 flex items-center justify-center p-4 overflow-hidden bg-gray-950">
+  <div class="flex-1 flex items-center justify-center p-4 overflow-hidden bg-app-base">
     <canvas bind:this={canvas} class="rounded-xl shadow-2xl max-w-full max-h-full" />
   </div>
 
   <!-- Sidebar -->
-  <div class="w-56 bg-gray-800 p-4 flex flex-col gap-4 flex-shrink-0">
+  <div class="w-56 bg-app-surface-alt p-4 flex flex-col gap-4 flex-shrink-0">
     <!-- Timer -->
     <div class="text-center">
-      <p class="text-xs text-gray-400 uppercase tracking-widest">Time</p>
+      <p class="text-xs text-app-muted uppercase tracking-widest">Time</p>
       <p
-        class="text-4xl font-black font-mono {timeLeftSecs < 10 ? 'text-red-400' : 'text-white'}"
+        class="text-4xl font-black font-mono {timeLeftSecs < 10 ? 'text-red-400' : 'text-app-primary'}"
       >{timeLeftSecs}</p>
-      <p class="text-xs text-gray-400">
+      <p class="text-xs text-app-muted">
         {getRoundProgressLabel(state)}
       </p>
     </div>
@@ -313,16 +313,16 @@
 
     <!-- Escape log -->
     <div>
-      <p class="text-xs text-gray-400 uppercase tracking-widest mb-2">Escapes</p>
+      <p class="text-xs text-app-muted uppercase tracking-widest mb-2">Escapes</p>
       {#if escapeEvents.length === 0}
-        <p class="text-gray-600 text-xs italic">No one yet...</p>
+        <p class="text-app-dim text-xs italic">No one yet...</p>
       {:else}
         <ul class="space-y-1">
           {#each escapeEvents as evt}
             <li class="flex items-center gap-2 text-sm">
               <span class="w-5 text-center font-mono font-bold text-green-400">#{evt.order}</span>
-              <span class="flex-1 truncate text-white">{evt.name}</span>
-              <span class="text-xs text-gray-400 font-mono">{(evt.timeMs / 1000).toFixed(1)}s</span>
+              <span class="flex-1 truncate text-app-primary">{evt.name}</span>
+              <span class="text-xs text-app-muted font-mono">{(evt.timeMs / 1000).toFixed(1)}s</span>
             </li>
           {/each}
         </ul>
@@ -331,7 +331,7 @@
 
     <!-- Player scores -->
     <div class="mt-auto">
-      <p class="text-xs text-gray-400 uppercase tracking-widest mb-2">Scores</p>
+      <p class="text-xs text-app-muted uppercase tracking-widest mb-2">Scores</p>
       <ul class="space-y-1">
         {#each [...state.players.values()].sort((a, b) => b.score - a.score) as p, i}
           <li class="flex items-center gap-2 rounded px-2 py-1">
@@ -340,8 +340,8 @@
               style="background:{PLAYER_COLORS[i % PLAYER_COLORS.length]}"
             ></span>
             <PlayerIcon player={p} size={20} />
-            <span class="flex-1 text-sm truncate text-white">{p.name}</span>
-            <span class="text-xs font-mono text-gray-300">{p.score}</span>
+            <span class="flex-1 text-sm truncate text-app-primary">{p.name}</span>
+            <span class="text-xs font-mono text-app-secondary">{p.score}</span>
           </li>
         {/each}
       </ul>
@@ -350,14 +350,14 @@
     <!-- Team roster (team mode) -->
     {#if gameMode === "team" && teams.length > 0}
       <div>
-        <p class="text-xs text-gray-400 uppercase tracking-widest mb-2">Teams</p>
+        <p class="text-xs text-app-muted uppercase tracking-widest mb-2">Teams</p>
         {#each teams as team}
           <div class="mb-2">
             <p class="text-xs font-bold" style="color:{TEAM_COLORS[team.teamId % TEAM_COLORS.length]}">
               Team {team.teamId + 1}
             </p>
             {#each team.members as m}
-              <p class="text-xs text-gray-400 pl-2">
+              <p class="text-xs text-app-muted pl-2">
                 {m.name} ({m.direction})
               </p>
             {/each}

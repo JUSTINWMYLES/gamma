@@ -149,23 +149,23 @@
   $: timerDisplay = Math.ceil(timeLeft);
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-8 p-12" data-testid="word-build-tv">
+<div class="flex-1 flex flex-col items-center justify-center gap-8 p-12" data-testid="word-build-tv" style="--game-accent: #3b82f6; --game-accent-strong: #2563eb;">
   {#if roundSkipped}
     <h2 class="text-3xl font-black text-yellow-400">Round Skipped</h2>
-    <p class="text-xl text-gray-300">{skipReason}</p>
+    <p class="text-xl text-app-secondary">{skipReason}</p>
 
   {:else if subPhase === "waiting"}
     <h2 class="text-5xl font-black text-cyan-400">Word Build</h2>
-    <p class="text-xl text-gray-300">Arrange your phones to spell the word!</p>
-    <p class="text-gray-400">Waiting for round to start...</p>
+    <p class="text-xl text-app-secondary">Arrange your phones to spell the word!</p>
+    <p class="text-app-muted">Waiting for round to start...</p>
 
   {:else if subPhase === "playing"}
     <!-- Timer display -->
-    <p class="text-9xl font-mono font-black {timeLeft < 10 ? 'text-red-400 animate-pulse' : 'text-white'}">
+    <p class="text-9xl font-mono font-black {timeLeft < 10 ? 'text-red-400 animate-pulse' : 'text-app-primary'}">
       {timerDisplay}
     </p>
 
-    <p class="text-2xl text-gray-300 font-bold">Arrange your phones!</p>
+    <p class="text-2xl text-app-secondary font-bold">Arrange your phones!</p>
 
     <!-- Team status -->
     <div class="flex gap-12 mt-4">
@@ -178,7 +178,7 @@
           <div class="flex flex-wrap gap-1 justify-center">
             {#each team.playerNames as name}
               {@const player = getPlayerByName(name)}
-              <span class="inline-flex items-center gap-2 rounded bg-gray-800 px-2 py-1 text-sm text-gray-300">
+              <span class="inline-flex items-center gap-2 rounded bg-app-surface-alt px-2 py-1 text-sm text-app-secondary">
                 {#if player}<PlayerIcon player={player} size={18} />{/if}
                 <span>{name}</span>
               </span>
@@ -187,7 +187,7 @@
           {#if teamsDone.has(team.teamId)}
             <p class="text-green-400 font-bold text-lg">✓ DONE</p>
           {:else}
-            <p class="text-gray-500 text-sm">Working...</p>
+            <p class="text-app-faint text-sm">Working...</p>
           {/if}
         </div>
       {/each}
@@ -195,22 +195,22 @@
 
   {:else if subPhase === "reveal"}
     <!-- Word reveal -->
-    <p class="text-xl text-gray-400 uppercase tracking-widest">The Word Was</p>
+    <p class="text-xl text-app-muted uppercase tracking-widest">The Word Was</p>
     <h2 class="text-8xl font-black text-cyan-400 tracking-[0.2em]">{correctWord}</h2>
     {#if validWords.length > 1}
       <div class="text-center space-y-2 mt-4">
-        <p class="text-sm text-gray-500">Also valid:</p>
+        <p class="text-sm text-app-faint">Also valid:</p>
         {#each validWords.filter((w) => w !== correctWord) as alt}
-          <p class="text-3xl text-gray-300 font-bold">{alt}</p>
+          <p class="text-3xl text-app-secondary font-bold">{alt}</p>
         {/each}
       </div>
     {/if}
-    <p class="text-gray-400 mt-6">Teams are confirming their results...</p>
+    <p class="text-app-muted mt-6">Teams are confirming their results...</p>
 
   {:else if subPhase === "result"}
     <!-- Results -->
-    <p class="text-xl text-gray-400 uppercase tracking-widest">Round Result</p>
-    <h2 class="text-6xl font-black text-white tracking-[0.15em]">{correctWord}</h2>
+    <p class="text-xl text-app-muted uppercase tracking-widest">Round Result</p>
+    <h2 class="text-6xl font-black text-app-primary tracking-[0.15em]">{correctWord}</h2>
 
     <div class="flex gap-16 mt-8">
       {#each teamResults as tr}
@@ -228,13 +228,13 @@
             {:else if tr.selfReportCorrect === false}
               <p class="text-3xl text-red-400 font-black">✕ Wrong</p>
             {:else}
-              <p class="text-2xl text-gray-500 font-bold">— DNF</p>
+              <p class="text-2xl text-app-faint font-bold">— DNF</p>
             {/if}
           </div>
           <div class="flex flex-wrap gap-1 justify-center">
             {#each tr.playerNames as name}
               {@const player = getPlayerByName(name)}
-              <span class="inline-flex items-center gap-2 rounded bg-gray-800 px-2 py-1 text-sm text-gray-300">
+              <span class="inline-flex items-center gap-2 rounded bg-app-surface-alt px-2 py-1 text-sm text-app-secondary">
                 {#if player}<PlayerIcon player={player} size={18} />{/if}
                 <span>{name}</span>
               </span>

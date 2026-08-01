@@ -562,23 +562,23 @@
   $: topFivePlayers = sortedPlayers.slice(0, 5);
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" data-testid="lowball-marketplace-tv">
+<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" style="--game-accent: #22c55e; --game-accent-strong: #16a34a;" data-testid="lowball-marketplace-tv">
 
   <!-- Round header -->
-  <p class="text-sm text-gray-400 uppercase tracking-widest">
+  <p class="text-sm text-app-muted uppercase tracking-widest">
     Lowball Marketplace — {getRoundProgressLabel(state)}
   </p>
 
   {#if roundSkipped}
     <div class="text-center space-y-4">
       <h1 class="text-3xl font-black text-yellow-400">Round Skipped</h1>
-      <p class="text-xl text-gray-300">{skipReason}</p>
+      <p class="text-xl text-app-secondary">{skipReason}</p>
     </div>
 
   {:else if subPhase === "waiting"}
     <div class="text-center space-y-4">
       <h1 class="text-4xl font-black text-emerald-400">Lowball Marketplace</h1>
-      <p class="text-xl text-gray-300">Finding the next listing...</p>
+      <p class="text-xl text-app-secondary">Finding the next listing...</p>
     </div>
 
   <!-- ═══════════════════════════════════════════════════════════════ -->
@@ -592,14 +592,14 @@
       <div class="bg-emerald-900/40 border-b border-emerald-700 rounded-t-2xl px-6 py-3 flex items-center gap-3">
         <span class="text-2xl">🏪</span>
         <span class="text-emerald-300 font-bold uppercase tracking-widest text-sm">Lowball Marketplace</span>
-        <span class="ml-auto text-xs text-gray-500">Listed just now</span>
+        <span class="ml-auto text-xs text-app-faint">Listed just now</span>
       </div>
 
       <!-- Item card -->
-      <div class="bg-gray-800 border-x border-b border-gray-700 rounded-b-2xl p-8 space-y-6">
+      <div class="bg-app-surface-alt border-x border-b border-app rounded-b-2xl p-8 space-y-6">
         <div class="flex gap-8 items-start">
           <!-- Image placeholder -->
-          <div class="w-40 h-40 bg-gray-700 rounded-xl flex items-center justify-center flex-shrink-0 border border-gray-600">
+          <div class="w-40 h-40 bg-app-surface-dim rounded-xl flex items-center justify-center flex-shrink-0 border border-app">
             <span class="text-7xl">{itemEmoji}</span>
           </div>
 
@@ -607,14 +607,14 @@
           <div class="flex-1 space-y-3">
             {#if item}
               <p class="text-xs text-emerald-400 uppercase tracking-widest">{item.category}</p>
-              <h2 class="text-3xl font-black text-white">{item.name}</h2>
-              <p class="text-lg text-gray-400">{item.description}</p>
+              <h2 class="text-3xl font-black text-app-primary">{item.name}</h2>
+              <p class="text-lg text-app-muted">{item.description}</p>
               {#if characteristics.length > 0}
                 <div class="flex flex-wrap gap-2 mt-1">
                   {#each characteristics as c}
-                    <span class="inline-flex items-center gap-1.5 px-3 py-1 bg-gray-700/80 border border-gray-600 rounded-full text-sm">
-                      <span class="text-gray-400">{c.label}:</span>
-                      <span class="font-semibold text-white">{c.value}</span>
+                    <span class="inline-flex items-center gap-1.5 px-3 py-1 bg-app-overlay border border-app rounded-full text-sm">
+                      <span class="text-app-muted">{c.label}:</span>
+                      <span class="font-semibold text-app-primary">{c.value}</span>
                     </span>
                   {/each}
                 </div>
@@ -624,29 +624,29 @@
 
           <!-- Price -->
           <div class="text-right flex-shrink-0">
-            <p class="text-xs text-gray-400 uppercase tracking-widest">Asking Price</p>
+            <p class="text-xs text-app-muted uppercase tracking-widest">Asking Price</p>
             <p class="text-4xl font-black text-emerald-400">{formatPrice(askingPrice)}</p>
-            <p class="text-xs text-gray-500 mt-1">or best offer</p>
+            <p class="text-xs text-app-faint mt-1">or best offer</p>
           </div>
         </div>
 
         <!-- Fake seller info -->
-        <div class="border-t border-gray-700 pt-4 flex items-center gap-4">
-          <div class="w-10 h-10 bg-gray-600 rounded-full flex items-center justify-center">
+        <div class="border-t border-app pt-4 flex items-center gap-4">
+          <div class="w-10 h-10 bg-app-surface-dim rounded-full flex items-center justify-center">
             <span class="text-lg">🤷</span>
           </div>
           <div>
-            <p class="text-sm font-semibold text-gray-300">Definitely_Legit_Seller_42</p>
-            <p class="text-xs text-gray-500">Member since yesterday &bull; 0 reviews</p>
+            <p class="text-sm font-semibold text-app-secondary">Definitely_Legit_Seller_42</p>
+            <p class="text-xs text-app-faint">Member since yesterday &bull; 0 reviews</p>
           </div>
           <div class="ml-auto text-right">
             {#if characteristics.length > 0}
               {#each characteristics.slice(0, 2) as c}
-                <p class="text-xs text-gray-500">{c.label}: <span class="text-yellow-400">{c.value}</span></p>
+                <p class="text-xs text-app-faint">{c.label}: <span class="text-yellow-400">{c.value}</span></p>
               {/each}
             {:else}
-              <p class="text-xs text-gray-500">Condition: <span class="text-yellow-400">It exists</span></p>
-              <p class="text-xs text-gray-500">Shipping: <span class="text-gray-400">Your problem</span></p>
+              <p class="text-xs text-app-faint">Condition: <span class="text-yellow-400">It exists</span></p>
+              <p class="text-xs text-app-faint">Shipping: <span class="text-app-muted">Your problem</span></p>
             {/if}
           </div>
         </div>
@@ -655,19 +655,19 @@
 
     <!-- Timer + bid progress -->
     <div class="text-center space-y-3">
-      <p class="text-6xl font-mono font-black {biddingTimeLeft < 5 ? 'text-red-400 animate-pulse' : 'text-white'}">
+      <p class="text-6xl font-mono font-black {biddingTimeLeft < 5 ? 'text-red-400 animate-pulse' : 'text-app-primary'}">
         {Math.ceil(biddingTimeLeft)}
       </p>
-      <p class="text-xl text-gray-300">Place your lowball offers on your phones!</p>
+      <p class="text-xl text-app-secondary">Place your lowball offers on your phones!</p>
 
       <!-- Bid progress -->
       {#if totalBidders > 0}
         <div class="w-64 mx-auto">
-          <div class="flex justify-between text-sm text-gray-400 mb-1">
+          <div class="flex justify-between text-sm text-app-muted mb-1">
             <span>Bids placed</span>
             <span>{bidsIn} / {totalBidders}</span>
           </div>
-          <div class="h-3 bg-gray-700 rounded-full overflow-hidden">
+          <div class="h-3 bg-app-surface-dim rounded-full overflow-hidden">
             <div
               class="h-full bg-emerald-500 rounded-full transition-all"
               style="width:{(bidsIn / totalBidders) * 100}%"
@@ -683,7 +683,7 @@
       <div class="text-center">
         <h1 class="text-3xl font-black text-emerald-400">The Offers Are In!</h1>
         {#if item}
-          <p class="text-lg text-gray-400 mt-2">
+          <p class="text-lg text-app-muted mt-2">
             <span class="text-2xl mr-2">{itemEmoji}</span>
             {item.name} — Asking {formatPrice(askingPrice)}
           </p>
@@ -701,13 +701,13 @@
                   ? isAboveReserve
                     ? 'bg-emerald-900/30 border-emerald-600'
                     : 'bg-red-900/30 border-red-600'
-                  : 'bg-gray-800 border-gray-700'}"
+                  : 'bg-app-surface-alt border-app'}"
             >
-              <span class="w-8 text-center text-gray-400 font-mono text-sm">{i + 1}.</span>
-              <span class="flex-1 font-semibold text-white">{bid.playerName}</span>
+              <span class="w-8 text-center text-app-muted font-mono text-sm">{i + 1}.</span>
+              <span class="flex-1 font-semibold text-app-primary">{bid.playerName}</span>
               <span class="text-xl font-black {reserveRevealed
                 ? isAboveReserve ? 'text-emerald-400' : 'text-red-400'
-                : 'text-white'}">
+                : 'text-app-primary'}">
                 {formatPrice(bid.amount)}
               </span>
               {#if reserveRevealed}
@@ -750,18 +750,18 @@
 
       <!-- Item details card -->
       {#if resultItemName}
-        <div class="bg-gray-800/60 border border-gray-700 rounded-xl p-4 flex items-center gap-4">
-          <div class="w-16 h-16 bg-gray-700 border border-gray-600 rounded-lg flex items-center justify-center shrink-0">
+        <div class="bg-app-overlay border border-app rounded-xl p-4 flex items-center gap-4">
+          <div class="w-16 h-16 bg-app-surface-dim border border-app rounded-lg flex items-center justify-center shrink-0">
             <span class="text-4xl">{emojiFor(resultItemImageHint)}</span>
           </div>
           <div class="flex-1 min-w-0">
-            <p class="text-lg font-black text-white">{resultItemName}</p>
+            <p class="text-lg font-black text-app-primary">{resultItemName}</p>
             {#if resultItemDescription}
-              <p class="text-sm text-gray-300 line-clamp-2">{resultItemDescription}</p>
+              <p class="text-sm text-app-secondary line-clamp-2">{resultItemDescription}</p>
             {/if}
-            <div class="flex items-center gap-4 mt-1 text-xs text-gray-400">
+            <div class="flex items-center gap-4 mt-1 text-xs text-app-muted">
               {#if resultItemCategory}<span class="text-emerald-400">{resultItemCategory}</span>{/if}
-              {#if resultItemAskingPrice}<span>Asking: <span class="text-white font-bold">{formatPrice(resultItemAskingPrice)}</span></span>{/if}
+              {#if resultItemAskingPrice}<span>Asking: <span class="text-app-primary font-bold">{formatPrice(resultItemAskingPrice)}</span></span>{/if}
               <span>Reserve: <span class="text-yellow-400 font-bold">{formatPrice(resultReserve)}</span></span>
             </div>
           </div>
@@ -777,24 +777,24 @@
           <p class="text-lg text-emerald-400 mt-1">
             Snagged {resultItemName} for {formatPrice(winner.amount)}!
           </p>
-          <p class="text-xs text-gray-400 mt-2">
+          <p class="text-xs text-app-muted mt-2">
             Reserve was {formatPrice(resultReserve)} — saved {formatPrice(askingPrice - winner.amount)} off asking!
           </p>
         </div>
       {/if}
 
       <!-- Rankings table -->
-      <div class="bg-gray-800 rounded-xl p-4">
-        <p class="text-xs text-gray-400 uppercase tracking-widest mb-3 text-center">All Bids</p>
+      <div class="bg-app-surface-alt rounded-xl p-4">
+        <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">All Bids</p>
         <div class="space-y-2">
           <!-- Accepted bids -->
           {#each acceptedRankings as entry}
             {@const isWinner = entry.rank === 1}
             <div class="flex items-center gap-3">
-              <span class="w-6 text-center font-mono text-sm {isWinner ? 'text-emerald-400' : 'text-gray-400'}">
+              <span class="w-6 text-center font-mono text-sm {isWinner ? 'text-emerald-400' : 'text-app-muted'}">
                 #{entry.rank}
               </span>
-              <span class="w-28 truncate font-semibold text-white">
+              <span class="w-28 truncate font-semibold text-app-primary">
                 {entry.playerName}
                 {#if isWinner}
                   <span class="text-emerald-400 text-xs ml-1">★</span>
@@ -802,7 +802,7 @@
               </span>
               <span class="text-emerald-400 font-mono font-bold">{formatPrice(entry.amount)}</span>
               <div class="flex-1"></div>
-              <span class="text-sm font-mono {entry.pointsEarned > 0 ? 'text-green-400' : 'text-gray-500'}">
+              <span class="text-sm font-mono {entry.pointsEarned > 0 ? 'text-green-400' : 'text-app-faint'}">
                 +{entry.pointsEarned}
               </span>
             </div>
@@ -821,25 +821,25 @@
           {#each rejectedRankings as entry}
             <div class="flex items-center gap-3 opacity-50">
               <span class="w-6 text-center font-mono text-sm text-red-400">✕</span>
-              <span class="w-28 truncate font-semibold text-gray-400">{entry.playerName}</span>
+              <span class="w-28 truncate font-semibold text-app-muted">{entry.playerName}</span>
               <span class="text-red-400 font-mono">{formatPrice(entry.amount)}</span>
               <div class="flex-1"></div>
-              <span class="text-sm font-mono text-gray-500">+0</span>
+              <span class="text-sm font-mono text-app-faint">+0</span>
             </div>
           {/each}
         </div>
       </div>
 
       <!-- Overall standings -->
-      <div class="bg-gray-800 rounded-xl p-4">
-        <p class="text-xs text-gray-400 uppercase tracking-widest mb-3 text-center">Top 5 Overall Standings</p>
+      <div class="bg-app-surface-alt rounded-xl p-4">
+        <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">Top 5 Overall Standings</p>
         <div class="space-y-1">
           {#each topFivePlayers as p, i}
             <div class="flex items-center gap-3">
-              <span class="w-6 text-center text-gray-500 font-mono text-sm">{i + 1}.</span>
+              <span class="w-6 text-center text-app-faint font-mono text-sm">{i + 1}.</span>
               <PlayerIcon player={p} size={24} />
-              <span class="flex-1 truncate font-semibold text-white">{p.name}</span>
-              <span class="font-mono text-lg font-bold text-white">{p.score}</span>
+              <span class="flex-1 truncate font-semibold text-app-primary">{p.name}</span>
+              <span class="font-mono text-lg font-bold text-app-primary">{p.score}</span>
             </div>
           {/each}
         </div>
@@ -855,7 +855,7 @@
     <div class="w-full max-w-5xl space-y-4">
       <div class="text-center">
         <h1 class="text-3xl font-black text-emerald-400">Pick a Listing & Write a Message!</h1>
-        <p class="text-lg text-gray-400 mt-2">Browse, pick an item, and send a funny message to the seller</p>
+        <p class="text-lg text-app-muted mt-2">Browse, pick an item, and send a funny message to the seller</p>
       </div>
 
       <div class="flex gap-6">
@@ -863,16 +863,16 @@
         <div class="flex-1 max-h-[50vh] overflow-y-auto rounded-xl pr-1">
           <div class="grid grid-cols-4 gap-3">
             {#each fmItems as fmItem}
-              <div class="bg-gray-800 border border-gray-700 rounded-xl p-3 space-y-1">
+              <div class="bg-app-surface-alt border border-app rounded-xl p-3 space-y-1">
                 <div class="flex items-center gap-2">
                   <span class="text-2xl">{emojiFor(fmItem.imageHint)}</span>
                   <div class="flex-1 min-w-0">
-                    <p class="font-bold text-white text-sm truncate">{fmItem.name}</p>
+                    <p class="font-bold text-app-primary text-sm truncate">{fmItem.name}</p>
                     <p class="text-xs text-emerald-400 font-bold">{formatPrice(fmItem.askingPrice)}</p>
                   </div>
                 </div>
-                <p class="text-xs text-gray-500 line-clamp-1">{fmItem.description}</p>
-                <p class="text-xs text-gray-600">{fmItem.category}</p>
+                <p class="text-xs text-app-faint line-clamp-1">{fmItem.description}</p>
+                <p class="text-xs text-app-dim">{fmItem.category}</p>
               </div>
             {/each}
           </div>
@@ -880,31 +880,31 @@
 
         <!-- Player dashboard (right sidebar) -->
         <div class="w-64 flex-shrink-0 space-y-3">
-          <p class="text-xs text-gray-400 uppercase tracking-widest text-center">Player Status</p>
+          <p class="text-xs text-app-muted uppercase tracking-widest text-center">Player Status</p>
           <div class="space-y-2">
             {#each fmStatusList as ps}
-              <div class="bg-gray-800 border rounded-lg px-3 py-2 flex items-center gap-2
+              <div class="bg-app-surface-alt border rounded-lg px-3 py-2 flex items-center gap-2
                 {ps.status === 'submitted'
                   ? 'border-emerald-600'
                   : ps.status === 'writing'
                     ? 'border-yellow-600'
-                    : 'border-gray-700'}">
+                    : 'border-app'}">
                 <div class="w-2 h-2 rounded-full flex-shrink-0
                   {ps.status === 'submitted'
                     ? 'bg-emerald-400'
                     : ps.status === 'writing'
                       ? 'bg-yellow-400 animate-pulse'
-                      : 'bg-gray-500'}"></div>
+                      : 'bg-app-surface-dim'}"></div>
                 {#if state.players.get(ps.playerId)}
                   <PlayerIcon player={state.players.get(ps.playerId)} size={22} />
                 {/if}
-                <span class="flex-1 text-sm font-semibold text-white truncate">{ps.playerName}</span>
+                <span class="flex-1 text-sm font-semibold text-app-primary truncate">{ps.playerName}</span>
                 <span class="text-xs flex-shrink-0
                   {ps.status === 'submitted'
                     ? 'text-emerald-400'
                     : ps.status === 'writing'
                       ? 'text-yellow-400'
-                      : 'text-gray-500'}">
+                      : 'text-app-faint'}">
                   {ps.status === 'submitted' ? 'Done' : ps.status === 'writing' ? 'Writing...' : 'Browsing'}
                 </span>
               </div>
@@ -913,11 +913,11 @@
 
           {#if fmTotalWriters > 0}
             <div class="pt-2">
-              <div class="flex justify-between text-xs text-gray-400 mb-1">
+              <div class="flex justify-between text-xs text-app-muted mb-1">
                 <span>Submitted</span>
                 <span>{fmWrittenIn} / {fmTotalWriters}</span>
               </div>
-              <div class="h-2 bg-gray-700 rounded-full overflow-hidden">
+              <div class="h-2 bg-app-surface-dim rounded-full overflow-hidden">
                 <div
                   class="h-full bg-emerald-500 rounded-full transition-all"
                   style="width:{(fmWrittenIn / fmTotalWriters) * 100}%"
@@ -930,7 +930,7 @@
 
       <!-- Timer -->
       <div class="text-center">
-        <p class="text-5xl font-mono font-black {fmBrowseTimeLeft < 5 ? 'text-red-400 animate-pulse' : 'text-white'}">
+        <p class="text-5xl font-mono font-black {fmBrowseTimeLeft < 5 ? 'text-red-400 animate-pulse' : 'text-app-primary'}">
           {Math.ceil(fmBrowseTimeLeft)}
         </p>
       </div>
@@ -940,15 +940,15 @@
     <!-- Structured Reveal — animated step-by-step -->
     <div class="w-full max-w-6xl space-y-6">
       <div class="text-center">
-        <p class="text-sm text-gray-500 uppercase tracking-widest">Message {fmRevealHistory.length}</p>
+        <p class="text-sm text-app-faint uppercase tracking-widest">Message {fmRevealHistory.length}</p>
       </div>
 
       <!-- Step 0: "Player X commented on..." intro -->
       {#if fmRevealStep >= 0}
         <div class="text-center animate-fade-in">
-          <p class="text-2xl text-gray-300">
-            <span class="font-black text-white text-3xl">{fmRevealPlayerName}</span>
-            <span class="text-gray-400 ml-2">commented on...</span>
+          <p class="text-2xl text-app-secondary">
+            <span class="font-black text-app-primary text-3xl">{fmRevealPlayerName}</span>
+            <span class="text-app-muted ml-2">commented on...</span>
           </p>
         </div>
       {/if}
@@ -956,54 +956,54 @@
       {#if fmRevealItem && fmRevealStep >= 1}
         <div class={`grid gap-6 items-start ${fmRevealStep >= 2 ? "xl:grid-cols-[1.1fr_0.9fr]" : "max-w-3xl mx-auto"}`}>
           <!-- Step 1: Full listing card slides in -->
-          <div class="bg-gray-800 border-2 border-emerald-600 rounded-2xl overflow-hidden animate-slide-up shadow-2xl">
+          <div class="bg-app-surface-alt border-2 border-emerald-600 rounded-2xl overflow-hidden animate-slide-up shadow-2xl">
             <div class="bg-emerald-900/40 border-b border-emerald-700 px-6 py-3 flex items-center gap-3">
               <span class="text-2xl">🏪</span>
               <span class="text-emerald-300 font-bold uppercase tracking-widest text-sm">Lowball Marketplace</span>
-              <span class="ml-auto text-xs text-gray-500">{fakeTimeAgo(fmRevealItem.imageHint)}</span>
+              <span class="ml-auto text-xs text-app-faint">{fakeTimeAgo(fmRevealItem.imageHint)}</span>
             </div>
 
             <div class="p-6 space-y-5">
               <div class="flex gap-6 items-start">
-                <div class="relative w-32 h-32 bg-gray-700 rounded-xl flex items-center justify-center flex-shrink-0 border border-gray-600">
+                <div class="relative w-32 h-32 bg-app-surface-dim rounded-xl flex items-center justify-center flex-shrink-0 border border-app">
                   <span class="text-7xl">{emojiFor(fmRevealItem.imageHint)}</span>
-                  <span class="absolute top-2 right-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] text-gray-300">{fakeViews(fmRevealItem.imageHint)} views</span>
+                  <span class="absolute top-2 right-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] text-app-secondary">{fakeViews(fmRevealItem.imageHint)} views</span>
                 </div>
                 <div class="flex-1 min-w-0 space-y-2">
                   <p class="text-xs text-emerald-400 uppercase tracking-widest">{fmRevealItem.category}</p>
-                  <p class="text-3xl font-black text-white leading-tight">{fmRevealItem.name}</p>
-                  <p class="text-base text-gray-300 leading-relaxed">{fmRevealItem.description}</p>
+                  <p class="text-3xl font-black text-app-primary leading-tight">{fmRevealItem.name}</p>
+                  <p class="text-base text-app-secondary leading-relaxed">{fmRevealItem.description}</p>
                   <div class="flex items-end justify-between gap-4 pt-1">
                     <div>
                       <p class="text-4xl font-black text-emerald-400">{formatPrice(fmRevealItem.askingPrice)}</p>
-                      <p class="text-xs text-gray-500 mt-1">or best offer • {fakeSaves(fmRevealItem.imageHint)} saves</p>
+                      <p class="text-xs text-app-faint mt-1">or best offer • {fakeSaves(fmRevealItem.imageHint)} saves</p>
                     </div>
-                    <div class="text-right text-xs text-gray-500">
+                    <div class="text-right text-xs text-app-faint">
                       <p>Condition: <span class="font-semibold text-yellow-400">{fakeCondition(fmRevealItem.imageHint)}</span></p>
-                      <p class="mt-1">Shipping: <span class="font-semibold text-gray-300">{fakeShipping(fmRevealItem.imageHint)}</span></p>
+                      <p class="mt-1">Shipping: <span class="font-semibold text-app-secondary">{fakeShipping(fmRevealItem.imageHint)}</span></p>
                     </div>
                   </div>
                 </div>
               </div>
 
               <div class="grid grid-cols-2 gap-3 text-sm">
-                <div class="rounded-xl border border-gray-700 bg-gray-900/60 p-3">
-                  <p class="text-xs uppercase tracking-widest text-gray-500">Location</p>
-                  <p class="mt-1 font-semibold text-white">{fakeLocation(fmRevealItem.imageHint)}</p>
+                <div class="rounded-xl border border-app bg-app-overlay p-3">
+                  <p class="text-xs uppercase tracking-widest text-app-faint">Location</p>
+                  <p class="mt-1 font-semibold text-app-primary">{fakeLocation(fmRevealItem.imageHint)}</p>
                 </div>
-                <div class="rounded-xl border border-gray-700 bg-gray-900/60 p-3">
-                  <p class="text-xs uppercase tracking-widest text-gray-500">Seller rating</p>
-                  <p class="mt-1 font-semibold text-white">{fakeRating(fmRevealItem.imageHint)} <span class="text-gray-400">({fakeReviewCount(fmRevealItem.imageHint)} reviews)</span></p>
+                <div class="rounded-xl border border-app bg-app-overlay p-3">
+                  <p class="text-xs uppercase tracking-widest text-app-faint">Seller rating</p>
+                  <p class="mt-1 font-semibold text-app-primary">{fakeRating(fmRevealItem.imageHint)} <span class="text-app-muted">({fakeReviewCount(fmRevealItem.imageHint)} reviews)</span></p>
                 </div>
               </div>
 
-              <div class="flex items-center gap-4 border-t border-gray-700 pt-4">
-                <div class="w-11 h-11 bg-gray-600 rounded-full flex items-center justify-center flex-shrink-0">
+              <div class="flex items-center gap-4 border-t border-app pt-4">
+                <div class="w-11 h-11 bg-app-surface-dim rounded-full flex items-center justify-center flex-shrink-0">
                   <span class="text-lg">🤷</span>
                 </div>
                 <div>
-                  <p class="text-sm font-semibold text-gray-200">{fakeSellerName(fmRevealItem.imageHint)}</p>
-                  <p class="text-xs text-gray-500">Member since yesterday • replies eventually</p>
+                  <p class="text-sm font-semibold text-app-secondary">{fakeSellerName(fmRevealItem.imageHint)}</p>
+                  <p class="text-xs text-app-faint">Member since yesterday • replies eventually</p>
                 </div>
               </div>
             </div>
@@ -1011,10 +1011,10 @@
 
           {#if fmRevealStep >= 2}
             <!-- Step 2: Message pops up beside the full ad -->
-            <div class="bg-gray-900 border-2 border-yellow-500/60 rounded-2xl p-6 animate-pop-in shadow-2xl">
+            <div class="bg-app-surface border-2 border-yellow-500/60 rounded-2xl p-6 animate-pop-in shadow-2xl">
               <p class="text-xs text-yellow-400 uppercase tracking-widest mb-3">Message to Seller</p>
-              <p class="text-2xl text-white leading-relaxed italic">"{fmRevealMessage}"</p>
-              <p class="text-right text-sm text-gray-500 mt-3">-- {fmRevealPlayerName}</p>
+              <p class="text-2xl text-app-primary leading-relaxed italic">"{fmRevealMessage}"</p>
+              <p class="text-right text-sm text-app-faint mt-3">-- {fmRevealPlayerName}</p>
             </div>
           {/if}
         </div>
@@ -1026,43 +1026,43 @@
     <div class="w-full max-w-2xl space-y-6 text-center">
       <div>
         <h1 class="text-3xl font-black text-emerald-400">Vote for the Funniest!</h1>
-        <p class="text-lg text-gray-400 mt-2">Players are voting on their phones</p>
+        <p class="text-lg text-app-muted mt-2">Players are voting on their phones</p>
       </div>
 
       <!-- Candidates list -->
       <div class="space-y-3 max-w-2xl mx-auto">
         {#each fmVotingEntries as entry}
-          <div class="bg-gray-800 border border-gray-700 rounded-2xl px-6 py-4 flex items-start gap-4">
+          <div class="bg-app-surface-alt border border-app rounded-2xl px-6 py-4 flex items-start gap-4">
             <PlayerIcon player={state.players.get(entry.playerId)} size={36} />
-            <div class="w-20 h-20 rounded-xl bg-gray-700 border border-gray-600 flex items-center justify-center flex-shrink-0">
+            <div class="w-20 h-20 rounded-xl bg-app-surface-dim border border-app flex items-center justify-center flex-shrink-0">
               <span class="text-5xl">{emojiFor(entry.item.imageHint)}</span>
             </div>
             <div class="flex-1 text-left space-y-1 min-w-0">
               <div class="flex items-center gap-3">
-                <span class="text-lg font-semibold text-white">{entry.playerName}</span>
+                <span class="text-lg font-semibold text-app-primary">{entry.playerName}</span>
                 <span class="text-[10px] uppercase tracking-widest text-emerald-400">{entry.item.category}</span>
               </div>
-              <p class="text-xl font-black text-white">{entry.item.name}</p>
-              <p class="text-sm text-gray-400 line-clamp-2">{entry.item.description}</p>
-              <p class="text-lg text-gray-100 italic line-clamp-3">"{entry.message}"</p>
+              <p class="text-xl font-black text-app-primary">{entry.item.name}</p>
+              <p class="text-sm text-app-muted line-clamp-2">{entry.item.description}</p>
+              <p class="text-lg text-app-primary italic line-clamp-3">"{entry.message}"</p>
             </div>
           </div>
         {/each}
       </div>
 
       <!-- Timer -->
-      <p class="text-5xl font-mono font-black {fmVotingTimeLeft < 5 ? 'text-red-400 animate-pulse' : 'text-white'}">
+      <p class="text-5xl font-mono font-black {fmVotingTimeLeft < 5 ? 'text-red-400 animate-pulse' : 'text-app-primary'}">
         {Math.ceil(fmVotingTimeLeft)}
       </p>
 
       <!-- Vote progress -->
       {#if fmTotalVoters > 0}
         <div class="w-64 mx-auto">
-          <div class="flex justify-between text-sm text-gray-400 mb-1">
+          <div class="flex justify-between text-sm text-app-muted mb-1">
             <span>Votes in</span>
             <span>{fmVotesIn} / {fmTotalVoters}</span>
           </div>
-          <div class="h-3 bg-gray-700 rounded-full overflow-hidden">
+          <div class="h-3 bg-app-surface-dim rounded-full overflow-hidden">
             <div
               class="h-full bg-emerald-500 rounded-full transition-all"
               style="width:{(fmVotesIn / fmTotalVoters) * 100}%"
@@ -1086,38 +1086,38 @@
             <p class="text-lg text-yellow-400 mt-2">
               {fmWinnerEntry.voteCount} vote{fmWinnerEntry.voteCount !== 1 ? "s" : ""}
             </p>
-            <div class="bg-gray-900/50 rounded-xl p-4 mt-4">
-              <p class="text-sm text-gray-400">
+            <div class="bg-app-overlay rounded-xl p-4 mt-4">
+              <p class="text-sm text-app-muted">
                 Re: <span class="text-emerald-400">{fmWinnerEntry.itemName}</span>
               </p>
-              <p class="text-xl text-white italic mt-1">"{fmWinnerEntry.message}"</p>
+              <p class="text-xl text-app-primary italic mt-1">"{fmWinnerEntry.message}"</p>
             </div>
           </div>
         {/if}
 
         <!-- All entries ranked -->
-        <div class="bg-gray-800 rounded-xl p-4">
-          <p class="text-xs text-gray-400 uppercase tracking-widest mb-3 text-center">All Messages</p>
+        <div class="bg-app-surface-alt rounded-xl p-4">
+          <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">All Messages</p>
           <div class="space-y-3">
             {#each fmSortedEntries as entry, i}
               {@const isWinner = entry.playerId === fmResults?.winner}
               {@const points = fmResults?.scores[entry.playerId] ?? 0}
               <div class="flex items-start gap-3 {isWinner ? '' : ''}">
-                <span class="w-6 text-center font-mono text-sm mt-1 {isWinner ? 'text-yellow-400' : 'text-gray-500'}">
+                <span class="w-6 text-center font-mono text-sm mt-1 {isWinner ? 'text-yellow-400' : 'text-app-faint'}">
                   {i + 1}.
                 </span>
                 <div class="flex-1 min-w-0">
                   <div class="flex items-center gap-2">
-                    <span class="font-semibold text-white">{entry.playerName}</span>
+                    <span class="font-semibold text-app-primary">{entry.playerName}</span>
                     {#if isWinner}
                       <span class="text-yellow-400 text-xs">★ WINNER</span>
                     {/if}
-                    <span class="ml-auto text-sm text-gray-500">{entry.voteCount} vote{entry.voteCount !== 1 ? "s" : ""}</span>
-                    <span class="text-sm font-mono {points > 0 ? 'text-green-400' : 'text-gray-500'}">+{points}</span>
+                    <span class="ml-auto text-sm text-app-faint">{entry.voteCount} vote{entry.voteCount !== 1 ? "s" : ""}</span>
+                    <span class="text-sm font-mono {points > 0 ? 'text-green-400' : 'text-app-faint'}">+{points}</span>
                   </div>
-                  <p class="text-sm text-gray-400 mt-1">
+                  <p class="text-sm text-app-muted mt-1">
                     <span class="text-emerald-400">{entry.itemName}</span>:
-                    <span class="italic text-gray-300">"{entry.message}"</span>
+                    <span class="italic text-app-secondary">"{entry.message}"</span>
                   </p>
                 </div>
               </div>
@@ -1126,15 +1126,15 @@
         </div>
 
         <!-- Overall standings -->
-        <div class="bg-gray-800 rounded-xl p-4">
-          <p class="text-xs text-gray-400 uppercase tracking-widest mb-3 text-center">Top 5 Overall Standings</p>
+        <div class="bg-app-surface-alt rounded-xl p-4">
+          <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">Top 5 Overall Standings</p>
           <div class="space-y-1">
             {#each topFivePlayers as p, i}
               <div class="flex items-center gap-3">
-                <span class="w-6 text-center text-gray-500 font-mono text-sm">{i + 1}.</span>
+                <span class="w-6 text-center text-app-faint font-mono text-sm">{i + 1}.</span>
                 <PlayerIcon player={p} size={24} />
-                <span class="flex-1 truncate font-semibold text-white">{p.name}</span>
-                <span class="font-mono text-lg font-bold text-white">{p.score}</span>
+                <span class="flex-1 truncate font-semibold text-app-primary">{p.name}</span>
+                <span class="font-mono text-lg font-bold text-app-primary">{p.score}</span>
               </div>
             {/each}
           </div>

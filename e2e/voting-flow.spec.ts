@@ -33,7 +33,7 @@ import {
 
 /** Click a tier button (S/A/B/C/D) on the card for a given item. */
 async function rankItem(page: Page, item: string, tier: string): Promise<void> {
-  const card = page.locator('[data-testid="tier-ranking"] div.bg-gray-800.rounded-xl.p-3', {
+  const card = page.locator('[data-testid="tier-ranking"] div.rounded-xl.p-3', {
     hasText: item,
   });
   await card.getByRole("button", { name: tier, exact: true }).click();
@@ -171,7 +171,7 @@ test.describe("S-Tier Ranking voting flow", () => {
     // ── Results on phones ────────────────────────────────────────────────
     // Host predicted the consensus on both items; Alice missed Anchovies.
     const hostAnchovies = hostPage.locator(
-      '[data-testid="tier-ranking"] div.bg-gray-800.rounded-xl.p-3',
+      '[data-testid="tier-ranking"] div.rounded-xl.p-3',
       { hasText: "Anchovies" },
     );
     await expect(hostAnchovies).toContainText("S:1", { timeout: 15_000 });
@@ -179,13 +179,13 @@ test.describe("S-Tier Ranking voting flow", () => {
     await expect(hostAnchovies).toContainText("(you: S ✓");
 
     const aliceAnchovies = phone1.locator(
-      '[data-testid="tier-ranking"] div.bg-gray-800.rounded-xl.p-3',
+      '[data-testid="tier-ranking"] div.rounded-xl.p-3',
       { hasText: "Anchovies" },
     );
     await expect(aliceAnchovies).toContainText("(you: A ✕", { timeout: 15_000 });
 
     const alicePineapple = phone1.locator(
-      '[data-testid="tier-ranking"] div.bg-gray-800.rounded-xl.p-3',
+      '[data-testid="tier-ranking"] div.rounded-xl.p-3',
       { hasText: "Pineapple" },
     );
     await expect(alicePineapple).toContainText("D:2");

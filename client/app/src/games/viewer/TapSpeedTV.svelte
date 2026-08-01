@@ -265,25 +265,25 @@
   $: maxTaps = Math.max(player1Taps, player2Taps, 1);
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" data-testid="tap-speed-tv">
+<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" style="--game-accent: #38bdf8; --game-accent-strong: #0ea5e9;" data-testid="tap-speed-tv">
 
   <!-- Title bar -->
-  <p class="text-sm text-gray-400 uppercase tracking-widest">
+  <p class="text-sm text-app-muted uppercase tracking-widest">
     Tap Speed &mdash; Bracket Tournament
   </p>
 
   {#if roundSkipped}
     <div class="text-center space-y-4">
       <h1 class="text-3xl font-black text-yellow-400">Round Skipped</h1>
-      <p class="text-xl text-gray-300">{skipReason}</p>
+      <p class="text-xl text-app-secondary">{skipReason}</p>
     </div>
 
   {:else if subPhase === "waiting" || subPhase === "bracket_overview"}
     <div class="text-center space-y-6">
       <h1 class="text-5xl font-black text-cyan-400">Tap Speed</h1>
-      <p class="text-2xl text-gray-300">1v1 Bracket Tournament</p>
+      <p class="text-2xl text-app-secondary">1v1 Bracket Tournament</p>
       {#if totalPlayers > 0}
-        <p class="text-lg text-gray-400">
+        <p class="text-lg text-app-muted">
           {totalPlayers} players &bull; {totalBracketRounds} elimination rounds
         </p>
       {/if}
@@ -291,9 +291,9 @@
         <!-- Player roster -->
         <div class="flex gap-3 justify-center flex-wrap">
           {#each sortedPlayers as p}
-            <div class="px-4 py-2 bg-gray-800 rounded-lg text-center flex items-center gap-2">
+            <div class="px-4 py-2 bg-app-surface-alt rounded-lg text-center flex items-center gap-2">
               <PlayerIcon player={p} size={24} />
-              <p class="font-semibold text-white">{p.name}</p>
+              <p class="font-semibold text-app-primary">{p.name}</p>
             </div>
           {/each}
         </div>
@@ -302,7 +302,7 @@
   {:else if subPhase === "match_preview"}
     <!-- Match announcement -->
     <div class="text-center space-y-8 w-full max-w-3xl">
-      <p class="text-sm text-gray-500 uppercase tracking-widest">
+      <p class="text-sm text-app-faint uppercase tracking-widest">
         Round {currentBracketRound} &mdash; Next Match
       </p>
 
@@ -313,11 +313,11 @@
               {player1Name.charAt(0).toUpperCase()}
             </span>
           </div>
-          <p class="text-xl font-bold text-white">{player1Name}</p>
+          <p class="text-xl font-bold text-app-primary">{player1Name}</p>
         </div>
 
         <div class="text-center">
-          <p class="text-5xl font-black text-gray-500">VS</p>
+          <p class="text-5xl font-black text-app-faint">VS</p>
         </div>
 
         <div class="text-center space-y-2">
@@ -326,7 +326,7 @@
               {player2Name.charAt(0).toUpperCase()}
             </span>
           </div>
-          <p class="text-xl font-bold text-white">{player2Name}</p>
+          <p class="text-xl font-bold text-app-primary">{player2Name}</p>
         </div>
       </div>
     </div>
@@ -334,7 +334,7 @@
   {:else if subPhase === "countdown"}
     <!-- Countdown before match -->
     <div class="text-center space-y-8 w-full max-w-3xl">
-      <p class="text-sm text-gray-500 uppercase tracking-widest">
+      <p class="text-sm text-app-faint uppercase tracking-widest">
         Round {currentBracketRound}
       </p>
 
@@ -345,7 +345,7 @@
               {player1Name.charAt(0).toUpperCase()}
             </span>
           </div>
-          <p class="text-xl font-bold text-white">{player1Name}</p>
+          <p class="text-xl font-bold text-app-primary">{player1Name}</p>
         </div>
 
         <div class="text-center">
@@ -358,7 +358,7 @@
               {player2Name.charAt(0).toUpperCase()}
             </span>
           </div>
-          <p class="text-xl font-bold text-white">{player2Name}</p>
+          <p class="text-xl font-bold text-app-primary">{player2Name}</p>
         </div>
       </div>
     </div>
@@ -369,12 +369,12 @@
       <!-- Timer -->
       <div class="text-center">
         <p
-          class="text-8xl font-mono font-black {timeRemaining < 3 ? 'text-red-400 animate-pulse' : 'text-white'}"
+          class="text-8xl font-mono font-black {timeRemaining < 3 ? 'text-red-400 animate-pulse' : 'text-app-primary'}"
           data-testid="tap-speed-tv-timer"
         >
           {timerDisplay}
         </p>
-        <div class="w-full h-3 bg-gray-700 rounded-full overflow-hidden mt-4">
+        <div class="w-full h-3 bg-app-surface-dim rounded-full overflow-hidden mt-4">
           <div
             class="h-full rounded-full transition-all duration-100
               {timeRemaining < 3 ? 'bg-red-500' : timeRemaining < 7 ? 'bg-yellow-500' : 'bg-cyan-500'}"
@@ -387,8 +387,8 @@
       <div class="flex items-end justify-center gap-8">
         <!-- Player 1 -->
         <div class="flex-1 text-center space-y-3">
-          <p class="text-lg font-bold {p1Leading ? 'text-cyan-400' : 'text-white'}">{player1Name}</p>
-          <div class="relative h-64 bg-gray-800 rounded-xl overflow-hidden mx-auto w-full max-w-[200px]">
+          <p class="text-lg font-bold {p1Leading ? 'text-cyan-400' : 'text-app-primary'}">{player1Name}</p>
+          <div class="relative h-64 bg-app-surface-alt rounded-xl overflow-hidden mx-auto w-full max-w-[200px]">
             <div
               class="absolute bottom-0 left-0 right-0 rounded-t-lg transition-all duration-150
                 {p1Leading ? 'bg-gradient-to-t from-cyan-600 to-cyan-400' : 'bg-gradient-to-t from-gray-600 to-gray-500'}"
@@ -396,20 +396,20 @@
                data-testid="tap-speed-tv-player1-bar"
              ></div>
             <div class="absolute inset-0 flex items-center justify-center">
-               <span class="text-5xl font-black text-white drop-shadow-lg" data-testid="tap-speed-tv-player1-count">{player1Taps}</span>
+               <span class="text-5xl font-black text-app-primary drop-shadow-lg" data-testid="tap-speed-tv-player1-count">{player1Taps}</span>
              </div>
           </div>
         </div>
 
         <!-- VS -->
         <div class="flex-shrink-0 pb-32">
-          <p class="text-2xl font-black text-gray-600">VS</p>
+          <p class="text-2xl font-black text-app-dim">VS</p>
         </div>
 
         <!-- Player 2 -->
         <div class="flex-1 text-center space-y-3">
-          <p class="text-lg font-bold {p2Leading ? 'text-orange-400' : 'text-white'}">{player2Name}</p>
-          <div class="relative h-64 bg-gray-800 rounded-xl overflow-hidden mx-auto w-full max-w-[200px]">
+          <p class="text-lg font-bold {p2Leading ? 'text-orange-400' : 'text-app-primary'}">{player2Name}</p>
+          <div class="relative h-64 bg-app-surface-alt rounded-xl overflow-hidden mx-auto w-full max-w-[200px]">
             <div
               class="absolute bottom-0 left-0 right-0 rounded-t-lg transition-all duration-150
                 {p2Leading ? 'bg-gradient-to-t from-orange-600 to-orange-400' : 'bg-gradient-to-t from-gray-600 to-gray-500'}"
@@ -417,7 +417,7 @@
                data-testid="tap-speed-tv-player2-bar"
              ></div>
             <div class="absolute inset-0 flex items-center justify-center">
-               <span class="text-5xl font-black text-white drop-shadow-lg" data-testid="tap-speed-tv-player2-count">{player2Taps}</span>
+               <span class="text-5xl font-black text-app-primary drop-shadow-lg" data-testid="tap-speed-tv-player2-count">{player2Taps}</span>
              </div>
           </div>
         </div>
@@ -432,36 +432,36 @@
       <div class="flex items-center justify-center gap-12">
         <div class="text-center space-y-1">
           <p class="text-sm text-green-400 uppercase tracking-widest">Winner</p>
-          <p class="text-xl font-bold text-white">{resultWinnerName}</p>
+          <p class="text-xl font-bold text-app-primary">{resultWinnerName}</p>
           <p class="text-5xl font-black text-green-400">{resultWinnerTaps}</p>
-          <p class="text-xs text-gray-500">taps</p>
+          <p class="text-xs text-app-faint">taps</p>
         </div>
 
-        <p class="text-2xl text-gray-600">vs</p>
+        <p class="text-2xl text-app-dim">vs</p>
 
         <div class="text-center space-y-1">
           <p class="text-sm text-red-400 uppercase tracking-widest">Eliminated</p>
-          <p class="text-xl font-bold text-gray-400">{resultLoserName}</p>
+          <p class="text-xl font-bold text-app-muted">{resultLoserName}</p>
           <p class="text-5xl font-black text-red-400">{resultLoserTaps}</p>
-          <p class="text-xs text-gray-500">taps</p>
+          <p class="text-xs text-app-faint">taps</p>
         </div>
       </div>
 
-      <p class="text-gray-500">{resultDurationSecs.toFixed(1)}s match</p>
+      <p class="text-app-faint">{resultDurationSecs.toFixed(1)}s match</p>
 
       <!-- Recent match history -->
       {#if matchHistory.length > 1}
-        <div class="bg-gray-800 rounded-xl p-4 max-w-md mx-auto">
-          <p class="text-xs text-gray-400 uppercase tracking-widest mb-2">Match History</p>
+        <div class="bg-app-surface-alt rounded-xl p-4 max-w-md mx-auto">
+          <p class="text-xs text-app-muted uppercase tracking-widest mb-2">Match History</p>
           <div class="space-y-1">
             {#each matchHistory as m, i}
               <div class="flex items-center gap-2 text-sm">
-                <span class="w-5 text-gray-500 font-mono">{i + 1}.</span>
-                <span class="flex-1 text-white font-semibold">{m.winnerName}</span>
+                <span class="w-5 text-app-faint font-mono">{i + 1}.</span>
+                <span class="flex-1 text-app-primary font-semibold">{m.winnerName}</span>
                 <span class="text-green-400 font-mono">{m.winnerTaps}</span>
-                <span class="text-gray-600">-</span>
+                <span class="text-app-dim">-</span>
                 <span class="text-red-400 font-mono">{m.loserTaps}</span>
-                <span class="flex-1 text-right text-gray-400">{m.loserName}</span>
+                <span class="flex-1 text-right text-app-muted">{m.loserName}</span>
               </div>
             {/each}
           </div>
@@ -472,14 +472,14 @@
   {:else if subPhase === "bracket_advance"}
     <div class="text-center space-y-6">
       <h1 class="text-4xl font-black text-cyan-400">Round {currentBracketRound}!</h1>
-      <p class="text-xl text-gray-300">Next round of matches starting...</p>
+      <p class="text-xl text-app-secondary">Next round of matches starting...</p>
 
       <!-- Remaining players -->
       <div class="flex gap-3 justify-center flex-wrap">
         {#each sortedPlayers.filter(p => !p.isEliminated) as p}
           <div class="px-4 py-2 bg-cyan-900 border border-cyan-600 rounded-lg text-center flex items-center gap-2">
             <PlayerIcon player={p} size={24} />
-            <p class="font-semibold text-white">{p.name}</p>
+            <p class="font-semibold text-app-primary">{p.name}</p>
             <p class="text-xs text-cyan-400">{p.score} pts</p>
           </div>
         {/each}
@@ -488,10 +488,10 @@
       <!-- Eliminated players -->
       {#if sortedPlayers.filter(p => p.isEliminated).length > 0}
         <div>
-          <p class="text-xs text-gray-500 uppercase tracking-widest mb-2">Eliminated</p>
+          <p class="text-xs text-app-faint uppercase tracking-widest mb-2">Eliminated</p>
           <div class="flex gap-2 justify-center flex-wrap">
             {#each sortedPlayers.filter(p => p.isEliminated) as p}
-              <div class="px-3 py-1 bg-gray-800 rounded-lg text-gray-500 text-sm flex items-center gap-2">
+              <div class="px-3 py-1 bg-app-surface-alt rounded-lg text-app-faint text-sm flex items-center gap-2">
                 <PlayerIcon player={p} size={18} />
                 <span>{p.name}</span>
               </div>
@@ -505,25 +505,25 @@
     <div class="text-center space-y-8 w-full max-w-3xl">
       <p class="text-sm text-yellow-400 uppercase tracking-widest">Tournament Complete</p>
       <h1 class="text-6xl font-black text-yellow-400">{championName}</h1>
-      <p class="text-2xl text-gray-300">is the Champion!</p>
+      <p class="text-2xl text-app-secondary">is the Champion!</p>
 
       {#if runnerUpName}
-        <p class="text-lg text-gray-400">Runner-up: <span class="text-white font-bold">{runnerUpName}</span></p>
+        <p class="text-lg text-app-muted">Runner-up: <span class="text-app-primary font-bold">{runnerUpName}</span></p>
       {/if}
 
       <!-- Final match history -->
       {#if matchHistory.length > 0}
-        <div class="bg-gray-800 rounded-xl p-6 max-w-lg mx-auto">
-          <p class="text-xs text-gray-400 uppercase tracking-widest mb-3">All Matches</p>
+        <div class="bg-app-surface-alt rounded-xl p-6 max-w-lg mx-auto">
+          <p class="text-xs text-app-muted uppercase tracking-widest mb-3">All Matches</p>
           <div class="space-y-1">
             {#each matchHistory as m, i}
               <div class="flex items-center gap-2 text-sm">
-                <span class="w-5 text-gray-500 font-mono">{i + 1}.</span>
-                <span class="flex-1 text-white font-semibold">{m.winnerName}</span>
+                <span class="w-5 text-app-faint font-mono">{i + 1}.</span>
+                <span class="flex-1 text-app-primary font-semibold">{m.winnerName}</span>
                 <span class="text-green-400 font-mono">{m.winnerTaps}</span>
-                <span class="text-gray-600">-</span>
+                <span class="text-app-dim">-</span>
                 <span class="text-red-400 font-mono">{m.loserTaps}</span>
-                <span class="flex-1 text-right text-gray-400">{m.loserName}</span>
+                <span class="flex-1 text-right text-app-muted">{m.loserName}</span>
               </div>
             {/each}
           </div>
@@ -531,20 +531,20 @@
       {/if}
 
       <!-- Final standings -->
-      <div class="bg-gray-800 rounded-xl p-6 max-w-lg mx-auto">
-        <p class="text-xs text-gray-400 uppercase tracking-widest mb-3">Final Standings</p>
+      <div class="bg-app-surface-alt rounded-xl p-6 max-w-lg mx-auto">
+        <p class="text-xs text-app-muted uppercase tracking-widest mb-3">Final Standings</p>
         <div class="space-y-1">
           {#each sortedPlayers as p, i}
             <div class="flex items-center gap-3">
-              <span class="w-6 text-center text-gray-500 font-mono text-sm">{i + 1}.</span>
+              <span class="w-6 text-center text-app-faint font-mono text-sm">{i + 1}.</span>
               <PlayerIcon player={p} size={24} />
-              <span class="flex-1 truncate font-semibold {p.id === championId ? 'text-yellow-400' : 'text-white'}">
+              <span class="flex-1 truncate font-semibold {p.id === championId ? 'text-yellow-400' : 'text-app-primary'}">
                 {p.name}
                 {#if p.id === championId}
                   <span class="text-yellow-400 text-xs ml-1">Champion</span>
                 {/if}
               </span>
-              <span class="font-mono text-lg font-bold text-white">{p.score}</span>
+              <span class="font-mono text-lg font-bold text-app-primary">{p.score}</span>
             </div>
           {/each}
         </div>

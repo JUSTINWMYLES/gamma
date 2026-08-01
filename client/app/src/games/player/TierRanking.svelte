@@ -258,18 +258,18 @@
   };
 </script>
 
-<div class="flex-1 flex flex-col gap-4 overflow-y-auto rounded-[28px] border border-slate-800 bg-gray-950 p-4" data-testid="tier-ranking">
+<div class="flex-1 flex flex-col gap-4 overflow-y-auto rounded-[28px] border border-app-strong bg-app-base p-4" style="--game-accent: #f59e0b; --game-accent-strong: #d97706;" data-testid="tier-ranking">
   {#if roundSkipped}
     <div class="text-center space-y-3 mt-8">
       <h2 class="text-xl font-black text-yellow-400">Round Skipped</h2>
-      <p class="text-gray-300">{skipReason}</p>
+      <p class="text-app-secondary">{skipReason}</p>
     </div>
 
   {:else if subPhase === "waiting"}
     <div class="text-center space-y-4 mt-8">
       <h2 class="text-3xl font-black text-yellow-400">S-Tier Ranking</h2>
-      <p class="text-gray-300">Predict the group's consensus to score!</p>
-      <p class="text-gray-400 text-sm">Waiting for round to start...</p>
+      <p class="text-app-secondary">Predict the group's consensus to score!</p>
+      <p class="text-app-muted text-sm">Waiting for round to start...</p>
     </div>
 
   {:else if subPhase === "category_pick_chooser"}
@@ -277,9 +277,9 @@
     <div class="space-y-4">
       <div class="flex items-center justify-between">
         <h2 class="text-xl font-black text-yellow-400">You're the Chooser!</h2>
-        <p class="text-2xl font-mono font-bold {timerDisplay < 10 ? 'text-red-400' : 'text-white'}">{timerDisplay}</p>
+        <p class="text-2xl font-mono font-bold {timerDisplay < 10 ? 'text-red-400' : 'text-app-primary'}">{timerDisplay}</p>
       </div>
-      <p class="text-gray-300 text-sm">Pick a category or type your own:</p>
+      <p class="text-app-secondary text-sm">Pick a category or type your own:</p>
 
       <!-- Free text input -->
       <div class="flex gap-2">
@@ -288,7 +288,7 @@
           placeholder="Type your own category..."
           bind:value={categoryInput}
           maxlength={60}
-          class="flex-1 px-3 py-2 rounded-xl bg-gray-800 border border-gray-600 text-white text-sm placeholder-gray-500 focus:outline-none focus:border-yellow-400"
+          class="flex-1 px-3 py-2 rounded-xl bg-app-surface-alt border border-app text-app-primary text-sm placeholder-app focus:outline-none focus:border-yellow-400"
           on:keydown={(e) => e.key === "Enter" && submitCategory(categoryInput)}
         />
         <button
@@ -299,12 +299,12 @@
 
       <!-- Suggestions -->
       <div class="space-y-1">
-        <p class="text-xs text-gray-500 uppercase tracking-widest">Suggestions</p>
+        <p class="text-xs text-app-faint uppercase tracking-widest">Suggestions</p>
         <div class="grid grid-cols-2 gap-2">
           {#each suggestions as suggestion}
             <button
-              class="px-3 py-2 rounded-xl bg-gray-800 border border-gray-700 text-gray-200 text-sm text-left
-                hover:border-yellow-500 hover:bg-gray-700 active:scale-95 transition-all"
+              class="px-3 py-2 rounded-xl bg-app-surface-alt border border-app text-app-secondary text-sm text-left
+                hover:border-yellow-500 hover:bg-app-dim active:scale-95 transition-all"
               on:click={() => submitCategory(suggestion)}
             >{suggestion}</button>
           {/each}
@@ -315,12 +315,12 @@
   {:else if subPhase === "category_pick_waiting"}
     <!-- ── Non-chooser: waiting ───────────────────────────────── -->
     <div class="text-center space-y-4 mt-8">
-      <p class="text-xs text-gray-500 uppercase tracking-widest">Category Pick</p>
-      <p class="text-2xl font-mono font-bold {timerDisplay < 10 ? 'text-red-400' : 'text-white'}">{timerDisplay}</p>
-      <div class="bg-gray-800 rounded-2xl p-6 space-y-2">
+      <p class="text-xs text-app-faint uppercase tracking-widest">Category Pick</p>
+      <p class="text-2xl font-mono font-bold {timerDisplay < 10 ? 'text-red-400' : 'text-app-primary'}">{timerDisplay}</p>
+      <div class="bg-app-surface-alt rounded-2xl p-6 space-y-2">
         <p class="text-4xl">🎲</p>
         <p class="text-lg font-bold text-yellow-400">{chooserName}</p>
-        <p class="text-gray-400 text-sm">is choosing the category...</p>
+        <p class="text-app-muted text-sm">is choosing the category...</p>
       </div>
     </div>
 
@@ -329,19 +329,19 @@
     <div class="space-y-4">
       <div class="flex items-center justify-between">
         <h2 class="text-lg font-black text-teal-400">Submit Your Entry</h2>
-        <p class="text-2xl font-mono font-bold {timerDisplay < 10 ? 'text-red-400' : 'text-white'}">{timerDisplay}</p>
+        <p class="text-2xl font-mono font-bold {timerDisplay < 10 ? 'text-red-400' : 'text-app-primary'}">{timerDisplay}</p>
       </div>
 
-      <div class="bg-gray-800 rounded-xl px-4 py-3">
-        <p class="text-xs text-gray-500 uppercase tracking-widest">Category</p>
-        <p class="text-lg font-bold text-white">{category}</p>
+      <div class="bg-app-surface-alt rounded-xl px-4 py-3">
+        <p class="text-xs text-app-faint uppercase tracking-widest">Category</p>
+        <p class="text-lg font-bold text-app-primary">{category}</p>
       </div>
 
       {#if entryAccepted}
         <div class="bg-green-900/40 rounded-xl p-4 border border-green-500/30 text-center">
           <p class="text-green-400 font-bold text-lg">✓ Entry submitted!</p>
-          <p class="text-gray-400 text-sm mt-1">"{entryInput}" is locked in.</p>
-          <p class="text-gray-500 text-xs mt-2">{currentEntryCount} submission{currentEntryCount !== 1 ? "s" : ""} so far</p>
+          <p class="text-app-muted text-sm mt-1">"{entryInput}" is locked in.</p>
+          <p class="text-app-faint text-xs mt-2">{currentEntryCount} submission{currentEntryCount !== 1 ? "s" : ""} so far</p>
         </div>
       {:else}
         <div class="space-y-3">
@@ -351,7 +351,7 @@
             bind:value={entryInput}
             maxlength={60}
             disabled={entrySubmitted}
-            class="w-full px-4 py-3 rounded-xl bg-gray-800 border border-gray-600 text-white placeholder-gray-500
+            class="w-full px-4 py-3 rounded-xl bg-app-surface-alt border border-app text-app-primary placeholder-app
               focus:outline-none focus:border-teal-400 disabled:opacity-50"
             on:keydown={(e) => e.key === "Enter" && submitEntry()}
           />
@@ -361,14 +361,14 @@
           {/if}
 
           <button
-            class="w-full py-3 rounded-xl font-bold text-white
+            class="w-full py-3 rounded-xl font-bold text-app-primary
               bg-teal-600 hover:bg-teal-500 active:scale-95 transition-transform
               disabled:opacity-40 disabled:cursor-not-allowed"
             disabled={!entryInput.trim() || entrySubmitted}
             on:click={submitEntry}
           >Submit Entry</button>
 
-          <p class="text-xs text-gray-500 text-center">{currentEntryCount} submission{currentEntryCount !== 1 ? "s" : ""} so far</p>
+          <p class="text-xs text-app-faint text-center">{currentEntryCount} submission{currentEntryCount !== 1 ? "s" : ""} so far</p>
         </div>
       {/if}
     </div>
@@ -378,28 +378,28 @@
     <div class="space-y-3">
       <div class="flex items-center justify-between">
         <h2 class="text-lg font-black text-rose-400">Rank Everything!</h2>
-        <p class="text-2xl font-mono font-bold {timerDisplay < 10 ? 'text-red-400' : 'text-white'}">{timerDisplay}</p>
+        <p class="text-2xl font-mono font-bold {timerDisplay < 10 ? 'text-red-400' : 'text-app-primary'}">{timerDisplay}</p>
       </div>
 
-      <div class="bg-gray-800 rounded-xl px-4 py-2">
-        <p class="text-xs text-gray-500 uppercase tracking-widest">Category</p>
-        <p class="font-bold text-white">{category}</p>
+      <div class="bg-app-surface-alt rounded-xl px-4 py-2">
+        <p class="text-xs text-app-faint uppercase tracking-widest">Category</p>
+        <p class="font-bold text-app-primary">{category}</p>
       </div>
 
       {#if rankingsSubmitted}
         <div class="bg-green-900/40 rounded-xl p-4 border border-green-500/30 text-center">
           <p class="text-green-400 font-bold">✓ Rankings submitted!</p>
-          <p class="text-gray-400 text-sm">Waiting for results...</p>
+          <p class="text-app-muted text-sm">Waiting for results...</p>
         </div>
       {:else}
         <div class="space-y-3">
           {#each rankingItems as item}
-            <div class="bg-gray-800 rounded-xl p-3 space-y-2">
-              <p class="font-bold text-white text-sm">{item}</p>
+            <div class="bg-app-surface-alt rounded-xl p-3 space-y-2">
+              <p class="font-bold text-app-primary text-sm">{item}</p>
               <div class="flex gap-1">
                 {#each TIERS as tier}
                   <button
-                    class="flex-1 py-2 rounded-lg text-xs font-black text-white transition-all active:scale-95
+                    class="flex-1 py-2 rounded-lg text-xs font-black text-app-primary transition-all active:scale-95
                       {playerTierChoices[item] === tier
                         ? TIER_SELECTED_COLORS[tier]
                         : TIER_COLORS[tier] + ' opacity-60'}"
@@ -411,10 +411,10 @@
           {/each}
 
           <button
-            class="w-full py-3 rounded-xl font-bold text-white transition-all active:scale-95
+            class="w-full py-3 rounded-xl font-bold text-app-primary transition-all active:scale-95
               {allRanked
                 ? 'bg-rose-600 hover:bg-rose-500'
-                : 'bg-gray-700 opacity-40 cursor-not-allowed'}"
+                : 'bg-app-surface-dim opacity-40 cursor-not-allowed'}"
             disabled={!allRanked}
             on:click={submitRankings}
           >
@@ -428,29 +428,29 @@
     <!-- ── Results ────────────────────────────────────────────── -->
     <div class="space-y-3">
       <div class="text-center space-y-1">
-        <p class="text-xs text-gray-300 uppercase tracking-widest">Results</p>
-        <p class="font-bold text-gray-200">{resultCategory}</p>
+        <p class="text-xs text-app-secondary uppercase tracking-widest">Results</p>
+        <p class="font-bold text-app-secondary">{resultCategory}</p>
       </div>
 
       <div class="space-y-2">
         {#each finalTiers as { item, tier, voteCounts }}
           {@const myVote = playerTierChoices[item]}
           {@const didMatch = myVote === tier}
-          <div class="bg-gray-800 rounded-xl p-3 space-y-1 border
-            {didMatch ? 'border-green-500/40' : 'border-gray-700'}">
+          <div class="bg-app-surface-alt rounded-xl p-3 space-y-1 border
+            {didMatch ? 'border-green-500/40' : 'border-app'}">
             <div class="flex items-center justify-between">
-              <p class="text-sm font-bold text-white truncate">{item}</p>
+              <p class="text-sm font-bold text-app-primary truncate">{item}</p>
               <span class="text-lg font-black ml-2
                 {tier === 'S' ? 'text-yellow-400' :
                  tier === 'A' ? 'text-green-400' :
                  tier === 'B' ? 'text-blue-400' :
-                 tier === 'C' ? 'text-purple-400' : 'text-gray-400'}">
+                 tier === 'C' ? 'text-purple-400' : 'text-app-muted'}">
                 {tier}
               </span>
             </div>
-            <div class="flex gap-1 text-xs text-gray-300">
+            <div class="flex gap-1 text-xs text-app-secondary">
               {#each TIERS as t}
-                <span class="{t === tier ? 'text-white font-bold' : ''}">{t}:{voteCounts[t]}</span>
+                <span class="{t === tier ? 'text-app-primary font-bold' : ''}">{t}:{voteCounts[t]}</span>
               {/each}
               {#if myVote}
                 <span class="ml-2 {didMatch ? 'text-green-400' : 'text-red-400'}">
@@ -463,8 +463,8 @@
       </div>
 
       <div class="text-center mt-4">
-        <p class="text-sm text-gray-300">Your score this round:</p>
-        <p class="text-4xl font-black {myRoundScore > 0 ? 'text-yellow-400' : 'text-gray-400'}">
+        <p class="text-sm text-app-secondary">Your score this round:</p>
+        <p class="text-4xl font-black {myRoundScore > 0 ? 'text-yellow-400' : 'text-app-muted'}">
           +{myRoundScore}
         </p>
       </div>

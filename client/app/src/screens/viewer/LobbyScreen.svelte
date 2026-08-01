@@ -37,14 +37,14 @@
   {#if !setupDone}
     <!-- Setup in progress — passive display -->
     <div class="text-center space-y-3">
-      <p class="text-2xl font-bold text-gray-300 animate-pulse">Setting up...</p>
-      <p class="text-gray-500">The host is configuring the session on their phone.</p>
+      <p class="text-2xl font-bold text-app-secondary animate-pulse">Setting up...</p>
+      <p class="text-app-faint">The host is configuring the session on their phone.</p>
       {#if setupStep === 1}
-        <p class="text-gray-400">Choosing location mode...</p>
+        <p class="text-app-muted">Choosing location mode...</p>
       {:else if setupStep === 2}
-        <p class="text-gray-400">Choosing activity level...</p>
+        <p class="text-app-muted">Choosing activity level...</p>
       {:else if setupStep === 3}
-        <p class="text-gray-400">Choosing display setup...</p>
+        <p class="text-app-muted">Choosing display setup...</p>
       {/if}
     </div>
   {:else}
@@ -52,39 +52,39 @@
       <!-- Left: setup summary + player list -->
       <div class="space-y-4">
         <div class="flex gap-2 flex-wrap">
-          <span class="px-3 py-1 bg-gray-800 rounded-full text-sm text-gray-300">
+          <span class="px-3 py-1 bg-app-surface-alt rounded-full text-sm text-app-secondary">
             {state.locationMode === "same" ? "Same room" : "Remote"}
           </span>
-          <span class="px-3 py-1 bg-gray-800 rounded-full text-sm text-gray-300">
+          <span class="px-3 py-1 bg-app-surface-alt rounded-full text-sm text-app-secondary">
             {state.activityLevel === "none" ? "No movement" :
              state.activityLevel === "some" ? "Some movement" : "Full movement"}
           </span>
-          <span class="px-3 py-1 bg-gray-800 rounded-full text-sm text-gray-300">
+          <span class="px-3 py-1 bg-app-surface-alt rounded-full text-sm text-app-secondary">
             {state.hasSecondaryDisplay ? "With TV" : "Phone only"}
           </span>
-          <span class="px-3 py-1 bg-gray-800 rounded-full text-sm text-gray-300">
+          <span class="px-3 py-1 bg-app-surface-alt rounded-full text-sm text-app-secondary">
             Mic {micReadyCount}/{connectedPlayers.length}
           </span>
-          <span class="px-3 py-1 bg-gray-800 rounded-full text-sm text-gray-300">
+          <span class="px-3 py-1 bg-app-surface-alt rounded-full text-sm text-app-secondary">
             Motion {motionReadyCount}/{connectedPlayers.length}
           </span>
         </div>
         <div>
-          <h2 class="text-lg font-semibold text-gray-300 mb-3">Players ({state.players.size})</h2>
+          <h2 class="text-lg font-semibold text-app-secondary mb-3">Players ({state.players.size})</h2>
           <ul class={densePlayerList ? "grid grid-cols-2 gap-2 max-h-[55vh] overflow-y-auto pr-1" : "space-y-2 max-h-[55vh] overflow-y-auto pr-1"} data-testid="player-list">
             {#each [...state.players.values()] as player (player.id)}
-              <li class={`flex items-center gap-2 bg-gray-800 rounded-lg ${densePlayerList ? "px-3 py-1.5" : "px-4 py-2"}`}>
+              <li class={`flex items-center gap-2 bg-app-surface-alt rounded-lg ${densePlayerList ? "px-3 py-1.5" : "px-4 py-2"}`}>
                 <PlayerIcon player={player} size={densePlayerList ? 26 : 32} />
                 <span class={`flex-1 truncate ${densePlayerList ? "text-sm font-semibold" : "font-medium"}`}>{player.name}</span>
                 {#if player.isReady}
                   <span class={`${densePlayerList ? "text-[11px]" : "text-sm"} text-green-400 font-semibold`}>READY</span>
                 {:else}
-                  <span class={`${densePlayerList ? "text-[11px]" : "text-sm"} text-gray-500`}>Waiting...</span>
+                  <span class={`${densePlayerList ? "text-[11px]" : "text-sm"} text-app-faint`}>Waiting...</span>
                 {/if}
               </li>
             {/each}
             {#if state.players.size === 0}
-              <li class="text-gray-500 italic text-sm">No players yet. Ask them to enter the room code!</li>
+              <li class="text-app-faint italic text-sm">No players yet. Ask them to enter the room code!</li>
             {/if}
           </ul>
         </div>
@@ -95,24 +95,24 @@
         {#if selectedGameMeta}
           <div class="bg-indigo-900/50 border border-indigo-600 rounded-xl p-6 text-center">
             <p class="text-xs text-indigo-400 uppercase tracking-widest mb-2">Selected Game</p>
-            <p class="text-2xl font-bold text-white">{selectedGameMeta.label}</p>
-            <p class="text-sm text-gray-300 mt-2">{selectedGameMeta.description}</p>
+            <p class="text-2xl font-bold text-app-primary">{selectedGameMeta.label}</p>
+            <p class="text-sm text-app-secondary mt-2">{selectedGameMeta.description}</p>
           </div>
           {#if allPlayersReady && state.players.size >= 1}
             <div class="text-center">
               <p class="text-green-400 text-lg font-bold animate-pulse">All players ready!</p>
-              <p class="text-gray-400 text-sm">Waiting for host to start...</p>
+              <p class="text-app-muted text-sm">Waiting for host to start...</p>
             </div>
           {:else}
             <div class="text-center">
-              <p class="text-gray-400">Waiting for players to ready up...</p>
+              <p class="text-app-muted">Waiting for players to ready up...</p>
             </div>
           {/if}
         {:else}
-          <div class="bg-gray-900/70 border border-gray-800 rounded-xl p-6 text-center">
-            <p class="text-sm font-semibold uppercase tracking-widest text-gray-400">Game Selection</p>
-            <p class="mt-3 text-xl font-bold text-white">Host is picking a game</p>
-            <p class="mt-2 text-sm text-gray-400">The game list is hidden on the TV so the lobby stays within the screen.</p>
+          <div class="bg-app-overlay border border-app-strong rounded-xl p-6 text-center">
+            <p class="text-sm font-semibold uppercase tracking-widest text-app-muted">Game Selection</p>
+            <p class="mt-3 text-xl font-bold text-app-primary">Host is picking a game</p>
+            <p class="mt-2 text-sm text-app-muted">The game list is hidden on the TV so the lobby stays within the screen.</p>
           </div>
         {/if}
       </div>

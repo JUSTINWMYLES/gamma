@@ -175,7 +175,7 @@
   $: featuredVotingPoster = votingPosters.length > 0 ? votingPosters[Math.min(votingFeaturedIndex, votingPosters.length - 1)] : null;
 </script>
 
-<div class="wanted-tv-shell" data-testid="wanted-ad-tv">
+<div class="wanted-tv-shell theme-dark" data-testid="wanted-ad-tv" style="--game-accent: #d97706; --game-accent-strong: #b45309;">
   {#if roundSkipped}
     <div class="text-center space-y-3">
       <p class="text-lg uppercase tracking-[0.4em] text-amber-200/70">Sheriff's Office</p>
@@ -347,7 +347,7 @@
             {#each votingPosters as poster, index}
               <div class={`flex items-center gap-3 rounded-xl border px-3 py-2 ${index === votingFeaturedIndex ? "border-fuchsia-400/50 bg-fuchsia-900/25" : "border-white/10 bg-black/25"}`}>
                 <span class="text-xs font-black text-fuchsia-200/80 w-8">#{index + 1}</span>
-                <span class="flex-1 truncate text-white font-semibold">{state.players.get(poster.authorId)?.name ?? "Unknown Deputy"}</span>
+                <span class="flex-1 truncate text-app-primary font-semibold">{state.players.get(poster.authorId)?.name ?? "Unknown Deputy"}</span>
                 {#if index === votingFeaturedIndex}
                   <span class="text-[10px] uppercase tracking-[0.2em] text-fuchsia-200">On screen</span>
                 {/if}
@@ -377,7 +377,7 @@
             {#each leaderboard.slice(0, 4) as player}
               <div class="flex items-center gap-3">
                 <PlayerIcon {player} size={32} />
-                <span class="flex-1 truncate text-white font-semibold">{player.name}</span>
+                <span class="flex-1 truncate text-app-primary font-semibold">{player.name}</span>
                 <span class="font-black text-emerald-100">{roundScores[player.id] ?? player.score}</span>
               </div>
             {/each}

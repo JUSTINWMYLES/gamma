@@ -48,6 +48,12 @@ Session persistence: `App.svelte` saves/loads from `sessionStorage["gamma-sessio
 - **Local UI state**: Svelte component `let` + `$:` reactivity.
 - **Persistence**: `sessionStorage` (reconnect), `localStorage` (theme), in-component caching for permissions.
 
+## THEMING / COLORS (C12)
+- All neutral surfaces/text/borders MUST use the semantic `*-app-*` utilities from `global.css` (`bg-app-surface`, `text-app-muted`, `border-app`, …) — never hardcoded Tailwind gray/slate/zinc shades. Light mode is correct by construction this way.
+- The `.light` override list in `global.css` covers ONLY accent color families, on-art scrims (`bg-black/NN`), instruction-slide gradients, and `western-standoff-theme`. Do not add neutral overrides back.
+- Each game root sets `--game-accent` / `--game-accent-strong`; use the `*-game-accent` utilities for the game's theme accent instead of generic indigo.
+- Games with an intrinsically dark art direction put `theme-dark` on their root (e.g. `WantedAdTV`) to stay dark in light mode.
+
 ## ANTI-PATTERNS
 - Never implement authoritative game logic in client components — send inputs and react to server state.
 - Do not split player and viewer into separate Vite apps — they share the same build.

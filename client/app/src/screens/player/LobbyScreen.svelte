@@ -367,20 +367,20 @@
   <!-- ── Device permission consent overlay ─────────────────────── -->
   {#if showConsent}
     <div class="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 p-6">
-      <div class="bg-gray-900 border border-gray-700 rounded-2xl p-6 max-w-xs w-full text-center space-y-4 shadow-2xl">
-        <h3 class="text-lg font-bold text-white">Enable Game Features</h3>
-        <p class="text-sm text-gray-400 leading-relaxed">
+      <div class="bg-app-surface border border-app rounded-2xl p-6 max-w-xs w-full text-center space-y-4 shadow-2xl">
+        <h3 class="text-lg font-bold text-app-primary">Enable Game Features</h3>
+        <p class="text-sm text-app-muted leading-relaxed">
           Some games use your microphone plus motion and tilt sensors. Grant access here so games can turn them on only while they are actually in use.
         </p>
         {#if permissionMessage}
           <p class="text-xs text-amber-300 leading-relaxed">{permissionMessage}</p>
         {/if}
         <button
-          class="w-full py-3 rounded-xl text-base font-bold bg-indigo-600 text-white active:bg-indigo-500 transition-colors"
+          class="w-full py-3 rounded-xl text-base font-bold bg-indigo-600 text-app-primary active:bg-indigo-500 transition-colors"
           on:click={requestAllPermissions}
         >Enable Permissions</button>
         <button
-          class="w-full py-2 text-sm text-gray-500 active:text-gray-300 transition-colors"
+          class="w-full py-2 text-sm text-app-faint active:text-gray-300 transition-colors"
           on:click={skipConsent}
         >Skip for now</button>
       </div>
@@ -405,8 +405,8 @@
 
   <!-- ── Room code (always visible) ──────────────────────────────── -->
   <div class="text-center">
-    <p class="text-gray-400 text-sm">Room</p>
-    <p class="text-4xl font-mono font-black tracking-widest text-white">{state.roomCode}</p>
+    <p class="text-app-muted text-sm">Room</p>
+    <p class="text-4xl font-mono font-black tracking-widest text-app-primary">{state.roomCode}</p>
   </div>
 
   {#if !setupDone}
@@ -504,7 +504,7 @@
     {:else}
       <!-- Non-host: passive waiting -->
       <h1 class="text-2xl font-black text-indigo-400 text-center">Setting up…</h1>
-      <p class="text-gray-400 text-center">
+      <p class="text-app-muted text-center">
         {SETUP_STEP_LABELS[state.setupStep ?? 1] ?? "Host is completing setup…"}
       </p>
     {/if}
@@ -519,16 +519,16 @@
 
     <!-- Setup summary -->
     <div class="flex gap-2 flex-wrap justify-center text-xs">
-      <span class="px-2 py-1 bg-gray-800 rounded-full text-gray-400">
+      <span class="px-2 py-1 bg-app-surface-alt rounded-full text-app-muted">
         {state.locationMode === "same" ? "🏠 Same room" : "🌍 Remote"}
       </span>
-      <span class="px-2 py-1 bg-gray-800 rounded-full text-gray-400">
+      <span class="px-2 py-1 bg-app-surface-alt rounded-full text-app-muted">
         {state.activityLevel === "none" ? "🛋️ No movement" :
          state.activityLevel === "some" ? "🚶 Some movement" : "🏃 Full movement"}
       </span>
       {#if isHost}
         <button
-          class="px-2 py-1 bg-gray-700 rounded-full text-xs text-gray-400 active:text-white transition-colors"
+          class="px-2 py-1 bg-app-surface-dim rounded-full text-xs text-app-muted active:text-white transition-colors"
           on:click={resetSetup}
         >Change</button>
       {/if}
@@ -536,20 +536,20 @@
 
     <!-- Player customizer panel -->
     {#if showCustomizer}
-      <div class="bg-gray-800/80 border border-gray-700 rounded-2xl p-5 w-full max-w-xs shadow-xl">
+      <div class="bg-app-overlay border border-app rounded-2xl p-5 w-full max-w-xs shadow-xl">
         <PlayerCustomizer {room} {me} on:done={() => (showCustomizer = false)} />
       </div>
     {/if}
 
     <!-- Player list + action buttons (BEFORE game selection so they're visible on phone) -->
-    <div class="bg-gray-800 rounded-xl p-4 w-full max-w-xs">
+    <div class="bg-app-surface-alt rounded-xl p-4 w-full max-w-xs">
       <div class="flex items-center justify-between mb-2">
-        <p class="text-gray-400 text-sm text-center flex-1">Players ({state.players.size})</p>
+        <p class="text-app-muted text-sm text-center flex-1">Players ({state.players.size})</p>
         <button
           class="text-xs px-2.5 py-1 rounded-lg transition-colors
             {showCustomizer
-              ? 'bg-indigo-600 text-white'
-              : 'bg-gray-700 text-gray-400 active:text-white'}"
+              ? 'bg-indigo-600 text-app-primary'
+              : 'bg-app-surface-dim text-app-muted active:text-white'}"
           on:click={() => (showCustomizer = !showCustomizer)}
         >{hasCustomIcon ? 'Edit icon' : 'Set icon'}</button>
       </div>
@@ -561,7 +561,7 @@
               {#if p.id === state.hostSessionId}
                 <span class="text-yellow-400 text-xs" title="Host">&#x1F451;</span>
               {/if}
-              <span class="{p.id === me?.id ? 'font-bold text-indigo-400' : 'text-gray-300'}">{p.name}{p.id === me?.id ? ' (you)' : ''}</span>
+              <span class="{p.id === me?.id ? 'font-bold text-indigo-400' : 'text-app-secondary'}">{p.name}{p.id === me?.id ? ' (you)' : ''}</span>
             </span>
             <span class="flex items-center gap-2">
               {#if p.id === state.hostSessionId}
@@ -571,7 +571,7 @@
               {/if}
               {#if isHost && p.id !== me?.id}
                 <button
-                  class="text-red-400 text-xs font-bold px-2 py-0.5 rounded bg-gray-700 active:bg-red-900 transition-colors"
+                  class="text-red-400 text-xs font-bold px-2 py-0.5 rounded bg-app-surface-dim active:bg-red-900 transition-colors"
                   on:click={() => kickPlayer(p.id)}
                 >Kick</button>
               {/if}
@@ -581,18 +581,18 @@
       </ul>
 
       {#if me}
-        <div class="mt-3 pt-3 border-t border-gray-700 space-y-1 text-xs text-gray-400">
+        <div class="mt-3 pt-3 border-t border-app space-y-1 text-xs text-app-muted">
           <div class="flex items-center justify-between">
             <span>Microphone</span>
-            <span class={me.micPermission === 'granted' ? 'text-green-400' : 'text-gray-400'}>{permissionSummary(me.micPermission)}</span>
+            <span class={me.micPermission === 'granted' ? 'text-green-400' : 'text-app-muted'}>{permissionSummary(me.micPermission)}</span>
           </div>
           <div class="flex items-center justify-between">
             <span>Motion</span>
-            <span class={me.motionPermission === 'granted' ? 'text-green-400' : 'text-gray-400'}>{permissionSummary(me.motionPermission)}</span>
+            <span class={me.motionPermission === 'granted' ? 'text-green-400' : 'text-app-muted'}>{permissionSummary(me.motionPermission)}</span>
           </div>
           {#if me.micPermission !== 'granted' || me.motionPermission !== 'granted'}
             <button
-              class="w-full mt-2 py-2 rounded-lg bg-gray-700 text-gray-200 font-semibold active:bg-indigo-700 transition-colors"
+              class="w-full mt-2 py-2 rounded-lg bg-app-surface-dim text-app-secondary font-semibold active:bg-indigo-700 transition-colors"
               on:click={() => (showConsent = true)}
             >Enable device permissions</button>
           {/if}
@@ -605,8 +605,8 @@
       <button
         class="w-full max-w-xs py-4 rounded-xl text-lg font-bold transition-all active:scale-95
           {canStart
-            ? 'bg-indigo-600 active:bg-indigo-500 text-white'
-            : 'bg-gray-700 text-gray-500'}"
+            ? 'bg-indigo-600 active:bg-indigo-500 text-app-primary'
+            : 'bg-app-surface-dim text-app-faint'}"
         disabled={!canStart}
         on:click={start}
         data-testid="start-btn"
@@ -616,7 +616,7 @@
         class="w-full max-w-xs py-4 rounded-xl text-lg font-bold transition-all active:scale-95
           {me?.isReady
             ? 'bg-green-700 text-green-200 active:bg-red-800 active:text-red-200'
-            : 'bg-indigo-600 active:bg-indigo-500 text-white'}"
+            : 'bg-indigo-600 active:bg-indigo-500 text-app-primary'}"
         on:click={me?.isReady ? unready : ready}
         data-testid="ready-btn"
       >{me?.isReady ? 'Ready ✓ (tap to undo)' : 'Ready Up'}</button>
@@ -625,15 +625,15 @@
     <!-- Game selection area -->
     {#if isHost}
       <!-- Selection mode: single game vs playlist -->
-      <div class="flex items-center gap-1 bg-gray-800 rounded-lg p-1">
+      <div class="flex items-center gap-1 bg-app-surface-alt rounded-lg p-1">
         <button
           class="px-3 py-1.5 text-xs font-semibold rounded-md transition-colors
-            {selectionMode === 'single' ? 'bg-indigo-600 text-white' : 'text-gray-400 active:text-white'}"
+            {selectionMode === 'single' ? 'bg-indigo-600 text-app-primary' : 'text-app-muted active:text-white'}"
           on:click={() => { selectionMode = "single"; clearQueue(); }}
         >Single Game</button>
         <button
           class="px-3 py-1.5 text-xs font-semibold rounded-md transition-colors
-            {selectionMode === 'playlist' ? 'bg-indigo-600 text-white' : 'text-gray-400 active:text-white'}"
+            {selectionMode === 'playlist' ? 'bg-indigo-600 text-app-primary' : 'text-app-muted active:text-white'}"
           on:click={() => (selectionMode = "playlist")}
         >Playlist</button>
       </div>
@@ -641,25 +641,25 @@
       {#if selectionMode === "playlist"}
         <!-- Playlist presets -->
         <div class="w-full max-w-xs space-y-3">
-          <p class="text-xs text-gray-400 text-center">
+          <p class="text-xs text-app-muted text-center">
             Auto-picks random games matching your setup ({availableGames.length} available)
           </p>
           <div class="grid grid-cols-3 gap-2">
             <button
               class="py-3 rounded-lg text-sm font-bold transition-colors
-                {hasQueue && (state.gameQueue?.length ?? 0) === 4 ? 'bg-indigo-600 text-white' : 'bg-gray-800 text-gray-300 border border-gray-700 active:border-indigo-500'}"
+                {hasQueue && (state.gameQueue?.length ?? 0) === 4 ? 'bg-indigo-600 text-app-primary' : 'bg-app-surface-alt text-app-secondary border border-app active:border-indigo-500'}"
               on:click={() => buildRandomPlaylist(4)}
               disabled={availableGames.length === 0}
             >Quick 4</button>
             <button
               class="py-3 rounded-lg text-sm font-bold transition-colors
-                {hasQueue && (state.gameQueue?.length ?? 0) === 8 ? 'bg-indigo-600 text-white' : 'bg-gray-800 text-gray-300 border border-gray-700 active:border-indigo-500'}"
+                {hasQueue && (state.gameQueue?.length ?? 0) === 8 ? 'bg-indigo-600 text-app-primary' : 'bg-app-surface-alt text-app-secondary border border-app active:border-indigo-500'}"
               on:click={() => buildRandomPlaylist(8)}
               disabled={availableGames.length === 0}
             >Party 8</button>
             <button
               class="py-3 rounded-lg text-sm font-bold transition-colors
-                {hasQueue && (state.gameQueue?.length ?? 0) === 12 ? 'bg-indigo-600 text-white' : 'bg-gray-800 text-gray-300 border border-gray-700 active:border-indigo-500'}"
+                {hasQueue && (state.gameQueue?.length ?? 0) === 12 ? 'bg-indigo-600 text-app-primary' : 'bg-app-surface-alt text-app-secondary border border-app active:border-indigo-500'}"
               on:click={() => buildRandomPlaylist(12)}
               disabled={availableGames.length === 0}
             >Marathon 12</button>
@@ -667,9 +667,9 @@
 
           {#if hasQueue}
             <!-- Queue display -->
-            <div class="bg-gray-900 rounded-lg p-3 space-y-1.5">
+            <div class="bg-app-surface rounded-lg p-3 space-y-1.5">
               <div class="flex items-center justify-between">
-                <p class="text-xs font-semibold text-gray-400 uppercase tracking-wide">Queue ({state.gameQueue?.length ?? 0} games)</p>
+                <p class="text-xs font-semibold text-app-muted uppercase tracking-wide">Queue ({state.gameQueue?.length ?? 0} games)</p>
                 <button
                   class="text-xs text-red-400 font-semibold active:text-red-300"
                   on:click={clearQueue}
@@ -678,7 +678,7 @@
               {#each (state.gameQueue ?? []) as gameId, i}
                 {@const meta = GAME_REGISTRY.find((g) => g.id === gameId)}
                 <div class="flex items-center gap-2 text-xs
-                  {i === (state.queueIndex ?? 0) ? 'text-indigo-400 font-bold' : 'text-gray-500'}">
+                  {i === (state.queueIndex ?? 0) ? 'text-indigo-400 font-bold' : 'text-app-faint'}">
                   <span class="w-5 text-right font-mono">{i + 1}.</span>
                   <span>{meta?.label ?? gameId}</span>
                   {#if i === (state.queueIndex ?? 0)}
@@ -697,39 +697,39 @@
 
       <!-- Config (shown in both single + playlist modes when a game is selected) -->
       {#if state.selectedGame}
-        <div class="bg-gray-800 rounded-xl p-4 w-full max-w-xs space-y-3">
-          <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wide">Config</h3>
+        <div class="bg-app-surface-alt rounded-xl p-4 w-full max-w-xs space-y-3">
+          <h3 class="text-xs font-semibold text-app-muted uppercase tracking-wide">Config</h3>
           <label class="flex items-center justify-between">
-            <span class="text-sm text-gray-300">Rounds</span>
+            <span class="text-sm text-app-secondary">Rounds</span>
             <input
               type="number"
               min="1"
               max="5"
               value={state.gameConfig.roundCount}
-              class="w-14 bg-gray-700 text-white text-center rounded px-2 py-1 text-sm"
+              class="w-14 bg-app-surface-dim text-app-primary text-center rounded px-2 py-1 text-sm"
               on:change={(e) => updateConfig({ roundCount: Number(e.currentTarget.value) })}
             />
           </label>
           {#if isLowballFunnyMessages}
             <div class="flex items-center justify-between">
-              <span class="text-sm text-gray-300">Funny Message Time</span>
-              <span class="text-sm font-semibold text-white">Fixed 180s</span>
+              <span class="text-sm text-app-secondary">Funny Message Time</span>
+              <span class="text-sm font-semibold text-app-primary">Fixed 180s</span>
             </div>
           {:else}
             <label class="flex items-center justify-between">
-              <span class="text-sm text-gray-300">Time Limit (s)</span>
+              <span class="text-sm text-app-secondary">Time Limit (s)</span>
               <input
                 type="number"
                 min="10"
                 max="120"
                 value={state.gameConfig.timeLimitSecs}
-                class="w-14 bg-gray-700 text-white text-center rounded px-2 py-1 text-sm"
+                class="w-14 bg-app-surface-dim text-app-primary text-center rounded px-2 py-1 text-sm"
                 on:change={(e) => updateConfig({ timeLimitSecs: Number(e.currentTarget.value) })}
               />
             </label>
           {/if}
           <label class="flex items-center justify-between gap-3">
-            <span class="text-sm text-gray-300">Practice Round</span>
+            <span class="text-sm text-app-secondary">Practice Round</span>
             <input
               type="checkbox"
               checked={state.gameConfig.practiceRoundEnabled}
@@ -740,9 +740,9 @@
 
           {#if state.selectedGame === "registry-25-lowball-marketplace"}
             <label class="flex items-center justify-between gap-3">
-              <span class="text-sm text-gray-300">Mode</span>
+              <span class="text-sm text-app-secondary">Mode</span>
               <select
-                class="bg-gray-700 text-white rounded px-2 py-1 text-sm"
+                class="bg-app-surface-dim text-app-primary rounded px-2 py-1 text-sm"
                 value={state.gameConfig.gameMode === "funny_messages" ? "funny_messages" : "classic"}
                 on:change={(e) => updateConfig({ gameMode: e.currentTarget.value })}
               >
@@ -752,9 +752,9 @@
             </label>
           {:else if state.selectedGame === "registry-26-audio-overlay"}
             <label class="flex items-center justify-between gap-3">
-              <span class="text-sm text-gray-300">Mode</span>
+              <span class="text-sm text-app-secondary">Mode</span>
               <select
-                class="bg-gray-700 text-white rounded px-2 py-1 text-sm"
+                class="bg-app-surface-dim text-app-primary rounded px-2 py-1 text-sm"
                 value={state.gameConfig.gameMode === "record_own" ? "record_own" : "randomized"}
                 on:change={(e) => updateConfig({ gameMode: e.currentTarget.value })}
               >
@@ -764,9 +764,9 @@
             </label>
           {:else if state.selectedGame === "registry-04-escape-maze"}
             <label class="flex items-center justify-between gap-3">
-              <span class="text-sm text-gray-300">Mode</span>
+              <span class="text-sm text-app-secondary">Mode</span>
               <select
-                class="bg-gray-700 text-white rounded px-2 py-1 text-sm"
+                class="bg-app-surface-dim text-app-primary rounded px-2 py-1 text-sm"
                 value={state.gameConfig.gameMode === "team" ? "team" : "individual"}
                 on:change={(e) => updateConfig({ gameMode: e.currentTarget.value })}
               >
@@ -781,12 +781,12 @@
       <!-- Non-host view -->
       {#if hasQueue}
         <!-- Non-host: show queue info -->
-        <div class="w-full max-w-xs bg-gray-900 rounded-lg p-3 space-y-1.5">
-          <p class="text-xs font-semibold text-gray-400 uppercase tracking-wide">Playlist ({state.gameQueue?.length ?? 0} games)</p>
+        <div class="w-full max-w-xs bg-app-surface rounded-lg p-3 space-y-1.5">
+          <p class="text-xs font-semibold text-app-muted uppercase tracking-wide">Playlist ({state.gameQueue?.length ?? 0} games)</p>
           {#each (state.gameQueue ?? []) as gameId, i}
             {@const meta = GAME_REGISTRY.find((g) => g.id === gameId)}
             <div class="flex items-center gap-2 text-xs
-              {i === (state.queueIndex ?? 0) ? 'text-indigo-400 font-bold' : 'text-gray-500'}">
+              {i === (state.queueIndex ?? 0) ? 'text-indigo-400 font-bold' : 'text-app-faint'}">
               <span class="w-5 text-right font-mono">{i + 1}.</span>
               <span>{meta?.label ?? gameId}</span>
               {#if i === (state.queueIndex ?? 0)}
@@ -800,10 +800,10 @@
         {#if selectedGameMeta}
           <div class="bg-indigo-900 border border-indigo-600 rounded-xl p-3 w-full max-w-xs text-center">
             <p class="text-xs text-indigo-400 uppercase tracking-widest mb-0.5">Selected game</p>
-            <p class="font-bold text-white text-sm">{selectedGameMeta.label}</p>
+            <p class="font-bold text-app-primary text-sm">{selectedGameMeta.label}</p>
           </div>
         {:else}
-          <p class="text-gray-400 text-sm text-center">Host is picking a game…</p>
+          <p class="text-app-muted text-sm text-center">Host is picking a game…</p>
         {/if}
 
         <div class="w-full overflow-x-auto px-2">

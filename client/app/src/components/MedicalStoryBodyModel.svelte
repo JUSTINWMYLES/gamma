@@ -319,17 +319,17 @@
   ></div>
 
   {#if selectedPart}
-    <div class="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-white/90 px-3 py-1 text-xs font-semibold text-gray-700 shadow-sm">
+    <div class="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-app-inverse px-3 py-1 text-xs font-semibold text-app-dim shadow-sm">
       {selectedPart}
     </div>
   {:else if interactive}
-    <div class="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-white/85 px-3 py-1 text-[11px] font-medium text-gray-500 shadow-sm">
+    <div class="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-app-inverse px-3 py-1 text-[11px] font-medium text-app-faint shadow-sm">
       Tap a body part
     </div>
   {/if}
 
   {#if interactive && modelLoaded}
-    <div class="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded-full bg-white/85 px-3 py-1 text-[11px] font-medium text-gray-500 shadow-sm">
+    <div class="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded-full bg-app-inverse px-3 py-1 text-[11px] font-medium text-app-faint shadow-sm">
       Drag to rotate
     </div>
   {/if}

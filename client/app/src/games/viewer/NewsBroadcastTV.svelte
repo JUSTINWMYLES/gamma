@@ -433,16 +433,16 @@
   }
 </script>
 
-<div class="flex-1 flex" data-testid="news-broadcast-tv">
-    <div class="w-72 border-r border-slate-700 bg-slate-900/90 px-4 pb-4 pt-6 flex flex-col gap-4 flex-shrink-0">
+<div class="flex-1 flex" style="--game-accent: #dc2626; --game-accent-strong: #b91c1c;" data-testid="news-broadcast-tv">
+    <div class="w-72 border-r border-app bg-app-overlay px-4 pb-4 pt-6 flex flex-col gap-4 flex-shrink-0">
     <div>
       <p class="text-xs uppercase tracking-widest text-sky-300 font-semibold">Broadcast Desk</p>
-      <p class="mt-1 text-sm text-slate-300">{getRoundProgressLabel(state)}</p>
+      <p class="mt-1 text-sm text-app-secondary">{getRoundProgressLabel(state)}</p>
     </div>
 
-    <div class="rounded-2xl border border-slate-700 bg-slate-800/80 p-4 space-y-2">
-      <p class="text-xs uppercase tracking-widest text-slate-300">Current phase</p>
-      <p class="text-lg font-black text-white">
+    <div class="rounded-2xl border border-app bg-app-overlay p-4 space-y-2">
+      <p class="text-xs uppercase tracking-widest text-app-secondary">Current phase</p>
+      <p class="text-lg font-black text-app-primary">
         {#if subPhase === "headline_submission"}
           Headline collection
         {:else if subPhase === "assignment_reveal"}
@@ -470,26 +470,26 @@
       {/if}
     </div>
 
-    <div class="rounded-2xl border border-slate-700 bg-slate-800/80 p-4 space-y-3">
-      <div class="flex items-center justify-between text-sm text-slate-200">
+    <div class="rounded-2xl border border-app bg-app-overlay p-4 space-y-3">
+      <div class="flex items-center justify-between text-sm text-app-secondary">
         <span>Progress</span>
-        <span class="font-black text-white">{submittedCount} / {totalPlayers}</span>
+        <span class="font-black text-app-primary">{submittedCount} / {totalPlayers}</span>
       </div>
-      <div class="h-3 overflow-hidden rounded-full bg-slate-700">
+      <div class="h-3 overflow-hidden rounded-full bg-app-surface-dim">
         <div class="h-full bg-fuchsia-500 transition-all duration-500" style="width:{totalPlayers > 0 ? (submittedCount / totalPlayers) * 100 : 0}%"></div>
       </div>
-      <p class="text-xs text-slate-400">Used during collection and creation phases.</p>
+      <p class="text-xs text-app-muted">Used during collection and creation phases.</p>
     </div>
 
     <div class="mt-auto">
-      <p class="mb-2 text-xs uppercase tracking-widest text-slate-300">Leaderboard</p>
+      <p class="mb-2 text-xs uppercase tracking-widest text-app-secondary">Leaderboard</p>
       <ul class="space-y-1.5">
         {#each leaderboard as player, index}
-          <li class="flex items-center gap-2 rounded-xl bg-slate-800 px-2 py-2">
-            <span class="w-5 text-xs font-mono text-slate-400">{index + 1}.</span>
+          <li class="flex items-center gap-2 rounded-xl bg-app-surface-alt px-2 py-2">
+            <span class="w-5 text-xs font-mono text-app-muted">{index + 1}.</span>
             <PlayerIcon {player} size={20} />
-            <span class="flex-1 truncate text-sm text-slate-100">{player.name}</span>
-            <span class="text-sm font-bold text-white">{player.score}</span>
+            <span class="flex-1 truncate text-sm text-app-primary">{player.name}</span>
+            <span class="text-sm font-bold text-app-primary">{player.score}</span>
           </li>
         {/each}
       </ul>
@@ -501,14 +501,14 @@
       <div class="text-center space-y-4">
         <p class="text-7xl">🛑</p>
         <h2 class="text-5xl font-black text-yellow-300">Round Skipped</h2>
-        <p class="text-xl text-slate-300">{skipReason}</p>
+        <p class="text-xl text-app-secondary">{skipReason}</p>
       </div>
 
     {:else if subPhase === "waiting"}
       <div class="text-center space-y-6 max-w-4xl">
         <p class="text-lg uppercase tracking-[0.45em] text-sky-300/70">Gamma Newsroom</p>
-        <h2 class="text-7xl font-black text-white tracking-[0.08em]">NEWS BROADCAST</h2>
-        <p class="text-2xl text-slate-300">Players pitch absurd headlines, inherit someone else's story, build a fake newscast, then vote for the best on-air disaster.</p>
+        <h2 class="text-7xl font-black text-app-primary tracking-[0.08em]">NEWS BROADCAST</h2>
+        <p class="text-2xl text-app-secondary">Players pitch absurd headlines, inherit someone else's story, build a fake newscast, then vote for the best on-air disaster.</p>
       </div>
 
     {:else if subPhase === "headline_submission"}
@@ -516,11 +516,11 @@
         <div class="flex items-start justify-between gap-8">
           <div class="space-y-3 max-w-4xl">
             <p class="text-lg uppercase tracking-[0.45em] text-sky-300/70">Headline Collection</p>
-            <h2 class="text-6xl font-black text-white">Pitch tonight's ridiculous breaking news</h2>
-            <p class="text-2xl text-slate-300">Everyone writes a headline on their phone. The newsroom will shuffle them before the anchors go live.</p>
+            <h2 class="text-6xl font-black text-app-primary">Pitch tonight's ridiculous breaking news</h2>
+            <p class="text-2xl text-app-secondary">Everyone writes a headline on their phone. The newsroom will shuffle them before the anchors go live.</p>
           </div>
           <div class="text-right shrink-0">
-            <p class:animate-pulse={timeLeft < 10} class="min-w-[3ch] text-7xl font-black font-mono text-white">{Math.ceil(timeLeft)}</p>
+            <p class:animate-pulse={timeLeft < 10} class="min-w-[3ch] text-7xl font-black font-mono text-app-primary">{Math.ceil(timeLeft)}</p>
             <p class="text-sm uppercase tracking-[0.3em] text-sky-200/60">seconds left</p>
           </div>
         </div>
@@ -538,7 +538,7 @@
               <div class="rounded-2xl border border-white/10 bg-black/20 px-4 py-3 flex items-center gap-3">
                 <PlayerIcon {player} size={42} />
                 <div>
-                  <p class="font-black text-white">{player.name}</p>
+                  <p class="font-black text-app-primary">{player.name}</p>
                   <p class="text-xs uppercase tracking-[0.2em] text-sky-100/55">Writing headline</p>
                 </div>
               </div>
@@ -551,7 +551,7 @@
       <div class="text-center space-y-6 max-w-5xl">
         <p class="text-7xl">🔀</p>
         <h2 class="text-5xl font-black text-violet-300">Headlines Reassigned</h2>
-        <p class="text-2xl text-slate-300">Nobody reads their own story. Each player just got somebody else's breaking headline on their phone.</p>
+        <p class="text-2xl text-app-secondary">Nobody reads their own story. Each player just got somebody else's breaking headline on their phone.</p>
         <p class="text-lg text-violet-100/80">Next: pick a visual, choose a voice, and write the anchor script.</p>
       </div>
 
@@ -560,11 +560,11 @@
         <div class="flex items-start justify-between gap-8">
           <div class="space-y-3 max-w-4xl">
             <p class="text-lg uppercase tracking-[0.45em] text-fuchsia-300/70">Script + Voice</p>
-            <h2 class="text-6xl font-black text-white">Write the script and pick a voice</h2>
-            <p class="text-2xl text-slate-300">Players are writing their anchor script and choosing a voice preset. TTS processing starts as soon as they submit.</p>
+            <h2 class="text-6xl font-black text-app-primary">Write the script and pick a voice</h2>
+            <p class="text-2xl text-app-secondary">Players are writing their anchor script and choosing a voice preset. TTS processing starts as soon as they submit.</p>
           </div>
           <div class="text-right shrink-0">
-            <p class:animate-pulse={timeLeft < 15} class="min-w-[3ch] text-7xl font-black font-mono text-white">{Math.ceil(timeLeft)}</p>
+            <p class:animate-pulse={timeLeft < 15} class="min-w-[3ch] text-7xl font-black font-mono text-app-primary">{Math.ceil(timeLeft)}</p>
             <p class="text-sm uppercase tracking-[0.3em] text-fuchsia-200/60">seconds left</p>
           </div>
         </div>
@@ -585,11 +585,11 @@
         <div class="flex items-start justify-between gap-8">
           <div class="space-y-3 max-w-4xl">
             <p class="text-lg uppercase tracking-[0.45em] text-sky-300/70">Select Visual</p>
-            <h2 class="text-6xl font-black text-white">Pick a GIF</h2>
-            <p class="text-2xl text-slate-300">Players are searching for and selecting the perfect visual for their broadcast segment.</p>
+            <h2 class="text-6xl font-black text-app-primary">Pick a GIF</h2>
+            <p class="text-2xl text-app-secondary">Players are searching for and selecting the perfect visual for their broadcast segment.</p>
           </div>
           <div class="text-right shrink-0">
-            <p class:animate-pulse={timeLeft < 15} class="min-w-[3ch] text-7xl font-black font-mono text-white">{Math.ceil(timeLeft)}</p>
+            <p class:animate-pulse={timeLeft < 15} class="min-w-[3ch] text-7xl font-black font-mono text-app-primary">{Math.ceil(timeLeft)}</p>
             <p class="text-sm uppercase tracking-[0.3em] text-sky-200/60">seconds left</p>
           </div>
         </div>
@@ -610,11 +610,11 @@
         <div class="flex items-start justify-between gap-8">
           <div class="space-y-3 max-w-4xl">
             <p class="text-lg uppercase tracking-[0.45em] text-violet-300/70">Brand Your Broadcast</p>
-            <h2 class="text-6xl font-black text-white">Design a news company logo</h2>
-            <p class="text-2xl text-slate-300">Players are creating custom logos for their news broadcast segments.</p>
+            <h2 class="text-6xl font-black text-app-primary">Design a news company logo</h2>
+            <p class="text-2xl text-app-secondary">Players are creating custom logos for their news broadcast segments.</p>
           </div>
           <div class="text-right shrink-0">
-            <p class:animate-pulse={timeLeft < 15} class="min-w-[3ch] text-7xl font-black font-mono text-white">{Math.ceil(timeLeft)}</p>
+            <p class:animate-pulse={timeLeft < 15} class="min-w-[3ch] text-7xl font-black font-mono text-app-primary">{Math.ceil(timeLeft)}</p>
             <p class="text-sm uppercase tracking-[0.3em] text-violet-200/60">seconds left</p>
           </div>
         </div>
@@ -634,7 +634,7 @@
       <div class="text-center space-y-6 max-w-4xl">
         <p class="text-7xl">📡</p>
         <h2 class="text-5xl font-black text-cyan-300">Cueing the reel</h2>
-        <p class="text-2xl text-slate-300">The control room is lining up the first few segments before the show starts.</p>
+        <p class="text-2xl text-app-secondary">The control room is lining up the first few segments before the show starts.</p>
         <p class="text-lg text-cyan-100/80">Target ready clips: {bufferingTargetReadyCount}</p>
       </div>
 
@@ -643,15 +643,15 @@
         {#if prepareState}
           <div class="text-center space-y-5 max-w-5xl mx-auto">
             <p class="text-lg uppercase tracking-[0.45em] text-indigo-300/70">Up Next</p>
-            <h2 class="text-6xl font-black text-white">{prepareState.upNext.playerName}</h2>
+            <h2 class="text-6xl font-black text-app-primary">{prepareState.upNext.playerName}</h2>
             <p class="text-3xl text-indigo-100">{prepareState.upNext.assignedHeadline}</p>
-            <p class="text-lg text-slate-400">Segment {prepareState.index + 1} of {prepareState.total}</p>
+            <p class="text-lg text-app-muted">Segment {prepareState.index + 1} of {prepareState.total}</p>
           </div>
         {/if}
 
         {#if currentPresentation}
           <div class="grid gap-8 xl:grid-cols-[1.3fr_0.7fr] items-start">
-            <div class="overflow-hidden rounded-[36px] border border-slate-800 bg-slate-950 shadow-2xl">
+            <div class="overflow-hidden rounded-[36px] border border-app-strong bg-app-base shadow-2xl">
               {#if isVideoMedia(currentPresentation.entry.selectedMedia)}
                 <video
                   class="h-[34rem] w-full object-cover"
@@ -683,7 +683,7 @@
                     </div>
                   {/if}
                   <div>
-                    <h2 class="text-4xl font-black text-white">{currentPresentation.entry.playerName}</h2>
+                    <h2 class="text-4xl font-black text-app-primary">{currentPresentation.entry.playerName}</h2>
                     <p class="text-2xl font-semibold text-indigo-100">{currentPresentation.entry.assignedHeadline}</p>
                   </div>
                 </div>
@@ -695,23 +695,23 @@
                 </div>
               </div>
 
-              <div class="rounded-[32px] border border-slate-800 bg-slate-900/85 p-6 space-y-3">
-                <p class="text-xs uppercase tracking-[0.3em] text-slate-400">Caption script</p>
-                <p class="text-2xl leading-relaxed text-white">“{currentPresentation.entry.script}”</p>
+              <div class="rounded-[32px] border border-app-strong bg-app-overlay p-6 space-y-3">
+                <p class="text-xs uppercase tracking-[0.3em] text-app-muted">Caption script</p>
+                <p class="text-2xl leading-relaxed text-app-primary">“{currentPresentation.entry.script}”</p>
               </div>
 
-              <div class="rounded-[32px] border border-slate-800 bg-slate-950/70 p-5 space-y-2 text-sm text-slate-300">
+              <div class="rounded-[32px] border border-app-strong bg-app-overlay p-5 space-y-2 text-sm text-app-secondary">
                 <div class="flex items-center justify-between">
                   <span>Visual label</span>
-                  <span class="font-semibold text-white">{currentPresentation.entry.selectedMedia.label}</span>
+                  <span class="font-semibold text-app-primary">{currentPresentation.entry.selectedMedia.label}</span>
                 </div>
                 <div class="flex items-center justify-between">
                   <span>Estimated read time</span>
-                  <span class="font-semibold text-white">{Math.max(1, Math.round(currentPresentation.entry.estimatedSpeechMs / 1000))}s</span>
+                  <span class="font-semibold text-app-primary">{Math.max(1, Math.round(currentPresentation.entry.estimatedSpeechMs / 1000))}s</span>
                 </div>
                 <div class="flex items-center justify-between">
                   <span>Screen timer</span>
-                  <span class="font-semibold text-white">{Math.ceil(timeLeft)}s</span>
+                  <span class="font-semibold text-app-primary">{Math.ceil(timeLeft)}s</span>
                 </div>
               </div>
             </div>
@@ -724,11 +724,11 @@
         <div class="flex items-start justify-between gap-8">
           <div class="space-y-2 max-w-4xl">
             <p class="text-lg uppercase tracking-[0.45em] text-amber-300/70">Audience Vote</p>
-            <h2 class="text-6xl font-black text-white">Which segment wins the night?</h2>
-            <p class="text-2xl text-slate-300">Players vote on their phones for the funniest complete broadcast package.</p>
+            <h2 class="text-6xl font-black text-app-primary">Which segment wins the night?</h2>
+            <p class="text-2xl text-app-secondary">Players vote on their phones for the funniest complete broadcast package.</p>
           </div>
           <div class="text-right shrink-0">
-            <p class:animate-pulse={timeLeft < 10} class="min-w-[3ch] text-7xl font-black font-mono text-white">{Math.ceil(timeLeft)}</p>
+            <p class:animate-pulse={timeLeft < 10} class="min-w-[3ch] text-7xl font-black font-mono text-app-primary">{Math.ceil(timeLeft)}</p>
             <p class="text-sm uppercase tracking-[0.3em] text-amber-200/60">seconds left</p>
           </div>
         </div>
@@ -740,7 +740,7 @@
 
         <div class="grid grid-cols-2 gap-5 xl:grid-cols-3">
           {#each votingEntries as entry}
-            <div class="overflow-hidden rounded-[28px] border border-slate-800 bg-slate-950/80">
+            <div class="overflow-hidden rounded-[28px] border border-app-strong bg-app-overlay">
               {#if isVideoMedia(entry.selectedMedia)}
                 <video class="h-40 w-full object-cover" src={getMediaUrl(entry.selectedMedia)} autoplay muted loop playsinline></video>
               {:else}
@@ -748,11 +748,11 @@
               {/if}
               <div class="space-y-2 p-5">
                 <div class="flex items-center justify-between gap-3">
-                  <p class="text-xl font-black text-white">{entry.playerName}</p>
-                  <span class="text-[10px] uppercase tracking-[0.2em] text-slate-500">Vote on phones</span>
+                  <p class="text-xl font-black text-app-primary">{entry.playerName}</p>
+                  <span class="text-[10px] uppercase tracking-[0.2em] text-app-faint">Vote on phones</span>
                 </div>
                 <p class="text-base font-semibold text-amber-100">{entry.assignedHeadline}</p>
-                <p class="text-sm text-slate-400">{entry.selectedMedia.label}</p>
+                <p class="text-sm text-app-muted">{entry.selectedMedia.label}</p>
               </div>
             </div>
           {/each}
@@ -764,26 +764,26 @@
         <div class="flex items-start justify-between gap-8">
           <div class="space-y-2 max-w-4xl">
             <p class="text-lg uppercase tracking-[0.45em] text-emerald-300/70">Final Results</p>
-            <h2 class="text-6xl font-black text-white">
+            <h2 class="text-6xl font-black text-app-primary">
               {#if winningEntries.length > 0}
                 {winningEntries.map((entry) => entry.playerName).join(" & ")} won the broadcast
               {:else}
                 No clear winner tonight
               {/if}
             </h2>
-            <p class="text-2xl text-slate-300">{results?.totalVotes ?? 0} total vote{(results?.totalVotes ?? 0) === 1 ? "" : "s"} cast. Each submitted segment still earns +{results?.participationPoints ?? 0} participation points.</p>
+            <p class="text-2xl text-app-secondary">{results?.totalVotes ?? 0} total vote{(results?.totalVotes ?? 0) === 1 ? "" : "s"} cast. Each submitted segment still earns +{results?.participationPoints ?? 0} participation points.</p>
           </div>
           <div class="rounded-[28px] border border-emerald-500/20 bg-emerald-950/15 px-6 py-5 text-right">
             <p class="text-xs uppercase tracking-[0.3em] text-emerald-200/70">Winning anchor</p>
-            <p class="mt-2 text-3xl font-black text-white">{getPlayerName(results?.winner)}</p>
+            <p class="mt-2 text-3xl font-black text-app-primary">{getPlayerName(results?.winner)}</p>
           </div>
         </div>
 
         <div class="grid gap-5 xl:grid-cols-2">
           {#each results?.entries ?? [] as entry, index}
-            <div class={`overflow-hidden rounded-[32px] border ${entry.isWinner ? "border-amber-400/40 bg-amber-950/15" : "border-slate-800 bg-slate-950/80"}`}>
+            <div class={`overflow-hidden rounded-[32px] border ${entry.isWinner ? "border-amber-400/40 bg-amber-950/15" : "border-app-strong bg-app-overlay"}`}>
               <div class="grid gap-0 md:grid-cols-[0.42fr_0.58fr]">
-                <div class="overflow-hidden bg-slate-950">
+                <div class="overflow-hidden bg-app-base">
                   {#if isVideoMedia(entry.selectedMedia)}
                     <video class="h-full min-h-[13rem] w-full object-cover" src={getMediaUrl(entry.selectedMedia)} autoplay muted loop playsinline></video>
                   {:else}
@@ -793,24 +793,24 @@
                 <div class="space-y-3 p-5">
                   <div class="flex items-start justify-between gap-3">
                     <div>
-                      <p class="text-xs uppercase tracking-[0.25em] text-slate-500">#{index + 1}</p>
+                      <p class="text-xs uppercase tracking-[0.25em] text-app-faint">#{index + 1}</p>
                       <div class="mt-1 flex items-center gap-3">
                         {#if entry.logoDesign}
                           <PlayerIcon player={buildLogoPlayer(entry.logoDesign, `${entry.playerName} logo`)} size={34} />
                         {/if}
-                        <h3 class="text-2xl font-black text-white">{entry.playerName}</h3>
+                        <h3 class="text-2xl font-black text-app-primary">{entry.playerName}</h3>
                       </div>
                     </div>
                     <div class="text-right">
-                      <p class="text-lg font-black text-white">{entry.voteCount} 🗳️</p>
+                      <p class="text-lg font-black text-app-primary">{entry.voteCount} 🗳️</p>
                       <p class="text-sm font-semibold text-emerald-300">+{results?.scores[entry.playerId] ?? 0} pts</p>
                     </div>
                   </div>
-                  <p class="text-lg font-semibold text-slate-100">{entry.assignedHeadline}</p>
-                  <p class="text-sm leading-relaxed text-slate-300">“{entry.script}”</p>
+                  <p class="text-lg font-semibold text-app-primary">{entry.assignedHeadline}</p>
+                  <p class="text-sm leading-relaxed text-app-secondary">“{entry.script}”</p>
                   <div class="flex flex-wrap gap-2 pt-1 text-xs">
-                    <span class="rounded-full border border-slate-700 bg-slate-900 px-3 py-1 font-semibold uppercase tracking-[0.2em] text-slate-300">{entry.voiceLabel}</span>
-                    <span class="rounded-full border border-slate-700 bg-slate-900 px-3 py-1 font-semibold uppercase tracking-[0.2em] text-slate-300">{entry.selectedMedia.label}</span>
+                    <span class="rounded-full border border-app bg-app-surface px-3 py-1 font-semibold uppercase tracking-[0.2em] text-app-secondary">{entry.voiceLabel}</span>
+                    <span class="rounded-full border border-app bg-app-surface px-3 py-1 font-semibold uppercase tracking-[0.2em] text-app-secondary">{entry.selectedMedia.label}</span>
                     {#if entry.isWinner}
                       <span class="rounded-full border border-amber-400/30 bg-amber-950/30 px-3 py-1 font-semibold uppercase tracking-[0.2em] text-amber-200">Winner</span>
                     {/if}

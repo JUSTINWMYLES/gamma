@@ -305,20 +305,20 @@
   </div>
 
   <!-- HUD sidebar -->
-  <div class="w-56 bg-gray-800 p-4 flex flex-col gap-4 flex-shrink-0">
+  <div class="w-56 bg-app-surface-alt p-4 flex flex-col gap-4 flex-shrink-0">
     <!-- Timer -->
     <div class="text-center">
-      <p class="text-xs text-gray-400 uppercase tracking-widest">Time</p>
+      <p class="text-xs text-app-muted uppercase tracking-widest">Time</p>
       <p
-        class="text-4xl font-black font-mono {timeLeft < 10 ? 'text-red-400' : 'text-white'}"
+        class="text-4xl font-black font-mono {timeLeft < 10 ? 'text-red-400' : 'text-app-primary'}"
         data-testid="timer"
       >{Math.ceil(timeLeft)}</p>
-      <p class="text-xs text-gray-400">{getRoundProgressLabel(state)}</p>
+      <p class="text-xs text-app-muted">{getRoundProgressLabel(state)}</p>
     </div>
 
     <!-- Player scores -->
     <div>
-      <p class="text-xs text-gray-400 uppercase tracking-widest mb-2">Players</p>
+      <p class="text-xs text-app-muted uppercase tracking-widest mb-2">Players</p>
       <ul class="space-y-1 max-h-[40vh] overflow-y-auto pr-1">
         {#each [...state.players.values()].sort((a, b) => b.score - a.score) as p, i}
           <li
@@ -331,7 +331,7 @@
             ></span>
             <PlayerIcon player={p} size={20} />
             <span class="flex-1 text-sm truncate">{p.name}</span>
-            <span class="text-xs font-mono text-gray-300">{p.score}</span>
+            <span class="text-xs font-mono text-app-secondary">{p.score}</span>
             {#if p.isEliminated}
               <span class="text-red-400 text-xs">✕</span>
             {/if}
@@ -342,7 +342,7 @@
 
     <!-- Guards status -->
     <div class="mt-auto">
-      <p class="text-xs text-gray-400 uppercase tracking-widest mb-1">Guards</p>
+      <p class="text-xs text-app-muted uppercase tracking-widest mb-1">Guards</p>
       {#each [...(state.guards?.values() ?? [])] as g}
         <p class="text-sm font-semibold capitalize
           {g.guardMode === 'chase' ? 'text-red-400' :
@@ -360,7 +360,7 @@
      interactive; the panel reads `state.bracket` directly (Schema-driven). -->
 {#if showBracketPanel}
   <div
-    class="absolute top-2 right-2 w-80 max-h-[90vh] overflow-hidden rounded-xl bg-gray-900/80 backdrop-blur shadow-2xl border border-gray-700 z-20"
+    class="absolute top-2 right-2 w-80 max-h-[90vh] overflow-hidden rounded-xl bg-app-overlay backdrop-blur shadow-2xl border border-app z-20"
     data-testid="bracket-tv-panel"
   >
     <BracketTV {state} />

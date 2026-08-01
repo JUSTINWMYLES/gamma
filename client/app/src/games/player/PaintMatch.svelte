@@ -233,16 +233,16 @@
   }
 </script>
 
-<div class="flex-1 flex flex-col bg-gray-950 select-none" data-testid="paint-match-player">
+<div class="flex-1 flex flex-col bg-app-base select-none" style="--game-accent: #f472b6; --game-accent-strong: #ec4899;" data-testid="paint-match-player">
   <!-- Top bar: timer + submit count -->
-  <div class="px-4 py-2 bg-gray-900 flex items-center justify-between">
+  <div class="px-4 py-2 bg-app-surface flex items-center justify-between">
       <div class="flex items-center gap-2">
-      <span class="text-xs text-gray-400 uppercase tracking-wider">{getRoundProgressLabel(state)}</span>
+      <span class="text-xs text-app-muted uppercase tracking-wider">{getRoundProgressLabel(state)}</span>
     </div>
     <div class="flex items-center gap-3">
-      <span class="text-xs text-gray-400">{submitCount}/{totalPlayers} submitted</span>
+      <span class="text-xs text-app-muted">{submitCount}/{totalPlayers} submitted</span>
       <span
-        class="text-xl font-mono font-black {timeLeft < 10 ? 'text-red-400' : 'text-white'}"
+        class="text-xl font-mono font-black {timeLeft < 10 ? 'text-red-400' : 'text-app-primary'}"
         data-testid="timer"
       >{Math.ceil(timeLeft)}</span>
     </div>
@@ -251,7 +251,7 @@
   {#if showResults}
     <!-- ── Results view ─────────────────────────────────────────── -->
     <div class="flex-1 flex flex-col items-center justify-center gap-4 p-4">
-      <p class="text-lg font-bold text-white">
+      <p class="text-lg font-bold text-app-primary">
         {#if myRank === 1}
           You got the closest match!
         {:else if myRank <= 3}
@@ -263,17 +263,17 @@
 
       <div class="flex gap-4 items-center">
         <div class="text-center">
-          <p class="text-xs text-gray-400 mb-1">Target</p>
+          <p class="text-xs text-app-muted mb-1">Target</p>
           <div
-            class="w-16 h-16 rounded-lg border-2 border-gray-600"
+            class="w-16 h-16 rounded-lg border-2 border-app"
             style="background:rgb({targetRGB?.[0] ?? 0},{targetRGB?.[1] ?? 0},{targetRGB?.[2] ?? 0})"
           ></div>
         </div>
-        <div class="text-2xl text-gray-500">vs</div>
+        <div class="text-2xl text-app-faint">vs</div>
         <div class="text-center">
-          <p class="text-xs text-gray-400 mb-1">Your mix</p>
+          <p class="text-xs text-app-muted mb-1">Your mix</p>
           <div
-            class="w-16 h-16 rounded-lg border-2 border-gray-600"
+            class="w-16 h-16 rounded-lg border-2 border-app"
             style="background:{submittedColor || previewColor}"
           ></div>
         </div>
@@ -282,14 +282,14 @@
       {#if myResult}
         <div class="text-center">
           <p class="text-3xl font-black text-amber-400">+{myResult.score}</p>
-          <p class="text-xs text-gray-400">Distance: {Math.round(myResult.distance * 10) / 10}</p>
+          <p class="text-xs text-app-muted">Distance: {Math.round(myResult.distance * 10) / 10}</p>
         </div>
       {/if}
     </div>
   {:else if !targetRGB}
     <!-- ── Waiting for target ───────────────────────────────────── -->
     <div class="flex-1 flex items-center justify-center">
-      <p class="text-gray-400 animate-pulse">Waiting for target colour...</p>
+      <p class="text-app-muted animate-pulse">Waiting for target colour...</p>
     </div>
   {:else}
     <!-- ── Mixing UI ────────────────────────────────────────────── -->
@@ -298,9 +298,9 @@
         <div class="flex gap-3 items-start">
           <!-- Preview swatch -->
           <div class="flex-1 flex flex-col items-center gap-1">
-            <p class="text-xs text-gray-400">Your Mix</p>
+            <p class="text-xs text-app-muted">Your Mix</p>
             <div
-              class="w-full aspect-[1.8] rounded-xl border-2 border-gray-600 transition-colors"
+              class="w-full aspect-[1.8] rounded-xl border-2 border-app transition-colors"
               style="background:{previewColor}"
               data-testid="mix-preview"
             ></div>
@@ -312,7 +312,7 @@
         {#each buckets as bucket}
           <div class="flex items-center gap-2">
             <div
-              class="w-8 h-8 rounded-full border-2 border-gray-600 flex-shrink-0"
+              class="w-8 h-8 rounded-full border-2 border-app flex-shrink-0"
               style="background:{bucket.color}"
             ></div>
             <input
@@ -326,7 +326,7 @@
               disabled={submitted}
               data-testid="slider-{bucket.key}"
             />
-            <span class="w-8 text-xs text-gray-400 text-right font-mono">
+            <span class="w-8 text-xs text-app-muted text-right font-mono">
               {Math.round(getBucketValue(bucket.key) * 100)}
             </span>
           </div>
@@ -337,7 +337,7 @@
       {#if !submitted}
         <button
           class="mt-2 w-full py-3 rounded-xl font-bold text-lg
-            bg-gradient-to-r from-pink-600 to-purple-600 text-white
+            bg-gradient-to-r from-pink-600 to-purple-600 text-app-primary
             active:scale-95 transition-transform"
           on:click={handleSubmit}
           data-testid="submit-button"
@@ -345,7 +345,7 @@
           Submit Mix
         </button>
       {:else}
-        <div class="mt-2 w-full py-3 rounded-xl text-center font-bold text-lg bg-gray-800 text-green-400">
+        <div class="mt-2 w-full py-3 rounded-xl text-center font-bold text-lg bg-app-surface-alt text-green-400">
           Submitted! Waiting for results...
         </div>
       {/if}

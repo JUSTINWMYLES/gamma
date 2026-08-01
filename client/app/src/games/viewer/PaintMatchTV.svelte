@@ -83,38 +83,38 @@
   });
 </script>
 
-<div class="flex-1 flex flex-col bg-gray-950" data-testid="paint-match-tv">
+<div class="flex-1 flex flex-col bg-app-base" data-testid="paint-match-tv" style="--game-accent: #f472b6; --game-accent-strong: #ec4899;">
   {#if showResults && rankings.length > 0}
     <!-- ── Results reveal ───────────────────────────────────────── -->
     <div class="flex-1 flex flex-col items-center justify-center gap-8 p-8">
       <!-- Target colour reference -->
       <div class="text-center">
-        <p class="text-sm text-gray-400 uppercase tracking-widest mb-2">Target Colour</p>
+        <p class="text-sm text-app-muted uppercase tracking-widest mb-2">Target Colour</p>
         <div
           class="w-32 h-32 rounded-2xl border-4 border-amber-500 mx-auto shadow-2xl"
           style="background:rgb({targetRGB?.[0] ?? 0},{targetRGB?.[1] ?? 0},{targetRGB?.[2] ?? 0})"
         ></div>
       </div>
 
-      <p class="text-2xl font-black text-white">Round {state.currentRound} Results</p>
+      <p class="text-2xl font-black text-app-primary">Round {state.currentRound} Results</p>
 
       <!-- Rankings grid -->
       <div class="flex flex-wrap justify-center gap-4 max-w-4xl">
         {#each rankings as result}
           {@const player = state.players.get(result.playerId)}
           <div
-            class="flex flex-col items-center gap-2 p-4 rounded-xl bg-gray-900 border
+            class="flex flex-col items-center gap-2 p-4 rounded-xl bg-app-surface border
               {result.rank === 1 ? 'border-amber-500 ring-2 ring-amber-500/30' :
-               result.rank === 2 ? 'border-gray-500' :
-               result.rank === 3 ? 'border-amber-800' : 'border-gray-700'}"
+               result.rank === 2 ? 'border-app' :
+               result.rank === 3 ? 'border-amber-800' : 'border-app'}"
             style="min-width: 140px"
           >
             <!-- Rank badge -->
             <span
               class="text-2xl font-black
                 {result.rank === 1 ? 'text-amber-400' :
-                 result.rank === 2 ? 'text-gray-300' :
-                 result.rank === 3 ? 'text-amber-700' : 'text-gray-500'}"
+                 result.rank === 2 ? 'text-app-secondary' :
+                 result.rank === 3 ? 'text-amber-700' : 'text-app-faint'}"
             >
               #{result.rank}
             </span>
@@ -122,20 +122,20 @@
             <!-- Player name -->
             <div class="flex items-center gap-2 max-w-[120px]">
               {#if player}<PlayerIcon player={player} size={24} />{/if}
-              <p class="text-sm font-bold text-white truncate">
+              <p class="text-sm font-bold text-app-primary truncate">
                 {getPlayerName(result.playerId)}
               </p>
             </div>
 
             <!-- Colour swatch -->
             <div
-              class="w-16 h-16 rounded-lg border-2 border-gray-600"
+              class="w-16 h-16 rounded-lg border-2 border-app"
               style="background:rgb({result.mixRGB[0]},{result.mixRGB[1]},{result.mixRGB[2]})"
             ></div>
 
             <!-- Score & distance -->
             <p class="text-xl font-black text-amber-400">+{result.score}</p>
-            <p class="text-xs text-gray-500">distance: {Math.round(result.distance * 10) / 10}</p>
+            <p class="text-xs text-app-faint">distance: {Math.round(result.distance * 10) / 10}</p>
           </div>
         {/each}
       </div>
@@ -144,7 +144,7 @@
   {:else if targetRGB}
     <!-- ── Target colour display ────────────────────────────────── -->
     <div class="flex-1 flex flex-col items-center justify-center gap-6 p-8">
-      <p class="text-sm text-gray-400 uppercase tracking-widest">Match This Colour</p>
+      <p class="text-sm text-app-muted uppercase tracking-widest">Match This Colour</p>
 
       <!-- Giant target swatch -->
       <div
@@ -154,34 +154,34 @@
       ></div>
 
       <!-- RGB value -->
-      <p class="text-sm font-mono text-gray-500">
+      <p class="text-sm font-mono text-app-faint">
         RGB({targetRGB[0]}, {targetRGB[1]}, {targetRGB[2]})
       </p>
 
       <!-- Timer -->
       <p
-        class="text-6xl font-black font-mono {timeLeft < 10 ? 'text-red-400' : 'text-white'}"
+        class="text-6xl font-black font-mono {timeLeft < 10 ? 'text-red-400' : 'text-app-primary'}"
         data-testid="tv-timer"
       >{Math.ceil(timeLeft)}</p>
 
       <!-- Submit progress -->
       <div class="flex items-center gap-3">
-        <div class="w-48 h-3 bg-gray-800 rounded-full overflow-hidden">
+        <div class="w-48 h-3 bg-app-surface-alt rounded-full overflow-hidden">
           <div
             class="h-full bg-green-500 rounded-full transition-all"
             style="width:{totalPlayers > 0 ? (submitCount / totalPlayers) * 100 : 0}%"
           ></div>
         </div>
-        <span class="text-sm text-gray-400">{submitCount}/{totalPlayers} submitted</span>
+        <span class="text-sm text-app-muted">{submitCount}/{totalPlayers} submitted</span>
       </div>
 
-      <p class="text-xs text-gray-500">{getRoundProgressLabel(state)}</p>
+      <p class="text-xs text-app-faint">{getRoundProgressLabel(state)}</p>
     </div>
 
   {:else}
     <!-- ── Waiting ──────────────────────────────────────────────── -->
     <div class="flex-1 flex items-center justify-center">
-      <p class="text-2xl text-gray-500 animate-pulse">Preparing colours...</p>
+      <p class="text-2xl text-app-faint animate-pulse">Preparing colours...</p>
     </div>
   {/if}
 </div>

@@ -249,12 +249,12 @@
   });
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center p-8 gap-6">
+<div class="flex-1 flex flex-col items-center justify-center p-8 gap-6" style="--game-accent: #fb923c; --game-accent-strong: #f97316;">
   <h1 class="text-5xl font-black text-orange-400">Camp Fire</h1>
 
   {#if phase === "active"}
     <!-- Timer -->
-    <p class="text-7xl font-mono font-black {timeLeft < 10 ? 'text-red-400 animate-pulse' : 'text-white'}">
+    <p class="text-7xl font-mono font-black {timeLeft < 10 ? 'text-red-400 animate-pulse' : 'text-app-primary'}">
       {Math.ceil(timeLeft)}
     </p>
 
@@ -267,7 +267,7 @@
 
           <!-- Player name + status -->
           <div class="text-center">
-            <p class="font-bold text-white text-sm truncate max-w-[180px]">{p.playerName}</p>
+            <p class="font-bold text-app-primary text-sm truncate max-w-[180px]">{p.playerName}</p>
             {#if p.finished}
               <p class="text-green-400 text-xs font-bold uppercase">Done!</p>
             {:else if p.stage}
@@ -283,9 +283,9 @@
               <div class="w-2.5 h-2.5 rounded-full transition-all
                 {i < p.stageIndex ? 'bg-green-400' :
                  i === p.stageIndex && !p.finished ? 'bg-orange-400 animate-pulse' :
-                 p.finished ? 'bg-green-400' : 'bg-gray-600'}"></div>
+                 p.finished ? 'bg-green-400' : 'bg-app-surface-dim'}"></div>
               {#if i < stageNames.length - 1}
-                <div class="w-2 h-px {i < p.stageIndex ? 'bg-green-400' : 'bg-gray-700'}"></div>
+                <div class="w-2 h-px {i < p.stageIndex ? 'bg-green-400' : 'bg-app-surface-dim'}"></div>
               {/if}
             {/each}
           </div>
@@ -293,7 +293,7 @@
           <!-- Progress bar -->
           {#if !p.finished && p.target > 0}
             {@const pct = Math.min(100, (p.current / p.target) * 100)}
-            <div class="w-full max-w-[180px] h-2 bg-gray-700 rounded-full overflow-hidden">
+            <div class="w-full max-w-[180px] h-2 bg-app-surface-dim rounded-full overflow-hidden">
               <div
                 class="h-full transition-all duration-150 rounded-full bg-gradient-to-r from-orange-500 to-yellow-400"
                 style="width:{pct}%"
@@ -305,7 +305,7 @@
             </div>
           {/if}
 
-          <p class="text-[10px] text-gray-500">Effort: {p.totalContribution}</p>
+          <p class="text-[10px] text-app-faint">Effort: {p.totalContribution}</p>
         </div>
       {/each}
     </div>
@@ -322,15 +322,15 @@
           {allFinished ? 'Everyone finished!' : "Time's up!"}
         </h2>
 
-        <div class="bg-gray-800 border border-gray-700 rounded-xl p-5 space-y-3">
-          <p class="text-xs uppercase tracking-widest text-gray-400 mb-3">Results</p>
+        <div class="bg-app-surface-alt border border-app rounded-xl p-5 space-y-3">
+          <p class="text-xs uppercase tracking-widest text-app-muted mb-3">Results</p>
           {#each roundResults as r, rank (r.playerId)}
             {@const player = state.players.get(r.playerId)}
             <div class="flex items-center gap-3">
-              <span class="w-6 text-right font-mono text-gray-500 text-sm">{rank + 1}.</span>
+              <span class="w-6 text-right font-mono text-app-faint text-sm">{rank + 1}.</span>
               {#if player}<PlayerIcon player={player} size={22} />{/if}
-              <span class="flex-1 font-semibold {r.finished ? 'text-green-300' : 'text-gray-300'} truncate">{r.playerName}</span>
-              <span class="text-xs text-gray-400">{r.stagesCompleted}/{totalStages} stages</span>
+              <span class="flex-1 font-semibold {r.finished ? 'text-green-300' : 'text-app-secondary'} truncate">{r.playerName}</span>
+              <span class="text-xs text-app-muted">{r.stagesCompleted}/{totalStages} stages</span>
               {#if r.finished}
                 <span class="text-green-400 text-xs font-bold">DONE</span>
               {/if}
@@ -341,7 +341,7 @@
     </div>
 
   {:else}
-    <p class="text-2xl text-gray-400">Get ready...</p>
+    <p class="text-2xl text-app-muted">Get ready...</p>
     <CampfireCanvas intensity={0} width={350} height={400} />
   {/if}
 </div>

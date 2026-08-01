@@ -237,8 +237,8 @@
     <PlayerIcon player={previewPlayer} size={previewSize} designOverride={design} />
   </div>
 
-  <div class="bg-gray-900/70 border border-gray-700 rounded-2xl p-4 space-y-4">
-    <div class="text-xs text-gray-400">Tap for dots, drag for strokes</div>
+  <div class="bg-app-overlay border border-app rounded-2xl p-4 space-y-4">
+    <div class="text-xs text-app-muted">Tap for dots, drag for strokes</div>
 
     <div class="flex justify-center">
       <div
@@ -280,7 +280,7 @@
     </div>
 
     <div class="space-y-2">
-      <p class="text-xs text-gray-500 uppercase tracking-widest">Background</p>
+      <p class="text-xs text-app-faint uppercase tracking-widest">Background</p>
       <div class="grid grid-cols-6 gap-2">
         {#each BG_COLORS as color}
           <button
@@ -294,11 +294,11 @@
     </div>
 
     <div class="space-y-2">
-      <p class="text-xs text-gray-500 uppercase tracking-widest">Brush</p>
+      <p class="text-xs text-app-faint uppercase tracking-widest">Brush</p>
       <div class="flex gap-2 flex-wrap">
         {#each PALETTE as color}
           <button
-            class="w-8 h-8 rounded-full border-2 {brushColor === color ? 'border-white scale-110' : 'border-gray-600'}"
+            class="w-8 h-8 rounded-full border-2 {brushColor === color ? 'border-white scale-110' : 'border-app'}"
             style="background-color:{color};"
             on:click={() => (brushColor = color)}
             disabled={disabled}
@@ -309,8 +309,8 @@
     </div>
 
     <div class="grid grid-cols-2 gap-2">
-      <button class="py-2 rounded-xl bg-gray-800 text-gray-200 font-semibold active:bg-gray-700 disabled:text-gray-500" on:click={undoLastChange} disabled={disabled}>Undo</button>
-      <button class="py-2 rounded-xl bg-gray-800 text-gray-200 font-semibold active:bg-gray-700 disabled:text-gray-500" on:click={resetDesign} disabled={disabled}>Reset</button>
+      <button class="py-2 rounded-xl bg-app-surface-alt text-app-secondary font-semibold active:bg-app-dim disabled:text-gray-500" on:click={undoLastChange} disabled={disabled}>Undo</button>
+      <button class="py-2 rounded-xl bg-app-surface-alt text-app-secondary font-semibold active:bg-app-dim disabled:text-gray-500" on:click={resetDesign} disabled={disabled}>Reset</button>
     </div>
   </div>
 </div>

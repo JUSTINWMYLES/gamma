@@ -93,10 +93,10 @@
   {/if}
 
   <div class="w-full max-w-md space-y-2">
-    <p class="text-center text-sm uppercase tracking-widest text-gray-500">Top 5 Final Standings</p>
+    <p class="text-center text-sm uppercase tracking-widest text-app-faint">Top 5 Final Standings</p>
     {#each topFinalists as p, i}
       {@const resolvedRank = rankNumber(i, sortedPlayers)}
-      <div class="flex items-center gap-4 bg-gray-800 rounded-xl px-6 py-3">
+      <div class="flex items-center gap-4 bg-app-surface-alt rounded-xl px-6 py-3">
         <span class="text-2xl w-10 text-center">{rankBadge(resolvedRank)}</span>
         <PlayerIcon player={p} size={32} />
         <span class="flex-1 font-semibold">{p.name}</span>
@@ -106,8 +106,8 @@
   </div>
 
   {#if sortedPlayers.length > TV_STANDINGS_LIMIT}
-    <p class="text-sm text-gray-500">Full standings are available on the players' phones.</p>
+    <p class="text-sm text-app-faint">Full standings are available on the players' phones.</p>
   {/if}
 
-  <p class="mt-2 text-sm text-gray-500">Use the host phone to continue.</p>
+  <p class="mt-2 text-sm text-app-faint">Use the host phone to continue.</p>
 </div>

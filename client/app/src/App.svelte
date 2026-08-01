@@ -402,8 +402,8 @@
 
   // Viewer room mode: lock to viewport height to prevent TV scrolling
   $: appRootClass = role === "viewer" && viewerView === "room" && state && !error
-    ? "h-screen overflow-hidden flex flex-col bg-gray-950 text-white"
-    : "min-h-screen flex flex-col bg-gray-950 text-white";
+    ? "h-screen overflow-hidden flex flex-col bg-app-base text-app-primary"
+    : "min-h-screen flex flex-col bg-app-base text-app-primary";
 
   // Show floating background on pre-game screens only (not during active games)
   const gamePhases: Phase[] = ["instructions", "countdown", "in_round", "round_end", "scoreboard", "game_over", "game_loading"];
@@ -433,7 +433,7 @@
   <!-- ── Leave Room button (visible when connected to a room) ──── -->
   {#if room && state && !error}
     <button
-      class={`fixed top-3 ${leaveButtonPositionClass} z-50 w-9 h-9 flex items-center justify-center rounded-lg bg-gray-800/80 border border-gray-700 text-gray-400 hover:text-white hover:bg-gray-700 active:bg-red-900 transition-colors`}
+      class={`fixed top-3 ${leaveButtonPositionClass} z-50 w-9 h-9 flex items-center justify-center rounded-lg bg-app-overlay border border-app text-app-muted hover:text-app-primary hover:bg-app-dim active:bg-red-900 transition-colors`}
       title="Leave room"
       on:click={() => (showLeaveConfirm = true)}
     >
@@ -455,9 +455,9 @@
   {#if showLeaveConfirm}
     <div class="fixed inset-0 z-[100] flex items-center justify-center bg-black/60"
          on:click|self={() => (showLeaveConfirm = false)}>
-      <div class="bg-gray-900 border border-gray-700 rounded-2xl p-6 mx-6 max-w-xs w-full text-center space-y-4 shadow-2xl">
-        <h3 class="text-lg font-bold text-white">Leave room?</h3>
-        <p class="text-sm text-gray-400">
+      <div class="bg-app-surface border border-app rounded-2xl p-6 mx-6 max-w-xs w-full text-center space-y-4 shadow-2xl">
+        <h3 class="text-lg font-bold text-app-primary">Leave room?</h3>
+        <p class="text-sm text-app-muted">
           {#if showHostEndToLobby}
             You can leave by yourself, or end the current game and send everyone in this room back to the lobby.
           {:else}
@@ -466,17 +466,17 @@
         </p>
         <div class={`grid gap-3 ${showHostEndToLobby ? 'grid-cols-1' : 'grid-cols-2'}`}>
           <button
-            class="py-3 rounded-xl text-sm font-semibold bg-gray-700 text-gray-300 active:bg-gray-600 transition-colors"
+            class="py-3 rounded-xl text-sm font-semibold bg-app-surface-dim text-app-secondary active:bg-app-dim transition-colors"
             on:click={() => (showLeaveConfirm = false)}
           >Cancel</button>
           {#if showHostEndToLobby}
             <button
-              class="py-3 rounded-xl text-sm font-semibold bg-amber-600 text-white active:bg-amber-500 transition-colors"
+              class="py-3 rounded-xl text-sm font-semibold bg-amber-600 text-app-primary active:bg-amber-500 transition-colors"
               on:click={endGameToLobby}
             >End Game for Everyone</button>
           {/if}
           <button
-            class="py-3 rounded-xl text-sm font-semibold bg-red-600 text-white active:bg-red-500 transition-colors"
+            class="py-3 rounded-xl text-sm font-semibold bg-red-600 text-app-primary active:bg-red-500 transition-colors"
             on:click={() => { showLeaveConfirm = false; resetToRoleSelect(); }}
           >Leave</button>
         </div>
@@ -489,7 +489,7 @@
     <div class="flex-1 flex items-center justify-center p-6">
       <div class="text-center space-y-4">
         <p class="text-red-400 text-xl">{error}</p>
-        <p class="text-gray-500 text-sm">Returning to start...</p>
+        <p class="text-app-faint text-sm">Returning to start...</p>
         <button
           class="px-6 py-2 bg-indigo-600 rounded-lg hover:bg-indigo-500"
           on:click={resetToRoleSelect}
@@ -510,8 +510,8 @@
   {:else if role === "viewer"}
     {#if viewerView === "join_code" && !state}
       <div class="flex-1 flex flex-col items-center justify-center gap-6 p-8">
-        <h2 class="text-2xl font-bold text-gray-200">Join a Room as Display</h2>
-        <p class="text-gray-400 text-sm text-center max-w-md">Enter the room code shown on the host's device. A player must create the room first.</p>
+        <h2 class="text-2xl font-bold text-app-secondary">Join a Room as Display</h2>
+        <p class="text-app-muted text-sm text-center max-w-md">Enter the room code shown on the host's device. A player must create the room first.</p>
         {#if connecting}
           <p class="text-xl animate-pulse text-indigo-400">Connecting...</p>
         {:else}
@@ -527,7 +527,7 @@
               type="text"
               placeholder="ROOM CODE"
               maxlength="4"
-              class="text-center text-4xl font-mono tracking-[0.3em] w-56 bg-gray-800 border-2 border-gray-600 rounded-xl px-4 py-3 text-white uppercase focus:border-indigo-500 focus:outline-none"
+              class="text-center text-4xl font-mono tracking-[0.3em] w-56 bg-app-surface-alt border-2 border-app rounded-xl px-4 py-3 text-app-primary uppercase focus:border-indigo-500 focus:outline-none"
               autofocus
             />
             <button
@@ -537,7 +537,7 @@
           </form>
         {/if}
         <button
-          class="text-sm text-gray-500 hover:text-gray-300 underline mt-4"
+          class="text-sm text-app-faint hover:text-app-primary underline mt-4"
           on:click={resetToRoleSelect}
         >Back</button>
       </div>
@@ -570,7 +570,7 @@
         </div>
 
         {#if showViewerAttributionBanner}
-          <div class="flex-shrink-0 px-3 py-2 text-[11px] text-gray-300/90 bg-black/30 border-t border-white/10 text-center">
+          <div class="flex-shrink-0 px-3 py-2 text-[11px] text-app-secondary bg-black/30 border-t border-white/10 text-center">
             {activeTrackAttribution} • https://creativecommons.org/licenses/by/4.0/ • Full credit: ATTRIBUTIONS.md
           </div>
         {/if}
@@ -583,9 +583,9 @@
   {:else if role === "player"}
     {#if connecting && playerView === "landing"}
       <div class="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center">
-        <p class="text-xs uppercase tracking-[0.3em] text-gray-500">Player</p>
+        <p class="text-xs uppercase tracking-[0.3em] text-app-faint">Player</p>
         <p class="text-2xl font-black text-indigo-400 animate-pulse">Rejoining room…</p>
-        <p class="max-w-xs text-sm text-gray-400">Trying {savedPlayerName || "your saved profile"}{cachedPlayerRoomCode ? ` in ${cachedPlayerRoomCode}` : ""}.</p>
+        <p class="max-w-xs text-sm text-app-muted">Trying {savedPlayerName || "your saved profile"}{cachedPlayerRoomCode ? ` in ${cachedPlayerRoomCode}` : ""}.</p>
       </div>
 
     {:else if playerView === "landing"}
@@ -600,7 +600,7 @@
       />
       <div class="absolute top-4 left-4 z-50">
         <button
-          class="text-sm text-gray-500 hover:text-gray-300 underline"
+          class="text-sm text-app-faint hover:text-app-primary underline"
           on:click={resetToRoleSelect}
         >Change role</button>
       </div>
@@ -614,7 +614,7 @@
           on:join={(e) => onJoin(e.detail.roomCode, e.detail.name)}
         />
         <button
-          class="text-gray-500 text-sm text-center py-4 underline"
+          class="text-app-faint text-sm text-center py-4 underline"
           on:click={() => { playerView = "landing"; error = ""; joinError = ""; }}
         >Back</button>
       </div>

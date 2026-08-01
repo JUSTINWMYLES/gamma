@@ -275,22 +275,22 @@
   $: topFivePlayers = sortedPlayers.slice(0, 5);
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" data-testid="sound-replication-tv">
+<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" style="--game-accent: #8b5cf6; --game-accent-strong: #7c3aed;" data-testid="sound-replication-tv">
 
-  <p class="text-sm text-gray-400 uppercase tracking-widest">
+  <p class="text-sm text-app-muted uppercase tracking-widest">
     Sound Replication &mdash; Round {state.currentRound}
   </p>
 
   {#if roundSkipped}
     <div class="text-center space-y-4">
       <h1 class="text-3xl font-black text-yellow-400">Round Skipped</h1>
-      <p class="text-xl text-gray-300">{skipReason}</p>
+      <p class="text-xl text-app-secondary">{skipReason}</p>
     </div>
 
   {:else if subPhase === "waiting"}
     <div class="text-center space-y-6">
       <h1 class="text-5xl font-black text-purple-400">Sound Replication</h1>
-      <p class="text-2xl text-gray-300">Listen. Record. Match.</p>
+      <p class="text-2xl text-app-secondary">Listen. Record. Match.</p>
     </div>
 
   {:else if subPhase === "target_playback"}
@@ -299,7 +299,7 @@
       <h1 class="text-4xl font-black text-purple-400">Listen to the Target!</h1>
 
       <!-- Waveform visualization -->
-      <div class="flex items-end gap-1 h-32 justify-center bg-gray-800 rounded-2xl p-4">
+      <div class="flex items-end gap-1 h-32 justify-center bg-app-surface-alt rounded-2xl p-4">
         {#each waveformBars as bar, i}
           <div
             class="w-3 bg-purple-500 rounded-full transition-all duration-100"
@@ -308,16 +308,16 @@
         {/each}
       </div>
 
-      <p class="text-xl text-gray-300">Playing target sound...</p>
+      <p class="text-xl text-app-secondary">Playing target sound...</p>
 
       <!-- Turn order -->
       <div>
-        <p class="text-xs text-gray-500 uppercase tracking-widest mb-3">Turn Order</p>
+        <p class="text-xs text-app-faint uppercase tracking-widest mb-3">Turn Order</p>
         <div class="flex gap-3 justify-center flex-wrap">
           {#each turnOrder as t, i}
-            <div class="px-4 py-2 bg-gray-800 rounded-lg text-center min-w-[100px]">
-              <p class="text-xs text-gray-500">{i + 1}</p>
-              <p class="font-semibold text-white">{t.name}</p>
+            <div class="px-4 py-2 bg-app-surface-alt rounded-lg text-center min-w-[100px]">
+              <p class="text-xs text-app-faint">{i + 1}</p>
+              <p class="font-semibold text-app-primary">{t.name}</p>
             </div>
           {/each}
         </div>
@@ -327,11 +327,11 @@
   {:else if subPhase === "turn_recording" || subPhase === "turn_countdown"}
     <!-- Turn announce / countdown -->
     <div class="text-center space-y-8 w-full max-w-3xl">
-      <p class="text-sm text-gray-500 uppercase tracking-widest">
+      <p class="text-sm text-app-faint uppercase tracking-widest">
         Turn {currentTurnIndex + 1} of {totalTurns}
       </p>
-      <h1 class="text-5xl font-black text-white">{currentTurnPlayerName}</h1>
-      <p class="text-2xl text-gray-300">
+      <h1 class="text-5xl font-black text-app-primary">{currentTurnPlayerName}</h1>
+      <p class="text-2xl text-app-secondary">
         {subPhase === "turn_countdown" ? "3...2...1..." : "Get Ready!"}
       </p>
 
@@ -341,11 +341,11 @@
           <div class="px-4 py-2 rounded-lg text-center min-w-[100px]
             {t.id === currentTurnPlayerId ? 'bg-purple-600 border-2 border-purple-400' :
              completedPlayerIds.has(t.id) ? 'bg-green-900 border border-green-600' :
-             'bg-gray-800'}">
-            <p class="font-semibold {t.id === currentTurnPlayerId ? 'text-white' : completedPlayerIds.has(t.id) ? 'text-green-400' : 'text-gray-400'}">
+             'bg-app-surface-alt'}">
+            <p class="font-semibold {t.id === currentTurnPlayerId ? 'text-app-primary' : completedPlayerIds.has(t.id) ? 'text-green-400' : 'text-app-muted'}">
               {t.name}
             </p>
-            <p class="text-xs {completedPlayerIds.has(t.id) ? 'text-green-500' : t.id === currentTurnPlayerId ? 'text-purple-200' : 'text-gray-600'}">
+            <p class="text-xs {completedPlayerIds.has(t.id) ? 'text-green-500' : t.id === currentTurnPlayerId ? 'text-purple-200' : 'text-app-dim'}">
               {completedPlayerIds.has(t.id) ? 'Done' : t.id === currentTurnPlayerId ? 'Up Now' : 'Waiting'}
             </p>
           </div>
@@ -358,9 +358,9 @@
     <div class="text-center space-y-6 w-full max-w-3xl">
       <h1 class="text-3xl font-black text-red-400 animate-pulse">Recording Live!</h1>
 
-      <div class="rounded-2xl bg-gray-800 shadow-2xl p-8 space-y-6">
-        <p class="text-sm text-gray-400 uppercase tracking-widest">Recording</p>
-        <p class="text-5xl font-black text-white">{currentTurnPlayerName}</p>
+      <div class="rounded-2xl bg-app-surface-alt shadow-2xl p-8 space-y-6">
+        <p class="text-sm text-app-muted uppercase tracking-widest">Recording</p>
+        <p class="text-5xl font-black text-app-primary">{currentTurnPlayerName}</p>
 
         <!-- Waveform -->
         <div class="flex items-end gap-1 h-24 justify-center">
@@ -375,8 +375,8 @@
         <!-- Recording indicator -->
         <div class="flex items-center justify-center gap-2">
           <div class="px-4 py-2 bg-red-600 rounded-full flex items-center gap-2">
-            <div class="w-3 h-3 rounded-full bg-white animate-pulse"></div>
-            <span class="text-white text-sm font-bold">
+            <div class="w-3 h-3 rounded-full bg-app-inverse animate-pulse"></div>
+            <span class="text-app-primary text-sm font-bold">
               {playerSubmitted ? 'DONE' : 'REC'}
             </span>
           </div>
@@ -384,7 +384,7 @@
       </div>
 
       <!-- Timer -->
-      <p class="text-5xl font-mono font-black {recordingTimeLeft < 2 ? 'text-red-400' : 'text-white'}">
+      <p class="text-5xl font-mono font-black {recordingTimeLeft < 2 ? 'text-red-400' : 'text-app-primary'}">
         {Math.ceil(recordingTimeLeft)}
       </p>
 
@@ -396,7 +396,7 @@
   {:else if subPhase === "turn_complete"}
     <div class="text-center space-y-4">
       <h1 class="text-3xl font-bold text-green-400">Turn Complete!</h1>
-      <p class="text-xl text-gray-300">
+      <p class="text-xl text-app-secondary">
         {completedPlayerIds.size} of {totalTurns} players recorded
       </p>
     </div>
@@ -412,22 +412,22 @@
           ></div>
         {/each}
       </div>
-      <p class="text-xl text-gray-300">Comparing recordings to the target sound...</p>
+      <p class="text-xl text-app-secondary">Comparing recordings to the target sound...</p>
     </div>
 
   {:else if subPhase === "result_reveal"}
     <!-- Per-player result reveal -->
     <div class="text-center space-y-6 w-full max-w-3xl">
-      <p class="text-sm text-gray-500 uppercase tracking-widest">
+      <p class="text-sm text-app-faint uppercase tracking-widest">
         {revealIsLast ? 'Best Match!' : `Rank ${revealRank} of ${revealTotal}`}
       </p>
 
-      <h1 class="text-4xl font-black text-white">{revealPlayerName}</h1>
+      <h1 class="text-4xl font-black text-app-primary">{revealPlayerName}</h1>
 
       <!-- Amplitude comparison visualization -->
       {#if revealTargetProfile.length > 0 && revealRecordingProfile.length > 0}
         <div class="w-full max-w-2xl mx-auto space-y-2">
-          <div class="flex justify-between text-xs text-gray-500 px-2">
+          <div class="flex justify-between text-xs text-app-faint px-2">
             <span class="flex items-center gap-1.5">
               <span class="w-3 h-3 rounded-sm bg-purple-500 inline-block"></span> Target
             </span>
@@ -435,7 +435,7 @@
               <span class="w-3 h-3 rounded-sm bg-emerald-500 inline-block"></span> Recording
             </span>
           </div>
-          <div class="relative h-40 bg-gray-800 rounded-2xl p-4 flex items-end gap-[2px] overflow-hidden">
+          <div class="relative h-40 bg-app-surface-alt rounded-2xl p-4 flex items-end gap-[2px] overflow-hidden">
             {#each revealTargetProfile as targetVal, i}
               {@const recVal = revealRecordingProfile[i] ?? 0}
               {@const barWidth = `${100 / revealTargetProfile.length}%`}
@@ -456,7 +456,7 @@
               </div>
             {/each}
           </div>
-          <p class="text-xs text-gray-600 text-center">
+          <p class="text-xs text-app-dim text-center">
             Energy envelope comparison &mdash; {revealTargetProfile.length} analysis windows
             {#if revealAlignmentOffset !== 0}
               <span class="text-purple-400 ml-1">
@@ -470,7 +470,7 @@
       <!-- Score visualization -->
       <div class="w-full max-w-md mx-auto space-y-4">
         <!-- Score bar -->
-        <div class="relative h-16 bg-gray-800 rounded-2xl overflow-hidden">
+        <div class="relative h-16 bg-app-surface-alt rounded-2xl overflow-hidden">
           <div
             class="absolute left-0 top-0 bottom-0 rounded-2xl transition-all duration-1000
               {revealScore >= 70 ? 'bg-gradient-to-r from-green-600 to-green-400' :
@@ -479,7 +479,7 @@
             style="width:{revealScore}%"
           ></div>
           <div class="absolute inset-0 flex items-center justify-center">
-            <span class="text-4xl font-black text-white drop-shadow-lg">{revealScore}%</span>
+            <span class="text-4xl font-black text-app-primary drop-shadow-lg">{revealScore}%</span>
           </div>
         </div>
 
@@ -490,7 +490,7 @@
            'Nice try!'}
         </p>
 
-        <p class="text-2xl text-white font-mono">+{revealPoints} points</p>
+        <p class="text-2xl text-app-primary font-mono">+{revealPoints} points</p>
       </div>
     </div>
 
@@ -501,16 +501,16 @@
 
       <div class="space-y-2">
           {#each leaderboard as entry, i}
-            <div class="flex items-center gap-3 bg-gray-800 rounded-xl px-5 py-3">
+            <div class="flex items-center gap-3 bg-app-surface-alt rounded-xl px-5 py-3">
               <span class="w-8 text-center text-2xl font-black
-                {i === 0 ? 'text-yellow-400' : i === 1 ? 'text-gray-300' : i === 2 ? 'text-amber-600' : 'text-gray-500'}">
+                {i === 0 ? 'text-yellow-400' : i === 1 ? 'text-app-secondary' : i === 2 ? 'text-amber-600' : 'text-app-faint'}">
                 {entry.rank}
               </span>
               <PlayerIcon player={state.players.get(entry.playerId)} size={30} />
-              <span class="flex-1 text-xl font-bold text-white">{entry.playerName}</span>
+              <span class="flex-1 text-xl font-bold text-app-primary">{entry.playerName}</span>
 
             <!-- Score bar mini -->
-            <div class="w-32 h-6 bg-gray-700 rounded-full overflow-hidden">
+            <div class="w-32 h-6 bg-app-surface-dim rounded-full overflow-hidden">
               <div
                 class="h-full rounded-full
                   {entry.similarityScore >= 70 ? 'bg-green-500' : entry.similarityScore >= 40 ? 'bg-yellow-500' : 'bg-red-500'}"
@@ -522,21 +522,21 @@
               {entry.similarityScore >= 70 ? 'text-green-400' : entry.similarityScore >= 40 ? 'text-yellow-400' : 'text-red-400'}">
               {entry.similarityScore}%
             </span>
-            <span class="w-20 text-right font-mono text-white">+{entry.points}</span>
+            <span class="w-20 text-right font-mono text-app-primary">+{entry.points}</span>
           </div>
         {/each}
       </div>
 
       <!-- Overall standings -->
-      <div class="bg-gray-800 rounded-xl p-4">
-        <p class="text-xs text-gray-400 uppercase tracking-widest mb-3 text-center">Top 5 Overall Standings</p>
+      <div class="bg-app-surface-alt rounded-xl p-4">
+        <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">Top 5 Overall Standings</p>
         <div class="space-y-1">
           {#each topFivePlayers as p, i}
             <div class="flex items-center gap-3">
-              <span class="w-6 text-center text-gray-500 font-mono text-sm">{i + 1}.</span>
+              <span class="w-6 text-center text-app-faint font-mono text-sm">{i + 1}.</span>
               <PlayerIcon player={p} size={24} />
-              <span class="flex-1 truncate font-semibold text-white">{p.name}</span>
-              <span class="font-mono text-lg font-bold text-white">{p.score}</span>
+              <span class="flex-1 truncate font-semibold text-app-primary">{p.name}</span>
+              <span class="font-mono text-lg font-bold text-app-primary">{p.score}</span>
             </div>
           {/each}
         </div>

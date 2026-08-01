@@ -42,8 +42,8 @@
     <h1 class="text-3xl font-black tracking-tight text-indigo-400">GAMMA</h1>
   </div>
   <div class="w-full max-w-xs space-y-4">
-    <input type="text" placeholder="Room Code" maxlength="4" autocomplete="off" autocapitalize="characters" bind:value={roomCode} class="w-full bg-gray-800 border border-gray-600 rounded-xl px-4 py-3 text-center text-2xl font-mono tracking-widest uppercase focus:outline-none focus:border-indigo-500" data-testid="room-code-input" />
-    <input type="text" placeholder="Your Name" maxlength="20" autocomplete="name" bind:value={name} class="w-full bg-gray-800 border border-gray-600 rounded-xl px-4 py-3 text-lg focus:outline-none focus:border-indigo-500" data-testid="name-input" />
+    <input type="text" placeholder="Room Code" maxlength="4" autocomplete="off" autocapitalize="characters" bind:value={roomCode} class="w-full bg-app-surface-alt border border-app rounded-xl px-4 py-3 text-center text-2xl font-mono tracking-widest uppercase focus:outline-none focus:border-indigo-500" data-testid="room-code-input" />
+    <input type="text" placeholder="Your Name" maxlength="20" autocomplete="name" bind:value={name} class="w-full bg-app-surface-alt border border-app rounded-xl px-4 py-3 text-lg focus:outline-none focus:border-indigo-500" data-testid="name-input" />
     {#if localError || error}<p class="text-red-400 text-sm text-center">{localError || error}</p>{/if}
     <button class="w-full py-4 rounded-xl text-lg font-bold bg-indigo-600 hover:bg-indigo-500 active:scale-95 transition-all {submitting ? 'opacity-50 pointer-events-none' : ''}" on:click={handleJoin} data-testid="join-btn">{submitting ? "Joining..." : "Join Game"}</button>
   </div>
