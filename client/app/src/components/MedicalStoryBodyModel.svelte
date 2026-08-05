@@ -1,7 +1,12 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
-  import * as THREE from "three";
-  import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+
+  // 2.12: three.js (~1.2 MB) is lazy-loaded only when this component mounts.
+  // Type queries below are type-only and erased at compile time.
+  type ThreeModule = typeof import("three");
+  type GLTFLoaderModule = typeof import("three/examples/jsm/loaders/GLTFLoader.js");
+  let THREE: ThreeModule | null = null;
+  let GLTFLoaderCtor: GLTFLoaderModule["GLTFLoader"] | null = null;
 
   export let allowedParts: string[] = [];
   export let selectedPart = "";
@@ -55,13 +60,13 @@
   };
 
   let container: HTMLDivElement;
-  let renderer: THREE.WebGLRenderer | null = null;
-  let scene: THREE.Scene | null = null;
-  let camera: THREE.PerspectiveCamera | null = null;
+  let renderer: import("three").WebGLRenderer | null = null;
+  let scene: import("three").Scene | null = null;
+  let camera: import("three").PerspectiveCamera | null = null;
   let frameId = 0;
   let resizeObserver: ResizeObserver | null = null;
-  let rootGroup: THREE.Group | null = null;
-  let hitboxGroup: THREE.Group | null = null;
+  let rootGroup: import("three").Group | null = null;
+  let hitboxGroup: import("three").Group | null = null;
   let highlightPulse = 0;
   let loadError = "";
   let modelLoaded = false;
@@ -69,9 +74,9 @@
   let dragMoved = false;
   let dragStartX = 0;
   let dragRotationStart = 0;
-  const raycaster = new THREE.Raycaster();
-  const pointer = new THREE.Vector2();
-  const hitboxMap = new Map<string, THREE.Mesh>();
+  let raycaster: import("three").Raycaster | null = null;
+  let pointer: import("three").Vector2 | null = null;
+  const hitboxMap = new Map<string, import("three").Mesh>();
   let renderablePartKey = "";
 
   function getRenderableParts(): string[] {
@@ -81,7 +86,7 @@
 
   function syncHitboxStyles() {
     for (const [part, mesh] of hitboxMap.entries()) {
-      const material = mesh.material as THREE.MeshStandardMaterial;
+      const material = mesh.material as import("three").MeshStandardMaterial;
       const isSelected = part === selectedPart;
       material.color.set(0xf59e0b);
       material.emissive.set(0xf59e0b);
@@ -92,14 +97,14 @@
   }
 
   function rebuildHitboxes() {
-    if (!scene || !rootGroup) return;
+    if (!scene || !rootGroup || !THREE) return;
 
     if (hitboxGroup) {
       rootGroup.remove(hitboxGroup);
       for (const child of hitboxGroup.children) {
-        const mesh = child as THREE.Mesh;
+        const mesh = child as import("three").Mesh;
         mesh.geometry.dispose();
-        (mesh.material as THREE.Material).dispose();
+        (mesh.material as import("three").Material).dispose();
       }
     }
 
@@ -172,7 +177,7 @@
   }
 
   function handleSelection(event: PointerEvent) {
-    if (!interactive || !renderer || !camera || !hitboxGroup) return;
+    if (!interactive || !renderer || !camera || !hitboxGroup || !raycaster || !pointer) return;
 
     const rect = renderer.domElement.getBoundingClientRect();
     pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
@@ -198,7 +203,22 @@
     frameId = requestAnimationFrame(animate);
   }
 
-  onMount(() => {
+  onMount(async () => {
+    // 2.12: lazy-load three.js on demand.
+    try {
+      const [three, gltfModule] = await Promise.all([
+        import("three"),
+        import("three/examples/jsm/loaders/GLTFLoader.js"),
+      ]);
+      THREE = three;
+      GLTFLoaderCtor = gltfModule.GLTFLoader;
+      raycaster = new THREE.Raycaster();
+      pointer = new THREE.Vector2();
+    } catch {
+      loadError = "3D engine failed to load";
+      return;
+    }
+
     scene = new THREE.Scene();
 
     camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100);
@@ -225,7 +245,7 @@
     rootGroup = new THREE.Group();
     scene.add(rootGroup);
 
-    const loader = new GLTFLoader();
+    const loader = new GLTFLoaderCtor!();
     loader.load(
       "/human_dude_guy.glb",
       (gltf) => {
@@ -236,9 +256,6 @@
         const box = new THREE.Box3().setFromObject(model);
         const size = box.getSize(new THREE.Vector3());
         const center = box.getCenter(new THREE.Vector3());
-        const width = Math.max(MODEL_VIEW_BOUNDS.maxX - MODEL_VIEW_BOUNDS.minX, 0.001);
-        const height = Math.max(MODEL_VIEW_BOUNDS.maxY - MODEL_VIEW_BOUNDS.minY, 0.001);
-        const depth = Math.max(MODEL_VIEW_BOUNDS.maxZ - MODEL_VIEW_BOUNDS.minZ, 0.001);
         const scale = Math.min(1.9 / Math.max(size.x, 0.001), 3.36 / Math.max(size.y, 0.001), 0.85 / Math.max(size.z, 0.001));
         model.scale.setScalar(scale);
 

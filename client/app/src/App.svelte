@@ -83,6 +83,10 @@
   let connecting = false;
   let leavingVoluntarily = false;
   let showLeaveConfirm = false;
+  // 2.5: one automatic name-reclaim rejoin per drop before the error overlay.
+  let reconnecting = false;
+  let reconnectAttempted = false;
+  let viewerRoomCode = "";
   // C14: timer for the centralized error-overlay auto-return (see reactive
   // block below). The error overlay says "Returning to start…"; the join/host
   // catch blocks set `error` directly with no timeout, so without this nothing
@@ -181,10 +185,12 @@
     error = "";
     try {
       const r = await doViewerJoin(roomCode);
+      viewerRoomCode = roomCode.toUpperCase();
+      reconnectAttempted = false;
       cleanupRoomListeners = wireRoom(r, {
         onStateChange: (s, p) => { state = s; phase = p as Phase; },
-        onError: (err) => { error = err; setTimeout(() => { if (error) resetToRoleSelect(); }, 4000); },
-        onLeave: (err) => { if (leavingVoluntarily) return; error = err; setTimeout(() => { if (error) resetToRoleSelect(); }, 4000); },
+        onError: (err) => void handleUnexpectedDisconnect(err),
+        onLeave: (err, kicked) => void handleUnexpectedDisconnect(err, kicked),
       });
       room = r;
       myId = r.sessionId;
@@ -215,10 +221,11 @@
     const normalizedRoomCode = roomCode.toUpperCase();
     try {
       const r = await doJoin(normalizedRoomCode, trimmedName);
+      reconnectAttempted = false;
       cleanupRoomListeners = wireRoom(r, {
         onStateChange: (s, p) => { state = s; phase = p as Phase; },
-        onError: (err) => { error = err; setTimeout(() => { if (error) resetToRoleSelect(); }, 4000); },
-        onLeave: (err) => { if (leavingVoluntarily) return; error = err; setTimeout(() => { if (error) resetToRoleSelect(); }, 4000); },
+        onError: (err) => void handleUnexpectedDisconnect(err),
+        onLeave: (err, kicked) => void handleUnexpectedDisconnect(err, kicked),
       });
       room = r;
       myId = r.sessionId;
@@ -244,10 +251,11 @@
     const trimmedName = name.trim();
     try {
       const r = await doHost(trimmedName);
+      reconnectAttempted = false;
       cleanupRoomListeners = wireRoom(r, {
         onStateChange: (s, p) => { state = s; phase = p as Phase; },
-        onError: (err) => { error = err; setTimeout(() => { if (error) resetToRoleSelect(); }, 4000); },
-        onLeave: (err) => { if (leavingVoluntarily) return; error = err; setTimeout(() => { if (error) resetToRoleSelect(); }, 4000); },
+        onError: (err) => void handleUnexpectedDisconnect(err),
+        onLeave: (err, kicked) => void handleUnexpectedDisconnect(err, kicked),
       });
       room = r;
       myId = r.sessionId;
@@ -298,7 +306,55 @@
     clearSession();
     cachedPlayerRoomCode = "";
     joinRoomCodePrefill = "";
+    viewerRoomCode = "";
+    reconnectAttempted = false;
+    reconnecting = false;
     refreshSavedPlayerProfile();
+  }
+
+  /**
+   * 2.5: a mid-game network drop used to kick straight to role-select. The
+   * server holds the slot for `RECONNECT_GRACE_SECONDS` and the name-reclaim
+   * path accepts an immediate same-name rejoin, so attempt ONE automatic
+   * rejoin (player or viewer) before falling back to the error overlay.
+   * Deliberate kicks and voluntary leaves are excluded.
+   */
+  async function handleUnexpectedDisconnect(message: string, wasKicked = false) {
+    if (leavingVoluntarily || reconnecting) return;
+    if (wasKicked || reconnectAttempted) {
+      // Fall through to the error overlay — a host kick is deliberate, and a
+      // second drop in one session gets no further auto-retry.
+      error = message;
+      return;
+    }
+    reconnectAttempted = true;
+
+    const canRejoin = role === "player"
+      ? Boolean(cachedPlayerRoomCode && savedPlayerName)
+      : role === "viewer" && Boolean(viewerRoomCode);
+    if (!canRejoin) {
+      error = message;
+      return;
+    }
+
+    // Detach the old (dead) room's listeners before re-wiring a fresh join.
+    cleanupRoomListeners?.();
+    cleanupRoomListeners = null;
+    reconnecting = true;
+    try {
+      if (role === "player") {
+        await onJoin(cachedPlayerRoomCode, savedPlayerName);
+      } else if (role === "viewer") {
+        await viewerJoinRoom(viewerRoomCode);
+      }
+      // Success — onJoin/viewerJoinRoom re-wired a fresh room.
+      reconnectAttempted = false;
+      reconnecting = false;
+    } catch {
+      // The room may be gone (host ended it) or the server unreachable.
+      reconnecting = false;
+      error = message;
+    }
   }
 
   function endGameToLobby() {
@@ -423,18 +479,18 @@
     <FloatingBackground dark={$isDark} />
   {/if}
 
-  <!-- Theme toggle — visible in lobby/pre-game phases -->
-  {#if showBackground}
-    <div class={`fixed top-3 ${themeTogglePositionClass} z-50`}>
-      <ThemeToggle />
-    </div>
-  {/if}
+  <!-- Theme toggle — ALWAYS visible, including in-game, so a player stuck in a
+       light-broken game can switch back to dark without leaving the room. -->
+  <div class={`fixed top-3 ${themeTogglePositionClass} z-50`}>
+    <ThemeToggle />
+  </div>
 
   <!-- ── Leave Room button (visible when connected to a room) ──── -->
   {#if room && state && !error}
     <button
       class={`fixed top-3 ${leaveButtonPositionClass} z-50 w-9 h-9 flex items-center justify-center rounded-lg bg-app-overlay border border-app text-app-muted hover:text-app-primary hover:bg-app-dim active:bg-red-900 transition-colors`}
       title="Leave room"
+      aria-label="Leave room"
       on:click={() => (showLeaveConfirm = true)}
     >
       <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 20 20" fill="currentColor">
@@ -454,6 +510,9 @@
   <!-- ── Leave confirmation dialog ─────────────────────────────── -->
   {#if showLeaveConfirm}
     <div class="fixed inset-0 z-[100] flex items-center justify-center bg-black/60"
+         role="button"
+         tabindex="0"
+         on:keydown={(e) => { if (e.key === "Enter" || e.key === " ") showLeaveConfirm = false; }}
          on:click|self={() => (showLeaveConfirm = false)}>
       <div class="bg-app-surface border border-app rounded-2xl p-6 mx-6 max-w-xs w-full text-center space-y-4 shadow-2xl">
         <h3 class="text-lg font-bold text-app-primary">Leave room?</h3>
@@ -484,8 +543,17 @@
     </div>
   {/if}
 
+  <!-- ── Reconnecting overlay (2.5) ────────────────────────────────── -->
+  {#if reconnecting}
+    <div class="flex-1 flex items-center justify-center p-6">
+      <div class="text-center space-y-4">
+        <p class="text-2xl animate-pulse text-indigo-400">Reconnecting...</p>
+        <p class="text-app-faint text-sm">Connection lost — reclaiming your spot.</p>
+      </div>
+    </div>
+
   <!-- ── Error overlay ─────────────────────────────────────────────── -->
-  {#if error}
+  {:else if error}
     <div class="flex-1 flex items-center justify-center p-6">
       <div class="text-center space-y-4">
         <p class="text-red-400 text-xl">{error}</p>
@@ -528,7 +596,6 @@
               placeholder="ROOM CODE"
               maxlength="4"
               class="text-center text-4xl font-mono tracking-[0.3em] w-56 bg-app-surface-alt border-2 border-app rounded-xl px-4 py-3 text-app-primary uppercase focus:border-indigo-500 focus:outline-none"
-              autofocus
             />
             <button
               type="submit"

@@ -71,7 +71,10 @@
   --text-secondary: #374151;   /* gray-700 */
   --text-muted:     #6b7280;   /* gray-500 */
   --text-faint:     #9ca3af;   /* gray-400 */
-  --text-dim:       #d1d5db;   /* gray-300 */
+  /* 2.6: was #d1d5db (gray-300) — near-white on light surfaces, making every
+   * disabled button (bg-app-surface-alt + text-app-dim) invisible. Mid-gray
+   * keeps it the lowest-contrast token while staying legible. */
+  --text-dim:       #6b7280;   /* gray-500 */
 
   /* ── Borders ──────────────────────────────────────────────────── */
   --border-default: #e5e7eb;   /* gray-200 */
@@ -210,6 +213,10 @@ body {
 .light .text-amber-50  { color: #451a03 !important; }
 .light .bg-amber-900   { background-color: #fef3c7 !important; }
 .light .bg-amber-950   { background-color: #fffbeb !important; }
+.light .bg-amber-950\/30 { background-color: rgba(255,251,235,0.4) !important; }
+.light .text-amber-50\/80  { color: rgba(120,53,15,0.8) !important; }
+.light .text-amber-100\/80 { color: rgba(120,53,15,0.8) !important; }
+.light .text-amber-200\/80 { color: rgba(146,64,14,0.8) !important; }
 .light .border-amber-500\/20 { border-color: rgba(245,158,11,0.3) !important; }
 .light .border-amber-500\/25 { border-color: rgba(245,158,11,0.35) !important; }
 .light .border-amber-900\/40 { border-color: rgba(120,53,15,0.3) !important; }
@@ -218,7 +225,12 @@ body {
 .light .text-red-100 { color: #7f1d1d !important; }
 .light .text-red-200 { color: #991b1b !important; }
 .light .text-red-300 { color: #b91c1c !important; }
+.light .text-red-50  { color: #7f1d1d !important; }
 .light .bg-red-950   { background-color: #fef2f2 !important; }
+.light .bg-red-950\/30 { background-color: rgba(254,242,242,0.4) !important; }
+.light .text-red-50\/80  { color: rgba(127,29,29,0.8) !important; }
+.light .text-red-100\/80 { color: rgba(127,29,29,0.8) !important; }
+.light .text-red-200\/80 { color: rgba(153,27,27,0.8) !important; }
 .light .border-red-500\/20 { border-color: rgba(239,68,68,0.3) !important; }
 .light .border-red-500\/25 { border-color: rgba(239,68,68,0.35) !important; }
 .light .border-red-500\/30 { border-color: rgba(239,68,68,0.4) !important; }
@@ -379,6 +391,85 @@ body {
 .light .via-stone-900  { --tw-gradient-stops: var(--tw-gradient-from), #f5f5f4 var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
 .light .to-stone-900   { --tw-gradient-to: #f5f5f4 !important; }
 
+/* ── Additional instruction-slide gradients (2.1) ───────────────────────────
+ * The prior pass covered only `*-900` color-family stops. Slides that use
+ * slate/gray/zinc or `*-950` stops stayed dark while slide text was darkened
+ * in light mode (~1.5–2.5:1). Map them to pastel stops too.
+ */
+.light .from-slate-900 { --tw-gradient-from: #f1f5f9 !important; }
+.light .via-slate-900  { --tw-gradient-stops: var(--tw-gradient-from), #f1f5f9 var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
+.light .to-slate-900   { --tw-gradient-to: #f1f5f9 !important; }
+.light .via-slate-800  { --tw-gradient-stops: var(--tw-gradient-from), #e2e8f0 var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
+.light .from-gray-900  { --tw-gradient-from: #f3f4f6 !important; }
+.light .via-gray-900   { --tw-gradient-stops: var(--tw-gradient-from), #f3f4f6 var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
+.light .from-zinc-900  { --tw-gradient-from: #f4f4f5 !important; }
+.light .via-zinc-900   { --tw-gradient-stops: var(--tw-gradient-from), #f4f4f5 var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
+.light .to-zinc-900    { --tw-gradient-to: #f4f4f5 !important; }
+.light .from-amber-950 { --tw-gradient-from: #fffbeb !important; }
+.light .via-amber-950  { --tw-gradient-stops: var(--tw-gradient-from), #fffbeb var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
+.light .to-amber-950   { --tw-gradient-to: #fffbeb !important; }
+.light .from-orange-950 { --tw-gradient-from: #fff7ed !important; }
+.light .via-orange-950  { --tw-gradient-stops: var(--tw-gradient-from), #fff7ed var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
+.light .to-orange-950   { --tw-gradient-to: #fff7ed !important; }
+.light .from-red-950 { --tw-gradient-from: #fef2f2 !important; }
+.light .via-red-950  { --tw-gradient-stops: var(--tw-gradient-from), #fef2f2 var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
+.light .to-red-950   { --tw-gradient-to: #fef2f2 !important; }
+.light .from-yellow-950 { --tw-gradient-from: #fefce8 !important; }
+.light .via-yellow-950  { --tw-gradient-stops: var(--tw-gradient-from), #fefce8 var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
+.light .to-yellow-950   { --tw-gradient-to: #fefce8 !important; }
+.light .from-gray-950 { --tw-gradient-from: #f9fafb !important; }
+.light .via-gray-950  { --tw-gradient-stops: var(--tw-gradient-from), #f9fafb var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
+.light .to-gray-950   { --tw-gradient-to: #f9fafb !important; }
+.light .from-zinc-950 { --tw-gradient-from: #fafafa !important; }
+.light .via-zinc-950  { --tw-gradient-stops: var(--tw-gradient-from), #fafafa var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
+.light .to-zinc-950   { --tw-gradient-to: #fafafa !important; }
+.light .from-sky-950 { --tw-gradient-from: #f0f9ff !important; }
+.light .via-sky-950  { --tw-gradient-stops: var(--tw-gradient-from), #f0f9ff var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
+.light .to-sky-950   { --tw-gradient-to: #f0f9ff !important; }
+
+
+/* ── Remaining `bg-{color}-950` panel variants (2.2) ──────────────────────────
+ * Phase cards that use `*-950` + opacity variants stayed dark in light mode;
+ * map them to pastel tints so `text-{color}-100` labels are readable.
+ */
+.light .bg-amber-950\/12 { background-color: rgba(255,251,235,0.22) !important; }
+.light .bg-amber-950\/15 { background-color: rgba(255,251,235,0.25) !important; }
+.light .bg-amber-950\/20 { background-color: rgba(255,251,235,0.3) !important; }
+.light .bg-amber-950\/40 { background-color: rgba(255,251,235,0.5) !important; }
+.light .bg-amber-950\/42 { background-color: rgba(255,251,235,0.52) !important; }
+.light .bg-amber-950\/85 { background-color: rgba(255,251,235,0.95) !important; }
+.light .bg-blue-950\/35 { background-color: rgba(239,246,255,0.45) !important; }
+.light .bg-cyan-950\/12 { background-color: rgba(236,254,255,0.22) !important; }
+.light .bg-cyan-950\/20 { background-color: rgba(236,254,255,0.3) !important; }
+.light .bg-cyan-950\/38 { background-color: rgba(236,254,255,0.48) !important; }
+.light .bg-emerald-950\/15 { background-color: rgba(236,253,245,0.25) !important; }
+.light .bg-emerald-950\/20 { background-color: rgba(236,253,245,0.3) !important; }
+.light .bg-emerald-950\/25 { background-color: rgba(236,253,245,0.35) !important; }
+.light .bg-emerald-950\/30 { background-color: rgba(236,253,245,0.4) !important; }
+.light .bg-fuchsia-950\/12 { background-color: rgba(253,244,255,0.22) !important; }
+.light .bg-fuchsia-950\/15 { background-color: rgba(253,244,255,0.25) !important; }
+.light .bg-fuchsia-950\/20 { background-color: rgba(253,244,255,0.3) !important; }
+.light .bg-fuchsia-950\/35 { background-color: rgba(253,244,255,0.45) !important; }
+.light .bg-fuchsia-950\/40 { background-color: rgba(253,244,255,0.5) !important; }
+.light .bg-indigo-950\/15 { background-color: rgba(238,242,255,0.25) !important; }
+.light .bg-indigo-950\/20 { background-color: rgba(238,242,255,0.3) !important; }
+.light .bg-indigo-950\/30 { background-color: rgba(238,242,255,0.4) !important; }
+.light .bg-indigo-950\/40 { background-color: rgba(238,242,255,0.5) !important; }
+.light .bg-purple-950\/30 { background-color: rgba(250,245,255,0.4) !important; }
+.light .bg-red-950\/20 { background-color: rgba(254,242,242,0.3) !important; }
+.light .bg-red-950\/35 { background-color: rgba(254,242,242,0.45) !important; }
+.light .bg-red-950\/50 { background-color: rgba(254,242,242,0.6) !important; }
+.light .bg-red-950\/60 { background-color: rgba(254,242,242,0.7) !important; }
+.light .bg-rose-950\/12 { background-color: rgba(255,241,242,0.22) !important; }
+.light .bg-rose-950\/40 { background-color: rgba(255,241,242,0.5) !important; }
+.light .bg-sky-950\/15 { background-color: rgba(240,249,255,0.25) !important; }
+.light .bg-sky-950\/25 { background-color: rgba(240,249,255,0.35) !important; }
+.light .bg-sky-950\/80 { background-color: rgba(240,249,255,0.9) !important; }
+.light .bg-violet-950\/15 { background-color: rgba(245,243,255,0.25) !important; }
+.light .bg-violet-950\/20 { background-color: rgba(245,243,255,0.3) !important; }
+.light .bg-violet-950\/25 { background-color: rgba(245,243,255,0.35) !important; }
+.light .bg-yellow-950\/30 { background-color: rgba(254,252,232,0.4) !important; }
+
 /* ── Indigo text/backgrounds (app chrome accent) ───────────────────────────── */
 .light .text-indigo-400   { color: #4f46e5 !important; }  /* → indigo-600 (better contrast) */
 .light .text-indigo-300   { color: #4338ca !important; }  /* → indigo-700 */
@@ -405,6 +496,23 @@ body {
 /* White borders on art need contrast on light bg */
 .light .border-white\/10 { border-color: rgba(0,0,0,0.1) !important; }
 
+/* ── Scoreboard leader row (2.4) ─────────────────────────────────────────────
+ * Keeps indigo-600 bg + white text in both modes (avoids the `.light
+ * .text-white` override that would make the text dark-on-dark in light mode).
+ */
+.scoreboard-leader {
+  background-color: #4f46e5; /* indigo-600 */
+  color: #ffffff;
+}
+
+/* ── Tier Ranking D-tier tile (M19) ──────────────────────────────────────────
+ * The D tier uses a dark slate→gray tile in BOTH modes; its label must stay
+ * white in light mode where `text-app-primary` would go dark.
+ */
+.tier-d-text {
+  color: #ffffff;
+}
+
 /* Semantic dark-900 backgrounds → light pastel equivalents */
 .light .bg-red-900    { background-color: #fee2e2 !important; }  /* → red-100 */
 .light .bg-red-900\/50 { background-color: rgba(254,226,226,0.6) !important; }
@@ -426,6 +534,30 @@ body {
 .light .bg-emerald-900    { background-color: #d1fae5 !important; }  /* → emerald-100 */
 .light .bg-emerald-900\/40 { background-color: rgba(209,250,229,0.5) !important; }
 .light .bg-emerald-900\/30 { background-color: rgba(209,250,229,0.4) !important; }
+
+/* ── Missing in-game `bg-{color}-900` panels (2.2) ─────────────────────────
+ * Phase cards / labels that use these stayed dark in light mode while their
+ * `text-{color}-100` labels were darkened → dark text on dark panels.
+ */
+.light .bg-orange-900 { background-color: #ffedd5 !important; }  /* → orange-100 */
+.light .bg-cyan-900 { background-color: #cffafe !important; }    /* → cyan-100 */
+.light .bg-cyan-900\/60 { background-color: rgba(207,250,254,0.7) !important; }
+.light .bg-cyan-900\/40 { background-color: rgba(207,250,254,0.5) !important; }
+.light .bg-cyan-900\/20 { background-color: rgba(207,250,254,0.3) !important; }
+.light .bg-violet-900\/40 { background-color: rgba(237,233,254,0.5) !important; }
+.light .bg-fuchsia-900\/40 { background-color: rgba(250,232,255,0.5) !important; }
+.light .bg-fuchsia-900\/25 { background-color: rgba(250,232,255,0.35) !important; }
+.light .bg-purple-900 { background-color: #f3e8ff !important; }  /* → purple-100 */
+.light .bg-purple-900\/60 { background-color: rgba(243,232,255,0.7) !important; }
+.light .bg-blue-900\/60 { background-color: rgba(219,234,254,0.7) !important; }
+.light .bg-blue-900\/30 { background-color: rgba(219,234,254,0.4) !important; }
+.light .bg-sky-900\/40 { background-color: rgba(224,242,254,0.5) !important; }
+.light .bg-amber-900\/60 { background-color: rgba(254,243,199,0.7) !important; }
+.light .bg-amber-900\/40 { background-color: rgba(254,243,199,0.5) !important; }
+.light .bg-amber-900\/20 { background-color: rgba(254,243,199,0.3) !important; }
+.light .bg-pink-900\/30 { background-color: rgba(252,231,243,0.4) !important; }
+.light .bg-rose-900 { background-color: #ffe4e6 !important; }     /* → rose-100 */
+.light .bg-teal-900 { background-color: #ccfbf1 !important; }    /* → teal-100 */
 
 /* ── Western Standoff keeps a dark western palette in light mode ───────────── */
 .light .western-standoff-theme {

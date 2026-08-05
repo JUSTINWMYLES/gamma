@@ -108,6 +108,12 @@ export async function createTTSJob(payload: {
   text: string;
   priority: "blocker" | "next" | "background";
   estimatedSpeechMs: number;
+  /**
+   * Deterministic key (`roomId:roundId:playerId`) so a retried POST after a
+   * client-side timeout resolves to the SAME job instead of creating a
+   * duplicate synthesis (2.19 / T15).
+   */
+  idempotencyKey?: string;
 }): Promise<TTSJobResponse | null> {
   return fetchJson<TTSJobResponse>("/tts/jobs", {
     method: "POST",

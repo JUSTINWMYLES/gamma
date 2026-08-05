@@ -177,7 +177,6 @@ export default class TapSpeedGame extends BaseGame {
   protected override async onLoad(): Promise<void> {
     // Reset all player state
     for (const p of this.room.state.players.values()) {
-      p.score = 0;
       p.isReady = false;
       p.isEliminated = false;
       p.currentMatchOpponentId = "";
@@ -611,6 +610,11 @@ export default class TapSpeedGame extends BaseGame {
     this._clearMatchIntervals();
     for (const t of this._extraTimers) clearTimeout(t);
     this._extraTimers = [];
+    // Resolve a pending match promise so an aborted match (host
+    // end_game_to_lobby mid-round) doesn't leave the async round runner hung.
+    if (this.matchResolve) {
+      this.matchResolve();
+    }
     this.currentMatch = null;
     this.currentMultiMatch = null;
     this.matchResolve = null;

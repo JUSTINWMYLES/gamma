@@ -13,6 +13,7 @@
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
+  import { requestRoundState } from "../roundStateSync";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
 
   export let room: Room;
@@ -32,7 +33,6 @@
   let windowTimeLeft = 0;
   let windowEndTime = 0;
   let windowTimer: ReturnType<typeof setInterval> | null = null;
-  let oddPrompt = "";  // Shown to everyone during observation
 
   // Pause
   let pauseTimeLeft = 0;
@@ -79,11 +79,10 @@
     totalVoters = data.voterCount;
   }
 
-  function onWindowStart(data: { windowNumber: number; totalWindows: number; durationMs: number; serverTimestamp: number; oddPrompt: string }) {
+  function onWindowStart(data: { windowNumber: number; totalWindows: number; durationMs: number; serverTimestamp: number }) {
     subPhase = "observing";
     currentWindow = data.windowNumber;
     totalWindows = data.totalWindows;
-    oddPrompt = data.oddPrompt;
 
     windowEndTime = data.serverTimestamp + data.durationMs;
     windowTimeLeft = Math.max(0, (windowEndTime - Date.now()) / 1000);
@@ -151,6 +150,9 @@
   // ── Lifecycle ─────────────────────────────────────────────────────
 
   onMount(() => {
+    // M21 (theme #1): a TV that remounted mid-round missed `window_start`.
+    requestRoundState(room);
+
     unsubs = [
       room.onMessage("phase_info", onPhaseInfo),
       room.onMessage("voting_open", onVotingOpen),
@@ -213,12 +215,8 @@
       <p class="text-8xl font-mono font-black text-app-primary" data-testid="tv-window-timer">
         {Math.ceil(windowTimeLeft)}
       </p>
-      {#if oddPrompt}
-        <div class="bg-indigo-900/50 border border-indigo-600 rounded-xl p-4 max-w-md mx-auto">
-          <p class="text-xs text-game-accent uppercase tracking-widest mb-2">The Odd One Out's Action</p>
-          <p class="text-xl text-indigo-200 font-semibold">{oddPrompt}</p>
-        </div>
-      {/if}
+      <!-- 2.10: the odd player's action is NOT shown on the TV anymore — it
+           leaked the secret to everyone and gutted the deduction loop. -->
       <p class="text-lg text-app-secondary">Watch each other carefully... vote on your phones when ready!</p>
 
       <!-- Live vote progress during observation -->

@@ -216,7 +216,9 @@
     A: "text-emerald-950",
     B: "text-blue-950",
     C: "text-violet-950",
-    D: "text-app-primary",
+    // M19: the D tier keeps a dark slate→gray tile; `text-app-primary` turns
+    // dark in light mode (dark-on-dark). `tier-d-text` stays white in both.
+    D: "tier-d-text",
   };
 </script>
 
@@ -290,7 +292,7 @@
       <div class="flex gap-4 justify-center mt-2">
         {#each TIERS as tier}
           <div class="flex items-center gap-1">
-            <span class="w-6 h-6 rounded font-black text-sm text-app-primary flex items-center justify-center {TIER_BG[tier]}">{tier}</span>
+            <span class="w-6 h-6 rounded font-black text-sm flex items-center justify-center {TIER_BG[tier]} {TIER_TEXT[tier]}">{tier}</span>
           </div>
         {/each}
       </div>

@@ -292,3 +292,30 @@ describe("EscapeMazeGame position sync", () => {
     });
   });
 });
+
+describe("team-mode fallback (2.8)", () => {
+  it("stays in team mode when every active player has motion and count is a multiple of 4", async () => {
+    const room = createRoomStub(["p1", "p2", "p3", "p4"], "team");
+    const game = new EscapeMazeGame(room) as any;
+    await game.onLoad();
+    expect(game.gameMode).toBe("team");
+    expect(room.state.resolvedGameMode).toBe("team");
+  });
+
+  it("falls back to individual when any active player lacks motion", async () => {
+    const room = createRoomStub(["p1", "p2", "p3", "p4"], "team");
+    room.state.players.get("p4").motionPermission = "denied";
+    const game = new EscapeMazeGame(room) as any;
+    await game.onLoad();
+    expect(game.gameMode).toBe("individual");
+    // M14: expose the resolved mode so instructions match what actually runs.
+    expect(room.state.resolvedGameMode).toBe("individual");
+  });
+
+  it("falls back to individual when the motion-ready count is not a multiple of 4", async () => {
+    const room = createRoomStub(["p1", "p2", "p3", "p4", "p5", "p6"], "team");
+    const game = new EscapeMazeGame(room) as any;
+    await game.onLoad();
+    expect(game.gameMode).toBe("individual");
+  });
+});

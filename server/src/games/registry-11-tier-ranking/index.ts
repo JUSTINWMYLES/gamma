@@ -62,11 +62,17 @@ interface TierRankingInput {
   category?: string;
   entry?: string;
   rankings?: { item: string; tier: string }[];
+  /** M4/S28: round number echoed back so stale submissions are rejected. */
+  roundToken?: number;
 }
 
 // ── Per-round tracking ────────────────────────────────────────────────────────
 
 interface RoundData {
+  /** M4/S28: round number the submission inputs must match, so a stale
+   * `tr_submit_rankings` from a previous round can't lock a player out of the
+   * next round with 0 points. */
+  roundToken: number;
   chooserId: string;
   category: string | null;
   /** Accepted unique entries (original casing for display). */
@@ -115,7 +121,6 @@ export default class TierRankingGame extends BaseGame {
 
   protected override async onLoad(): Promise<void> {
     for (const p of this.room.state.players.values()) {
-      p.score = 0;
       p.isReady = false;
       p.isEliminated = false;
     }
@@ -137,6 +142,7 @@ export default class TierRankingGame extends BaseGame {
     const chooserName = this.room.state.players.get(chooserId)?.name ?? "Unknown";
 
     this.round = {
+      roundToken: roundNum,
       chooserId,
       category: null,
       entries: [],
@@ -232,10 +238,10 @@ export default class TierRankingGame extends BaseGame {
         this._handleSetCategory(client, input.category);
         break;
       case "tr_submit_entry":
-        this._handleSubmitEntry(client, input.entry);
+        this._handleSubmitEntry(client, input.entry, input.roundToken);
         break;
       case "tr_submit_rankings":
-        this._handleSubmitRankings(client, input.rankings);
+        this._handleSubmitRankings(client, input.rankings, input.roundToken);
         break;
     }
   }
@@ -385,9 +391,12 @@ export default class TierRankingGame extends BaseGame {
     resolve(normalized);
   }
 
-  private _handleSubmitEntry(client: Client, entry: string | undefined): void {
+  private _handleSubmitEntry(client: Client, entry: string | undefined, roundToken?: number): void {
     const rd = this.round;
     if (!rd || !this.entryPhaseResolve) return;
+
+    // M4/S28: reject a submission for a stale/different round.
+    if (roundToken !== rd.roundToken) return;
 
     if (rd.entryPlayersSubmitted.has(client.sessionId)) {
       this.send(client.sessionId, "tr_entry_ack", {
@@ -444,10 +453,13 @@ export default class TierRankingGame extends BaseGame {
   private _handleSubmitRankings(
     client: Client,
     rankings: { item: string; tier: string }[] | undefined,
+    roundToken?: number,
   ): void {
     const rd = this.round;
     if (!rd || !this.rankingResolve) return;
     if (!rankings || !Array.isArray(rankings)) return;
+    // M4/S28: reject a submission for a stale/different round.
+    if (roundToken !== rd.roundToken) return;
 
     // Already submitted
     if (rd.rankingsSubmitted.has(client.sessionId)) return;

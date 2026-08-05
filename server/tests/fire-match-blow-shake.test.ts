@@ -292,3 +292,76 @@ describe("FireMatchBlowShakeGame update broadcasts", () => {
     );
   });
 });
+
+describe("FireMatchBlowShakeGame round-state sync (theme #1)", () => {
+  it("re-sends fire_round_start with current progress to a mid-round reconnect", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-04-27T00:00:00.000Z"));
+
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new FireMatchBlowShakeGame(room) as any;
+
+    game.lastRoundStart = {
+      round: 1,
+      totalDurationMs: 60_000,
+      serverTimestamp: Date.now(),
+      stageTargets: [12, 18, 50, 30],
+    };
+    setPlayerProgress(game, "p1", {
+      stageIndex: 1,
+      current: 5,
+      target: 18,
+      totalContribution: 5,
+    });
+    setPlayerProgress(game, "p2", {
+      stageIndex: 4,
+      current: 0,
+      target: 30,
+      totalContribution: 40,
+      finished: true,
+      finishedAt: 1,
+    });
+
+    const client = getClient(room, "p1");
+    game.sendRoundStateSync(client);
+
+    expect(client.send).toHaveBeenCalledWith(
+      "fire_round_start",
+      expect.objectContaining({
+        round: 1,
+        totalStages: 4,
+        totalDurationMs: 60_000,
+        serverTimestamp: expect.any(Number),
+        players: expect.arrayContaining([
+          expect.objectContaining({
+            playerId: "p1",
+            stage: "blow",
+            current: 5,
+            target: 18,
+            finished: false,
+          }),
+          expect.objectContaining({
+            playerId: "p2",
+            stage: "extinguish",
+            finished: true,
+          }),
+        ]),
+      }),
+    );
+  });
+
+  it("is a no-op outside an active round", () => {
+    const room = createRoomStub(["p1"]);
+    room.state.phase = "scoreboard";
+    const game = new FireMatchBlowShakeGame(room) as any;
+    game.lastRoundStart = {
+      round: 1,
+      totalDurationMs: 60_000,
+      serverTimestamp: 0,
+      stageTargets: [12, 18, 50, 30],
+    };
+    const client = getClient(room, "p1");
+    game.sendRoundStateSync(client);
+    expect(client.send).not.toHaveBeenCalled();
+  });
+});

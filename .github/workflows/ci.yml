@@ -5,6 +5,12 @@ on:
     branches: [main, develop]
   pull_request:
 
+# M30: cancel a superseded run for the same branch/PR so concurrent pushes
+# don't pile up redundant CI jobs.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -24,11 +30,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Q11: the root `lint` script lints server + client TS/Svelte. Run it
-      # non-blocking so pre-existing warnings/errors surface without failing
-      # the build while we pay down the backlog.
+      # Q11/2.15: the root `lint` script lints server + client TS/Svelte.
+      # Previously run with continue-on-error:true, so a red lint was invisible
+      # to CI. Now gating: any ERROR fails the job (warnings remain non-fatal
+      # until the backlog is cleared).
       - name: ESLint (server + client)
-        continue-on-error: true
         run: npm run lint
 
       - name: Type-check server (src)
@@ -135,6 +141,13 @@ jobs:
         run: go test ./...
         working-directory: operator
 
+      # M9: the fake-client tests never exercise apiserver admission (CEL
+      # rules, immutable fields). Run the envtest suite against a real
+      # kube-apiserver + etcd so those validations are covered in CI.
+      - name: Run operator envtest suite
+        run: make test-envtest
+        working-directory: operator
+
       # D25: Go vulnerability scanning. The vuln database is fetched at run
       # time, so the tool itself is installed at @latest to avoid stale checks.
       # Non-blocking: govulncheck flags stdlib + transitive module CVEs that
@@ -227,7 +240,9 @@ jobs:
         run: docker build -t gamma-${{ matrix.name }}:ci -f ${{ matrix.dockerfile }} ${{ matrix.context }}
 
       - name: Trivy vulnerability scan
-        continue-on-error: true
+        # M29: this used to run with continue-on-error:true, silently
+        # contradicting the comment above ("Fails on fixable HIGH/CRITICAL").
+        # exit-code:1 + ignore-unfixed:true now actually gate the build.
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: gamma-${{ matrix.name }}:ci

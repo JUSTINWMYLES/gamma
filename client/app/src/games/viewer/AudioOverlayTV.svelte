@@ -19,6 +19,7 @@
   import type { RoomState } from "../../../../shared/types";
   import { getServerHttpBaseUrl } from "../../../../shared/colyseusClient";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
   export let state: RoomState;
@@ -257,7 +258,7 @@
     }, 100);
   }
 
-  function onRecordingSubmitted(_data: { playerId: string }) {
+  function onRecordingSubmitted() {
     if (recordingTimer) {
       clearInterval(recordingTimer);
       recordingTimer = null;
@@ -345,6 +346,10 @@
   // ── Lifecycle ───────────────────────────────────────────────────
 
   onMount(() => {
+    // M21 (theme #1): a TV that remounted mid-round missed the phase
+    // broadcasts; ask the server to re-send the current phase.
+    requestRoundState(room);
+
     unsubs = [
       room.onMessage("category_selection_start", onCategorySelectionStart),
       room.onMessage("category_chosen", onCategoryChosen),
@@ -519,7 +524,7 @@
       <!-- Audio waveform indicator -->
       {#if !recorderSubmitted}
         <div class="flex items-end gap-1 h-10 justify-center">
-          {#each Array(16) as _, i}
+          {#each Array.from({ length: 16 }, (_, i) => i) as i}
             <div
               class="w-2 bg-red-500/60 rounded-full animate-pulse"
               style="height:{15 + Math.random() * 85}%;animation-delay:{i * 0.06}s;animation-duration:{0.3 + Math.random() * 0.5}s"
@@ -561,7 +566,7 @@
         {#if !playbackIntroOnly}
           <div class="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/60 to-transparent p-4">
             <div class="flex items-end gap-1 h-8 justify-center">
-              {#each Array(20) as _, i}
+              {#each Array.from({ length: 20 }, (_, i) => i) as i}
                 <div
                   class="w-1.5 bg-purple-400/70 rounded-full animate-pulse"
                   style="height:{10 + Math.random() * 90}%;animation-delay:{i * 0.05}s;animation-duration:{0.3 + Math.random() * 0.4}s"

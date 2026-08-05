@@ -23,6 +23,7 @@ vi.mock("../src/games/registry-45-news-broadcast/ttsApiClient", () => ({
 }));
 
 import NewsBroadcastGame from "../src/games/registry-45-news-broadcast";
+import { BUFFERING_MAX_WAIT_MS } from "../src/games/registry-45-news-broadcast/newsBroadcastLogic";
 import {
   createTTSJob as mockCreateTTSJob,
   getTTSJob as mockGetTTSJob,
@@ -276,11 +277,11 @@ describe("NewsBroadcastGame TTS flow", () => {
       const waitPromise = game._waitForInitialReady().then(() => {
         elapsedAtResolve = Date.now() - start;
       });
-      await vi.advanceTimersByTimeAsync(70_000);
+      await vi.advanceTimersByTimeAsync(50_000);
       await waitPromise;
 
-      expect(elapsedAtResolve).toBeGreaterThanOrEqual(60_000);
-      expect(elapsedAtResolve).toBeLessThan(70_000);
+      expect(elapsedAtResolve).toBeGreaterThanOrEqual(BUFFERING_MAX_WAIT_MS);
+      expect(elapsedAtResolve).toBeLessThan(50_000);
     });
   });
 

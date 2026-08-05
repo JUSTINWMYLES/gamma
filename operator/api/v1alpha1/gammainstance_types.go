@@ -40,6 +40,11 @@ type GammaInstanceSpec struct {
 }
 
 // ServerSpec defines the desired state for the Gamma server component.
+// M11: CEL validation — >1 replica without the colyseus-proxy annotation used
+// to only surface as a permanent Failed phase at reconcile time. (The
+// null-coalesce `?? {}` form is NOT accepted by the apiserver's CEL compiler,
+// so use `has()` + `in` — verified by the envtest suite, M9.)
+// +kubebuilder:validation:XValidation:rule="self.replicas == 1 || (has(self.annotations) && 'gamma.io/colyseus-proxy' in self.annotations)",message="server.replicas > 1 requires the gamma.io/colyseus-proxy annotation (multi-replica needs a @colyseus/proxy layer)"
 type ServerSpec struct {
 	// Container image for the Gamma Colyseus server.
 	Image string `json:"image"`
@@ -361,6 +366,9 @@ type IngressTLSSpec struct {
 }
 
 // AutoscalingSpec defines autoscaling settings for server pods.
+// M11: CEL validation — an HPA with max < min previously only surfaced as a
+// permanent Failed phase after the apiserver rejected the HPA.
+// +kubebuilder:validation:XValidation:rule="self.maxReplicas >= self.minReplicas",message="autoscaling.maxReplicas must be >= autoscaling.minReplicas"
 type AutoscalingSpec struct {
 	// Whether to create an HPA for the server deployment.
 	Enabled bool `json:"enabled"`

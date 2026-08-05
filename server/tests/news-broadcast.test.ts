@@ -75,8 +75,10 @@ describe("constants", () => {
     expect(LOGO_CREATION_DURATION_MS).toBe(120_000);
   });
 
-  it("BUFFERING_MAX_WAIT_MS is 60_000", () => {
-    expect(BUFFERING_MAX_WAIT_MS).toBe(60_000);
+  // M38: capped so a queued-but-never-ready TTS job can't leave "Up Next" on
+  // air for a full minute per segment.
+  it("BUFFERING_MAX_WAIT_MS is 40_000", () => {
+    expect(BUFFERING_MAX_WAIT_MS).toBe(40_000);
   });
 
   it("PRESENTATION_PREPARE_MS is 2_000", () => {
@@ -87,8 +89,8 @@ describe("constants", () => {
     expect(PRESENTATION_END_HOLD_MS).toBe(4_000);
   });
 
-  it("PRESENTATION_EXTRA_WAIT_MS is 60_000", () => {
-    expect(PRESENTATION_EXTRA_WAIT_MS).toBe(60_000);
+  it("PRESENTATION_EXTRA_WAIT_MS is 20_000", () => {
+    expect(PRESENTATION_EXTRA_WAIT_MS).toBe(20_000);
   });
 
   it("VOTING_DURATION_MS is 30_000", () => {

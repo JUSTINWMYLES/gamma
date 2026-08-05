@@ -86,6 +86,41 @@
     }
   }
 
+  // 2.13: throttle the canvas redraw to ~25 Hz (the server state changes at
+  // 20 Hz, so a 60 fps full-canvas reset wasted ~3× the frames), and
+  // pre-render the STATIC tile layer to an offscreen canvas — rebuilt only
+  // when the tile map (or its dimensions) change.
+  const TILE_REDRAW_INTERVAL_MS = 40;
+  let lastDrawAt = 0;
+  let tileLayerCanvas: HTMLCanvasElement | null = null;
+
+  function rebuildTileLayer() {
+    const mapWidth  = state.mapWidth  || 36;
+    const mapHeight = state.mapHeight || 24;
+    const W = mapWidth  * TILE_SIZE_PX;
+    const H = mapHeight * TILE_SIZE_PX;
+
+    const layer = document.createElement("canvas");
+    layer.width = W;
+    layer.height = H;
+    const lctx = layer.getContext("2d");
+    if (!lctx) return;
+
+    const tiles = cachedTiles;
+    for (let row = 0; row < mapHeight; row++) {
+      for (let col = 0; col < mapWidth; col++) {
+        const tileId = tiles[row * mapWidth + col] ?? TILE.WALL;
+        lctx.fillStyle = tileId === TILE.WALL ? "#374151" : "#1e1e2e";
+        lctx.fillRect(col * TILE_SIZE_PX, row * TILE_SIZE_PX, TILE_SIZE_PX, TILE_SIZE_PX);
+        lctx.strokeStyle = "rgba(255,255,255,0.03)";
+        lctx.strokeRect(col * TILE_SIZE_PX, row * TILE_SIZE_PX, TILE_SIZE_PX, TILE_SIZE_PX);
+      }
+    }
+    tileLayerCanvas = layer;
+  }
+
+  $: rebuildTileLayer();
+
   // Time remaining — only needed for the default (Don't Get Caught) fallback UI.
   // Derived reactively from server-authoritative timestamps; no setInterval drift.
   $: isDefaultGame = !isOddOneOut && !isShaveYak && !isAudioOverlay && !isLowball && !isFireMatch && !isHotPotato && !isTapSpeed && !isSoundReplication && !isEscapeMaze && !isPaintMatch && !isGridTapColors && !isWordBuild && !isWantedAd && !isTierRanking && !isMedicalStory && !isWesternStandoff && !isNewsBroadcast;
@@ -108,34 +143,47 @@
     cancelAnimationFrame(animFrame);
   });
 
-  function draw() {
+  function draw(now = performance.now()) {
     animFrame = requestAnimationFrame(draw);
     if (!ctx) return;
+
+    // 2.13: throttle to ~25 Hz — the server state changes at 20 Hz, so the
+    // remaining frames were pure waste.
+    if (now - lastDrawAt < TILE_REDRAW_INTERVAL_MS) return;
+    lastDrawAt = now;
 
     const mapWidth  = state.mapWidth  || 36;
     const mapHeight = state.mapHeight || 24;
     const W = mapWidth  * TILE_SIZE_PX;
     const H = mapHeight * TILE_SIZE_PX;
-    canvas.width  = W;
-    canvas.height = H;
 
-    // C28: use the reactively-cached parsed tiles (re-parsed only when
-    // state.mapTiles changes) instead of JSON.parse'ing every animation frame.
-    const tiles = cachedTiles;
+    // Only resize the canvas when the map dimensions change (resizing a canvas
+    // clears it and is expensive — it used to run every frame).
+    if (canvas.width !== W || canvas.height !== H) {
+      canvas.width  = W;
+      canvas.height = H;
+    }
 
-    // ── Draw tiles ────────────────────────────────────────────────
-    for (let row = 0; row < mapHeight; row++) {
-      for (let col = 0; col < mapWidth; col++) {
-        const tileId = tiles[row * mapWidth + col] ?? TILE.WALL;
-        ctx.fillStyle = tileId === TILE.WALL ? "#374151" : "#1e1e2e";
-        ctx.fillRect(col * TILE_SIZE_PX, row * TILE_SIZE_PX, TILE_SIZE_PX, TILE_SIZE_PX);
-
-        ctx.strokeStyle = "rgba(255,255,255,0.03)";
-        ctx.strokeRect(col * TILE_SIZE_PX, row * TILE_SIZE_PX, TILE_SIZE_PX, TILE_SIZE_PX);
+    // ── Draw tiles from the pre-rendered static layer ──────────────
+    if (tileLayerCanvas) {
+      ctx.drawImage(tileLayerCanvas, 0, 0);
+    } else {
+      const tiles = cachedTiles;
+      for (let row = 0; row < mapHeight; row++) {
+        for (let col = 0; col < mapWidth; col++) {
+          const tileId = tiles[row * mapWidth + col] ?? TILE.WALL;
+          ctx.fillStyle = tileId === TILE.WALL ? "#374151" : "#1e1e2e";
+          ctx.fillRect(col * TILE_SIZE_PX, row * TILE_SIZE_PX, TILE_SIZE_PX, TILE_SIZE_PX);
+          ctx.strokeStyle = "rgba(255,255,255,0.03)";
+          ctx.strokeRect(col * TILE_SIZE_PX, row * TILE_SIZE_PX, TILE_SIZE_PX, TILE_SIZE_PX);
+        }
       }
     }
 
     // ── Draw all guards ───────────────────────────────────────────
+    // C28: use the reactively-cached parsed tiles for wall-clipping.
+    const tiles = cachedTiles;
+
     const guards = [...(state.guards?.values() ?? [])];
     for (const g of guards) {
       // Guard positions already include +0.5 offset (center of tile),

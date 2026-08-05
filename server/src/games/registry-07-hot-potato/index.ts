@@ -152,7 +152,6 @@ export default class HotPotatoGame extends BaseGame {
 
   protected override async onLoad(): Promise<void> {
     for (const p of this.room.state.players.values()) {
-      p.score = 0;
       p.isReady = false;
       p.isEliminated = false;
     }
@@ -613,7 +612,13 @@ export default class HotPotatoGame extends BaseGame {
   }
 
   private _waitBlockingVoterIds(): string[] {
-    return this.getWaitBlockingPlayers().map((player) => player.id);
+    // M36: only CONNECTED players are eligible voters. `getWaitBlockingPlayers`
+    // includes disconnected-but-not-dropped players (within the reconnect
+    // grace window), which made the "X/Y voted" tally stall — a disconnected
+    // player can never vote, so Y never reached X.
+    return [...this.room.state.players.values()]
+      .filter((player) => this.isPlayerActive(player) && player.isConnected)
+      .map((player) => player.id);
   }
 
   private _votesInCount(): number {

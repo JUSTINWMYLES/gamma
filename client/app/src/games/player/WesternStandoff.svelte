@@ -3,6 +3,7 @@
   import type { Room } from "colyseus.js";
   import type { PlayerState, RoomState } from "../../../../shared/types";
   import { isMotionPermissionGrantedThisSession } from "../../lib/permissions";
+  import { requestRoundState } from "../roundStateSync";
   import RevolverModel from "../../components/RevolverModel.svelte";
 
   export let room: Room;
@@ -39,7 +40,6 @@
   const DRAW_BETA_MAX = 70;
 
   let subPhase: SubPhase = "intro";
-  let matchId = "";
   let bracketRound = 0;
   let totalPlayers = 0;
   let totalBracketRounds = 0;
@@ -247,7 +247,6 @@
   }) {
     clearTimers();
     resetDuelState();
-    matchId = data.matchId;
     bracketRound = data.bracketRound;
     isPractice = data.isPractice;
     championName = "";
@@ -269,7 +268,7 @@
     startPreviewTimer(data.previewMs);
   }
 
-  function handleCalibrateStart(_data: { timeoutMs: number; totalCount: number }) {
+  function handleCalibrateStart() {
     clearTimers();
     readyCount = 0;
     totalReady = 2;
@@ -289,7 +288,7 @@
     totalReady = data.totalCount;
   }
 
-  function handleCalibrationSaved(_data: { readyCount: number; totalCount: number }) {
+  function handleCalibrationSaved() {
     calibrationReady = true;
     invalidMessage = "";
     permissionProblem = "Direction locked. Keep your phone pointed away until the draw.";
@@ -440,16 +439,31 @@
   function calibrateNow() {
     if (!isInMatch) return;
 
-    if (!orientationSeen) {
+    // M20: without a motion sensor the duelist used to be silently auto-lost
+    // (they could never calibrate). Fall back to a neutral forward-facing pose
+    // so they can still lock in and FIRE on the signal — a handicap for the
+    // missing sensor, not an automatic loss.
+    const canUseMotionFallback = !orientationSeen && (permissionProblem || me?.motionPermission !== "granted");
+    if (!orientationSeen && !canUseMotionFallback) {
       permissionProblem = "Move your phone slightly so the motion sensor starts reporting orientation.";
       return;
     }
 
-    calibrationBaseline = { ...latestOrientation };
-    room.send("game_input", {
-      action: "standoff_calibrate_done",
-      ...latestOrientation,
-    });
+    if (canUseMotionFallback) {
+      calibrationBaseline = { alpha: 0, beta: 0, gamma: 90 };
+      room.send("game_input", {
+        action: "standoff_calibrate_done",
+        alpha: 0,
+        beta: 0,
+        gamma: 90,
+      });
+    } else {
+      calibrationBaseline = { ...latestOrientation };
+      room.send("game_input", {
+        action: "standoff_calibrate_done",
+        ...latestOrientation,
+      });
+    }
     invalidMessage = "";
   }
 
@@ -475,6 +489,11 @@
     } catch {
       showCalibrationDebug = false;
     }
+
+    // M21 (theme #1): a refresh mid-duel missed the one-shot duel broadcasts
+    // and previously meant an automatic duel loss. Ask the server to re-send
+    // the current duel stage.
+    requestRoundState(room);
 
     unsubs = [
       room.onMessage("standoff_bracket_init", handleBracketInit),
@@ -572,10 +591,12 @@
         <button
           class="rounded-2xl bg-amber-400 px-5 py-4 text-lg font-black text-stone-950 shadow-lg transition active:scale-95 disabled:cursor-not-allowed disabled:bg-amber-700 disabled:text-white"
           on:click={calibrateNow}
-          disabled={!orientationSeen || calibrationReady}
+          disabled={(!orientationSeen && !permissionProblem) || calibrationReady}
         >
           {#if calibrationReady}
             Direction Locked
+          {:else if !orientationSeen && permissionProblem}
+            Lock In Without Motion Sensor
           {:else if !orientationSeen}
             Waiting for motion sensor…
           {:else}

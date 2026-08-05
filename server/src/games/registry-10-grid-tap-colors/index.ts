@@ -38,6 +38,8 @@ import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
 import {
   assignPhones,
+  buildPlayerGroups,
+  getConcurrentPlayerCount,
   getSpeedTapMetrics,
   scoreSpeedTapRound,
   getGridLayout,
@@ -145,6 +147,9 @@ export default class GridTapColorsGame extends BaseGame {
   /** Whether the initial phone placement flow has already completed. */
   private gridSetupComplete = false;
 
+  /** How many players compete simultaneously (1 | 2 | 4). */
+  private concurrentPlayerCount = 1;
+
   /** Extra timers. */
   private _extraTimers: ReturnType<typeof setTimeout>[] = [];
 
@@ -152,7 +157,6 @@ export default class GridTapColorsGame extends BaseGame {
 
   protected override async onLoad(): Promise<void> {
     for (const p of this.room.state.players.values()) {
-      p.score = 0;
       p.isReady = false;
       p.isEliminated = false;
     }
@@ -165,12 +169,13 @@ export default class GridTapColorsGame extends BaseGame {
     }
 
     const playerIds = this._activePlayers().map((p) => p.id);
-    this.phoneAssignments = assignPhones(
-      playerIds,
-      1,
-    );
 
-    this.playerGroups = playerIds.map((playerId) => [playerId]);
+    // 2.9: wire up the existing concurrency helpers. Previously every player
+    // ran alone (assignPhones(…, 1)), making 16-player rounds take ~9.6 min.
+    // Groups of 2/4 now compete simultaneously (each on their own phone).
+    this.concurrentPlayerCount = getConcurrentPlayerCount(playerIds.length);
+    this.phoneAssignments = assignPhones(playerIds, this.concurrentPlayerCount);
+    this.playerGroups = buildPlayerGroups(playerIds, this.concurrentPlayerCount);
 
     this.gridSetupComplete = false;
   }
@@ -283,7 +288,7 @@ export default class GridTapColorsGame extends BaseGame {
         playerNames,
         readyDurationMs: PLAYER_READY_DELAY_MS,
         gridLayout,
-        concurrentPlayers: 1,
+        concurrentPlayers: this.concurrentPlayerCount,
       });
 
       await this.delay(PLAYER_READY_DELAY_MS);

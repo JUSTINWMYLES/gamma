@@ -190,7 +190,7 @@
     <!-- Progress dots -->
     {#if slides.length > 1}
       <div class="flex gap-2 items-center">
-        {#each slides as _, i}
+        {#each Array.from(slides.keys()) as i}
           <button
             class="{dotSize} rounded-full transition-all duration-300 {i === currentIndex
               ? 'bg-app-inverse scale-125'

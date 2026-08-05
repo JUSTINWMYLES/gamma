@@ -113,7 +113,6 @@ export default class WordBuildGame extends BaseGame {
 
   protected override async onLoad(): Promise<void> {
     for (const p of this.room.state.players.values()) {
-      p.score = 0;
       p.isReady = false;
       p.isEliminated = false;
     }
@@ -129,13 +128,18 @@ export default class WordBuildGame extends BaseGame {
 
     // ── 1. Assign teams ───────────────────────────────────────────────────
     const playerIds = players.map((p) => p.id);
-    const [teamA, teamB] = assignTeams(playerIds);
+    // M35: pass a seeded RNG so team assignment is deterministic per
+    // (roomCode, round) instead of Math.random.
+    const teamRng = seededRng(stringSeed(`${this.room.state.roomCode}:${roundNum}:teams`));
+    const [teamA, teamB] = assignTeams(playerIds, teamRng);
     const teams = [teamA, teamB];
 
     // ── 2. Select word ────────────────────────────────────────────────────
     // Pick a word that fits the smaller team size
     const minTeamSize = Math.min(teamA.playerIds.length, teamB.playerIds.length);
-    const wordEntry = selectWord(minTeamSize, this.usedWords);
+    // M35: seeded word selection (deterministic per roomCode+round).
+    const wordRng = seededRng(stringSeed(`${this.room.state.roomCode}:${roundNum}:word`));
+    const wordEntry = selectWord(minTeamSize, this.usedWords, wordRng);
 
     if (!wordEntry) {
       this.broadcast("round_skipped", { reason: "No suitable words available" });

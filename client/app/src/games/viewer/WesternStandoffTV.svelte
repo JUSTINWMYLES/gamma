@@ -29,7 +29,6 @@
   let championId = "";
   let championName = "";
   let runnerUpName = "";
-  let resultWinnerId = "";
   let resultWinnerName = "";
   let resultLoserName = "";
   let resultReason = "";
@@ -93,7 +92,6 @@
     isPractice = data.isPractice;
     skipReason = "";
     interRoundMessage = "";
-    resultWinnerId = "";
     resultWinnerName = "";
     resultLoserName = "";
     resultReason = "";
@@ -147,7 +145,6 @@
     clearCountdown();
     clearTimer();
     subPhase = "result";
-    resultWinnerId = data.winnerId;
     resultWinnerName = data.winnerName;
     resultLoserName = data.loserName;
     resultReason = data.reason;

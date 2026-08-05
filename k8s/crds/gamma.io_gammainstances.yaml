@@ -114,6 +114,9 @@ spec:
                 required:
                 - enabled
                 type: object
+                x-kubernetes-validations:
+                - message: autoscaling.maxReplicas must be >= autoscaling.minReplicas
+                  rule: self.maxReplicas >= self.minReplicas
               client:
                 description: Client configuration for the nginx SPA frontend.
                 properties:
@@ -647,6 +650,11 @@ spec:
                 required:
                 - image
                 type: object
+                x-kubernetes-validations:
+                - message: server.replicas > 1 requires the gamma.io/colyseus-proxy
+                    annotation (multi-replica needs a @colyseus/proxy layer)
+                  rule: self.replicas == 1 || (has(self.annotations) && 'gamma.io/colyseus-proxy'
+                    in self.annotations)
               tts:
                 description: TTS provisions News Broadcast speech synthesis infrastructure.
                 properties:

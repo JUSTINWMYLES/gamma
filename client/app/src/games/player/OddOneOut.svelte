@@ -19,6 +19,7 @@
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
   import type { RoomState, PlayerState } from "../../../../shared/types";
+  import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
   export let state: RoomState;
@@ -48,7 +49,8 @@
   let windowTimeLeft = 0;
   let windowEndTime = 0;
   let windowTimer: ReturnType<typeof setInterval> | null = null;
-  let oddPrompt = "";  // The odd player's prompt — shown to everyone during observation
+  // 2.10: the odd player's prompt is NO LONGER broadcast (it leaked the secret
+  // to normals via "Look For This Action"). Normals just watch and deduce.
 
   // Pause
   let pauseTimeLeft = 0;
@@ -111,11 +113,10 @@
     totalVoters = data.voterCount;
   }
 
-  function onWindowStart(data: { windowNumber: number; totalWindows: number; durationMs: number; serverTimestamp: number; oddPrompt: string }) {
+  function onWindowStart(data: { windowNumber: number; totalWindows: number; durationMs: number; serverTimestamp: number }) {
     subPhase = "observing";
     currentWindow = data.windowNumber;
     totalWindows = data.totalWindows;
-    oddPrompt = data.oddPrompt;
 
     // Use server timestamp to compute end time — immune to setInterval throttling
     windowEndTime = data.serverTimestamp + data.durationMs;
@@ -157,7 +158,7 @@
     }, 200);
   }
 
-  function onVoteConfirmed(_data: { suspectId: string }) {
+  function onVoteConfirmed() {
     voteConfirmed = true;
   }
 
@@ -202,6 +203,10 @@
   // ── Lifecycle ─────────────────────────────────────────────────────
 
   onMount(() => {
+    // M21 (theme #1): a refresh mid-round missed `assign_prompt`/`window_start`;
+    // ask the server to re-send our private role + the current window.
+    requestRoundState(room);
+
     unsubs = [
       room.onMessage("assign_prompt", onAssignPrompt),
       room.onMessage("phase_info", onPhaseInfo),
@@ -302,14 +307,7 @@
         </div>
         <p class="text-xs text-app-faint text-center">Perform your action. Don't get caught!</p>
       {:else}
-        <!-- NORMAL: show the odd prompt (what to look for) + vote buttons -->
-        {#if oddPrompt}
-          <div class="bg-indigo-900/50 border border-indigo-600 rounded-xl p-3 text-center">
-            <p class="text-xs text-game-accent uppercase tracking-widest mb-1">Look For This Action</p>
-            <p class="text-sm text-indigo-200 font-medium">{oddPrompt}</p>
-          </div>
-        {/if}
-
+        <!-- NORMAL: watch and deduce — the odd prompt stays secret (2.10) -->
         <!-- Inline voting during observation -->
         {#if canVote}
           <div class="border-t border-app pt-3">

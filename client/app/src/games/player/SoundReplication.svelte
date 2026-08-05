@@ -14,11 +14,11 @@
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
-  import type { RoomState, PlayerState } from "../../../../shared/types";
+  import type { PlayerState } from "../../../../shared/types";
+  import { requestRoundState } from "../roundStateSync";
   import { getCachedMicStream, cacheMicStream } from "../../lib/permissions";
 
   export let room: Room;
-  export let state: RoomState;
   export let me: PlayerState | undefined;
 
   type PermissionAwarePlayer = PlayerState & {
@@ -45,6 +45,7 @@
     | "countdown"
     | "recording"
     | "review"
+    | "turn_timeout"
     | "submitted"
     | "watching_others"
     | "scoring"
@@ -56,7 +57,6 @@
   // ── Target sound ─────────────────────────────────────────────────
 
   let turnOrder: { id: string; name: string }[] = [];
-  let currentTurnPlayerId = "";
   let currentTurnPlayerName = "";
   let currentTurnIndex = 0;
   let totalTurns = 0;
@@ -66,19 +66,27 @@
   let recordingTimeLeft = 0;
   let recordingEndTime = 0;
   let recordingTimer: ReturnType<typeof setInterval> | null = null;
-  let recordingDurationMs = 0;
   let recordingProgress = 0;
 
   let maxRetries = 1;
   let retriesUsed = 0;
 
-  let micAllowed = false;
-  let micError = "";
+  // ── Turn deadline (recording + review) ────────────────────────────
+  // 2.7: the server sends the REAL submission deadline (`endsAt`); the phone
+  // counts it down through the review phase so a late Submit isn't silently
+  // truncated, and shows an explicit "didn't submit in time" state.
+  let turnEndTime = 0;
+  let turnTimeLeft = 0;
+  let turnTimer: ReturnType<typeof setInterval> | null = null;
+
   let isRecording = false;
   let recordingDone = false;
   let audioBase64 = "";
   let recordingSubmitted = false;
   let recordingStartedAt = 0;
+  // M17: capture the duration when the recorder STOPS, so the similarity score
+  // isn't punished for time spent hesitating on the review screen.
+  let recordedDurationSecs = 0;
 
   let mediaRecorder: MediaRecorder | null = null;
   let audioChunks: Blob[] = [];
@@ -104,18 +112,12 @@
 
   async function requestMic(): Promise<boolean> {
     if (!micGranted) {
-      micAllowed = false;
-      micError = "Enable microphone in the lobby to join recording rounds.";
       return false;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
-      micAllowed = false;
-      micError = "Microphone unavailable. Use Safari/Chrome on HTTPS.";
       return false;
     }
     if (!window.isSecureContext) {
-      micAllowed = false;
-      micError = "Microphone requires HTTPS or localhost.";
       return false;
     }
     try {
@@ -129,19 +131,8 @@
       if (!cached && mediaStream) {
         cacheMicStream(mediaStream);
       }
-      micAllowed = true;
-      micError = "";
       return true;
-    } catch (err) {
-      micAllowed = false;
-      const name = err instanceof DOMException ? err.name : "UnknownError";
-      if (name === "NotAllowedError" || name === "SecurityError") {
-        micError = "Mic permission denied. Allow access in browser settings.";
-      } else if (name === "NotFoundError") {
-        micError = "No microphone found.";
-      } else {
-        micError = "Could not access microphone.";
-      }
+    } catch {
       return false;
     }
   }
@@ -156,6 +147,7 @@
     isRecording = true;
     recordingDone = false;
     recordingStartedAt = Date.now();
+    recordedDurationSecs = 0;
 
     const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
       ? "audio/webm;codecs=opus"
@@ -170,6 +162,8 @@
     mediaRecorder.onstop = async () => {
       isRecording = false;
       recordingDone = true;
+      // M17: freeze the recording length now (not at submit time).
+      recordedDurationSecs = Math.max(0, (Date.now() - recordingStartedAt) / 1000);
       const blob = new Blob(audioChunks, { type: mimeType });
       audioBase64 = await blobToBase64(blob);
       stopMediaStream();
@@ -197,12 +191,10 @@
     // stream we own (one not shared via the lobby cache).
     if (getCachedMicStream() === mediaStream) {
       mediaStream = null;
-      micAllowed = false;
       return;
     }
     mediaStream.getTracks().forEach((track) => track.stop());
     mediaStream = null;
-    micAllowed = false;
   }
 
   function blobToBase64(blob: Blob): Promise<string> {
@@ -222,11 +214,11 @@
   function submitRecording() {
     if (!audioBase64 || recordingSubmitted) return;
     recordingSubmitted = true;
-    const durationSecs = (Date.now() - recordingStartedAt) / 1000;
+    // M17: use the duration captured when recording stopped.
     room.send("game_input", {
       action: "submit_recording",
       audioBase64,
-      durationSecs,
+      durationSecs: recordedDurationSecs || (Date.now() - recordingStartedAt) / 1000,
     });
   }
 
@@ -241,6 +233,7 @@
 
   function clearAllTimers() {
     if (recordingTimer) { clearInterval(recordingTimer); recordingTimer = null; }
+    if (turnTimer) { clearInterval(turnTimer); turnTimer = null; }
   }
 
   // ── Message handlers ─────────────────────────────────────────────
@@ -262,7 +255,6 @@
     turnIndex: number;
     totalTurns: number;
   }) {
-    currentTurnPlayerId = data.playerId;
     currentTurnPlayerName = data.playerName;
     currentTurnIndex = data.turnIndex;
     totalTurns = data.totalTurns;
@@ -274,7 +266,7 @@
     }
   }
 
-  function onPrepare(data: { durationMs: number }) {
+  function onPrepare() {
     subPhase = "preparing";
     recordingSubmitted = false;
     audioBase64 = "";
@@ -282,7 +274,7 @@
     retriesUsed = 0;
   }
 
-  function onCountdown(_data: { durationMs: number }) {
+  function onCountdown() {
     subPhase = "countdown";
   }
 
@@ -290,9 +282,10 @@
     durationMs: number;
     maxRetries: number;
     retriesUsed?: number;
+    reviewDurationMs?: number;
+    endsAt?: number;
   }) {
     subPhase = "recording";
-    recordingDurationMs = data.durationMs;
     maxRetries = data.maxRetries;
     if (data.retriesUsed !== undefined) retriesUsed = data.retriesUsed;
 
@@ -300,9 +293,25 @@
     recordingTimeLeft = data.durationMs / 1000;
     const totalSecs = data.durationMs / 1000;
 
+    // 2.7: the real turn deadline (recording + review) drives the review
+    // countdown and the "didn't submit in time" timeout.
+    turnEndTime = data.endsAt ?? (Date.now() + data.durationMs + (data.reviewDurationMs ?? 8_000));
+    turnTimeLeft = Math.max(0, (turnEndTime - Date.now()) / 1000);
+
+    if (recordingTimer) clearInterval(recordingTimer);
     recordingTimer = setInterval(() => {
       recordingTimeLeft = Math.max(0, (recordingEndTime - Date.now()) / 1000);
       recordingProgress = 1 - recordingTimeLeft / totalSecs;
+    }, 100);
+
+    if (turnTimer) clearInterval(turnTimer);
+    turnTimer = setInterval(() => {
+      turnTimeLeft = Math.max(0, (turnEndTime - Date.now()) / 1000);
+      // Time ran out while still in recording/review with nothing submitted.
+      if (turnTimeLeft <= 0 && !recordingSubmitted && subPhase !== "submitted") {
+        clearAllTimers();
+        subPhase = "turn_timeout";
+      }
     }, 100);
 
     startRecording(data.durationMs);
@@ -313,11 +322,18 @@
     clearAllTimers();
   }
 
-  function onPlayerSubmitted(data: { playerId: string; playerName: string }) {
+  function onPlayerSubmitted() {
     // Another player submitted — no action needed on phone
   }
 
-  function onScoring(_data: { message: string }) {
+  /** The server finished this turn (submitted or timed out); move on so the
+   * phone doesn't sit on "submitted"/"review" while the next turn plays. */
+  function onTurnComplete() {
+    clearAllTimers();
+    subPhase = "watching_others";
+  }
+
+  function onScoring() {
     subPhase = "scoring";
   }
 
@@ -361,6 +377,10 @@
   // ── Lifecycle ────────────────────────────────────────────────────
 
   onMount(() => {
+    // M21 (theme #1): a refresh mid-turn missed the one-shot broadcasts; ask
+    // the server to re-send the current turn state.
+    requestRoundState(room);
+
     unsubs = [
       room.onMessage("sound_target_play", onTargetPlay),
       room.onMessage("sound_turn_start", onTurnStart),
@@ -369,6 +389,7 @@
       room.onMessage("sound_record_start", onRecordStart),
       room.onMessage("sound_submit_confirmed", onSubmitConfirmed),
       room.onMessage("sound_player_submitted", onPlayerSubmitted),
+      room.onMessage("sound_turn_complete", onTurnComplete),
       room.onMessage("sound_scoring", onScoring),
       room.onMessage("sound_result_reveal", onResultReveal),
       room.onMessage("sound_round_leaderboard", onLeaderboard),
@@ -392,9 +413,6 @@
     subPhase = "review";
     clearAllTimers();
   }
-
-  $: myLeaderboardEntry = leaderboard.find((e) => e.playerId === me?.id);
-  $: myTurnIndex = turnOrder.findIndex((t) => t.id === me?.id);
 </script>
 
 <div class="flex-1 flex flex-col items-center justify-center gap-6 p-6" style="--game-accent: #8b5cf6; --game-accent-strong: #7c3aed;" data-testid="sound-replication">
@@ -418,7 +436,7 @@
 
       <!-- Listening animation -->
       <div class="flex items-end gap-1 h-16 justify-center">
-        {#each Array(12) as _, i}
+        {#each Array.from({ length: 12 }, (_, i) => i) as i}
           <div
             class="w-2 bg-purple-500/60 rounded-full animate-pulse"
             style="height:{20 + Math.random() * 80}%;animation-delay:{i * 0.08}s;animation-duration:{0.4 + Math.random() * 0.4}s"
@@ -527,6 +545,12 @@
     <div class="w-full max-w-sm text-center space-y-4">
       <h2 class="text-xl font-black text-green-400">Recording Complete!</h2>
 
+      <!-- 2.7: live countdown to the real submission deadline -->
+      <p class="font-mono text-2xl font-black {turnTimeLeft < 3 ? 'text-red-400 animate-pulse' : 'text-app-primary'}">
+        {Math.ceil(turnTimeLeft)}s
+      </p>
+      <p class="text-xs text-app-faint">Time left to review &amp; submit</p>
+
       <div class="flex gap-3 justify-center">
         <button
           class="flex-1 py-4 rounded-xl text-lg font-bold transition-all active:scale-95
@@ -549,6 +573,13 @@
       </div>
     </div>
 
+  {:else if subPhase === "turn_timeout"}
+    <div class="w-full max-w-sm text-center space-y-4">
+      <h2 class="text-2xl font-black text-red-400">Time's up!</h2>
+      <p class="text-app-muted">Your recording wasn't submitted in time.</p>
+      <p class="text-app-faint text-sm">The next player's turn will start shortly.</p>
+    </div>
+
   {:else if subPhase === "submitted"}
     <div class="text-center space-y-4">
       <div class="bg-green-900 border border-green-600 rounded-xl p-4">
@@ -561,7 +592,7 @@
     <div class="text-center space-y-4">
       <h2 class="text-xl font-bold text-purple-400">Analyzing Recordings...</h2>
       <div class="flex items-end gap-1 h-10 justify-center">
-        {#each Array(8) as _, i}
+        {#each Array.from({ length: 8 }, (_, i) => i) as i}
           <div
             class="w-3 bg-purple-500/60 rounded-full animate-pulse"
             style="height:{20 + Math.random() * 80}%;animation-delay:{i * 0.1}s"

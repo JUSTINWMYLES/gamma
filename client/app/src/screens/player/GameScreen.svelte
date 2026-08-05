@@ -10,7 +10,7 @@
   import type { Room } from "colyseus.js";
   import type { RoomState, PlayerState, DontGetCaughtPlayerState } from "../../../../shared/types";
   import { isMotionPermissionGrantedThisSession } from "../../lib/permissions";
-  import { getPlayerGameComponent, hasPlayerGameComponent } from "../../games/player/registry";
+  import { getPlayerGameLoader, hasPlayerGameComponent, type GameComponent } from "../../games/player/registry";
 
   export let room: Room;
   export let state: RoomState;
@@ -24,9 +24,31 @@
   $: permissionPlayer = me as PermissionAwarePlayer | undefined;
   $: tiltAllowed = permissionPlayer?.motionPermission === "granted";
 
-  // ── Game routing via registry ─────────────────────────────────────
-  $: GameComponent = getPlayerGameComponent(state.selectedGame);
+  // ── Game routing via registry (2.12: lazy-loaded) ─────────────────
   $: hasComponent = hasPlayerGameComponent(state.selectedGame);
+
+  let ActiveComponent: GameComponent | null = null;
+  $: void loadGameComponent(state.selectedGame);
+
+  /** Dynamically load the active game's component; guard against the game
+   * changing while an older import is still in flight. */
+  async function loadGameComponent(gameId: string) {
+    const loader = getPlayerGameLoader(gameId);
+    if (!loader) {
+      ActiveComponent = null;
+      return;
+    }
+    try {
+      const component = await loader();
+      if (gameId === state.selectedGame) {
+        ActiveComponent = component;
+      }
+    } catch {
+      if (gameId === state.selectedGame) {
+        ActiveComponent = null;
+      }
+    }
+  }
 
   // ═══════════════════════════════════════════════════════════════════
   // Everything below is the original registry-14 joystick/tilt UI.
@@ -60,7 +82,6 @@
     controlMode = m;
     saveControlMode(m);
     if (m === "tilt") {
-      tiltNeedsPermission = false;
       tiltError = "";
       startTilt();
     } else {
@@ -127,7 +148,6 @@
   let tiltEnabled = false;
   let tiltDx = 0;
   let tiltDy = 0;
-  let tiltNeedsPermission = false;
   let tiltError = "";
 
   function startTilt() {
@@ -193,7 +213,6 @@
 
     if (controlMode === "tilt") {
       if (!tiltAllowed) {
-        tiltNeedsPermission = false;
         controlMode = "joystick";
         localStorage.setItem("gamma_control_mode", "joystick");
         tiltError = "Enable motion in the lobby before using tilt controls.";
@@ -226,15 +245,14 @@
   $: timeLeft = isDefaultGame
     ? Math.max(0, state.roundDurationSecs - (Date.now() - state.phaseStartedAt) / 1000)
     : 0;
-  $: isLastRound = state.currentRound >= state.gameConfig.roundCount;
 
   // registry-14 per-player game state (detection meter, catches) — split off
   // the global PlayerState into RoomState.dgcPlayers (Q9).
   $: dgcMe = state.dgcPlayers?.get(myId) as DontGetCaughtPlayerState | undefined;
 </script>
 
-{#if GameComponent && !isDefaultGame}
-  <svelte:component this={GameComponent} {room} {state} {me} />
+{#if ActiveComponent && !isDefaultGame}
+  <svelte:component this={ActiveComponent} {room} {state} {me} />
 {:else}
   <!-- ── Registry-14: Don't Get Caught (default) ─────────────────── -->
   <div class="flex-1 flex flex-col select-none" data-testid="phone-game">
@@ -279,7 +297,7 @@
       {#if !me?.isEliminated}
         <!-- Catch counter (lives) -->
         <div class="flex gap-2">
-          {#each Array(3) as _, i}
+          {#each Array.from({ length: 3 }, (_, i) => i) as i}
             <div
               class="w-8 h-8 rounded-full border-2 {i < (dgcMe?.timesCaught ?? 0) ? 'bg-red-500 border-red-500' : 'border-app'}"
             ></div>

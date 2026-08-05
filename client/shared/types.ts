@@ -164,6 +164,9 @@ export interface RoomState {
   activityLevel: "none" | "some" | "full" | "";
   hasSecondaryDisplay: boolean;
   setupStep: number;
+  /** Game mode the server RESOLVED to (may differ from gameConfig.gameMode
+   * after a fallback, e.g. Escape Maze team → individual). Empty until set. */
+  resolvedGameMode: string;
 }
 
 /** A single heat (match) in the fixed-tree bracket. */

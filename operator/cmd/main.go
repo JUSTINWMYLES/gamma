@@ -38,7 +38,11 @@ func main() {
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
 
-	opts := zap.Options{Development: true}
+	// D46: Development:true in production enables stack traces on every warn
+	// and a debug console encoder — noisy and more expensive. Default to
+	// production mode; operators can still pass --zap-devel=true if they want
+	// the development encoder.
+	opts := zap.Options{Development: false}
 	opts.BindFlags(flag.CommandLine)
 	if zapLogLevel := flag.CommandLine.Lookup("zap-log-level"); zapLogLevel != nil {
 		flag.Var(zapLogLevel.Value, "log-level", "Deprecated alias for --zap-log-level.")

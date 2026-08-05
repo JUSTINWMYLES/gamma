@@ -50,6 +50,15 @@ leaderElection:
 metrics:
   enabled: true
   port: 8080
+  # D45: a Service (and, when serviceMonitor.enabled, a Prometheus
+  # ServiceMonitor) is created for the metrics port so the operator's metrics
+  # are actually scrapable instead of half-wired.
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    # Additional labels for the ServiceMonitor selector, e.g. prometheus:
+    # my-prometheus
+    selectorLabels: {}
 
 # ── Log level ─────────────────────────────────────────────────────────────────
 logLevel: info

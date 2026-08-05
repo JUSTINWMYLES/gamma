@@ -225,7 +225,6 @@ export default class EscapeMazeGame extends BaseGame {
   protected override async onLoad(): Promise<void> {
     // Reset player state
     for (const p of this.room.state.players.values()) {
-      p.score = 0;
       p.isReady = false;
       p.isEliminated = false;
     }
@@ -239,6 +238,8 @@ export default class EscapeMazeGame extends BaseGame {
     // Bracket mode forces individual mode (no teams)
     if (isBracket) {
       this.gameMode = "individual";
+      // M14: expose the resolved mode so instructions match what actually runs.
+      this.room.state.resolvedGameMode = this.gameMode;
 
       const playerIds = this._activePlayers().map((p) => p.id);
       if (playerIds.length >= 2) {
@@ -246,12 +247,25 @@ export default class EscapeMazeGame extends BaseGame {
         this.room.state.bracket = bracket;
       }
     } else {
+      // 2.8: team mode requires EVERY active player to have motion. When any
+      // player lacks it, building teams only from `_motionReadyPlayers()` left
+      // the rest staring at an empty team + disabled SHAKE for the whole
+      // round. Fall back to individual (dpad) mode so everyone can play.
+      const activeCount = this._activePlayers().length;
       const motionReadyCount = this._motionReadyPlayers().length;
-      if (desiredMode === "team" && motionReadyCount >= 4 && motionReadyCount % 4 === 0) {
+      if (
+        desiredMode === "team" &&
+        motionReadyCount >= 4 &&
+        motionReadyCount === activeCount &&
+        motionReadyCount % 4 === 0
+      ) {
         this.gameMode = "team";
       } else {
         this.gameMode = "individual";
       }
+      // M14: expose the resolved mode so instructions match what actually runs
+      // (a team→individual fallback must not show team instructions).
+      this.room.state.resolvedGameMode = this.gameMode;
     }
 
     this.broadcast("maze_mode", {

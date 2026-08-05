@@ -64,7 +64,6 @@
   let resultScores: Record<string, number> = {};
   let resultPassCount = 0;
   let resultPassLeaderName: string | null = null;
-  let resultPassLeaderCount = 0;
   let resultHolderVotes = 0;
   let resultTargetVotes = 0;
 
@@ -162,7 +161,6 @@
     resultScores = data.scores;
     resultPassCount = data.passCount;
     resultPassLeaderName = data.passLeaderName;
-    resultPassLeaderCount = data.passLeaderCount;
     resultHolderVotes = data.holderVotes;
     resultTargetVotes = data.targetVotes;
   }

@@ -8,10 +8,14 @@ export const ASSIGNMENT_REVEAL_DURATION_MS = 5_000;
 export const SCRIPT_VOICE_DURATION_MS = 90_000;
 export const GIF_SELECTION_DURATION_MS = 120_000;
 export const LOGO_CREATION_DURATION_MS = 120_000;
-export const BUFFERING_MAX_WAIT_MS = 60_000;
+// M38: capped the buffering and per-segment waits so a queued-but-never-ready
+// TTS job can't leave the TV on "Up Next" for a full minute per segment.
+// Shortening the cap trades a bit more captions-only fallback for much less
+// dead air.
+export const BUFFERING_MAX_WAIT_MS = 40_000;
 export const PRESENTATION_PREPARE_MS = 2_000;
 export const PRESENTATION_END_HOLD_MS = 4_000;
-export const PRESENTATION_EXTRA_WAIT_MS = 60_000;
+export const PRESENTATION_EXTRA_WAIT_MS = 20_000;
 export const VOTING_DURATION_MS = 30_000;
 export const RESULTS_DISPLAY_MS = 8_000;
 

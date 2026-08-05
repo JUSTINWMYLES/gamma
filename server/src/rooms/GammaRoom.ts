@@ -124,6 +124,12 @@ export class GammaRoom extends Room<RoomState> {
    */
   private viewScreenSessionIds = new Set<string>();
 
+  /** Session ids of currently-connected view-screen (TV/projector) clients.
+   * Games use this to target TV-only payloads (e.g. Audio Overlay clips). */
+  getViewScreenSessionIds(): Set<string> {
+    return this.viewScreenSessionIds;
+  }
+
   /** OTEL span tracking the entire game session (from start_game to game_over/dispose). */
   private gameSessionSpan: Span | null = null;
 
@@ -860,6 +866,17 @@ export class GammaRoom extends Room<RoomState> {
     this.onMessage("game_input", (client, data: unknown) => {
       if (!this._requirePlayer(client)) return;
       if (!this._requirePhase(client, ["game_loading", "instructions", "countdown", "in_round", "round_end", "scoreboard"])) return;
+
+      // Mid-round reconnect convention (theme #1): a client that remounted its
+      // game component after a refresh asks for the current round's state. The
+      // game's `sendRoundStateSync` re-sends the one-shot broadcast it missed.
+      // Handled before the rate limiter so reconnects are never throttled.
+      const input = data as { action?: string } | null;
+      if (input?.action === "request_round_state") {
+        if (this.game?.sendRoundStateSync) this.game.sendRoundStateSync(client);
+        return;
+      }
+
       if (this._isRateLimited(client.sessionId)) return;
       if (this.game) this.game.handleInput(client, data);
     });

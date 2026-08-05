@@ -361,3 +361,51 @@ describe("AudioOverlayGame voting payload guards", () => {
     });
   });
 });
+
+describe("Audio Overlay TV-only audio broadcasts (1.5)", () => {
+  it("builds a TV payload with audio and a phone payload without it", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+
+    const assignment = {
+      playerId: "p1",
+      playerName: "Alex",
+      gifUrl: "https://gif.example/1.gif",
+      gifLabel: "dance",
+      audioBase64: "QUJD",
+      audioClipId: null,
+      audioDurationSecs: 2,
+    };
+
+    const { viewScreen, player } = game._buildPlaybackEntryPayloads(assignment, 2000);
+
+    expect(viewScreen).toMatchObject({
+      playerId: "p1",
+      audioBase64: "QUJD",
+      audioDurationMs: 2000,
+    });
+    expect(player).not.toHaveProperty("audioBase64");
+    expect(player).not.toHaveProperty("audioClipPath");
+    expect(player).toMatchObject({ gifUrl: "https://gif.example/1.gif" });
+  });
+
+  it("routes the audio payload only to view screens", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    room.getViewScreenSessionIds = () => new Set(["tv1"]);
+    room.clients.push({ sessionId: "tv1", send: vi.fn() });
+    const game = new AudioOverlayGame(room) as any;
+
+    game.sendToViewScreens("playback_entry", { audioBase64: "BASE64" });
+    game.sendToPlayerClients("playback_entry", { gifUrl: "x.gif" });
+
+    const tv = room.clients.find((c: { sessionId: string }) => c.sessionId === "tv1");
+    const p1 = getClient(room, "p1");
+    const p2 = getClient(room, "p2");
+
+    expect(tv.send).toHaveBeenCalledWith("playback_entry", { audioBase64: "BASE64" });
+    expect(tv.send).not.toHaveBeenCalledWith("playback_entry", { gifUrl: "x.gif" });
+    expect(p1.send).toHaveBeenCalledWith("playback_entry", { gifUrl: "x.gif" });
+    expect(p1.send).not.toHaveBeenCalledWith("playback_entry", { audioBase64: "BASE64" });
+    expect(p2.send).toHaveBeenCalledWith("playback_entry", { gifUrl: "x.gif" });
+  });
+});

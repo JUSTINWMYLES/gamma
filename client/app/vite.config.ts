@@ -72,6 +72,26 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        // 2.12: split three.js (~1.2 MB) into its own chunk so it can be
+        // loaded lazily and cached separately from the app code. Combined with
+        // the dynamic `import("three")` in the 3D components, a phone that
+        // never plays Western Standoff / Medical Story / Shave-the-Yak never
+        // downloads it.
+        manualChunks(id) {
+          if (id.includes("node_modules/three") || id.includes("node_modules/@react-three")) {
+            return "three";
+          }
+          if (id.includes("node_modules/colyseus.js")) {
+            return "colyseus";
+          }
+          if (id.includes("node_modules")) {
+            return "vendor";
+          }
+        },
+      },
+    },
   },
   define: {
     // Only inject __SERVER_URL__ when explicitly set via env var.

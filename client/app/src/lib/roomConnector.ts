@@ -62,7 +62,7 @@ export function loadSession(): SessionInfo | null {
 }
 
 export function clearSession(): void {
-  try { sessionStorage.removeItem(SESSION_KEY); } catch {}
+  try { sessionStorage.removeItem(SESSION_KEY); } catch { /* non-critical */ }
 }
 
 export function saveSavedPlayerName(name: string): void {
@@ -75,7 +75,7 @@ export function saveSavedPlayerName(name: string): void {
     }
 
     localStorage.setItem(PLAYER_NAME_KEY, sanitized);
-  } catch {}
+  } catch { /* non-critical */ }
 }
 
 export function loadSavedPlayerName(): string {
@@ -96,7 +96,7 @@ export function saveSavedPlayerDrawing(iconDesign: string): void {
     }
 
     localStorage.setItem(PLAYER_DRAWING_KEY, normalized);
-  } catch {}
+  } catch { /* non-critical */ }
 }
 
 export function loadSavedPlayerDrawing(): string {
@@ -168,7 +168,7 @@ export function wireRoom(
   callbacks: {
     onStateChange: (state: RoomState, phase: string) => void;
     onError: (error: string) => void;
-    onLeave: (error: string) => void;
+    onLeave: (error: string, wasKicked: boolean) => void;
   },
 ): () => void {
   r.onStateChange((s) => {
@@ -182,9 +182,9 @@ export function wireRoom(
 
   r.onLeave((code: number) => {
     if (code === 4001) {
-      callbacks.onLeave("You were kicked from the room by the host.");
+      callbacks.onLeave("You were kicked from the room by the host.", true);
     } else {
-      callbacks.onLeave("Disconnected from server.");
+      callbacks.onLeave("Disconnected from server.", false);
     }
   });
 

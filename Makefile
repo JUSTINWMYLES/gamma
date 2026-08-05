@@ -1,8 +1,12 @@
 .DEFAULT_GOAL := help
 
-.PHONY: install dev dev-server dev-client compose-up compose-down compose-logs build docker-build docker-push tts-api-test tts-worker-check tts-health test test-unit test-e2e test-e2e-headed test-coverage smoke lint helm-lint helm-template helm-install-operator helm-uninstall-operator operator-manifests operator-build operator-test operator-docker-build operator-docker-push clean help
+.PHONY: install dev dev-server dev-client compose-up compose-down compose-logs build docker-build docker-push tts-api-test tts-worker-check tts-health test test-unit test-e2e test-e2e-headed test-coverage smoke lint helm-lint helm-template helm-install-operator helm-uninstall-operator operator-manifests generate operator-build operator-test operator-docker-build operator-docker-push clean clean-deps help
 
 # ── Variables ────────────────────────────────────────────────────────────────
+# D52/L3: the release workflow pushes to ghcr.io/<owner> (the GitHub
+# repository owner). This placeholder default is only for local testing —
+# override it (e.g. `make docker-push REGISTRY=ghcr.io/your-org`) to match
+# where releases actually publish.
 REGISTRY   ?= ghcr.io/gamma
 TAG        ?= latest
 NAMESPACE  ?= gamma-system
@@ -99,6 +103,10 @@ helm-uninstall-operator: ## Uninstall the operator Helm chart
 operator-manifests: ## Generate CRD manifests and Go code
 	cd operator && make manifests generate
 
+# H5/L4: the docs tell devs to run `make generate` — alias it to the operator
+# target so following the docs actually works.
+generate: operator-manifests
+
 operator-build: ## Build the operator binary
 	cd operator && make build
 
@@ -112,8 +120,11 @@ operator-docker-push: ## Push the operator Docker image
 	cd operator && make docker-push IMG=$(REGISTRY)/gamma-operator:$(TAG)
 
 # ── Cleanup ───────────────────────────────────────────────────────────────────
-clean: ## Remove all build artifacts
-	rm -rf server/dist client/app/dist
+clean: ## Remove build artifacts (NOT dependencies — L10)
+	rm -rf server/dist client/app/dist server/coverage client/app/coverage operator/bin
+	find . -type d \( -name dist -o -name coverage \) -not -path "*/node_modules/*" -prune -exec rm -rf {} + 2>/dev/null; true
+
+clean-deps: ## Remove every node_modules tree in the repo (reinstall with `npm run install:all`)
 	find . -name "node_modules" -not -path "*/.git/*" -prune -exec rm -rf {} + 2>/dev/null; true
 
 # ── Help ──────────────────────────────────────────────────────────────────────

@@ -4,6 +4,7 @@
   import type { RoomState } from "../../../../shared/types";
   import CampfireCanvas from "../shared/CampfireCanvas.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
   export let state: RoomState;
@@ -204,6 +205,10 @@
   const stageNames: FireStage[] = ["strike", "blow", "shake", "extinguish"];
 
   onMount(() => {
+    // Theme #1: a TV that remounted mid-round missed the one-shot
+    // `fire_round_start`; ask the server to re-send the current round state.
+    requestRoundState(room);
+
     unsubs.push(room.onMessage("fire_round_start", (d: {
       totalStages: number;
       totalDurationMs: number;
@@ -279,7 +284,7 @@
 
           <!-- Stage dots -->
           <div class="flex items-center gap-1">
-            {#each stageNames as sn, i}
+            {#each Array.from(stageNames.keys()) as i}
               <div class="w-2.5 h-2.5 rounded-full transition-all
                 {i < p.stageIndex ? 'bg-green-400' :
                  i === p.stageIndex && !p.finished ? 'bg-orange-400 animate-pulse' :

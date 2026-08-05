@@ -57,6 +57,14 @@ export class RoomState extends Schema {
   /** Host-configurable game options. */
   @type(GameConfig) gameConfig = new GameConfig();
 
+  /**
+   * The gameMode the SERVER actually resolved to (games may fall back from a
+   * configured mode — e.g. Escape Maze team → individual when a player lacks
+   * motion). Clients use this (falling back to gameConfig.gameMode) to pick
+   * instructions / UI. Empty until a game sets it.
+   */
+  @type("string") resolvedGameMode: string = "";
+
   /** 1v1 bracket state. Only populated when matchMode = "1v1_bracket". */
   @type(BracketState) bracket = new BracketState();
 

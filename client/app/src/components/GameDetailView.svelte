@@ -34,7 +34,9 @@
   };
 </script>
 
-<div class="detail-overlay" on:click|self={() => dispatch("back")}>
+<div class="detail-overlay" role="button" tabindex="0"
+     on:keydown={(e) => { if (e.key === "Enter" || e.key === " ") dispatch("back"); }}
+     on:click|self={() => dispatch("back")}>
   <div class="detail-card">
     <!-- Back button -->
     <button class="back-btn" on:click={() => dispatch("back")}>

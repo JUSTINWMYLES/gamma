@@ -17,10 +17,10 @@
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
-  import type { RoomState, PlayerState } from "../../../../shared/types";
+  import type { PlayerState } from "../../../../shared/types";
+  import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
-  export let state: RoomState;
   export let me: PlayerState | undefined;
 
   /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
@@ -58,7 +58,6 @@
   let biddingEndTime = 0;
   let biddingTimer: ReturnType<typeof setInterval> | null = null;
 
-  let bidAmount = 0;
   let bidConfirmed = false;
   let confirmedBidAmount = 0;
   let bidsIn = 0;
@@ -70,7 +69,6 @@
   // ── Classic: Reveal phase ───────────────────────────────────────
 
   let revealReserve = 0;
-  let revealBids: { playerId: string; playerName: string; amount: number }[] = [];
 
   // ── Classic: Results ────────────────────────────────────────────
 
@@ -102,7 +100,6 @@
   let fmBrowseTimer: ReturnType<typeof setInterval> | null = null;
   let fmSelectedIndex: number | null = null;
   let fmDetailIndex: number | null = null;
-  let fmPickConfirmed = false;
   let fmPicksIn = 0;
   let fmTotalPickers = 0;
 
@@ -117,7 +114,6 @@
 
   let fmRevealPlayerName = "";
   let fmRevealItemName = "";
-  let fmRevealMessage = "";
 
   let fmVotableEntries: { playerId: string; playerName: string; item: FmItem; message: string }[] = [];
   let fmVotingTimeLeft = 0;
@@ -157,15 +153,10 @@
     if (bidConfirmed || !item) return;
     const amount = Math.round((sliderValue / 100) * askingPrice);
     if (amount < 1) return;
-    bidAmount = amount;
     room.send("game_input", { action: "place_bid", amount });
   }
 
   // ── Funny Messages actions ──────────────────────────────────────
-
-  function fmPickItem(index: number) {
-    fmSelectedIndex = index;
-  }
 
   function fmOpenListing(index: number) {
     fmDetailIndex = index;
@@ -189,7 +180,6 @@
   function fmBackToBrowsing() {
     // Go back to browsing to pick a different item
     subPhase = "fm_browsing";
-    fmPickConfirmed = false;
     fmSelectedIndex = null;
     fmDetailIndex = null;
     fmWriteItem = null;
@@ -218,7 +208,6 @@
     askingPrice = data.askingPrice;
     characteristics = data.characteristics ?? [];
     bidConfirmed = false;
-    bidAmount = 0;
     sliderValue = 50;
     bidsIn = 0;
 
@@ -252,7 +241,6 @@
     subPhase = "reveal";
     clearAllTimers();
     revealReserve = data.reserve;
-    revealBids = data.bids;
   }
 
   function onRoundResult(data: {
@@ -280,7 +268,6 @@
     fmItems = data.items;
     fmSelectedIndex = null;
     fmDetailIndex = null;
-    fmPickConfirmed = false;
     fmPicksIn = 0;
 
     fmBrowseEndTime = data.serverTimestamp + data.durationMs;
@@ -292,8 +279,7 @@
     }, 200);
   }
 
-  function onFmPickConfirmed(_data: { itemIndex: number }) {
-    fmPickConfirmed = true;
+  function onFmPickConfirmed() {
     // Don't change subPhase here — fm_write_start will follow immediately
     // from the server with the selected item and remaining time.
   }
@@ -347,7 +333,6 @@
     subPhase = "fm_reveal";
     fmRevealPlayerName = data.playerName;
     fmRevealItemName = data.item.name;
-    fmRevealMessage = data.message;
   }
 
   function onFmRevealDone() {
@@ -399,6 +384,10 @@
   // ── Lifecycle ────────────────────────────────────────────────────
 
   onMount(() => {
+    // M21 (theme #1): a refresh mid-round missed the one-shot phase
+    // broadcasts; ask the server to re-send the current phase.
+    requestRoundState(room);
+
     unsubs = [
       // Classic listeners
       room.onMessage("item_listing", onItemListing),

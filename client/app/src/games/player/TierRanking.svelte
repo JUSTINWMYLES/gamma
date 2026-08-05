@@ -37,7 +37,6 @@
   let chooserName = "";
   let suggestions: string[] = [];
   let categoryInput = "";
-  let categoryChosen = "";
   let categoryDurationMs = 30000;
   let categoryStartedAt = 0;
 
@@ -99,7 +98,6 @@
     const trimmed = cat.trim();
     if (!trimmed) return;
     room.send("game_input", { action: "tr_set_category", category: trimmed });
-    categoryChosen = trimmed;
   }
 
   function submitEntry() {
@@ -107,7 +105,8 @@
     if (!trimmed || entrySubmitted) return;
     entrySubmitted = true;
     entryRejectedReason = "";
-    room.send("game_input", { action: "tr_submit_entry", entry: trimmed });
+    // M4/S28: echo the round number so a stale submission is rejected.
+    room.send("game_input", { action: "tr_submit_entry", entry: trimmed, roundToken: state.currentRound });
   }
 
   function setTier(item: string, tier: Tier) {
@@ -125,7 +124,8 @@
       item,
       tier: playerTierChoices[item] as Tier,
     }));
-    room.send("game_input", { action: "tr_submit_rankings", rankings });
+    // M4/S28: echo the round number so a stale submission is rejected.
+    room.send("game_input", { action: "tr_submit_rankings", rankings, roundToken: state.currentRound });
   }
 
   // ── Message handlers ─────────────────────────────────────────────
@@ -140,7 +140,6 @@
     suggestions = data.suggestions;
     categoryDurationMs = data.durationMs;
     categoryStartedAt = Date.now();
-    categoryChosen = "";
     roundSkipped = false;
 
     subPhase = me?.id === chooserId ? "category_pick_chooser" : "category_pick_waiting";

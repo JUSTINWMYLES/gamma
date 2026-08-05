@@ -153,6 +153,12 @@ export default class MedicalStoryGame extends BaseGame {
   private expectedVotingPlayerIds: string[] = [];
   private roundPlayerIds: string[] = [];
 
+  /**
+   * M21 (theme #1): most recent one-shot phase broadcast (type + payload) so a
+   * client that refreshed mid-round can be re-sent it via `sendRoundStateSync`.
+   */
+  private lastSync: { type: string; payload: unknown } | null = null;
+
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
   protected override async onLoad(): Promise<void> {
@@ -189,11 +195,15 @@ export default class MedicalStoryGame extends BaseGame {
 
     const playerList = players.map((p) => ({ id: p.id, name: p.name }));
 
-    this.broadcast("ms_role_phase", {
-      playerList,
-      durationMs: ROLE_VOTE_DURATION_SECS * 1000,
-      serverTimestamp: Date.now(),
-    });
+    this.lastSync = {
+      type: "ms_role_phase",
+      payload: {
+        playerList,
+        durationMs: ROLE_VOTE_DURATION_SECS * 1000,
+        serverTimestamp: Date.now(),
+      },
+    };
+    this.broadcast("ms_role_phase", this.lastSync.payload);
 
     await this._waitForRoleVotes(this._currentRoundPlayerIds());
 
@@ -213,7 +223,8 @@ export default class MedicalStoryGame extends BaseGame {
     for (const [id, role] of roles.entries()) {
       rolesObj[id] = role;
     }
-    this.broadcast("ms_roles_assigned", { roles: rolesObj });
+    this.lastSync = { type: "ms_roles_assigned", payload: { roles: rolesObj } };
+    this.broadcast("ms_roles_assigned", this.lastSync.payload);
     await this.delay(3000);
 
     // ── 2–5. Creative phases ────────────────────────────────────────────────
@@ -226,33 +237,41 @@ export default class MedicalStoryGame extends BaseGame {
       this.round.votedPlayers.clear();
 
       // ── Phase preview (10-second info screen before countdown) ────────
-      this.broadcast("ms_phase_preview", {
-        phase,
-        durationMs: PHASE_PREVIEW_SECS * 1000,
-        serverTimestamp: Date.now(),
-        history: this._getPhaseHistory(),
-      });
+      this.lastSync = {
+        type: "ms_phase_preview",
+        payload: {
+          phase,
+          durationMs: PHASE_PREVIEW_SECS * 1000,
+          serverTimestamp: Date.now(),
+          history: this._getPhaseHistory(),
+        },
+      };
+      this.broadcast("ms_phase_preview", this.lastSync.payload);
       await this.delay(PHASE_PREVIEW_SECS * 1000);
 
       // ── Submission phase ──────────────────────────────────────────────
-      this.broadcast("ms_submission_phase", {
-        phase,
-        durationMs: SUBMISSION_DURATION_SECS * 1000,
-        serverTimestamp: Date.now(),
-        bodyParts: phase === "complaint" ? [...BODY_PARTS] : undefined,
-        actions: phase === "procedure" ? [...ACTIONS] : undefined,
-        tests: phase === "diagnosis" ? [...FUNNY_TESTS] : undefined,
-        promptExamples: phase === "catchphrase"
-          ? [
-              "the coupon surgeon",
-              "Dr. Oops-But-It-Worked",
-              "the allergic-to-bad-vibes specialist",
-            ]
-          : undefined,
-        history: this._getPhaseHistory(),
-        // 3D scene placeholder: body part selector, action animation viewer
-        scene3dPlaceholder: this._get3DPlaceholder(phase, "submission"),
-      });
+      this.lastSync = {
+        type: "ms_submission_phase",
+        payload: {
+          phase,
+          durationMs: SUBMISSION_DURATION_SECS * 1000,
+          serverTimestamp: Date.now(),
+          bodyParts: phase === "complaint" ? [...BODY_PARTS] : undefined,
+          actions: phase === "procedure" ? [...ACTIONS] : undefined,
+          tests: phase === "diagnosis" ? [...FUNNY_TESTS] : undefined,
+          promptExamples: phase === "catchphrase"
+            ? [
+                "the coupon surgeon",
+                "Dr. Oops-But-It-Worked",
+                "the allergic-to-bad-vibes specialist",
+              ]
+            : undefined,
+          history: this._getPhaseHistory(),
+          // 3D scene placeholder: body part selector, action animation viewer
+          scene3dPlaceholder: this._get3DPlaceholder(phase, "submission"),
+        },
+      };
+      this.broadcast("ms_submission_phase", this.lastSync.payload);
 
       const phasePlayerIds = this._currentRoundPlayerIds();
       await this._waitForSubmissions(phasePlayerIds);
@@ -278,15 +297,19 @@ export default class MedicalStoryGame extends BaseGame {
 
       const expectedVoterIds = phasePlayerIdsAfterSubmission.filter((playerId) => submissions.some((submission) => submission.playerId !== playerId));
 
-      this.broadcast("ms_voting_phase", {
-        phase,
-        submissions: submissionList,
-        durationMs: VOTING_DURATION_SECS * 1000,
-        serverTimestamp: Date.now(),
-        history: this._getPhaseHistory(),
-        // 3D scene placeholder: action preview animations
-        scene3dPlaceholder: this._get3DPlaceholder(phase, "voting"),
-      });
+      this.lastSync = {
+        type: "ms_voting_phase",
+        payload: {
+          phase,
+          submissions: submissionList,
+          durationMs: VOTING_DURATION_SECS * 1000,
+          serverTimestamp: Date.now(),
+          history: this._getPhaseHistory(),
+          // 3D scene placeholder: action preview animations
+          scene3dPlaceholder: this._get3DPlaceholder(phase, "voting"),
+        },
+      };
+      this.broadcast("ms_voting_phase", this.lastSync.payload);
 
       await this._waitForVotes(expectedVoterIds);
 
@@ -317,23 +340,31 @@ export default class MedicalStoryGame extends BaseGame {
       this.round.phaseWinners.set(phase, winner);
       this.round.history.push({ phase, winner });
 
-       this.broadcast("ms_results_pending", {
-         phase,
-         history: this._getPhaseHistory(),
-       });
+       this.lastSync = {
+         type: "ms_results_pending",
+         payload: {
+           phase,
+           history: this._getPhaseHistory(),
+         },
+       };
+       this.broadcast("ms_results_pending", this.lastSync.payload);
 
        await this.delay(RESULTS_PENDING_MS);
 
-       this.broadcast("ms_phase_result", {
-         phase,
-         results,
-         phaseWinner: winner,
-        phaseWinners: tiedWinners,
-        points: Object.fromEntries(points),
-        history: this._getPhaseHistory(),
-        // 3D scene placeholder: winner celebration animation
-        scene3dPlaceholder: this._get3DPlaceholder(phase, "result"),
-      });
+       this.lastSync = {
+         type: "ms_phase_result",
+         payload: {
+           phase,
+           results,
+           phaseWinner: winner,
+          phaseWinners: tiedWinners,
+          points: Object.fromEntries(points),
+          history: this._getPhaseHistory(),
+          // 3D scene placeholder: winner celebration animation
+          scene3dPlaceholder: this._get3DPlaceholder(phase, "result"),
+        },
+      };
+       this.broadcast("ms_phase_result", this.lastSync.payload);
 
       await this.delay(RESULTS_DISPLAY_MS);
     }
@@ -345,13 +376,17 @@ export default class MedicalStoryGame extends BaseGame {
       phaseWinnersObj[phase] = winner;
     }
 
-    this.broadcast("ms_round_recap", {
-      phaseWinners: phaseWinnersObj,
-      scores: Object.fromEntries(this.pendingScores),
-      roles: rolesObj,
-      history: this._getPhaseHistory(),
-      recapTimeline: this._getRecapTimeline(),
-    });
+    this.lastSync = {
+      type: "ms_round_recap",
+      payload: {
+        phaseWinners: phaseWinnersObj,
+        scores: Object.fromEntries(this.pendingScores),
+        roles: rolesObj,
+        history: this._getPhaseHistory(),
+        recapTimeline: this._getRecapTimeline(),
+      },
+    };
+    this.broadcast("ms_round_recap", this.lastSync.payload);
 
     await this.delay(RECAP_DISPLAY_MS);
   }
@@ -399,6 +434,17 @@ export default class MedicalStoryGame extends BaseGame {
     this.expectedVotingPlayerIds = [];
     this.roundPlayerIds = [];
     this.pendingScores.clear();
+    this.lastSync = null;
+  }
+
+  /**
+   * M21 (theme #1): re-send the most recent phase broadcast so a client that
+   * refreshed mid-round resumes the right phase instead of sitting on
+   * "waiting" (the audit's top user complaint for this game).
+   */
+  override sendRoundStateSync(client: Client): void {
+    if (this.room.state.phase !== "in_round" || !this.lastSync) return;
+    client.send(this.lastSync.type, this.lastSync.payload);
   }
 
   override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {

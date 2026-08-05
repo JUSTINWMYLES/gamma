@@ -47,11 +47,10 @@
   let totalTaps = 10;
   let gridLayout = { cols: 2, rows: 1 };
   let currentRound = 0;
-  let currentTurnIndex = 0;
+
   let announcePlayerNames: string[] = [];
   let announceCountdown = 10;
   let announceTimer: ReturnType<typeof setInterval> | null = null;
-  let activePlayerIds: string[] = [];
   let activePlayerNames: string[] = [];
   let playerProgressMap = new Map<string, PlayerProgress>();
   let groupResults: PlayerProgress[] = [];
@@ -109,7 +108,6 @@
     gridLayout?: { cols: number; rows: number };
   }) {
     announcePlayerNames = data.playerNames;
-    currentTurnIndex = data.groupIndex;
     if (data.gridLayout) gridLayout = data.gridLayout;
     announceCountdown = Math.ceil(data.readyDurationMs / 1000);
     clearAnnounceTimer();
@@ -124,7 +122,6 @@
 
   function onGroupStart(data: { playerIds: string[]; playerNames: string[] }) {
     clearAnnounceTimer();
-    activePlayerIds = data.playerIds;
     activePlayerNames = data.playerNames;
     playerProgressMap = new Map(
       data.playerIds.map((playerId, index) => [

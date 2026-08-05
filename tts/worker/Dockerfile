@@ -16,7 +16,12 @@ RUN pip install --no-cache-dir -r /tmp/tts-worker-requirements.txt
 COPY tts/worker /app/tts/worker
 COPY tts/voices /app/voices
 
-RUN useradd --system --create-home --home-dir /home/gamma gamma && chown -R gamma:gamma /app
+RUN useradd --system --create-home --home-dir /home/gamma gamma && chown -R gamma:gamma /app \
+    # D41/2.17: compose mounts a named volume at /tmp/tts-models which is
+    # root-owned (0755) by default; pre-creating it gamma-owned lets the
+    # non-root worker download the model on first synthesis instead of
+    # crash-looping with a PermissionError.
+    && mkdir -p /tmp/tts-models && chown -R gamma:gamma /tmp/tts-models
 USER gamma
 
 CMD ["python", "-m", "tts.worker.worker"]

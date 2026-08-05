@@ -16,6 +16,7 @@
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
   import type { RoomState, PlayerState } from "../../../../shared/types";
+  import { requestRoundState } from "../roundStateSync";
   import MedicalStoryBodyModel from "../../components/MedicalStoryBodyModel.svelte";
 
   export let room: Room;
@@ -54,7 +55,6 @@
 
   // ── Role voting ──────────────────────────────────────────────────────
   let playerList: { id: string; name: string }[] = [];
-  let roleVoteDurationMs = 30_000;
   let roleVoteTimeLeft = 0;
   let roleVoteEndTime = 0;
   let roleVoteTimer: ReturnType<typeof setInterval> | null = null;
@@ -71,7 +71,6 @@
 
   // ── Submission phase ─────────────────────────────────────────────────
   let currentPhase: GamePhase = "complaint";
-  let submissionDurationMs = 45_000;
   let submissionTimeLeft = 0;
   let submissionEndTime = 0;
   let submissionTimer: ReturnType<typeof setInterval> | null = null;
@@ -91,7 +90,6 @@
   let catchphraseExamples: string[] = [];
 
   // ── Voting phase ─────────────────────────────────────────────────────
-  let votingDurationMs = 30_000;
   let votingTimeLeft = 0;
   let votingEndTime = 0;
   let votingTimer: ReturnType<typeof setInterval> | null = null;
@@ -107,7 +105,6 @@
   // ── Round recap ──────────────────────────────────────────────────────
   let phaseWinners: Record<string, PhaseResult | null> = {};
   let roundScores: Record<string, number> = {};
-  let recapRoles: Record<string, string> = {};
 
   // ── Round skipped ────────────────────────────────────────────────────
   let roundSkipped = false;
@@ -155,7 +152,6 @@
   function onRolePhase(data: { playerList: { id: string; name: string }[]; durationMs: number; serverTimestamp: number }) {
     subPhase = "role_voting";
     playerList = data.playerList;
-    roleVoteDurationMs = data.durationMs;
     roleVoteEndTime = data.serverTimestamp + data.durationMs;
     roleVoteSubmitted = false;
     selectedPatient = "";
@@ -203,7 +199,6 @@
   }) {
     subPhase = "submission";
     currentPhase = data.phase;
-    submissionDurationMs = data.durationMs;
     submissionEndTime = data.serverTimestamp + data.durationMs;
     bodyParts = data.bodyParts ?? [];
     actions = data.actions ?? [];
@@ -243,7 +238,6 @@
   }) {
     subPhase = "voting";
     currentPhase = data.phase;
-    votingDurationMs = data.durationMs;
     votingEndTime = data.serverTimestamp + data.durationMs;
     votingSubmissions = data.submissions.filter((s) => s.playerId !== me?.id);
     phaseHistory = data.history ?? phaseHistory;
@@ -290,7 +284,6 @@
     subPhase = "round_recap";
     phaseWinners = data.phaseWinners;
     roundScores = data.scores;
-    recapRoles = data.roles;
     clearAllTimers();
   }
 
@@ -421,6 +414,10 @@
   // ── Lifecycle ────────────────────────────────────────────────────────
 
   onMount(() => {
+    // M21 (theme #1): a refresh mid-round missed the one-shot phase
+    // broadcasts; ask the server to re-send the current phase.
+    requestRoundState(room);
+
     unsubs = [
       room.onMessage("ms_role_phase", onRolePhase),
       room.onMessage("ms_roles_assigned", onRolesAssigned),

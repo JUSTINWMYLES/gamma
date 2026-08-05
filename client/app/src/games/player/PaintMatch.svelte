@@ -19,6 +19,7 @@
   import type { Room } from "colyseus.js";
   import type { RoomState, PlayerState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
+  import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
   export let state: RoomState;
@@ -64,6 +65,21 @@
   let updateInterval: ReturnType<typeof setInterval> | null = null;
 
   /**
+   * Bilinear interpolation over one RYB cube channel, normalized by the
+   * chromatic shares rn/yn/bn. Lives at top level so it isn't declared
+   * inside a block (svelte/no-inner-declarations).
+   */
+  function interp(c: number[], rn: number, yn: number, bn: number): number {
+    const c00 = c[0]*(1-rn) + c[1]*rn;
+    const c01 = c[4]*(1-rn) + c[5]*rn;
+    const c10 = c[2]*(1-rn) + c[3]*rn;
+    const c11 = c[6]*(1-rn) + c[7]*rn;
+    const c0 = c00*(1-yn) + c10*yn;
+    const c1 = c01*(1-yn) + c11*yn;
+    return c0*(1-bn) + c1*bn;
+  }
+
+  /**
    * Simplified subtractive RYB→RGB mixing for the client-side preview.
    * This mirrors the server's mixToRGB but is inlined here to avoid
    * importing server code into the client bundle.
@@ -94,19 +110,9 @@
       const cubeG = [255,   0, 255, 128,   0,   0, 200, 0];
       const cubeB = [255,   0,   0,   0, 255, 128,   0, 0];
 
-      function interp(c: number[]): number {
-        const c00 = c[0]*(1-rn) + c[1]*rn;
-        const c01 = c[4]*(1-rn) + c[5]*rn;
-        const c10 = c[2]*(1-rn) + c[3]*rn;
-        const c11 = c[6]*(1-rn) + c[7]*rn;
-        const c0 = c00*(1-yn) + c10*yn;
-        const c1 = c01*(1-yn) + c11*yn;
-        return c0*(1-bn) + c1*bn;
-      }
-
-      const hueR = interp(cubeR);
-      const hueG = interp(cubeG);
-      const hueB = interp(cubeB);
+      const hueR = interp(cubeR, rn, yn, bn);
+      const hueG = interp(cubeG, rn, yn, bn);
+      const hueB = interp(cubeB, rn, yn, bn);
       const pigmentStrength = clamp01(chromatic);
 
       baseR = lerp(255, hueR, pigmentStrength);
@@ -143,6 +149,10 @@
   }
 
   onMount(() => {
+    // M21 (theme #1): a refresh mid-round missed the one-shot `color_target`;
+    // ask the server to re-send the target + our current mix.
+    requestRoundState(room);
+
     // Timer
     timerInterval = setInterval(() => {
       const elapsed = (Date.now() - state.phaseStartedAt) / 1000;
@@ -167,6 +177,16 @@
       red = 0; yellow = 0; blue = 0; white = 0; black = 0;
       rankings = [];
       submittedColor = "";
+    }));
+
+    // M21: restore the reconnecting player's in-flight mix (sent with the
+    // round-state sync) without wiping their work.
+    unsubs.push(room.onMessage("color_mix_sync", (msg: { mix: { red: number; yellow: number; blue: number; white: number; black: number } }) => {
+      red = msg.mix.red;
+      yellow = msg.mix.yellow;
+      blue = msg.mix.blue;
+      white = msg.mix.white;
+      black = msg.mix.black;
     }));
 
     unsubs.push(room.onMessage("submit_confirmed", (msg: { mixRGB: [number, number, number] }) => {

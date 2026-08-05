@@ -67,6 +67,9 @@ import { seededRng, seededShuffle, stringSeed } from "../../utils/rng";
 
 const TICK_RATE_MS = 50;
 
+/** M3/S56: minimum interval between accepted moves per player (~20 events/s). */
+const MOVE_DEBOUNCE_MS = 50;
+
 /** Base detection meter increment per tick. */
 const BASE_DETECTION_INCREMENT = 2;
 /**
@@ -176,6 +179,11 @@ export default class DontGetCaughtGame extends BaseGame {
   private roundResolve: (() => void) | null = null;
   private currentRound = 0;
   private guardRuntimes: GuardRuntime[] = [];
+
+  /** M3/S56: last accepted move per player (ms), to enforce a per-move budget
+   * that caps effective speed at the intended ~20 events/s (the global 60 msg/s
+   * limiter alone allowed ~3× the designed speed). */
+  private lastMoveAt = new Map<string, number>();
 
   /** Seed for bracket randomization. */
   private bracketSeed = 0;
@@ -401,6 +409,7 @@ export default class DontGetCaughtGame extends BaseGame {
     }
     this.room.state.guards.clear();
     this.room.state.dgcPlayers.clear();
+    this.lastMoveAt.clear();
   }
 
   override onPlayerReconnected(oldId: string, newId: string): void {
@@ -912,7 +921,12 @@ export default class DontGetCaughtGame extends BaseGame {
             increment *= DIRECT_LOS_MULTIPLIER;
           }
 
-          dgc.detectionMeter = Math.min(100, dgc.detectionMeter + increment);
+          // M23: dirty-check before assigning — Colyseus marks a field dirty on
+          // every assignment even when the value is unchanged, so ~680 fields/s
+          // were being replicated at 20 Hz. Writing only on real change cuts
+          // the steady-state patch churn substantially.
+          const newMeter = Math.min(100, dgc.detectionMeter + increment);
+          if (newMeter !== dgc.detectionMeter) dgc.detectionMeter = newMeter;
 
           if (guard.guardMode === "patrol" && dgc.detectionMeter >= ALERT_THRESHOLD) {
             guard.guardMode = "alert";
@@ -925,13 +939,14 @@ export default class DontGetCaughtGame extends BaseGame {
       }
 
       if (seenByAnyGuard) {
-        dgc.isDetected = true;
+        if (!dgc.isDetected) dgc.isDetected = true;
         if (dgc.detectionMeter >= 100) {
           this._catchPlayer(player.id);
         }
       } else {
-        dgc.isDetected = false;
-        dgc.detectionMeter = Math.max(0, dgc.detectionMeter - DETECTION_DECREMENT);
+        if (dgc.isDetected) dgc.isDetected = false;
+        const decayed = Math.max(0, dgc.detectionMeter - DETECTION_DECREMENT);
+        if (decayed !== dgc.detectionMeter) dgc.detectionMeter = decayed;
       }
     }
   }
@@ -1028,6 +1043,14 @@ export default class DontGetCaughtGame extends BaseGame {
   private _handleMove(sessionId: string, dx: number, dy: number): void {
     const dgc = this.room.state.dgcPlayers.get(sessionId);
     if (!dgc) return;
+
+    // M3/S56: per-move debounce so spamming inputs can't outrun the designed
+    // speed. PLAYER_SPEED is calibrated for ~20 events/s (50 ms apart); the
+    // global 60 msg/s cap alone allowed 3× that.
+    const now = Date.now();
+    const last = this.lastMoveAt.get(sessionId) ?? 0;
+    if (now - last < MOVE_DEBOUNCE_MS) return;
+    this.lastMoveAt.set(sessionId, now);
 
     const len = Math.sqrt(dx * dx + dy * dy);
     if (len === 0) return;

@@ -118,8 +118,8 @@
   <!-- Don't Get Caught: overhead map view with guard vision cone -->
   <svg viewBox="0 0 200 100" fill="none" xmlns="http://www.w3.org/2000/svg" class="card-svg">
     <!-- Grid floor tiles -->
-    {#each Array(8) as _, col}
-      {#each Array(4) as _, row}
+    {#each Array.from({ length: 8 }, (_, i) => i) as col}
+      {#each Array.from({ length: 4 }, (_, i) => i) as row}
         <rect x={25 + col * 20} y={10 + row * 20} width="18" height="18" rx="1"
           fill="{accent}" opacity={((col + row) % 2 === 0) ? 0.04 : 0.02}/>
       {/each}

@@ -1,0 +1,7 @@
+# 2.16/D48: the operator image builds with `context: operator`. Keep the
+# local toolchain artifacts (controller-gen binary, coverage) out of the build
+# context — the Dockerfile only needs cmd/, api/, internal/, go.mod, go.sum.
+bin/
+cover.out
+*.log
+.git/

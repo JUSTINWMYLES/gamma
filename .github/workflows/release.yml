@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
 
+# M30: only one release per ref at a time — a second push to main queues
+# behind the in-flight release instead of racing it.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
   packages: write
@@ -145,11 +151,17 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           VERSION="v${{ needs.version.outputs.new_version }}"
-          # D26: never force-push a release tag — clobbering an existing tag
-          # silently rewrites a published release. Create the tag (tolerating a
-          # re-run where it already exists) and push it non-fatally.
-          git tag -a "$VERSION" -m "Release $VERSION" || true
-          git push origin "$VERSION" || true
+          # D26 + M30: never force-push a release tag (clobbering silently
+          # rewrites a published release). Tolerate ONLY the "tag already
+          # exists from a re-run" case explicitly; any other failure (e.g. a
+          # racing release winning the push) now fails the job loudly instead
+          # of being swallowed by `|| true`.
+          if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null 2>&1; then
+            echo "Tag $VERSION already exists — skipping (re-run)."
+          else
+            git tag -a "$VERSION" -m "Release $VERSION"
+            git push origin "$VERSION"
+          fi
 
   # ── Build and push all Docker images ───────────────────────────────────────
   build-push-images:

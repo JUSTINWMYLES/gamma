@@ -53,7 +53,7 @@ func (r *GammaInstanceReconciler) reconcileRedisStatefulSet(ctx context.Context,
 
 	return r.createOrUpdate(ctx, instance, sts, func() error {
 		sts.Labels = labels
-		sts.Spec = appsv1.StatefulSetSpec{
+		desired := appsv1.StatefulSetSpec{
 			Replicas:    &replicas,
 			ServiceName: redisName,
 			Selector: &metav1.LabelSelector{
@@ -166,12 +166,26 @@ func (r *GammaInstanceReconciler) reconcileRedisStatefulSet(ctx context.Context,
 			},
 		}
 
-		// Set storage class if specified.
-		if instance.Spec.Redis.Storage.StorageClassName != "" {
-			sc := instance.Spec.Redis.Storage.StorageClassName
-			sts.Spec.VolumeClaimTemplates[0].Spec.StorageClassName = &sc
+		// D43/M6: StatefulSet Selector and VolumeClaimTemplates are IMMUTABLE.
+		// Wholesale-replacing the spec with freshly built templates makes the
+		// apiserver reject any reconcile after creation (e.g. a storage.size
+		// edit), wedging the instance in Phase=Failed forever. Preserve the live
+		// immutable fields when the StatefulSet already exists; only fresh
+		// creates get the desired values.
+		if sts.Spec.Selector != nil {
+			desired.Selector = sts.Spec.Selector
+		}
+		if len(sts.Spec.VolumeClaimTemplates) > 0 {
+			desired.VolumeClaimTemplates = sts.Spec.VolumeClaimTemplates
+		} else {
+			// Set storage class if specified (create-time only).
+			if instance.Spec.Redis.Storage.StorageClassName != "" {
+				sc := instance.Spec.Redis.Storage.StorageClassName
+				desired.VolumeClaimTemplates[0].Spec.StorageClassName = &sc
+			}
 		}
 
+		sts.Spec = desired
 		return nil
 	})
 }

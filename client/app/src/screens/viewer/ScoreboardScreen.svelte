@@ -1,7 +1,6 @@
 <script lang="ts">
-  import type { RoomState, PlayerState } from "../../../../shared/types";
+  import type { PlayerState } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
-  export let state: RoomState;
   export let sortedPlayers: PlayerState[];
 
   const TV_STANDINGS_LIMIT = 5;
@@ -29,7 +28,9 @@
   {/if}
   <div class="w-full max-w-lg space-y-3">
     {#each topPlayers as p, i}
-      <div class="flex items-center gap-4 rounded-xl px-6 py-4 transition-all {i === 0 ? 'bg-indigo-700 scale-105 shadow-xl' : 'bg-app-surface-alt'}">
+      <!-- 2.4: the leader row keeps an indigo bg with white text in BOTH modes;
+           using a dedicated class avoids the `.light .text-white` override. -->
+      <div class="flex items-center gap-4 rounded-xl px-6 py-4 transition-all {i === 0 ? 'scoreboard-leader scale-105 shadow-xl' : 'bg-app-surface-alt'}">
         <span class="text-3xl">{displayRank(i, sortedPlayers)}</span>
         <PlayerIcon player={p} size={36} />
         <span class="flex-1 font-bold text-lg">{p.name}</span>

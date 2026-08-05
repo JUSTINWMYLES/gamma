@@ -35,11 +35,6 @@
   $: currentWave = hasBracket ? bracket.currentRound : 0;
   $: championId = hasBracket ? bracket.championId : "";
 
-  /** Whether this heat's wave is the active one. */
-  function isCurrentWave(heat: Heat): boolean {
-    return hasBracket && heat.level === currentWave;
-  }
-
   /** Whether this heat's wave is in the future. */
   function isFutureWave(heat: Heat): boolean {
     return hasBracket && heat.level > currentWave;

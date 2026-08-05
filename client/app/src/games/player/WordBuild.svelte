@@ -10,10 +10,9 @@
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
-  import type { RoomState, PlayerState } from "../../../../shared/types";
+  import type { PlayerState } from "../../../../shared/types";
 
   export let room: Room;
-  export let state: RoomState;
   export let me: PlayerState | undefined;
 
   /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
@@ -47,7 +46,6 @@
     teamId: string;
     playerNames: string[];
   }
-  let teams: TeamInfo[] = [];
 
   // ── Timer ───────────────────────────────────────────────────────
   let timeLeft = 0;
@@ -117,7 +115,6 @@
     roundDurationMs: number;
   }) {
     subPhase = "playing";
-    teams = data.teams;
     myTeamId = data.myTeamId;
     myFragment = data.myFragment;
     myFragmentIndex = data.myFragmentIndex;
@@ -130,7 +127,7 @@
     startTimer();
   }
 
-  function onRoundGo(_data: unknown) {
+  function onRoundGo() {
     // Timer already started in setup
   }
 
@@ -150,7 +147,7 @@
     validWords = data.validWords;
   }
 
-  function onConfirmStart(_data: { teamId: string; durationMs: number }) {
+  function onConfirmStart() {
     subPhase = "confirm";
   }
 
@@ -201,7 +198,6 @@
   // ── Derived ─────────────────────────────────────────────────────
   $: timerDisplay = Math.ceil(timeLeft);
   $: myTeamName = myTeamId === "team-a" ? "Team A" : "Team B";
-  $: teamColor = myTeamId === "team-a" ? "cyan" : "amber";
   $: myScore = me ? roundScores[me.id] ?? 0 : 0;
 </script>
 

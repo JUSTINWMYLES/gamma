@@ -103,6 +103,9 @@ export default class ShaveYakGame extends BaseGame {
   static override defaultRoundCount = 1;
   static override minRounds = 1;
   static override maxRounds = 3;
+  // M15: rounds are designed to be ~20s (DEFAULT_ROUND_TIME_SECS) but the
+  // GameConfig default of 60s was used because this was never set.
+  static override defaultTimeLimitSecs = 20;
   static override hasInstructionsPhase = true;
   static override instructionsDelivery = "broadcast" as const;
 
@@ -361,6 +364,22 @@ export default class ShaveYakGame extends BaseGame {
       this.playerRounds.set(newId, pr);
     }
     this._replaceBracketPlayerId(oldId, newId);
+  }
+
+  /**
+   * M21 (theme #1): re-send the player's current shave progress so a refresh
+   * mid-round resumes with their stats instead of a reset fur texture.
+   */
+  override sendRoundStateSync(client: Client): void {
+    if (this.room.state.phase !== "in_round") return;
+    const pr = this.playerRounds.get(client.sessionId);
+    if (!pr) return;
+    const pct = this._computeLiveShavedPercent(pr);
+    client.send("shave_update", {
+      shavedPercent: pct,
+      score: computeScore(pct, pr.comboMax),
+      combo: pr.combo,
+    });
   }
 
   /** Remap a player's sessionId across all bracket heats/advancers. */

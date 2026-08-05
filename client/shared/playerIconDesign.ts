@@ -90,19 +90,34 @@ export function cloneIconDesign(design: IconDesign | null | undefined): IconDesi
   return sanitizeIconDesign(design);
 }
 
+// M26: PlayerIcon re-parses each player's full iconDesign JSON on every list
+// re-render (score changes, phase changes, …). Memoize by raw string with a
+// small bounded cache — icon designs are immutable once submitted, so the
+// parse result never changes for a given string.
+const parseCache = new Map<string, IconDesign | null>();
+const PARSE_CACHE_MAX = 200;
+
 export function parseIconDesign(raw: string | null | undefined): IconDesign | null {
   if (!raw) return null;
+  const cached = parseCache.get(raw);
+  if (cached !== undefined) return cached;
 
+  let result: IconDesign | null = null;
   try {
     const parsed = JSON.parse(raw) as unknown;
-    if (isCompactSerializedIconDesign(parsed)) {
-      return sanitizeIconDesign(expandCompactSerializedIconDesign(parsed));
-    }
-
-    return sanitizeIconDesign(parsed as Partial<IconDesign>);
+    result = isCompactSerializedIconDesign(parsed)
+      ? sanitizeIconDesign(expandCompactSerializedIconDesign(parsed))
+      : sanitizeIconDesign(parsed as Partial<IconDesign>);
   } catch {
-    return null;
+    result = null;
   }
+
+  if (parseCache.size >= PARSE_CACHE_MAX) {
+    const oldestKey = parseCache.keys().next().value;
+    if (oldestKey !== undefined) parseCache.delete(oldestKey);
+  }
+  parseCache.set(raw, result);
+  return result;
 }
 
 export function serializeIconDesign(design: IconDesign): string {

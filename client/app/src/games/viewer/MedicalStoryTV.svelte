@@ -18,6 +18,7 @@
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
+  import { requestRoundState } from "../roundStateSync";
   import MedicalStoryBodyModel from "../../components/MedicalStoryBodyModel.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
 
@@ -52,8 +53,6 @@
   let subPhase: SubPhase = "waiting";
 
   // ── Role voting ──────────────────────────────────────────────────────
-  let playerList: { id: string; name: string }[] = [];
-  let roleVoteDurationMs = 30_000;
   let roleVoteTimeLeft = 0;
   let roleVoteEndTime = 0;
   let roleVoteTimer: ReturnType<typeof setInterval> | null = null;
@@ -63,7 +62,6 @@
 
   // ── Submission phase ─────────────────────────────────────────────────
   let currentPhase: GamePhase = "complaint";
-  let submissionDurationMs = 45_000;
   let submissionTimeLeft = 0;
   let submissionEndTime = 0;
   let submissionTimer: ReturnType<typeof setInterval> | null = null;
@@ -91,7 +89,6 @@
   let scene3dPlaceholder: { type: string; description: string } | null = null;
 
   // ── Voting phase ─────────────────────────────────────────────────────
-  let votingDurationMs = 30_000;
   let votingTimeLeft = 0;
   let votingEndTime = 0;
   let votingTimer: ReturnType<typeof setInterval> | null = null;
@@ -104,10 +101,8 @@
 
   // ── Round recap ──────────────────────────────────────────────────────
   let phaseWinners: Record<string, PhaseResult | null> = {};
-  let roundScores: Record<string, number> = {};
   let liveRoundScoreBonuses: Record<string, number> = {};
   let roundStartScores: Record<string, number> = {};
-  let recapRoles: Record<string, string> = {};
   let recapTimeline: RecapTimelineEntry[] = [];
   let recapStartTime = 0;
   let recapTimer: ReturnType<typeof setInterval> | null = null;
@@ -192,15 +187,12 @@
 
   function onRolePhase(data: { playerList: { id: string; name: string }[]; durationMs: number; serverTimestamp: number }) {
     subPhase = "role_voting";
-    playerList = data.playerList;
-    roleVoteDurationMs = data.durationMs;
     roleVoteEndTime = data.serverTimestamp + data.durationMs;
     phaseHistory = [];
     phaseResults = [];
     phaseWinner = null;
     phasePoints = {};
     phaseWinners = {};
-    roundScores = {};
     liveRoundScoreBonuses = {};
     revealedPhaseWinners = new Set();
     revealedRecapPhases = new Set();
@@ -219,7 +211,6 @@
   }
 
   // ── Phase preview (info screen before countdown) ────────────────────
-  let previewDurationMs = 10_000;
   let previewTimeLeft = 0;
   let previewEndTime = 0;
   let previewTimer: ReturnType<typeof setInterval> | null = null;
@@ -227,7 +218,6 @@
   function onPhasePreview(data: { phase: typeof currentPhase; durationMs: number; serverTimestamp: number; history?: PhaseHistoryEntry[] }) {
     subPhase = "phase_preview";
     currentPhase = data.phase;
-    previewDurationMs = data.durationMs;
     previewEndTime = data.serverTimestamp + data.durationMs;
     phaseHistory = data.history ?? phaseHistory;
 
@@ -252,7 +242,6 @@
   }) {
     subPhase = "submission";
     currentPhase = data.phase;
-    submissionDurationMs = data.durationMs;
     submissionEndTime = data.serverTimestamp + data.durationMs;
     scene3dPlaceholder = data.scene3dPlaceholder ?? null;
     phaseHistory = data.history ?? [];
@@ -280,7 +269,6 @@
   }) {
     subPhase = "voting";
     currentPhase = data.phase;
-    votingDurationMs = data.durationMs;
     votingEndTime = data.serverTimestamp + data.durationMs;
     votingSubmissions = data.submissions;
     scene3dPlaceholder = data.scene3dPlaceholder ?? null;
@@ -337,9 +325,7 @@
   }) {
     subPhase = "round_recap";
     phaseWinners = data.phaseWinners;
-    roundScores = data.scores;
     liveRoundScoreBonuses = { ...data.scores };
-    recapRoles = data.roles;
     phaseHistory = data.history ?? phaseHistory;
     recapTimeline = data.recapTimeline ?? [];
     recapStartTime = Date.now();
@@ -446,6 +432,10 @@
   // ── Lifecycle ────────────────────────────────────────────────────────
 
   onMount(() => {
+    // M21 (theme #1): a TV that remounted mid-round missed the phase
+    // broadcasts; ask the server to re-send the current phase.
+    requestRoundState(room);
+
     unsubs = [
       room.onMessage("ms_role_phase", onRolePhase),
       room.onMessage("ms_roles_assigned", onRolesAssigned),
@@ -648,7 +638,7 @@
         <!-- Show all submissions -->
         <!-- TODO: Replace with 3D voting scene (Three.js) -->
         <div class="grid grid-cols-2 gap-4 w-full">
-          {#each votingSubmissions as sub, i}
+          {#each votingSubmissions as sub}
             <div class="bg-app-surface-alt rounded-2xl p-6 text-left border border-app hover:border-indigo-500 transition-colors">
               <p class="text-lg font-bold text-app-primary">"{sub.text}"</p>
               {#if sub.bodyPart}

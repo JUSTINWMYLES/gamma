@@ -130,8 +130,7 @@ gamma/
 │
 ├── k8s/                           # Kubernetes manifests
 │   ├── crds/                      # CRD definitions
-│   ├── examples/                  # Example CRs
-│   └── rbac.yaml
+│   └── examples/                  # Example CRs
 │
 ├── helm/
 │   └── gamma-operator/            # Helm chart for the operator

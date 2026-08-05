@@ -45,9 +45,7 @@
   // ── Live match ───────────────────────────────────────────────────
 
   let matchId = "";
-  let player1Id = "";
   let player1Name = "";
-  let player2Id = "";
   let player2Name = "";
   let player1Taps = 0;
   let player2Taps = 0;
@@ -57,9 +55,20 @@
   let matchEndsAt = 0;
   let timerInterval: ReturnType<typeof setInterval> | null = null;
 
+  // ── Multi-heat (3-player) state ──────────────────────────────────
+
+  interface MultiPlayer {
+    id: string;
+    name: string;
+  }
+  let isMultiHeat = false;
+  let advancerCount = 0;
+  let multiPlayers: MultiPlayer[] = [];
+  let multiCounts: { playerId: string; taps: number }[] = [];
+  let multiAdvancingIds: string[] = [];
+
   // ── Match result ─────────────────────────────────────────────────
 
-  let resultWinnerId = "";
   let resultWinnerName = "";
   let resultLoserName = "";
   let resultWinnerTaps = 0;
@@ -128,10 +137,35 @@
   }) {
     subPhase = "match_preview";
     matchId = data.matchId;
-    player1Id = data.player1Id;
+    isMultiHeat = false;
+    advancerCount = 0;
+    multiPlayers = [];
+    multiCounts = [];
     player1Name = data.player1Name;
-    player2Id = data.player2Id;
     player2Name = data.player2Name;
+    player1Taps = 0;
+    player2Taps = 0;
+    currentBracketRound = data.bracketRound;
+  }
+
+  /** 3-player heats broadcast `tap_multi_start` with a player list. */
+  function onMultiStart(data: {
+    matchId: string;
+    playerIds: string[];
+    playerNames: string[];
+    advancerCount: number;
+    bracketRound: number;
+  }) {
+    subPhase = "match_preview";
+    matchId = data.matchId;
+    isMultiHeat = true;
+    advancerCount = data.advancerCount;
+    multiPlayers = data.playerIds.map((id, i) => ({
+      id,
+      name: data.playerNames[i] ?? "Unknown",
+    }));
+    multiCounts = data.playerIds.map((id) => ({ playerId: id, taps: 0 }));
+    multiAdvancingIds = [];
     player1Taps = 0;
     player2Taps = 0;
     currentBracketRound = data.bracketRound;
@@ -151,20 +185,48 @@
 
   function onTapCounts(data: TapSpeedCountsPayload) {
     if (data.matchId !== matchId) return;
-    player1Taps = data.player1Taps;
-    player2Taps = data.player2Taps;
+    if (data.players) {
+      multiCounts = data.players.map((p) => ({ playerId: p.playerId, taps: p.taps }));
+      return;
+    }
+    player1Taps = data.player1Taps ?? 0;
+    player2Taps = data.player2Taps ?? 0;
   }
 
-  function onMatchEnd(data: {
-    matchId: string;
-    player1Id: string;
-    player1Taps: number;
-    player2Id: string;
-    player2Taps: number;
-  }) {
+  function onMatchEnd(data: TapSpeedCountsPayload) {
     clearTimer();
-    player1Taps = data.player1Taps;
-    player2Taps = data.player2Taps;
+    if (data.players) {
+      multiCounts = data.players.map((p) => ({ playerId: p.playerId, taps: p.taps }));
+      return;
+    }
+    player1Taps = data.player1Taps ?? 0;
+    player2Taps = data.player2Taps ?? 0;
+  }
+
+  /** 3-player heats broadcast `tap_multi_result` with advancing ids + a full
+   * standings list so the TV can show who advanced and by how much. */
+  function onMultiResult(data: {
+    matchId: string;
+    advancingIds: string[];
+    standings: { playerId: string; taps: number }[];
+  }) {
+    subPhase = "match_result";
+    multiAdvancingIds = data.advancingIds;
+    multiCounts = data.standings.map((s) => ({ playerId: s.playerId, taps: s.taps }));
+
+    const sorted = [...data.standings].sort((a, b) => b.taps - a.taps);
+    const top = sorted[0];
+    const bottom = sorted[sorted.length - 1];
+    const nameOf = (id: string) => multiPlayers.find((p) => p.id === id)?.name ?? "Unknown";
+    if (top && bottom) {
+      matchHistory = [...matchHistory, {
+        winnerName: nameOf(top.playerId),
+        loserName: nameOf(bottom.playerId),
+        winnerTaps: top.taps,
+        loserTaps: bottom.taps,
+        bracketRound: currentBracketRound,
+      }];
+    }
   }
 
   function onMatchResult(data: {
@@ -178,7 +240,6 @@
     durationMs: number;
   }) {
     subPhase = "match_result";
-    resultWinnerId = data.winnerId;
     resultWinnerName = data.winnerName;
     resultLoserName = data.loserName;
     resultWinnerTaps = data.winnerTaps;
@@ -237,11 +298,13 @@
     unsubs = [
       room.onMessage("tap_bracket_init", onBracketInit),
       room.onMessage("tap_match_start", onMatchStart),
+      room.onMessage("tap_multi_start", onMultiStart),
       room.onMessage("tap_countdown", onCountdown),
       room.onMessage("tap_match_timer_start", onMatchTimerStart),
       room.onMessage("tap_counts", onTapCounts),
       room.onMessage("tap_match_end", onMatchEnd),
       room.onMessage("tap_match_result", onMatchResult),
+      room.onMessage("tap_multi_result", onMultiResult),
       room.onMessage("tap_bracket_round_advance", onBracketAdvance),
       room.onMessage("tap_tournament_complete", onTournamentComplete),
       room.onMessage("round_skipped", onRoundSkipped),
@@ -263,6 +326,11 @@
   $: p1Leading = player1Taps > player2Taps;
   $: p2Leading = player2Taps > player1Taps;
   $: maxTaps = Math.max(player1Taps, player2Taps, 1);
+  $: multiTapById = new Map(multiCounts.map((c) => [c.playerId, c.taps]));
+  $: multiMaxTaps = Math.max(1, ...multiCounts.map((c) => c.taps));
+  $: multiSorted = [...multiPlayers]
+    .map((mp) => ({ ...mp, taps: multiTapById.get(mp.id) ?? 0 }))
+    .sort((a, b) => b.taps - a.taps);
 </script>
 
 <div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" style="--game-accent: #38bdf8; --game-accent-strong: #0ea5e9;" data-testid="tap-speed-tv">
@@ -303,32 +371,53 @@
     <!-- Match announcement -->
     <div class="text-center space-y-8 w-full max-w-3xl">
       <p class="text-sm text-app-faint uppercase tracking-widest">
-        Round {currentBracketRound} &mdash; Next Match
+        Round {currentBracketRound} &mdash; {isMultiHeat ? `Next Heat (top ${advancerCount} advance)` : "Next Match"}
       </p>
 
-      <div class="flex items-center justify-center gap-12">
-        <div class="text-center space-y-2">
-          <div class="w-24 h-24 rounded-full bg-cyan-900 border-4 border-cyan-500 flex items-center justify-center">
-            <span class="text-3xl font-black text-cyan-300">
-              {player1Name.charAt(0).toUpperCase()}
-            </span>
+      {#if isMultiHeat}
+        <div class="flex items-center justify-center gap-8">
+          {#each multiPlayers as mp, i}
+            <div class="text-center space-y-2">
+              <div
+                class="w-20 h-20 rounded-full border-4 flex items-center justify-center
+                  {i === 0 ? 'bg-cyan-900 border-cyan-500' : i === 1 ? 'bg-orange-900 border-orange-500' : 'bg-purple-900 border-purple-500'}"
+              >
+                <span class="text-2xl font-black {i === 0 ? 'text-cyan-300' : i === 1 ? 'text-orange-300' : 'text-purple-300'}">
+                  {mp.name.charAt(0).toUpperCase()}
+                </span>
+              </div>
+              <p class="text-lg font-bold text-app-primary">{mp.name}</p>
+            </div>
+            {#if i < multiPlayers.length - 1}
+              <p class="text-3xl font-black text-app-faint">VS</p>
+            {/if}
+          {/each}
+        </div>
+      {:else}
+        <div class="flex items-center justify-center gap-12">
+          <div class="text-center space-y-2">
+            <div class="w-24 h-24 rounded-full bg-cyan-900 border-4 border-cyan-500 flex items-center justify-center">
+              <span class="text-3xl font-black text-cyan-300">
+                {player1Name.charAt(0).toUpperCase()}
+              </span>
+            </div>
+            <p class="text-xl font-bold text-app-primary">{player1Name}</p>
           </div>
-          <p class="text-xl font-bold text-app-primary">{player1Name}</p>
-        </div>
 
-        <div class="text-center">
-          <p class="text-5xl font-black text-app-faint">VS</p>
-        </div>
-
-        <div class="text-center space-y-2">
-          <div class="w-24 h-24 rounded-full bg-orange-900 border-4 border-orange-500 flex items-center justify-center">
-            <span class="text-3xl font-black text-orange-300">
-              {player2Name.charAt(0).toUpperCase()}
-            </span>
+          <div class="text-center">
+            <p class="text-5xl font-black text-app-faint">VS</p>
           </div>
-          <p class="text-xl font-bold text-app-primary">{player2Name}</p>
+
+          <div class="text-center space-y-2">
+            <div class="w-24 h-24 rounded-full bg-orange-900 border-4 border-orange-500 flex items-center justify-center">
+              <span class="text-3xl font-black text-orange-300">
+                {player2Name.charAt(0).toUpperCase()}
+              </span>
+            </div>
+            <p class="text-xl font-bold text-app-primary">{player2Name}</p>
+          </div>
         </div>
-      </div>
+      {/if}
     </div>
 
   {:else if subPhase === "countdown"}
@@ -338,29 +427,48 @@
         Round {currentBracketRound}
       </p>
 
-      <div class="flex items-center justify-center gap-12">
-        <div class="text-center space-y-2">
-          <div class="w-24 h-24 rounded-full bg-cyan-900 border-4 border-cyan-500 flex items-center justify-center">
-            <span class="text-3xl font-black text-cyan-300">
-              {player1Name.charAt(0).toUpperCase()}
-            </span>
+      {#if isMultiHeat}
+        <div class="flex items-center justify-center gap-8">
+          {#each multiPlayers as mp, i}
+            <div class="text-center space-y-2">
+              <div
+                class="w-20 h-20 rounded-full border-4 flex items-center justify-center
+                  {i === 0 ? 'bg-cyan-900 border-cyan-500' : i === 1 ? 'bg-orange-900 border-orange-500' : 'bg-purple-900 border-purple-500'}"
+              >
+                <span class="text-2xl font-black {i === 0 ? 'text-cyan-300' : i === 1 ? 'text-orange-300' : 'text-purple-300'}">
+                  {mp.name.charAt(0).toUpperCase()}
+                </span>
+              </div>
+              <p class="text-lg font-bold text-app-primary">{mp.name}</p>
+            </div>
+          {/each}
+        </div>
+        <p class="text-9xl font-black {countdownValue > 0 ? 'text-cyan-400 animate-pulse' : 'text-green-400'}">{countdownValue > 0 ? countdownValue : 'GO!'}</p>
+      {:else}
+        <div class="flex items-center justify-center gap-12">
+          <div class="text-center space-y-2">
+            <div class="w-24 h-24 rounded-full bg-cyan-900 border-4 border-cyan-500 flex items-center justify-center">
+              <span class="text-3xl font-black text-cyan-300">
+                {player1Name.charAt(0).toUpperCase()}
+              </span>
+            </div>
+            <p class="text-xl font-bold text-app-primary">{player1Name}</p>
           </div>
-          <p class="text-xl font-bold text-app-primary">{player1Name}</p>
-        </div>
 
-        <div class="text-center">
-          <p class="text-9xl font-black {countdownValue > 0 ? 'text-cyan-400 animate-pulse' : 'text-green-400'}">{countdownValue > 0 ? countdownValue : 'GO!'}</p>
-        </div>
-
-        <div class="text-center space-y-2">
-          <div class="w-24 h-24 rounded-full bg-orange-900 border-4 border-orange-500 flex items-center justify-center">
-            <span class="text-3xl font-black text-orange-300">
-              {player2Name.charAt(0).toUpperCase()}
-            </span>
+          <div class="text-center">
+            <p class="text-9xl font-black {countdownValue > 0 ? 'text-cyan-400 animate-pulse' : 'text-green-400'}">{countdownValue > 0 ? countdownValue : 'GO!'}</p>
           </div>
-          <p class="text-xl font-bold text-app-primary">{player2Name}</p>
+
+          <div class="text-center space-y-2">
+            <div class="w-24 h-24 rounded-full bg-orange-900 border-4 border-orange-500 flex items-center justify-center">
+              <span class="text-3xl font-black text-orange-300">
+                {player2Name.charAt(0).toUpperCase()}
+              </span>
+            </div>
+            <p class="text-xl font-bold text-app-primary">{player2Name}</p>
+          </div>
         </div>
-      </div>
+      {/if}
     </div>
 
   {:else if subPhase === "match_live"}
@@ -384,68 +492,109 @@
       </div>
 
       <!-- Tap battle visualization -->
-      <div class="flex items-end justify-center gap-8">
-        <!-- Player 1 -->
-        <div class="flex-1 text-center space-y-3">
-          <p class="text-lg font-bold {p1Leading ? 'text-cyan-400' : 'text-app-primary'}">{player1Name}</p>
-          <div class="relative h-64 bg-app-surface-alt rounded-xl overflow-hidden mx-auto w-full max-w-[200px]">
-            <div
-              class="absolute bottom-0 left-0 right-0 rounded-t-lg transition-all duration-150
-                {p1Leading ? 'bg-gradient-to-t from-cyan-600 to-cyan-400' : 'bg-gradient-to-t from-gray-600 to-gray-500'}"
-               style="height:{(player1Taps / maxTaps) * 100}%"
-               data-testid="tap-speed-tv-player1-bar"
-             ></div>
-            <div class="absolute inset-0 flex items-center justify-center">
-               <span class="text-5xl font-black text-app-primary drop-shadow-lg" data-testid="tap-speed-tv-player1-count">{player1Taps}</span>
-             </div>
+      {#if isMultiHeat}
+        <div class="flex items-end justify-center gap-6">
+          {#each multiSorted as mp, i}
+            <div class="flex-1 text-center space-y-3 max-w-[200px]">
+              <p class="text-lg font-bold {i === 0 ? 'text-cyan-400' : 'text-app-primary'} truncate">{mp.name}</p>
+              <div class="relative h-64 bg-app-surface-alt rounded-xl overflow-hidden mx-auto w-full">
+                <div
+                  class="absolute bottom-0 left-0 right-0 rounded-t-lg transition-all duration-150
+                    {i === 0 ? 'bg-gradient-to-t from-cyan-600 to-cyan-400' : i === 1 ? 'bg-gradient-to-t from-orange-600 to-orange-400' : 'bg-gradient-to-t from-purple-600 to-purple-400'}"
+                  style="height:{multiMaxTaps > 0 ? (mp.taps / multiMaxTaps) * 100 : 0}%"
+                ></div>
+                <div class="absolute inset-0 flex items-center justify-center">
+                  <span class="text-5xl font-black text-app-primary drop-shadow-lg">{mp.taps}</span>
+                </div>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {:else}
+        <div class="flex items-end justify-center gap-8">
+          <!-- Player 1 -->
+          <div class="flex-1 text-center space-y-3">
+            <p class="text-lg font-bold {p1Leading ? 'text-cyan-400' : 'text-app-primary'}">{player1Name}</p>
+            <div class="relative h-64 bg-app-surface-alt rounded-xl overflow-hidden mx-auto w-full max-w-[200px]">
+              <div
+                class="absolute bottom-0 left-0 right-0 rounded-t-lg transition-all duration-150
+                  {p1Leading ? 'bg-gradient-to-t from-cyan-600 to-cyan-400' : 'bg-gradient-to-t from-gray-600 to-gray-500'}"
+                 style="height:{(player1Taps / maxTaps) * 100}%"
+                 data-testid="tap-speed-tv-player1-bar"
+               ></div>
+              <div class="absolute inset-0 flex items-center justify-center">
+                 <span class="text-5xl font-black text-app-primary drop-shadow-lg" data-testid="tap-speed-tv-player1-count">{player1Taps}</span>
+               </div>
+            </div>
+          </div>
+
+          <!-- VS -->
+          <div class="flex-shrink-0 pb-32">
+            <p class="text-2xl font-black text-app-dim">VS</p>
+          </div>
+
+          <!-- Player 2 -->
+          <div class="flex-1 text-center space-y-3">
+            <p class="text-lg font-bold {p2Leading ? 'text-orange-400' : 'text-app-primary'}">{player2Name}</p>
+            <div class="relative h-64 bg-app-surface-alt rounded-xl overflow-hidden mx-auto w-full max-w-[200px]">
+              <div
+                class="absolute bottom-0 left-0 right-0 rounded-t-lg transition-all duration-150
+                  {p2Leading ? 'bg-gradient-to-t from-orange-600 to-orange-400' : 'bg-gradient-to-t from-gray-600 to-gray-500'}"
+                 style="height:{(player2Taps / maxTaps) * 100}%"
+                 data-testid="tap-speed-tv-player2-bar"
+               ></div>
+              <div class="absolute inset-0 flex items-center justify-center">
+                 <span class="text-5xl font-black text-app-primary drop-shadow-lg" data-testid="tap-speed-tv-player2-count">{player2Taps}</span>
+               </div>
+            </div>
           </div>
         </div>
-
-        <!-- VS -->
-        <div class="flex-shrink-0 pb-32">
-          <p class="text-2xl font-black text-app-dim">VS</p>
-        </div>
-
-        <!-- Player 2 -->
-        <div class="flex-1 text-center space-y-3">
-          <p class="text-lg font-bold {p2Leading ? 'text-orange-400' : 'text-app-primary'}">{player2Name}</p>
-          <div class="relative h-64 bg-app-surface-alt rounded-xl overflow-hidden mx-auto w-full max-w-[200px]">
-            <div
-              class="absolute bottom-0 left-0 right-0 rounded-t-lg transition-all duration-150
-                {p2Leading ? 'bg-gradient-to-t from-orange-600 to-orange-400' : 'bg-gradient-to-t from-gray-600 to-gray-500'}"
-               style="height:{(player2Taps / maxTaps) * 100}%"
-               data-testid="tap-speed-tv-player2-bar"
-             ></div>
-            <div class="absolute inset-0 flex items-center justify-center">
-               <span class="text-5xl font-black text-app-primary drop-shadow-lg" data-testid="tap-speed-tv-player2-count">{player2Taps}</span>
-             </div>
-          </div>
-        </div>
-      </div>
+      {/if}
     </div>
 
   {:else if subPhase === "match_result"}
     <!-- Match result -->
     <div class="text-center space-y-6 w-full max-w-3xl">
-      <h1 class="text-4xl font-black text-green-400">{resultWinnerName} Wins!</h1>
-
-      <div class="flex items-center justify-center gap-12">
-        <div class="text-center space-y-1">
-          <p class="text-sm text-green-400 uppercase tracking-widest">Winner</p>
-          <p class="text-xl font-bold text-app-primary">{resultWinnerName}</p>
-          <p class="text-5xl font-black text-green-400">{resultWinnerTaps}</p>
-          <p class="text-xs text-app-faint">taps</p>
+      {#if isMultiHeat}
+        <h1 class="text-4xl font-black text-cyan-400">Heat Complete!</h1>
+        <div class="flex items-end justify-center gap-6">
+          {#each multiSorted as mp, i}
+            <div class="text-center space-y-2">
+              <p class="text-3xl font-black {multiAdvancingIds.includes(mp.id) ? 'text-green-400' : 'text-red-400'}">{mp.taps}</p>
+              <p class="text-sm text-app-faint">taps</p>
+              <p class="text-xl font-bold text-app-primary truncate max-w-[180px]">{mp.name}</p>
+              {#if multiAdvancingIds.includes(mp.id)}
+                <p class="text-xs font-bold text-green-400 uppercase tracking-widest">Advances</p>
+              {:else}
+                <p class="text-xs font-bold text-red-400 uppercase tracking-widest">Eliminated</p>
+              {/if}
+            </div>
+            {#if i < multiSorted.length - 1}
+              <p class="text-2xl text-app-dim pb-8">vs</p>
+            {/if}
+          {/each}
         </div>
+      {:else}
+        <h1 class="text-4xl font-black text-green-400">{resultWinnerName} Wins!</h1>
 
-        <p class="text-2xl text-app-dim">vs</p>
+        <div class="flex items-center justify-center gap-12">
+          <div class="text-center space-y-1">
+            <p class="text-sm text-green-400 uppercase tracking-widest">Winner</p>
+            <p class="text-xl font-bold text-app-primary">{resultWinnerName}</p>
+            <p class="text-5xl font-black text-green-400">{resultWinnerTaps}</p>
+            <p class="text-xs text-app-faint">taps</p>
+          </div>
 
-        <div class="text-center space-y-1">
-          <p class="text-sm text-red-400 uppercase tracking-widest">Eliminated</p>
-          <p class="text-xl font-bold text-app-muted">{resultLoserName}</p>
-          <p class="text-5xl font-black text-red-400">{resultLoserTaps}</p>
-          <p class="text-xs text-app-faint">taps</p>
+          <p class="text-2xl text-app-dim">vs</p>
+
+          <div class="text-center space-y-1">
+            <p class="text-sm text-red-400 uppercase tracking-widest">Eliminated</p>
+            <p class="text-xl font-bold text-app-muted">{resultLoserName}</p>
+            <p class="text-5xl font-black text-red-400">{resultLoserTaps}</p>
+            <p class="text-xs text-app-faint">taps</p>
+          </div>
         </div>
-      </div>
+      {/if}
 
       <p class="text-app-faint">{resultDurationSecs.toFixed(1)}s match</p>
 

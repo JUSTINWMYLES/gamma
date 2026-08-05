@@ -59,14 +59,9 @@ func (r *GammaInstanceReconciler) reconcileTTSAPIDeployment(ctx context.Context,
 	replicas := instance.Spec.TTS.API.APIReplicas()
 	port := instance.Spec.TTS.API.APIPort()
 
-	// D2: embed the Redis auth password in REDIS_URL (empty when Redis is
-	// disabled, matching the prior unauthenticated URL).
-	redisPassword, err := r.redisPassword(ctx, instance)
-	if err != nil {
-		// TTS requires Redis; if the auth Secret is missing, surface it.
-		return fmt.Errorf("resolving redis password: %w", err)
-	}
-	env := buildTTSEnv(instance, true, redisPassword)
+	// L8: REDIS_URL (which embeds the password) is mounted from the auth Secret
+	// via secretKeyRef — the Deployment spec never carries the plaintext.
+	env := buildTTSEnv(instance, true)
 
 	deploy := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
@@ -94,10 +89,13 @@ func (r *GammaInstanceReconciler) reconcileTTSAPIDeployment(ctx context.Context,
 							Resources: guaranteedResources(instance.Spec.TTS.API.Resources, "100m", "256Mi"), // D9: Guaranteed QoS
 							// D8: restricted container security (image USER gamma).
 							SecurityContext: restrictedContainerSecurityContext(nil),
+							// M8: readiness gates on /readyz (worker heartbeat), not
+							// /healthz (always 200) — otherwise the API pod reports
+							// Ready before any TTS worker exists.
 							ReadinessProbe: &corev1.Probe{
 								ProbeHandler: corev1.ProbeHandler{
 									HTTPGet: &corev1.HTTPGetAction{
-										Path: "/healthz",
+										Path: "/readyz",
 										Port: intstr.FromInt32(port),
 									},
 								},
@@ -132,12 +130,8 @@ func (r *GammaInstanceReconciler) reconcileTTSWorkerDeployment(ctx context.Conte
 	replicas := instance.Spec.TTS.Worker.WorkerReplicas()
 	healthPort := instance.Spec.TTS.Worker.WorkerHealthPort()
 
-	// D2: embed the Redis auth password in REDIS_URL.
-	redisPassword, err := r.redisPassword(ctx, instance)
-	if err != nil {
-		return fmt.Errorf("resolving redis password: %w", err)
-	}
-	env := buildTTSEnv(instance, false, redisPassword)
+	// L8: REDIS_URL is mounted from the auth Secret via secretKeyRef.
+	env := buildTTSEnv(instance, false)
 
 	deploy := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
@@ -198,12 +192,25 @@ func (r *GammaInstanceReconciler) reconcileTTSWorkerDeployment(ctx context.Conte
 	})
 }
 
-func buildTTSEnv(instance *gammav1alpha1.GammaInstance, isAPI bool, redisPassword string) []corev1.EnvVar {
+func buildTTSEnv(instance *gammav1alpha1.GammaInstance, isAPI bool) []corev1.EnvVar {
 	objectStoreEndpoint := objectStoreServiceEndpoint(instance)
 	// D1: source object-store creds from the user SecretRef or the
 	// operator-generated auth Secret (never the baked-in defaults).
 	env := []corev1.EnvVar{
-		{Name: "REDIS_URL", Value: redisServiceURL(instance, redisPassword)},
+		// L8: REDIS_URL (which embeds the password) is mounted from the auth
+		// Secret via secretKeyRef — the Deployment spec never carries the
+		// plaintext password.
+		{
+			Name: "REDIS_URL",
+			ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{
+						Name: redisAuthSecretName(instance),
+					},
+					Key: redisURLKey,
+				},
+			},
+		},
 		{Name: "TTS_REDIS_KEY_PREFIX", Value: instance.Spec.TTS.Config.RedisKeyPrefixValue()},
 		{Name: "MINIO_ENDPOINT", Value: objectStoreEndpoint},
 		{Name: "MINIO_USE_SSL", Value: "false"},

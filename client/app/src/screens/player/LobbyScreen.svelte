@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Room } from "colyseus.js";
-  import type { RoomState, PlayerState, GameMeta, DevicePermissionState } from "../../../../shared/types";
+  import type { RoomState, PlayerState, DevicePermissionState } from "../../../../shared/types";
   import { GAME_REGISTRY, getGameUnavailableReason } from "../../../../shared/types";
   import { onDestroy, onMount } from "svelte";
   import GameCardGrid from "../../components/GameCardGrid.svelte";
@@ -124,7 +124,7 @@
     syncPermissionsToServer(result);
     try {
       localStorage.setItem(CONSENT_KEY, JSON.stringify(result));
-    } catch {}
+    } catch { /* storage unavailable — non-critical */ }
     showConsent = false;
   }
 
@@ -134,7 +134,7 @@
     syncPermissionsToServer(permResult);
     try {
       localStorage.setItem(CONSENT_KEY, "skipped");
-    } catch {}
+    } catch { /* storage unavailable — non-critical */ }
     showConsent = false;
   }
 

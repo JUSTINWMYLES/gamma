@@ -10,12 +10,10 @@
    * All controls (setup wizard, game selection, start) are on the
    * host player's phone.
    */
-  import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import { GAME_REGISTRY } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
 
-  export let room: Room;
   export let state: RoomState;
 
   $: setupStep = state.setupStep ?? 0;

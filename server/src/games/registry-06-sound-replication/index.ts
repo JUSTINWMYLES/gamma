@@ -183,6 +183,15 @@ export default class SoundReplicationGame extends BaseGame {
   /** Whether current player has submitted. */
   private currentSubmitted = false;
 
+  /** Handle to the current submission wait so a retry can re-arm it (2.7). */
+  private submissionTimeout: ReturnType<typeof setTimeout> | null = null;
+
+  /** Player whose turn is active (for mid-round state sync, M21). */
+  private currentPlayerId = "";
+
+  /** Absolute deadline (epoch ms) for the current submission (2.7 / M21). */
+  private submissionDeadline = 0;
+
   /** Accumulated scores for scoreRound(). */
   private pendingScores: Map<string, number> = new Map();
 
@@ -193,7 +202,6 @@ export default class SoundReplicationGame extends BaseGame {
 
   protected override async onLoad(): Promise<void> {
     for (const p of this.room.state.players.values()) {
-      p.score = 0;
       p.isReady = false;
       p.isEliminated = false;
     }
@@ -235,6 +243,7 @@ export default class SoundReplicationGame extends BaseGame {
       const player = this.room.state.players.get(playerId);
       if (!player || !player.isConnected) continue;
 
+      this.currentPlayerId = playerId;
       this.currentRetries = 0;
       this.currentSubmitted = false;
 
@@ -261,10 +270,16 @@ export default class SoundReplicationGame extends BaseGame {
       });
       await this.delay(3000);
 
-      // Recording phase
+      // Recording phase. `endsAt` is the REAL submission deadline
+      // (recording + review); the client uses it for its review countdown so
+      // hesitating on Submit doesn't silently truncate the window (2.7).
+      const turnDeadline = Date.now() + RECORDING_DURATION_MS + REVIEW_DURATION_MS;
       this.send(playerId, "sound_record_start", {
         durationMs: RECORDING_DURATION_MS,
         maxRetries: MAX_RETRIES,
+        retriesUsed: 0,
+        reviewDurationMs: REVIEW_DURATION_MS,
+        endsAt: turnDeadline,
       });
       this.broadcast("sound_recording_active", {
         playerId,
@@ -414,11 +429,19 @@ export default class SoundReplicationGame extends BaseGame {
 
         this.currentRetries++;
 
-        // Send new recording window
+        // 2.7: re-arm the submission wait with a FRESH recording+review
+        // deadline. The old one-shot wait otherwise expired mid-retry and
+        // truncated (or rejected) the retried take.
+        const retryDeadline = Date.now() + RECORDING_DURATION_MS + REVIEW_DURATION_MS;
+        this._armSubmissionTimeout(sessionId, RECORDING_DURATION_MS + REVIEW_DURATION_MS);
+
+        // Send new recording window with the real deadline
         this.send(sessionId, "sound_record_start", {
           durationMs: RECORDING_DURATION_MS,
           maxRetries: MAX_RETRIES,
           retriesUsed: this.currentRetries,
+          reviewDurationMs: REVIEW_DURATION_MS,
+          endsAt: retryDeadline,
         });
 
         this.broadcast("sound_player_retry", {
@@ -433,11 +456,54 @@ export default class SoundReplicationGame extends BaseGame {
 
   override teardown(): void {
     super.teardown();
+    if (this.submissionTimeout) {
+      clearTimeout(this.submissionTimeout);
+      this.submissionTimeout = null;
+    }
     for (const t of this._extraTimers) clearTimeout(t);
     this._extraTimers = [];
     this.attempts.clear();
     this.turnResolve = null;
     this.pendingScores.clear();
+    this.currentPlayerId = "";
+    this.submissionDeadline = 0;
+  }
+
+  /**
+   * M21 (theme #1): re-send the target context + the current turn's state so a
+   * client that refreshed mid-turn resumes instead of sitting on "waiting".
+   */
+  override sendRoundStateSync(client: Client): void {
+    if (this.room.state.phase !== "in_round" || !this.currentPlayerId) return;
+
+    client.send("sound_target_play", {
+      round: this.room.state.currentRound,
+      targetId: "whoosh",
+      durationMs: TARGET_PLAYBACK_MS,
+      turnOrder: this.turnOrder.map((id) => ({
+        id,
+        name: this.room.state.players.get(id)?.name ?? "Unknown",
+      })),
+    });
+
+    client.send("sound_turn_start", {
+      playerId: this.currentPlayerId,
+      playerName: this.room.state.players.get(this.currentPlayerId)?.name ?? "Unknown",
+      turnIndex: this.currentTurnIndex,
+      totalTurns: this.turnOrder.length,
+    });
+
+    // Only the current recorder resumes the recording/review window.
+    if (client.sessionId === this.currentPlayerId) {
+      const remainingMs = Math.max(0, this.submissionDeadline - Date.now());
+      client.send("sound_record_start", {
+        durationMs: Math.min(RECORDING_DURATION_MS, remainingMs),
+        maxRetries: MAX_RETRIES,
+        retriesUsed: this.currentRetries,
+        reviewDurationMs: REVIEW_DURATION_MS,
+        endsAt: this.submissionDeadline,
+      });
+    }
   }
 
   override onPlayerReconnected(oldId: string, newId: string): void {
@@ -465,29 +531,41 @@ export default class SoundReplicationGame extends BaseGame {
   private _waitForSubmission(playerId: string, timeoutMs: number): Promise<void> {
     return new Promise((resolve) => {
       this.turnResolve = resolve;
-
-      const timeout = setTimeout(() => {
-        // Auto-submit empty if player didn't submit in time
-        if (!this.attempts.has(playerId)) {
-          const player = this.room.state.players.get(playerId);
-          this.attempts.set(playerId, {
-            playerId,
-            playerName: player?.name ?? "Unknown",
-            audioBase64: "",
-            durationSecs: 0,
-            similarityScore: 0,
-            energyProfile: [],
-            alignmentOffset: 0,
-            retries: this.currentRetries,
-            submittedAt: Date.now(),
-          });
-        }
-        this.turnResolve = null;
-        resolve();
-      }, timeoutMs);
-
-      this._extraTimers.push(timeout);
+      this._armSubmissionTimeout(playerId, timeoutMs);
     });
+  }
+
+  /** Clear + re-arm the current submission timeout (2.7: a retried take gets a
+   * fresh recording+review deadline instead of being truncated by the stale
+   * one-shot wait). */
+  private _armSubmissionTimeout(playerId: string, timeoutMs: number): void {
+    if (this.submissionTimeout) {
+      clearTimeout(this.submissionTimeout);
+      this.submissionTimeout = null;
+    }
+    this.submissionDeadline = Date.now() + timeoutMs;
+    const timeout = setTimeout(() => {
+      this.submissionTimeout = null;
+      // Auto-submit empty if player didn't submit in time
+      if (!this.attempts.has(playerId)) {
+        const player = this.room.state.players.get(playerId);
+        this.attempts.set(playerId, {
+          playerId,
+          playerName: player?.name ?? "Unknown",
+          audioBase64: "",
+          durationSecs: 0,
+          similarityScore: 0,
+          energyProfile: [],
+          alignmentOffset: 0,
+          retries: this.currentRetries,
+          submittedAt: Date.now(),
+        });
+      }
+      this.turnResolve?.();
+      this.turnResolve = null;
+    }, timeoutMs);
+    this.submissionTimeout = timeout;
+    this._extraTimers.push(timeout);
   }
 
   // ── Audio Analysis & Scoring ──────────────────────────────────────────────
@@ -524,7 +602,7 @@ export default class SoundReplicationGame extends BaseGame {
     this.pendingScores.clear();
 
     let bestScore = -1;
-    let bestPlayerId = "";
+    const bestPlayerIds: string[] = [];
 
     for (const attempt of this.attempts.values()) {
       let totalScore = 0;
@@ -610,10 +688,14 @@ export default class SoundReplicationGame extends BaseGame {
       // Clamp to 0–100
       attempt.similarityScore = Math.round(Math.min(100, Math.max(0, totalScore)));
 
-      // Track best
+      // Track best — every player tied at the top score is tracked so the
+      // bonus isn't first-wins-by-iteration-order on exact ties.
       if (attempt.similarityScore > bestScore) {
         bestScore = attempt.similarityScore;
-        bestPlayerId = attempt.playerId;
+        bestPlayerIds.length = 0;
+        bestPlayerIds.push(attempt.playerId);
+      } else if (attempt.similarityScore === bestScore && attempt.similarityScore >= 0) {
+        bestPlayerIds.push(attempt.playerId);
       }
 
       // Calculate points
@@ -623,10 +705,11 @@ export default class SoundReplicationGame extends BaseGame {
       this.pendingScores.set(attempt.playerId, points);
     }
 
-    // Award best match bonus
-    if (bestPlayerId) {
-      const current = this.pendingScores.get(bestPlayerId) ?? 0;
-      this.pendingScores.set(bestPlayerId, current + BEST_MATCH_BONUS);
+    // Award best match bonus to ALL tied top scorers (shared, like S45/S58).
+    for (const pid of bestPlayerIds) {
+      if (!pid) continue;
+      const current = this.pendingScores.get(pid) ?? 0;
+      this.pendingScores.set(pid, current + BEST_MATCH_BONUS);
     }
   }
 

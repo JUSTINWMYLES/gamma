@@ -28,6 +28,7 @@
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
+  import { requestRoundState } from "../roundStateSync";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
 
   export let room: Room;
@@ -83,7 +84,6 @@
     rank: number;
     pointsEarned: number;
   }[] = [];
-  let resultScores: Record<string, number> = {};
   let resultReserve = 0;
   let resultItemName = "";
   let resultItemDescription = "";
@@ -106,8 +106,6 @@
   let fmBrowseTimeLeft = 0;
   let fmBrowseEndTime = 0;
   let fmBrowseTimer: ReturnType<typeof setInterval> | null = null;
-  let fmPicksIn = 0;
-  let fmTotalPickers = 0;
 
   // Write phase (combined with browse — same shared timer)
   let fmWrittenIn = 0;
@@ -369,7 +367,6 @@
     subPhase = "results";
     clearAllTimers();
     rankings = data.rankings;
-    resultScores = data.scores;
     resultReserve = data.reserve;
     resultItemName = data.item.name;
     resultItemDescription = data.item.description ?? "";
@@ -387,8 +384,6 @@
   }) {
     subPhase = "fm_browsing";
     fmItems = data.items;
-    fmPicksIn = 0;
-    fmTotalPickers = 0;
     fmWrittenIn = 0;
     fmTotalWriters = 0;
     fmRevealHistory = [];
@@ -415,9 +410,8 @@
     }, 100);
   }
 
-  function onFmPickUpdate(data: { picksIn: number; totalPickers: number }) {
-    fmPicksIn = data.picksIn;
-    fmTotalPickers = data.totalPickers;
+  function onFmPickUpdate() {
+    // Pick counts are no longer surfaced on the TV; nothing to do here.
   }
 
   function onFmPlayerStatus(data: { playerId: string; playerName: string; status: string }) {
@@ -515,6 +509,10 @@
   // ── Lifecycle ────────────────────────────────────────────────────
 
   onMount(() => {
+    // M21 (theme #1): a TV that remounted mid-round missed the one-shot phase
+    // broadcasts; ask the server to re-send the current phase.
+    requestRoundState(room);
+
     // Initialize disco clap sound effect
     discoClap = new Audio("/audio/disco_clap.wav");
     discoClap.volume = 0.6;

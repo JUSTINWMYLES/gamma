@@ -339,11 +339,16 @@ function minDistanceToPrevious(color: RGB, targets: RGB[]): number {
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
+// M1/S55: clamp functions must not propagate NaN — `Math.max(0, Math.min(1,
+// NaN))` is NaN. A poisoned mix component used to permanently corrupt scores;
+// treat non-finite input as the neutral value instead.
 function clamp01(v: number): number {
+  if (!Number.isFinite(v)) return 0;
   return Math.max(0, Math.min(1, v));
 }
 
 function clamp255(v: number): number {
+  if (!Number.isFinite(v)) return 0;
   return Math.max(0, Math.min(255, Math.round(v)));
 }
 

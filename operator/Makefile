@@ -5,16 +5,32 @@ IMG ?= ghcr.io/gamma/gamma-operator:latest
 GOBIN ?= $(shell go env GOPATH)/bin
 LOCALBIN ?= $(CURDIR)/bin
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
+ENVTEST ?= $(LOCALBIN)/setup-envtest
+ENVTEST_K8S_VERSION ?= 1.32.x
 
-.PHONY: build test fmt vet manifests generate docker-build docker-push run
+.PHONY: build test test-envtest fmt vet manifests generate docker-build docker-push run setup-envtest
 
 ## Build the operator binary
 build: fmt vet
 	go build -o bin/manager ./cmd/main.go
 
-## Run unit tests
+## Run unit tests (fake client — fast, no binaries needed)
 test: fmt vet
 	go test ./... -coverprofile cover.out
+
+## Run the envtest suite (M9): boots a real kube-apiserver + etcd so admission
+## validation (CEL rules, immutable fields) is actually exercised. Downloads
+## the test binaries via setup-envtest if needed.
+test-envtest: setup-envtest
+	KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" \
+		go test -tags envtest ./internal/controller/... -run 'TestEnvtest' -v -count=1
+
+## Install setup-envtest into the local bin dir
+setup-envtest: $(ENVTEST)
+
+$(ENVTEST):
+	@mkdir -p $(LOCALBIN)
+	GOBIN=$(LOCALBIN) go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
 
 ## Format Go code
 fmt:

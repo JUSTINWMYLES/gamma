@@ -110,6 +110,9 @@ export default class OddOneOutGame extends BaseGame {
   private roundData: RoundData | null = null;
   private roundResolve: (() => void) | null = null;
   private usedPromptIndices: Set<number> = new Set();
+
+  /** Current observation window (0 = not in observation) for round-state sync. */
+  private currentWindow = 0;
   // S15: the final-voting-window poll interval + fallback timeout are not
   // self-guarded against teardown — register them so teardown clears them
   // instead of letting them tick against `roundData = null` forever.
@@ -121,7 +124,6 @@ export default class OddOneOutGame extends BaseGame {
   protected override async onLoad(): Promise<void> {
     this.usedPromptIndices.clear();
     for (const p of this.room.state.players.values()) {
-      p.score = 0;
       p.isReady = false;
       p.isEliminated = false;
     }
@@ -193,12 +195,16 @@ export default class OddOneOutGame extends BaseGame {
 
     // 6. Run observation windows (voting is open throughout)
     for (let w = 1; w <= OBSERVATION_WINDOWS; w++) {
+      // 2.10: `oddPrompt` used to be broadcast here, leaking the secret to the
+      // TV and to normal players ("Look For This Action") and gutting the
+      // deduction loop in both directions. The odd player already received it
+      // privately via `assign_prompt`.
+      this.currentWindow = w;
       this.broadcast("window_start", {
         windowNumber: w,
         totalWindows: OBSERVATION_WINDOWS,
         durationMs: WINDOW_DURATION_MS,
         serverTimestamp: Date.now(),
-        oddPrompt: promptPair.odd,
       });
       await this.delay(WINDOW_DURATION_MS);
 
@@ -288,6 +294,7 @@ export default class OddOneOutGame extends BaseGame {
     this._extraTimeouts = [];
     this.roundData = null;
     this.roundResolve = null;
+    this.currentWindow = 0;
   }
 
   override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
@@ -310,6 +317,34 @@ export default class OddOneOutGame extends BaseGame {
       if (targetId === oldId) {
         this.roundData.votes.set(voterId, newId);
       }
+    }
+  }
+
+  /**
+   * M21 (theme #1): re-send the player's private role + the current observation
+   * window so a refresh mid-round resumes instead of sitting on "waiting".
+   */
+  override sendRoundStateSync(client: Client): void {
+    if (this.room.state.phase !== "in_round" || !this.roundData) return;
+
+    const { oddPlayerIds, promptPairIndex } = this.roundData;
+    const isOdd = oddPlayerIds.has(client.sessionId);
+    const promptPair = PROMPT_PAIRS[promptPairIndex];
+
+    client.send("assign_prompt", {
+      role: isOdd ? "odd" : "normal",
+      prompt: isOdd ? promptPair.odd : "",
+      windowCount: OBSERVATION_WINDOWS,
+      windowDurationMs: WINDOW_DURATION_MS,
+    });
+
+    if (this.currentWindow > 0) {
+      client.send("window_start", {
+        windowNumber: this.currentWindow,
+        totalWindows: OBSERVATION_WINDOWS,
+        durationMs: WINDOW_DURATION_MS,
+        serverTimestamp: Date.now(),
+      });
     }
   }
 

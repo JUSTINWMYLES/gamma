@@ -24,6 +24,17 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            # M10: the operator needs to know where it runs to self-provision
+            # per-namespace RoleBindings (scoped RBAC).
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: OPERATOR_SERVICE_ACCOUNT
+              value: {{ include "gamma-operator.serviceAccountName" . | quote }}
+            - name: OPERATOR_RESOURCES_CLUSTER_ROLE
+              value: {{ printf "%s-resources" (include "gamma-operator.fullname" .) | quote }}
           args:
             - --leader-elect={{ .Values.leaderElection.enabled }}
             - --zap-log-level={{ .Values.logLevel }}

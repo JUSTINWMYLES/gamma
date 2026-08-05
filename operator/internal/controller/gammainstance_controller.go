@@ -125,6 +125,14 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		removeCondition(&instance.Status.Conditions, "TTSDependenciesReady")
 	}
 
+	// Step 0 (M10): grant the operator namespaced access to THIS instance's
+	// namespace (RoleBinding → resources ClusterRole) BEFORE managing any
+	// resource in it. The RoleBinding is owner-ref'd to the instance, so it is
+	// cleaned up automatically when the instance is deleted.
+	if err := r.reconcileOperatorRoleBinding(ctx, instance); err != nil {
+		return r.transientError(ctx, instance, "OperatorRoleBinding", err)
+	}
+
 	// Step 1: Reconcile Redis (if enabled).
 	if instance.Spec.Redis.IsRedisEnabled() {
 		// D2: provision an auth password before anything references it so the
@@ -145,6 +153,22 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		// disruption of the only replica.
 		if err := r.reconcilePodDisruptionBudget(ctx, instance, redisName(instance), "redis"); err != nil {
 			return r.transientError(ctx, instance, "RedisPodDisruptionBudget", err)
+		}
+	} else {
+		// M7/D41: flipping spec.redis.enabled=false must tear down the Redis
+		// resources instead of leaking them forever. `deleteResource` tolerates
+		// NotFound, so this is idempotent on the disable path.
+		redisResources := []client.Object{
+			&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: redisName(instance), Namespace: instance.Namespace}},
+			&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: redisName(instance), Namespace: instance.Namespace}},
+			&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-redis-config", instance.Name), Namespace: instance.Namespace}},
+			&policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Name: redisName(instance), Namespace: instance.Namespace}},
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: redisAuthSecretName(instance), Namespace: instance.Namespace}},
+		}
+		for _, obj := range redisResources {
+			if err := r.deleteResource(ctx, obj); err != nil {
+				return r.transientError(ctx, instance, "RedisCleanup", err)
+			}
 		}
 	}
 

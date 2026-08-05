@@ -8,7 +8,9 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
-  $: slides = getInstructionSlides(state.selectedGame ?? "", state.gameConfig.gameMode ?? "default");
+  // M14: prefer the server-resolved mode (Escape Maze team→individual fallback)
+  // so instructions match the mode that actually runs.
+  $: slides = getInstructionSlides(state.selectedGame ?? "", state.resolvedGameMode || state.gameConfig.gameMode || "default");
   $: amReady = me?.isReady ?? false;
 
   function confirm() { room.send("player_ready", {}); }

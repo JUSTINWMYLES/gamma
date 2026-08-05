@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -24,17 +23,6 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 	// @colyseus/proxy layer for room-aware routing, cap replicas at 1 (D15).
 	replicas := capServerReplicas(instance, instance.Spec.Server.ServerReplicas())
 	port := instance.Spec.Server.ServerPort()
-
-	// D2: resolve the Redis auth password (empty when Redis is disabled) so
-	// REDIS_URL embeds it and the server authenticates to Redis.
-	var redisPassword string
-	if instance.Spec.Redis.IsRedisEnabled() {
-		pw, err := r.redisPassword(ctx, instance)
-		if err != nil {
-			return fmt.Errorf("resolving redis password: %w", err)
-		}
-		redisPassword = pw
-	}
 
 	deploy := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
@@ -58,7 +46,7 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 		deploy.Annotations = annotations
 
 		// Build environment variables.
-		env := buildServerEnv(instance, redisPassword)
+		env := buildServerEnv(instance)
 
 		// When autoscaling is active, do not set replicas (let HPA manage it).
 		var replicaPtr *int32
@@ -166,14 +154,26 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 }
 
 // buildServerEnv constructs the environment variable list for the server container.
-func buildServerEnv(instance *gammav1alpha1.GammaInstance, redisPassword string) []corev1.EnvVar {
+func buildServerEnv(instance *gammav1alpha1.GammaInstance) []corev1.EnvVar {
 	var env []corev1.EnvVar
 
 	if instance.Spec.Redis.IsRedisEnabled() {
-		redisURL := redisServiceURL(instance, redisPassword)
+		// L8: REDIS_URL (which embeds the password) is mounted from the auth
+		// Secret via secretKeyRef — the Deployment spec never carries the
+		// plaintext password.
 		env = append(env,
 			corev1.EnvVar{Name: "STATE_BACKEND", Value: "redis"},
-			corev1.EnvVar{Name: "REDIS_URL", Value: redisURL},
+			corev1.EnvVar{
+				Name: "REDIS_URL",
+				ValueFrom: &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{
+							Name: redisAuthSecretName(instance),
+						},
+						Key: redisURLKey,
+					},
+				},
+			},
 		)
 	} else {
 		env = append(env,
@@ -181,14 +181,9 @@ func buildServerEnv(instance *gammav1alpha1.GammaInstance, redisPassword string)
 		)
 	}
 
-	// Colyseus seat reservations are stored in local memory per-pod.
-	// When scaling to multiple replicas, clients must reach the same pod
-	// for both matchmaking HTTP and WebSocket upgrade. A longer timeout
-	// provides a safety margin for network latency and sticky-session
-	// propagation.
-	env = append(env,
-		corev1.EnvVar{Name: "COLYSEUS_SEAT_RESERVATION_TIME", Value: "60"},
-	)
+	// D44: `COLYSEUS_SEAT_RESERVATION_TIME` was injected with a misleading
+	// "safety margin" claim, but the server never reads it (seat reservation
+	// time is set in code, not env). Removed to avoid dead configuration.
 
 	// Inject OTEL environment variables when observability is explicitly configured.
 	obs := instance.Spec.Observability

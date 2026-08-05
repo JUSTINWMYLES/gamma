@@ -8,6 +8,9 @@ import { stringSeed } from "../../utils/rng";
 const UPDATE_INTERVAL_MS = 250;
 const UPDATE_HEARTBEAT_MS = 1000;
 
+/** M37: grace period before a permission-locked stage is auto-skipped. */
+const PERMISSION_SKIP_GRACE_MS = 10_000;
+
 /**
  * The four sequential stages of the fire game.
  * Each player progresses through these independently.
@@ -74,6 +77,10 @@ interface PlayerProgress {
   finished: boolean;
   /** Timestamp when they finished (for ranking). */
   finishedAt: number;
+  /** M37: when the current stage was entered, so a permission-locked player
+   * (blow without mic / shake without motion) can be auto-advanced after a
+   * grace period instead of being hard-stuck for the whole round. */
+  stageEnteredAt: number;
 }
 
 export default class FireMatchBlowShakeGame extends BaseGame {
@@ -107,12 +114,20 @@ export default class FireMatchBlowShakeGame extends BaseGame {
   private updateDirty = false;
   private lastUpdateBroadcastAt = 0;
 
+  /** Snapshot of the current round's start payload so a mid-round reconnect
+   * can be re-synced (theme #1). Cleared on teardown. */
+  private lastRoundStart: {
+    round: number;
+    totalDurationMs: number;
+    serverTimestamp: number;
+    stageTargets: number[];
+  } | null = null;
+
   /** Seed for bracket randomization. */
   private bracketSeed = 0;
 
   protected override async onLoad(): Promise<void> {
     for (const p of this.room.state.players.values()) {
-      p.score = 0;
       p.isReady = false;
       p.isEliminated = false;
     }
@@ -210,6 +225,7 @@ export default class FireMatchBlowShakeGame extends BaseGame {
         totalContribution: 0,
         finished: false,
         finishedAt: 0,
+        stageEnteredAt: Date.now(),
       });
     }
 
@@ -220,7 +236,7 @@ export default class FireMatchBlowShakeGame extends BaseGame {
     this.roundEndAt = startedAt + totalDurationMs;
 
     // Broadcast round start with per-player initial state.
-    this.broadcast("fire_round_start", {
+    const roundStartPayload = {
       round,
       totalStages: STAGE_ORDER.length,
       stages: STAGE_ORDER,
@@ -236,7 +252,14 @@ export default class FireMatchBlowShakeGame extends BaseGame {
         target: stageTargets[0],
         finished: false,
       })),
-    });
+    };
+    this.broadcast("fire_round_start", roundStartPayload);
+    this.lastRoundStart = {
+      round,
+      totalDurationMs,
+      serverTimestamp: startedAt,
+      stageTargets,
+    };
     this.updateDirty = false;
     this.lastUpdateBroadcastAt = startedAt;
 
@@ -413,6 +436,7 @@ export default class FireMatchBlowShakeGame extends BaseGame {
       // Advance to next stage.
       pp.stageIndex = stageIdx + 1;
       pp.current = 0;
+      pp.stageEnteredAt = Date.now();
 
       if (pp.stageIndex >= STAGE_ORDER.length) {
         // Player finished all stages!
@@ -435,6 +459,50 @@ export default class FireMatchBlowShakeGame extends BaseGame {
     }
   }
 
+  /**
+   * M37: advance a permission-locked player past their current stage with no
+   * contribution (they can't provide the required input). Mirrors the
+   * completion path in handleInput so the TV and the player's phone stay in
+   * sync.
+   */
+  private _autoAdvanceStage(playerId: string, pp: PlayerProgress): void {
+    const stageIdx = pp.stageIndex;
+    const stage = STAGE_ORDER[stageIdx];
+    if (!stage) return;
+    const player = this.room.state.players.get(playerId);
+
+    this.send(playerId, "fire_player_stage_complete", { stage, stageIndex: stageIdx });
+    this.broadcast("fire_player_advanced", {
+      playerId,
+      playerName: player?.name ?? "???",
+      completedStage: stage,
+      completedStageIndex: stageIdx,
+      newStageIndex: stageIdx + 1,
+      newStage: stageIdx + 1 < STAGE_ORDER.length ? STAGE_ORDER[stageIdx + 1] : null,
+    });
+
+    pp.stageIndex = stageIdx + 1;
+    pp.current = 0;
+    pp.stageEnteredAt = Date.now();
+
+    if (pp.stageIndex >= STAGE_ORDER.length) {
+      pp.finished = true;
+      pp.finishedAt = Date.now();
+      this.send(playerId, "fire_player_finished", {});
+      this.broadcast("fire_player_done", {
+        playerId,
+        playerName: player?.name ?? "???",
+      });
+    } else {
+      const round = this.room.state.isPracticeRound
+        ? 1
+        : Math.max(1, this.room.state.currentRound);
+      const nextStage = STAGE_ORDER[pp.stageIndex];
+      const nextCfg = STAGE_CONFIGS[nextStage];
+      pp.target = Math.round(nextCfg.baseTarget + (round - 1) * nextCfg.perRound);
+    }
+  }
+
   override teardown(): void {
     super.teardown();
     if (this.updateTimer) {
@@ -446,6 +514,7 @@ export default class FireMatchBlowShakeGame extends BaseGame {
     this.playerProgress.clear();
     this.roundResults.clear();
     this.roundResolve = null;
+    this.lastRoundStart = null;
   }
 
   override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
@@ -454,6 +523,41 @@ export default class FireMatchBlowShakeGame extends BaseGame {
       this.playerProgress.delete(oldId);
       this.playerProgress.set(newId, pp);
     }
+  }
+
+  /**
+   * Re-send `fire_round_start` with the players' CURRENT progress so a client
+   * that refreshed mid-round leaves "waiting" and resumes its stage.
+   */
+  override sendRoundStateSync(client: Client): void {
+    if (this.room.state.phase !== "in_round" || !this.lastRoundStart) return;
+
+    const players = [...this.playerProgress.entries()].map(([pid, pp]) => {
+      const player = this.room.state.players.get(pid);
+      const stage =
+        pp.stageIndex < STAGE_ORDER.length
+          ? STAGE_ORDER[pp.stageIndex]
+          : STAGE_ORDER[STAGE_ORDER.length - 1];
+      return {
+        playerId: pid,
+        playerName: player?.name ?? "???",
+        stageIndex: pp.stageIndex,
+        stage,
+        current: pp.current,
+        target: pp.target,
+        finished: pp.finished,
+      };
+    });
+
+    client.send("fire_round_start", {
+      round: this.lastRoundStart.round,
+      totalStages: STAGE_ORDER.length,
+      stages: STAGE_ORDER,
+      stageTargets: this.lastRoundStart.stageTargets,
+      totalDurationMs: this.lastRoundStart.totalDurationMs,
+      serverTimestamp: this.lastRoundStart.serverTimestamp,
+      players,
+    });
   }
 
   // ── Internal helpers ──────────────────────────────────────────────────────
@@ -512,6 +616,24 @@ export default class FireMatchBlowShakeGame extends BaseGame {
     const now = Date.now();
     if (!force && !this.updateDirty && now - this.lastUpdateBroadcastAt < UPDATE_HEARTBEAT_MS) {
       return;
+    }
+
+    // M37: a player without the permission for their current stage (blow needs
+    // mic, shake needs motion) can't register any input and would be hard-stuck
+    // for the whole round. Auto-advance them after a short grace period so they
+    // keep playing (they score less — no contribution — but aren't locked out).
+    for (const [pid, pp] of this.playerProgress) {
+      if (pp.finished) continue;
+      const stage = pp.stageIndex < STAGE_ORDER.length ? STAGE_ORDER[pp.stageIndex] : null;
+      if (!stage) continue;
+      const player = this.room.state.players.get(pid);
+      const blocked =
+        (stage === "blow" && !this.hasMicPermission(player)) ||
+        (stage === "shake" && !this.hasMotionPermission(player));
+      if (blocked && now - pp.stageEnteredAt >= PERMISSION_SKIP_GRACE_MS) {
+        this._autoAdvanceStage(pid, pp);
+        this.updateDirty = true;
+      }
     }
 
     const timeLeftMs = Math.max(0, this.roundEndAt - now);

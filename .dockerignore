@@ -1,0 +1,26 @@
+# 2.16/D48: previously every image build tarred the whole repo into the build
+# context — host node_modules/, .git, the 510KB e2e-server.log, test-results/,
+# audio/, models/ all shipped to the builder, and a `COPY server/ ./server/`
+# could overwrite container-installed deps if npm hoisting ever changes.
+#
+# This file applies to every build that uses `context: .` (server, client,
+# tts-api, tts-worker, and CI build-scan-images). Only paths the Dockerfiles
+# actually COPY may stay in the context.
+node_modules/
+.git/
+dist/
+coverage/
+e2e-server.log
+test-results/
+playwright-report/
+docs/
+.claude/
+.github/
+operator/
+helm/
+k8s/
+e2e/
+scripts/
+*.tgz
+*.tar.gz
+**/node_modules/

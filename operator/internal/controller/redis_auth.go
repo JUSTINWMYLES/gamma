@@ -14,6 +14,10 @@ import (
 )
 
 const redisPasswordKey = "redis-password"
+// redisURLKey stores the FULL `redis://:<pw>@host/0` URL so the server/TTS
+// deployments can reference it via secretKeyRef instead of embedding the
+// password in the Deployment spec (L8).
+const redisURLKey = "redis-url"
 
 func redisAuthSecretName(instance *gammav1alpha1.GammaInstance) string {
 	return fmt.Sprintf("%s-redis-auth", instance.Name)
@@ -45,6 +49,10 @@ func (r *GammaInstanceReconciler) reconcileRedisAuthSecret(ctx context.Context, 
 			}
 			secret.Data[redisPasswordKey] = []byte(pw)
 		}
+		// L8: persist the full connection URL (password embedded) in the Secret
+		// so deployments can mount it via secretKeyRef and never carry the
+		// plaintext password in their spec.
+		secret.Data[redisURLKey] = []byte(redisServiceURL(instance, string(secret.Data[redisPasswordKey])))
 		return nil
 	})
 }

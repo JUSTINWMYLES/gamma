@@ -231,6 +231,19 @@ export abstract class BaseGame {
    */
   onPlayerDropped?(sessionId: string): void;
 
+  /**
+   * Re-send the current round's state to a client that (re)connected
+   * mid-round. Games that derive phone/TV UI from one-shot broadcasts
+   * (e.g. `fire_round_start`, `window_start`, `duel_start`) must override
+   * this so a refresh doesn't leave the client stuck in a "waiting" state
+   * for the rest of the round. GammaRoom routes a `game_input` with
+   * `action: "request_round_state"` here (bypassing the input rate limiter).
+   *
+   * @param client The client requesting a state re-sync (usually the one
+   *               that just reconnected; use `this.send` to target only it).
+   */
+  sendRoundStateSync?(client: Client): void;
+
   // ── Round loop ────────────────────────────────────────────────────────────
 
   protected async runRounds(): Promise<void> {
@@ -599,5 +612,34 @@ export abstract class BaseGame {
       (c) => c.sessionId === sessionId,
     );
     if (client) client.send(type, payload);
+  }
+
+  /**
+   * Session ids of currently-connected view-screen (TV/projector) clients.
+   * Used to target TV-only payloads (see `sendToViewScreens`).
+   */
+  protected viewScreenSessionIds(): Set<string> {
+    const room = this.room as unknown as {
+      getViewScreenSessionIds?: () => Set<string>;
+    };
+    return room.getViewScreenSessionIds?.() ?? new Set<string>();
+  }
+
+  /** Send a message only to view-screen (TV/projector) clients. */
+  protected sendToViewScreens(type: string, payload: unknown): void {
+    if (this._cancelled) return;
+    const viewScreens = this.viewScreenSessionIds();
+    for (const client of this.room.clients as Iterable<Client>) {
+      if (viewScreens.has(client.sessionId)) client.send(type, payload);
+    }
+  }
+
+  /** Send a message to every non-view-screen (phone) client. */
+  protected sendToPlayerClients(type: string, payload: unknown): void {
+    if (this._cancelled) return;
+    const viewScreens = this.viewScreenSessionIds();
+    for (const client of this.room.clients as Iterable<Client>) {
+      if (!viewScreens.has(client.sessionId)) client.send(type, payload);
+    }
   }
 }

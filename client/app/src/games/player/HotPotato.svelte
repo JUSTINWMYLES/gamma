@@ -19,10 +19,9 @@
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
-  import type { RoomState, PlayerState } from "../../../../shared/types";
+  import type { PlayerState } from "../../../../shared/types";
 
   export let room: Room;
-  export let state: RoomState;
   export let me: PlayerState | undefined;
 
   /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
@@ -52,16 +51,13 @@
   // ── Pass target (only relevant if I am the potato device) ─────
 
   let targetName = "";
-  let targetId = "";
   let passNumber = 0;
   let lastAcceptorName = "";
 
   // ── Explosion state ────────────────────────────────────────────
 
   let explodedHolderName = "";
-  let explodedHolderId = "";
   let explodedTargetName = "";
-  let explodedTargetId = "";
   let explodedPassCount = 0;
 
   // ── Voting state ───────────────────────────────────────────────
@@ -146,7 +142,6 @@
     passNumber: number;
   }) {
     // Only the potato device receives this
-    targetId = data.targetId;
     targetName = data.targetName;
     passNumber = data.passNumber;
     subPhase = "i_am_potato";
@@ -169,9 +164,7 @@
   }) {
     subPhase = "exploded";
     clearAllTimers();
-    explodedHolderId = data.holderId;
     explodedHolderName = data.holderName;
-    explodedTargetId = data.targetId;
     explodedTargetName = data.targetName;
     explodedPassCount = data.passCount;
 

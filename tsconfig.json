@@ -8,7 +8,13 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
-    "sourceMap": true
+    "sourceMap": true,
+    // M34: the root config compiles server/src (which uses @colyseus/schema
+    // decorators). These flags live here (server/tsconfig.json already
+    // overrides them) so `npx tsc -p tsconfig.json --noEmit` validates the
+    // whole tree instead of failing on 74 decorator errors.
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": true
   },
   "exclude": ["node_modules", "dist", "client", "e2e"]
 }

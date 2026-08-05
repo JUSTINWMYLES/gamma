@@ -105,7 +105,6 @@ export default class PaintMatchGame extends BaseGame {
   protected override async onLoad(): Promise<void> {
     this.previousTargets = [];
     for (const p of this.room.state.players.values()) {
-      p.score = 0;
       p.isReady = false;
       p.isEliminated = false;
     }
@@ -211,6 +210,25 @@ export default class PaintMatchGame extends BaseGame {
     }
   }
 
+  /**
+   * M21 (theme #1): re-send the target colour (plus the reconnecting player's
+   * current mix) so a refresh mid-round doesn't sit on "Waiting for target
+   * colour" and lose their work.
+   */
+  override sendRoundStateSync(client: Client): void {
+    if (this.room.state.phase !== "in_round" || !this.roundData) return;
+
+    client.send("color_target", {
+      roundId: this.room.state.currentRound,
+      targetRGB: this.roundData.targetRGB,
+    });
+
+    const mix = this.roundData.currentMixes.get(client.sessionId);
+    if (mix) {
+      client.send("color_mix_sync", { mix });
+    }
+  }
+
   // ── Input handlers ────────────────────────────────────────────────────────
 
   private _handleMixUpdate(client: Client, mix: PaintMix | undefined): void {
@@ -275,12 +293,17 @@ export default class PaintMatchGame extends BaseGame {
   /** Validate that a mix has the required fields and reasonable values. */
   private _isValidMix(mix: PaintMix | undefined | null): mix is PaintMix {
     if (!mix || typeof mix !== "object") return false;
+    // M1/S55: `typeof NaN === "number"`, so a NaN component used to pass and
+    // permanently corrupt the score (`player.score += NaN`). Require finite
+    // numbers, and clamp to the 0..1 mixing range.
+    const isFiniteInRange = (v: unknown): v is number =>
+      typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1;
     return (
-      typeof mix.red === "number" &&
-      typeof mix.yellow === "number" &&
-      typeof mix.blue === "number" &&
-      typeof mix.white === "number" &&
-      typeof mix.black === "number"
+      isFiniteInRange(mix.red) &&
+      isFiniteInRange(mix.yellow) &&
+      isFiniteInRange(mix.blue) &&
+      isFiniteInRange(mix.white) &&
+      isFiniteInRange(mix.black)
     );
   }
 

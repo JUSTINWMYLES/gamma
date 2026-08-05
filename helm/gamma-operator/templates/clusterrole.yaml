@@ -1,4 +1,13 @@
 {{- if .Values.rbac.create }}
+# ── Cluster-scoped role (M10) ─────────────────────────────────────────────────
+# Read access to the managed resources stays cluster-wide because
+# controller-runtime's informer cache lists/watches them cluster-wide. WRITE
+# access (create/update/patch/delete) does NOT live here — it lives in
+# `gamma-operator-resources` below and is granted per-namespace via a
+# RoleBinding the operator self-provisions in each GammaInstance's namespace.
+# A compromised operator (or malicious GammaInstance) can therefore read
+# cluster-wide but only WRITE in namespaces that actually contain an instance —
+# a much smaller blast radius than the previous all-namespaces write access.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -14,43 +23,66 @@ rules:
       - gammainstances/finalizers
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 
-  # Core resources managed by the operator
-  - apiGroups: [""]
-    resources: ["services", "configmaps", "persistentvolumeclaims"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-
-  # Secrets for operator-generated credentials (object store, Redis, TTS API token)
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-
-  # PodDisruptionBudgets protecting single-replica stateful workloads
-  - apiGroups: ["policy"]
-    resources: ["poddisruptionbudgets"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-
-  # Deployments for server and client
-  - apiGroups: ["apps"]
-    resources: ["deployments"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-
-  # StatefulSets for Redis
-  - apiGroups: ["apps"]
-    resources: ["statefulsets"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-
-  # HPA for optional autoscaling
-  - apiGroups: ["autoscaling"]
-    resources: ["horizontalpodautoscalers"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-
-  # Ingress for optional external access
-  - apiGroups: ["networking.k8s.io"]
-    resources: ["ingresses"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-
   # Leader election
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "create", "update"]
+
+  # Discover namespaces where instances live (read-only)
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+
+  # M10: self-provision a RoleBinding in each instance's namespace binding the
+  # operator SA to `gamma-operator-resources` (write access, namespaced).
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # Read-only (get/list/watch) for the informer cache over owned resources —
+  # required cluster-wide by controller-runtime's Owns() watches. No WRITE here.
+  - apiGroups: [""]
+    resources: ["services", "configmaps", "persistentvolumeclaims", "secrets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list", "watch"]
+
+# ── Per-namespace WRITE role (M10) ────────────────────────────────────────────
+# The create/update/patch/delete verbs for each instance's resources. NOT bound
+# cluster-wide: the operator self-binds a RoleBinding referencing this
+# ClusterRole in each GammaInstance namespace, so write access is scoped to
+# namespaces that actually contain an instance.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "gamma-operator.fullname" . }}-resources
+  labels:
+    {{- include "gamma-operator.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["services", "configmaps", "persistentvolumeclaims", "secrets"]
+    verbs: ["create", "update", "patch", "delete"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["create", "update", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["create", "update", "patch", "delete"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["create", "update", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["create", "update", "patch", "delete"]
 {{- end }}

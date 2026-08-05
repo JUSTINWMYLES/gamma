@@ -40,7 +40,6 @@
   // ── Target playback ──────────────────────────────────────────────
 
   let turnOrder: { id: string; name: string }[] = [];
-  let currentRound = 0;
   let targetAudio: HTMLAudioElement | null = null;
 
   // ── Turn tracking ────────────────────────────────────────────────
@@ -49,7 +48,6 @@
   let currentTurnPlayerName = "";
   let currentTurnIndex = 0;
   let totalTurns = 0;
-  let recordingDurationMs = 0;
   let recordingTimeLeft = 0;
   let recordingEndTime = 0;
   let recordingTimer: ReturnType<typeof setInterval> | null = null;
@@ -132,7 +130,6 @@
     turnOrder: { id: string; name: string }[];
   }) {
     subPhase = "target_playback";
-    currentRound = data.round;
     turnOrder = data.turnOrder;
     totalTurns = data.turnOrder.length;
     completedPlayerIds = new Set();
@@ -160,7 +157,7 @@
     playerSubmitted = false;
   }
 
-  function onRecordingCountdown(data: { playerId: string; playerName: string }) {
+  function onRecordingCountdown() {
     subPhase = "turn_countdown";
   }
 
@@ -170,7 +167,6 @@
     durationMs: number;
   }) {
     subPhase = "turn_active";
-    recordingDurationMs = data.durationMs;
     recordingEndTime = Date.now() + data.durationMs;
     recordingTimeLeft = data.durationMs / 1000;
 
@@ -184,11 +180,14 @@
   function onPlayerSubmitted(data: { playerId: string; playerName: string }) {
     if (data.playerId === currentTurnPlayerId) {
       playerSubmitted = true;
+      // The turn is over for this player — stop the countdown so the TV
+      // doesn't keep ticking after they submit.
+      if (recordingTimer) { clearInterval(recordingTimer); recordingTimer = null; }
       stopWaveform();
     }
   }
 
-  function onPlayerRetry(data: { playerId: string; playerName: string; retriesUsed: number }) {
+  function onPlayerRetry() {
     playerSubmitted = false;
     startWaveform();
   }
@@ -204,7 +203,7 @@
     clearAllTimers();
   }
 
-  function onScoring(_data: { message: string }) {
+  function onScoring() {
     subPhase = "scoring";
   }
 
@@ -300,7 +299,7 @@
 
       <!-- Waveform visualization -->
       <div class="flex items-end gap-1 h-32 justify-center bg-app-surface-alt rounded-2xl p-4">
-        {#each waveformBars as bar, i}
+        {#each waveformBars as bar}
           <div
             class="w-3 bg-purple-500 rounded-full transition-all duration-100"
             style="height:{bar * 100}%"
@@ -337,7 +336,7 @@
 
       <!-- Player roster with status -->
       <div class="flex gap-3 justify-center flex-wrap">
-        {#each turnOrder as t, i}
+        {#each turnOrder as t}
           <div class="px-4 py-2 rounded-lg text-center min-w-[100px]
             {t.id === currentTurnPlayerId ? 'bg-purple-600 border-2 border-purple-400' :
              completedPlayerIds.has(t.id) ? 'bg-green-900 border border-green-600' :
@@ -364,7 +363,7 @@
 
         <!-- Waveform -->
         <div class="flex items-end gap-1 h-24 justify-center">
-          {#each waveformBars as bar, i}
+          {#each waveformBars as bar}
             <div
               class="w-2 bg-red-500/70 rounded-full transition-all duration-100"
               style="height:{bar * 100}%"
@@ -405,7 +404,7 @@
     <div class="text-center space-y-6">
       <h1 class="text-4xl font-black text-purple-400">Analyzing...</h1>
       <div class="flex items-end gap-2 h-20 justify-center">
-        {#each Array(16) as _, i}
+        {#each Array.from({ length: 16 }, (_, i) => i) as i}
           <div
             class="w-3 bg-purple-500/50 rounded-full animate-pulse"
             style="height:{30 + Math.random() * 70}%;animation-delay:{i * 0.07}s;animation-duration:{0.5 + Math.random() * 0.5}s"
@@ -438,7 +437,6 @@
           <div class="relative h-40 bg-app-surface-alt rounded-2xl p-4 flex items-end gap-[2px] overflow-hidden">
             {#each revealTargetProfile as targetVal, i}
               {@const recVal = revealRecordingProfile[i] ?? 0}
-              {@const barWidth = `${100 / revealTargetProfile.length}%`}
               <div class="flex-1 flex items-end gap-[1px] h-full">
                 <!-- Target bar (behind) -->
                 <div

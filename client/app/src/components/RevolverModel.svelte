@@ -1,7 +1,13 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
-  import * as THREE from "three";
-  import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+
+  // 2.12: three.js (~1.2 MB) is lazy-loaded only when this component mounts,
+  // so phones that never play Western Standoff never download it. The type
+  // queries below are type-only and erased at compile time.
+  type ThreeModule = typeof import("three");
+  type GLTFLoaderModule = typeof import("three/examples/jsm/loaders/GLTFLoader.js");
+  let THREE: ThreeModule | null = null;
+  let GLTFLoaderCtor: GLTFLoaderModule["GLTFLoader"] | null = null;
 
   export let compact = false;
   export let spinning = true;
@@ -9,12 +15,12 @@
   const LOAD_TIMEOUT_MS = 8_000;
 
   let container: HTMLDivElement;
-  let renderer: THREE.WebGLRenderer | null = null;
-  let scene: THREE.Scene | null = null;
-  let camera: THREE.PerspectiveCamera | null = null;
+  let renderer: import("three").WebGLRenderer | null = null;
+  let scene: import("three").Scene | null = null;
+  let camera: import("three").PerspectiveCamera | null = null;
   let frameId = 0;
   let resizeObserver: ResizeObserver | null = null;
-  let revolver: THREE.Object3D | null = null;
+  let revolver: import("three").Object3D | null = null;
   let isLoading = true;
   let loadError = "";
   let loadTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -61,7 +67,7 @@
     frameId = requestAnimationFrame(animate);
   }
 
-  onMount(() => {
+  onMount(async () => {
     destroyed = false;
     isLoading = true;
     loadError = "";
@@ -75,6 +81,20 @@
       setLoadError("WebGL unavailable on this device");
       return;
     }
+
+    // 2.12: lazy-load three.js on demand.
+    try {
+      const [three, gltfModule] = await Promise.all([
+        import("three"),
+        import("three/examples/jsm/loaders/GLTFLoader.js"),
+      ]);
+      THREE = three;
+      GLTFLoaderCtor = gltfModule.GLTFLoader;
+    } catch {
+      setLoadError("3D engine failed to load");
+      return;
+    }
+    if (destroyed) return;
 
     scene = new THREE.Scene();
 
@@ -114,7 +134,7 @@
       }),
     );
 
-    const loader = new GLTFLoader();
+    const loader = new GLTFLoaderCtor!();
     loader.load(
       "/revolver.glb",
       (gltf) => {
@@ -137,7 +157,7 @@
         revolver.rotation.y = Math.PI * 0.25;
 
         revolver.traverse((child) => {
-          if (child instanceof THREE.Mesh) {
+          if (THREE && child instanceof THREE.Mesh) {
             child.castShadow = false;
             child.receiveShadow = false;
           }
@@ -168,7 +188,7 @@
 
     if (scene) {
       scene.traverse((child) => {
-        if (!(child instanceof THREE.Mesh)) return;
+        if (!THREE || !(child instanceof THREE.Mesh)) return;
         child.geometry.dispose();
         if (Array.isArray(child.material)) {
           child.material.forEach((material) => material.dispose());

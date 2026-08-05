@@ -346,9 +346,8 @@
   .compact .body-copy {
     min-height: 0;
     font-size: 0.82rem;
-    max-height: 5.2em;
-    overflow-y: auto;
-    padding-right: 0.2rem;
+    /* M22: the voting card used to scroll inside a tiny 5.2em box — the whole
+       point of a poster is to read it. Let the card grow instead. */
   }
 
   .footer-row {

@@ -453,6 +453,12 @@ func (s *RedisStore) ListWorkerHeartbeats(ctx context.Context) ([]WorkerHeartbea
 		if err := json.Unmarshal([]byte(payload), &beat); err != nil {
 			continue
 		}
+		// T37: capture the key's remaining TTL so readiness can judge freshness
+		// from Redis's own (clock-independent) expiry instead of wall-clock
+		// `time.Since(UpdatedAt)`, which is skew-sensitive.
+		if ttl, err := s.client.TTL(ctx, key).Result(); err == nil && ttl > 0 {
+			beat.RemainingTTL = ttl
+		}
 		beats = append(beats, beat)
 	}
 	sort.Slice(beats, func(i, j int) bool {

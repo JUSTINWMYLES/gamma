@@ -184,7 +184,19 @@ func (s *Server) handleReadyz(c *gin.Context) {
 		return
 	}
 	if s.cfg.RequireWorkerReady {
-		if len(workerHeartbeats) == 0 || time.Since(workerHeartbeats[0].UpdatedAt) > s.cfg.WorkerHeartbeatMaxAge {
+		// T37: judge freshness from Redis's own key TTL (clock-independent)
+		// instead of `time.Since(UpdatedAt) > MaxAge`, which flaps readiness
+		// when the API and worker clocks skew. Fall back to the wall-clock
+		// check only when the TTL wasn't captured.
+		workerFresh := false
+		for _, b := range workerHeartbeats {
+			if b.RemainingTTL > 0 ||
+				(b.RemainingTTL == 0 && time.Since(b.UpdatedAt) <= s.cfg.WorkerHeartbeatMaxAge) {
+				workerFresh = true
+				break
+			}
+		}
+		if len(workerHeartbeats) == 0 || !workerFresh {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"ready": false, "error": "no healthy worker heartbeat detected"})
 			return
 		}

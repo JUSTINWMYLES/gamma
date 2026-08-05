@@ -152,9 +152,13 @@ export default class WesternStandoffGame extends BaseGame {
 
     const bracket = this.room.state.bracket;
 
-    while (true) {
+    let bracketRunning = true;
+    while (bracketRunning) {
       const currentBracketRound = bracket.rounds[bracket.currentRound];
-      if (!currentBracketRound) break;
+      if (!currentBracketRound) {
+        bracketRunning = false;
+        break;
+      }
 
       const pendingHeats = currentBracketRound.heats.filter((heat: Heat) => heat.status !== "complete");
 
@@ -166,7 +170,10 @@ export default class WesternStandoffGame extends BaseGame {
           }
         }
 
-        if (advancers.length <= 1) break;
+        if (advancers.length <= 1) {
+          bracketRunning = false;
+          break;
+        }
 
         advanceBracket(bracket, this.bracketSeed);
         this.broadcast("standoff_bracket_round_advance", {
@@ -326,6 +333,59 @@ export default class WesternStandoffGame extends BaseGame {
     }
 
     this._replaceBracketPlayerId(oldId, newId);
+  }
+
+  /**
+   * M21 (theme #1): re-send the current duel's stage so a client that refreshed
+   * mid-duel resumes instead of sitting on "waiting" (which used to mean an
+   * automatic duel loss — the phone never calibrated or fired).
+   */
+  override sendRoundStateSync(client: Client): void {
+    if (this.room.state.phase !== "in_round") return;
+    const match = this.currentMatch;
+    if (!match || match.ended) return;
+    const inMatch = match.player1Id === client.sessionId || match.player2Id === client.sessionId;
+    if (!inMatch) return;
+
+    client.send("standoff_match_preview", {
+      matchId: match.matchId,
+      player1Id: match.player1Id,
+      player1Name: this.room.state.players.get(match.player1Id)?.name ?? "Unknown",
+      player2Id: match.player2Id,
+      player2Name: this.room.state.players.get(match.player2Id)?.name ?? "Unknown",
+      bracketRound: match.bracketRound,
+      previewMs: 0,
+      isPractice: match.isPractice,
+      serverTimestamp: Date.now(),
+    });
+
+    switch (match.stage) {
+      case "calibrating":
+        client.send("standoff_calibrate_start", {
+          matchId: match.matchId,
+          timeoutMs: CALIBRATION_TIMEOUT_MS,
+          totalCount: 2,
+          isPractice: match.isPractice,
+        });
+        break;
+      case "countdown":
+        client.send("standoff_paces_countdown", {
+          matchId: match.matchId,
+          seconds: PACE_COUNTDOWN_SECONDS,
+          isPractice: match.isPractice,
+        });
+        break;
+      case "live":
+        client.send("standoff_draw", {
+          matchId: match.matchId,
+          timeoutMs: LIVE_DUEL_TIMEOUT_MS,
+          serverTimestamp: match.drawAt,
+          isPractice: match.isPractice,
+        });
+        break;
+      default:
+        break;
+    }
   }
 
   override onPlayerDropped(sessionId: string): void {

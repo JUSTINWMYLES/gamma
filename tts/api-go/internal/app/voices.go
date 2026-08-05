@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -110,6 +111,13 @@ func (r *VoiceRegistry) rebuildLocked() {
 				break
 			}
 			promptPath := filepath.Join(r.manifestDir, voice.PackPromptAudio)
+			// T36: the manifest path must stay inside the manifest directory —
+			// a value like "../../etc/passwd" would otherwise resolve (and probe)
+			// an arbitrary host file.
+			if !strings.HasPrefix(promptPath, r.manifestDir+string(filepath.Separator)) {
+				resolved.AvailabilityReason = "packaged prompt audio path escapes manifest directory"
+				break
+			}
 			if _, err := os.Stat(promptPath); err == nil {
 				resolved.Available = true
 				resolved.Placeholder = false

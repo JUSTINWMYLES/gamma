@@ -171,7 +171,6 @@
   let mediaSearchQuery = "";
   let mediaSearchResults: MediaEntry[] = [];
   let isSearching = false;
-  let lastDraftSignature = "";
 
   let scriptVoiceSubmitted = false;
   let scriptVoiceError = "";
@@ -184,12 +183,6 @@
   let logoSubmitted = false;
   let logoError = "";
   let logoDesign: IconDesign = createEmptyIconDesign();
-
-  let creationSubmitted = false;
-  let creationLocked = false;
-  let creationError = "";
-  let creationTTSStatus = "";
-  let creationEstimatedSpeechMs = 0;
 
   let bufferingTargetReadyCount = 0;
   let prepareState: PresentationPreparePayload | null = null;
@@ -271,7 +264,6 @@
     mediaSearchQuery = "";
     mediaSearchResults = [];
     isSearching = false;
-    lastDraftSignature = "";
     scriptVoiceSubmitted = false;
     scriptVoiceError = "";
     scriptVoiceTTSStatus = "";
@@ -281,11 +273,6 @@
     logoSubmitted = false;
     logoError = "";
     logoDesign = createEmptyIconDesign();
-    creationSubmitted = false;
-    creationLocked = false;
-    creationError = "";
-    creationTTSStatus = "";
-    creationEstimatedSpeechMs = 0;
     bufferingTargetReadyCount = 0;
     prepareState = null;
     currentPresentation = null;
@@ -322,15 +309,9 @@
     return media.fallbackImageUrl || media.previewUrl || media.playbackUrl || FALLBACK_MEDIA.previewUrl;
   }
 
-  function selectMedia(media: MediaEntry) {
-    selectedMedia = media;
-    creationError = "";
-  }
-
   function chooseVoice(voice: VoiceOption) {
     if (!voice.available) return;
     selectedVoicePresetId = voice.id;
-    creationError = "";
   }
 
   function submitHeadline() {
@@ -376,19 +357,6 @@
     searchDebounceTimer = setTimeout(() => {
       runMediaSearch();
     }, 400);
-  }
-
-  function queueDraftSync() {
-    if (subPhase !== "broadcast_creation" || creationSubmitted || creationLocked) return;
-    if (draftDebounceTimer) clearTimeout(draftDebounceTimer);
-    draftDebounceTimer = setTimeout(() => {
-      room.send("game_input", {
-        action: "nb_draft_broadcast",
-        script: scriptInput,
-        voicePresetId: selectedVoicePresetId,
-        media: selectedMedia ?? FALLBACK_MEDIA,
-      });
-    }, 250);
   }
 
   function submitScriptVoice() {
@@ -584,33 +552,6 @@
     mediaSearchResults = data.media ?? [];
   }
 
-  function onBroadcastSubmissionUpdate(data: { submitted: number; total: number }) {
-    submittedCount = data.submitted;
-    totalPlayers = data.total;
-  }
-
-  function onBroadcastSubmissionConfirmed(data: {
-    accepted: boolean;
-    reason?: string;
-    headline?: string;
-    ttsStatus?: string;
-    estimatedSpeechMs?: number;
-    locked?: boolean;
-  }) {
-    if (!data.accepted) {
-      creationError = data.reason ?? "Could not lock your segment.";
-      myVote = "";
-      return;
-    }
-
-    creationSubmitted = true;
-    creationLocked = Boolean(data.locked);
-    creationError = "";
-    assignedHeadline = data.headline ?? assignedHeadline;
-    creationTTSStatus = data.ttsStatus ?? creationTTSStatus;
-    creationEstimatedSpeechMs = data.estimatedSpeechMs ?? creationEstimatedSpeechMs;
-  }
-
   function onBroadcastBufferingStart(data: { durationMs: number; serverTimestamp: number; targetReadyCount: number }) {
     subPhase = "buffering";
     bufferingTargetReadyCount = data.targetReadyCount;
@@ -704,8 +645,6 @@
     scriptVoiceSubmitted = Boolean(data.scriptVoiceSubmitted);
     gifSelected = Boolean(data.gifSelected);
     logoSubmitted = Boolean(data.logoSubmitted);
-    creationSubmitted = Boolean(data.broadcastSubmitted);
-    creationLocked = Boolean(data.broadcastSubmitted);
     submittedCount = data.submittedCount ?? submittedCount;
     totalPlayers = data.totalPlayers ?? totalPlayers;
     currentPresentationIndex = data.currentPresentationIndex ?? currentPresentationIndex;

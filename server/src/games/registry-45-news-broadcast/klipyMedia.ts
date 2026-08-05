@@ -4,6 +4,18 @@ const KLIPY_API_BASE = "https://api.klipy.com/api/v1";
 const KLIPY_PER_PAGE = 12;
 const KLIPY_FETCH_TIMEOUT_MS = 5_000;
 
+// M27: server-side cache for Klipy searches — a room's players all type the
+// same debounced queries, and every keystroke used to hit the API fresh.
+// Bounded LRU with a TTL so results don't go stale but repeated queries are
+// served from memory.
+interface MediaCacheEntry {
+  entries: NormalizedMediaEntry[];
+  fetchedAt: number;
+}
+const mediaCache = new Map<string, MediaCacheEntry>();
+const MEDIA_CACHE_TTL_MS = 10 * 60_000; // 10 minutes
+const MEDIA_CACHE_MAX = 100;
+
 interface KlipyMediaVariant {
   url?: string;
 }
@@ -90,6 +102,15 @@ function buildMediaEntry(item: KlipyGifItem): NormalizedMediaEntry | null {
 }
 
 export async function fetchKlipyMedia(query: string): Promise<NormalizedMediaEntry[]> {
+  const normalizedQuery = query.trim().toLowerCase();
+  if (!normalizedQuery) return [];
+
+  // M27: serve repeated debounced queries from the bounded cache.
+  const cached = mediaCache.get(normalizedQuery);
+  if (cached && Date.now() - cached.fetchedAt < MEDIA_CACHE_TTL_MS) {
+    return cached.entries;
+  }
+
   const apiKey = process.env.KLIPY_API_KEY;
   if (!apiKey) {
     console.warn("[NewsBroadcast] KLIPY_API_KEY is not set — cannot search media");
@@ -116,7 +137,15 @@ export async function fetchKlipyMedia(query: string): Promise<NormalizedMediaEnt
     const items = json.data?.data;
     if (!items || !Array.isArray(items)) return [];
 
-    return items.map(buildMediaEntry).filter((entry): entry is NormalizedMediaEntry => entry !== null);
+    const result = items.map(buildMediaEntry).filter((entry): entry is NormalizedMediaEntry => entry !== null);
+
+    // M27: store in the bounded cache (evict oldest when full).
+    if (mediaCache.size >= MEDIA_CACHE_MAX) {
+      const oldestKey = mediaCache.keys().next().value;
+      if (oldestKey !== undefined) mediaCache.delete(oldestKey);
+    }
+    mediaCache.set(normalizedQuery, { entries: result, fetchedAt: Date.now() });
+    return result;
   } catch (error) {
     console.warn(`[NewsBroadcast] Klipy media fetch failed for query ${query}:`, error);
     return [];

@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import type { Room } from "colyseus.js";
-  import type { RoomState, PlayerState } from "../../../../shared/types";
+  import type { PlayerState } from "../../../../shared/types";
   import CampfireCanvas from "../shared/CampfireCanvas.svelte";
+  import { requestRoundState } from "../roundStateSync";
   import { getCachedMicStream, isMotionPermissionGrantedThisSession } from "../../lib/permissions";
 
   export let room: Room;
-  export let state: RoomState;
   export let me: PlayerState | undefined;
 
   type PermissionAwarePlayer = PlayerState & {
@@ -220,6 +220,11 @@
     } else {
       motionMsg = "Enable motion in the lobby to play the shake stage.";
     }
+
+    // Theme #1: if this phone remounted mid-round (page refresh), the
+    // one-shot `fire_round_start` has already been broadcast. Ask the server
+    // to re-send the current round state so we don't sit on "waiting".
+    requestRoundState(room);
 
     unsubs.push(room.onMessage("fire_round_start", (d: {
       totalStages: number;

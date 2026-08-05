@@ -14,6 +14,7 @@
   import type { RoomState, PlayerState } from "../../../../shared/types";
   import {
     getTapSpeedPerspectiveCounts,
+    getTapSpeedPlayerCounts,
     getTapSpeedTimeRemainingSecs,
     resolveTapSpeedEndsAt,
   } from "../tapSpeedRealtime";
@@ -53,10 +54,15 @@
   // ── Match state ──────────────────────────────────────────────────
 
   let currentMatchId = "";
-  let opponentId = "";
   let opponentName = "";
   let bracketRound = 0;
   let isInMatch = false;
+
+  // ── Multi-heat (3-player) state ──────────────────────────────────
+
+  let isMultiHeat = false;
+  let advancerCount = 0;
+  let multiPlayerNames: string[] = [];
 
   // ── Tapping ──────────────────────────────────────────────────────
 
@@ -71,7 +77,6 @@
 
   // ── Match result ─────────────────────────────────────────────────
 
-  let resultWinnerId = "";
   let resultWinnerName = "";
   let resultLoserName = "";
   let resultWinnerTaps = 0;
@@ -141,21 +146,47 @@
   }) {
     currentMatchId = data.matchId;
     bracketRound = data.bracketRound;
+    isMultiHeat = false;
+    advancerCount = 0;
+    multiPlayerNames = [];
 
     // Determine if I'm in this match
     const mySessionId = me?.id ?? "";
     if (mySessionId === data.player1Id) {
       isInMatch = true;
-      opponentId = data.player2Id;
       opponentName = data.player2Name;
     } else if (mySessionId === data.player2Id) {
       isInMatch = true;
-      opponentId = data.player1Id;
       opponentName = data.player1Name;
     } else {
       isInMatch = false;
       opponentName = "";
     }
+
+    myTaps = 0;
+    opponentTaps = 0;
+    subPhase = "match_preview";
+  }
+
+  /** 3-player heats broadcast `tap_multi_start` instead of `tap_match_start`.
+   * Set `isInMatch` for every listed player so their phones show the TAP
+   * button once `tap_go` arrives. */
+  function onMultiStart(data: {
+    matchId: string;
+    playerIds: string[];
+    playerNames: string[];
+    advancerCount: number;
+    bracketRound: number;
+  }) {
+    currentMatchId = data.matchId;
+    bracketRound = data.bracketRound;
+    isMultiHeat = true;
+    advancerCount = data.advancerCount;
+    multiPlayerNames = data.playerNames;
+
+    const mySessionId = me?.id ?? "";
+    isInMatch = data.playerIds.includes(mySessionId);
+    opponentName = "Top Rival";
 
     myTaps = 0;
     opponentTaps = 0;
@@ -182,23 +213,51 @@
     opponentTaps = perspective.opponentTaps;
   }
 
-  function onMatchEnd(data: {
-    matchId: string;
-    player1Id: string;
-    player1Taps: number;
-    player2Id: string;
-    player2Taps: number;
-  }) {
+  function onMatchEnd(data: TapSpeedCountsPayload) {
     isInMatch = false;
     clearTimer();
-    // Sync final counts
+    // Sync final counts (handles both the 1v1 and multi `players[]` shapes)
     const mySessionId = me?.id ?? "";
-    if (mySessionId === data.player1Id) {
-      myTaps = Math.max(0, data.player1Taps);
-      opponentTaps = Math.max(0, data.player2Taps);
-    } else if (mySessionId === data.player2Id) {
-      myTaps = Math.max(0, data.player2Taps);
-      opponentTaps = Math.max(0, data.player1Taps);
+    const counts = getTapSpeedPlayerCounts(data);
+    const meCount = counts.find((c) => c.playerId === mySessionId);
+    if (meCount) myTaps = Math.max(0, meCount.taps);
+    const rivals = counts
+      .filter((c) => c.playerId !== mySessionId)
+      .sort((a, b) => b.taps - a.taps);
+    if (rivals.length > 0) opponentTaps = Math.max(0, rivals[0].taps);
+  }
+
+  /** 3-player heats broadcast `tap_multi_result` (ids + standings) instead of
+   * `tap_match_result`. Advancers win the heat; everyone else is eliminated. */
+  function onMultiResult(data: {
+    matchId: string;
+    advancingIds: string[];
+    standings: { playerId: string; taps: number }[];
+  }) {
+    subPhase = "match_result";
+    isInMatch = false;
+    clearTimer();
+
+    const mySessionId = me?.id ?? "";
+    iWon = data.advancingIds.includes(mySessionId);
+
+    const sorted = [...data.standings].sort((a, b) => b.taps - a.taps);
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    resultWinnerName = first ? state.players.get(first.playerId)?.name ?? "Player" : "";
+    resultLoserName = last ? state.players.get(last.playerId)?.name ?? "Player" : "";
+    resultWinnerTaps = first?.taps ?? 0;
+    resultLoserTaps = last?.taps ?? 0;
+    resultDurationMs = matchDurationMs;
+
+    if (!iWon) {
+      if (eliminatedTimer) clearTimeout(eliminatedTimer);
+      eliminatedTimer = setTimeout(() => {
+        eliminatedTimer = null;
+        if (subPhase === "match_result") {
+          subPhase = "eliminated";
+        }
+      }, 4000);
     }
   }
 
@@ -213,7 +272,6 @@
     durationMs: number;
   }) {
     subPhase = "match_result";
-    resultWinnerId = data.winnerId;
     resultWinnerName = data.winnerName;
     resultLoserName = data.loserName;
     resultWinnerTaps = Math.max(0, data.winnerTaps);
@@ -284,12 +342,14 @@
     unsubs = [
       room.onMessage("tap_bracket_init", onBracketInit),
       room.onMessage("tap_match_start", onMatchStart),
+      room.onMessage("tap_multi_start", onMultiStart),
       room.onMessage("tap_countdown", onCountdown),
       room.onMessage("tap_go", onTapGo),
       room.onMessage("tap_confirmed", onTapConfirmed),
       room.onMessage("tap_counts", onTapCounts),
       room.onMessage("tap_match_end", onMatchEnd),
       room.onMessage("tap_match_result", onMatchResult),
+      room.onMessage("tap_multi_result", onMultiResult),
       room.onMessage("tap_bracket_round_advance", onBracketAdvance),
       room.onMessage("tap_tournament_complete", onTournamentComplete),
       room.onMessage("round_skipped", onRoundSkipped),
@@ -336,17 +396,27 @@
     <div class="text-center space-y-4">
       <p class="text-xs text-app-faint uppercase tracking-widest">Round {bracketRound}</p>
       {#if isInMatch}
-        <h2 class="text-2xl font-black text-cyan-400">Your Match!</h2>
-        <div class="flex items-center gap-4">
-          <div class="text-center">
-            <p class="text-lg font-bold text-app-primary">{me?.name ?? "You"}</p>
+        {#if isMultiHeat}
+          <h2 class="text-2xl font-black text-cyan-400">Your Heat!</h2>
+          <div class="flex flex-wrap justify-center gap-2">
+            {#each multiPlayerNames as name}
+              <span class="px-3 py-1 rounded-full bg-app-surface-alt border border-cyan-500/30 text-app-primary font-bold text-sm">{name}</span>
+            {/each}
           </div>
-          <p class="text-2xl font-black text-app-faint">VS</p>
-          <div class="text-center">
-            <p class="text-lg font-bold text-app-primary">{opponentName}</p>
+          <p class="text-app-muted text-sm">Top {advancerCount} advance &mdash; get ready to tap!</p>
+        {:else}
+          <h2 class="text-2xl font-black text-cyan-400">Your Match!</h2>
+          <div class="flex items-center gap-4">
+            <div class="text-center">
+              <p class="text-lg font-bold text-app-primary">{me?.name ?? "You"}</p>
+            </div>
+            <p class="text-2xl font-black text-app-faint">VS</p>
+            <div class="text-center">
+              <p class="text-lg font-bold text-app-primary">{opponentName}</p>
+            </div>
           </div>
-        </div>
-        <p class="text-app-muted text-sm">Get ready to tap!</p>
+          <p class="text-app-muted text-sm">Get ready to tap!</p>
+        {/if}
       {:else}
         <h2 class="text-xl font-bold text-app-muted">Spectating</h2>
         <p class="text-app-faint text-sm">Watch the TV for live action!</p>

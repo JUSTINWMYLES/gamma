@@ -82,12 +82,67 @@
 
   // Timer
   let timeRemaining = 60000;
-  let finishCount = 0;
 
   // Canvas
   let canvas: HTMLCanvasElement;
   let ctx: CanvasRenderingContext2D;
   let animFrame: number;
+
+  // M25: the maze is redrawn at 60 fps but its state changes at ~1–5 Hz.
+  // Throttle the redraw and pre-render the static tile layer (rebuilt only
+  // when the maze or its dimensions change).
+  const TILE_REDRAW_INTERVAL_MS = 40;
+  let lastDrawAt = 0;
+  let tileLayerCanvas: HTMLCanvasElement | null = null;
+
+  function rebuildTileLayer() {
+    if (mazeWidth === 0 || mazeHeight === 0) return;
+    const maxCanvasW = canvas?.parentElement?.clientWidth ?? 800;
+    const maxCanvasH = canvas?.parentElement?.clientHeight ?? 600;
+    const tileW = Math.floor(maxCanvasW / mazeWidth);
+    const tileH = Math.floor(maxCanvasH / mazeHeight);
+    const tileSize = Math.min(tileW, tileH, 32);
+    const W = mazeWidth * tileSize;
+    const H = mazeHeight * tileSize;
+
+    const layer = document.createElement("canvas");
+    layer.width = W;
+    layer.height = H;
+    const lctx = layer.getContext("2d");
+    if (!lctx) return;
+
+    for (let row = 0; row < mazeHeight; row++) {
+      for (let col = 0; col < mazeWidth; col++) {
+        const tile = mazeTiles[row * mazeWidth + col] ?? TILE_WALL;
+        let fillColor = "#1a1a2e"; // wall
+        if (tile === TILE_PATH) fillColor = "#24345f";
+        else if (tile === TILE_START) fillColor = "#1a3a1a";
+        else if (tile === TILE_EXIT) fillColor = "#3a1a1a";
+        else fillColor = "#0f0f1a";
+
+        lctx.fillStyle = fillColor;
+        lctx.fillRect(col * tileSize, row * tileSize, tileSize, tileSize);
+
+        if (tile !== TILE_WALL) {
+          lctx.strokeStyle = "rgba(255,255,255,0.06)";
+          lctx.strokeRect(col * tileSize, row * tileSize, tileSize, tileSize);
+        }
+      }
+    }
+
+    // Start marker (static)
+    lctx.fillStyle = "rgba(34,197,94,0.3)";
+    lctx.fillRect(startX * tileSize, startY * tileSize, tileSize, tileSize);
+    lctx.fillStyle = "#22c55e";
+    lctx.font = `bold ${Math.max(8, tileSize * 0.4)}px sans-serif`;
+    lctx.textAlign = "center";
+    lctx.textBaseline = "middle";
+    lctx.fillText("S", startX * tileSize + tileSize / 2, startY * tileSize + tileSize / 2);
+
+    tileLayerCanvas = layer;
+  }
+
+  $: rebuildTileLayer();
 
   // ── Message handlers ────────────────────────────────────────────
 
@@ -144,7 +199,6 @@
 
     unsubs.push(room.onMessage("maze_timer", (msg) => {
       timeRemaining = msg.timeRemaining;
-      finishCount = msg.finishCount;
     }));
 
     return () => {
@@ -160,9 +214,14 @@
 
   // ── Draw loop ───────────────────────────────────────────────────
 
-  function draw() {
+  function draw(now = performance.now()) {
     animFrame = requestAnimationFrame(draw);
     if (!ctx || mazeWidth === 0) return;
+
+    // M25: throttle to ~25 Hz — the server state changes at ~1–5 Hz, so 60 fps
+    // full-canvas resets were almost entirely wasted work.
+    if (now - lastDrawAt < TILE_REDRAW_INTERVAL_MS) return;
+    lastDrawAt = now;
 
     // Calculate tile size to fit the canvas
     const maxCanvasW = canvas.parentElement?.clientWidth ?? 800;
@@ -173,41 +232,33 @@
 
     const W = mazeWidth * tileSize;
     const H = mazeHeight * tileSize;
-    canvas.width = W;
-    canvas.height = H;
+    // Only resize (which clears the canvas) when the dimensions actually change.
+    if (canvas.width !== W || canvas.height !== H) {
+      canvas.width = W;
+      canvas.height = H;
+    }
 
-    // ── Draw tiles ──────────────────────────────────────────────
-
-    for (let row = 0; row < mazeHeight; row++) {
-      for (let col = 0; col < mazeWidth; col++) {
-        const tile = mazeTiles[row * mazeWidth + col] ?? TILE_WALL;
-        let fillColor = "#1a1a2e"; // wall
-
-        if (tile === TILE_PATH) fillColor = "#24345f";
-        else if (tile === TILE_START) fillColor = "#1a3a1a";
-        else if (tile === TILE_EXIT) fillColor = "#3a1a1a";
-        else fillColor = "#0f0f1a";
-
-        ctx.fillStyle = fillColor;
-        ctx.fillRect(col * tileSize, row * tileSize, tileSize, tileSize);
-
-        // Grid lines
-        if (tile !== TILE_WALL) {
-          ctx.strokeStyle = "rgba(255,255,255,0.06)";
-          ctx.strokeRect(col * tileSize, row * tileSize, tileSize, tileSize);
+    // ── Draw the pre-rendered static tile + start layer ─────────
+    if (tileLayerCanvas) {
+      ctx.drawImage(tileLayerCanvas, 0, 0);
+    } else {
+      for (let row = 0; row < mazeHeight; row++) {
+        for (let col = 0; col < mazeWidth; col++) {
+          const tile = mazeTiles[row * mazeWidth + col] ?? TILE_WALL;
+          let fillColor = "#1a1a2e"; // wall
+          if (tile === TILE_PATH) fillColor = "#24345f";
+          else if (tile === TILE_START) fillColor = "#1a3a1a";
+          else if (tile === TILE_EXIT) fillColor = "#3a1a1a";
+          else fillColor = "#0f0f1a";
+          ctx.fillStyle = fillColor;
+          ctx.fillRect(col * tileSize, row * tileSize, tileSize, tileSize);
+          if (tile !== TILE_WALL) {
+            ctx.strokeStyle = "rgba(255,255,255,0.06)";
+            ctx.strokeRect(col * tileSize, row * tileSize, tileSize, tileSize);
+          }
         }
       }
     }
-
-    // ── Draw start marker ─────────────────────────────────────
-
-    ctx.fillStyle = "rgba(34,197,94,0.3)";
-    ctx.fillRect(startX * tileSize, startY * tileSize, tileSize, tileSize);
-    ctx.fillStyle = "#22c55e";
-    ctx.font = `bold ${Math.max(8, tileSize * 0.4)}px sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("S", startX * tileSize + tileSize / 2, startY * tileSize + tileSize / 2);
 
     // ── Draw exit marker ──────────────────────────────────────
 
@@ -332,7 +383,9 @@
     <!-- Player scores -->
     <div class="mt-auto">
       <p class="text-xs text-app-muted uppercase tracking-widest mb-2">Scores</p>
-      <ul class="space-y-1">
+      <!-- Bound the list height so 16-player rosters scroll instead of
+           overflowing the sidebar off-screen. -->
+      <ul class="space-y-1 max-h-[30vh] overflow-y-auto pr-1">
         {#each [...state.players.values()].sort((a, b) => b.score - a.score) as p, i}
           <li class="flex items-center gap-2 rounded px-2 py-1">
             <span

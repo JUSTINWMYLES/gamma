@@ -80,6 +80,9 @@ type DeleteRoomArtifactsResponse struct {
 type WorkerHeartbeat struct {
 	WorkerID  string    `json:"workerId"`
 	UpdatedAt time.Time `json:"updatedAt"`
+	// RemainingTTL is the Redis key's remaining TTL (clock-independent). Zero
+	// or negative means the heartbeat key has already expired (T37).
+	RemainingTTL time.Duration `json:"remainingTtl,omitempty"`
 }
 
 type VoiceManifestFile struct {
@@ -95,8 +98,10 @@ type VoicePreset struct {
 	Source             string `json:"source"`
 	EngineVoiceName    string `json:"engineVoiceName,omitempty"`
 	PackPromptAudio    string `json:"packPromptAudio,omitempty"`
-	PreviewPath        string `json:"previewPath,omitempty"`
 	Placeholder        bool   `json:"placeholder,omitempty"`
 	Available          bool   `json:"available,omitempty"`
 	AvailabilityReason string `json:"availabilityReason,omitempty"`
+	// T35: the old `previewPath` manifest field dangled — nothing in the API or
+	// the Node server ever consumed it, so it was removed. Manifests that still
+	// carry `previewPath` keys parse fine (Go ignores unknown JSON fields).
 }

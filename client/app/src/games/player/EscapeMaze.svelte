@@ -13,11 +13,10 @@
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
-  import type { RoomState, PlayerState } from "../../../../shared/types";
+  import type { PlayerState } from "../../../../shared/types";
   import { isMotionPermissionGrantedThisSession } from "../../lib/permissions";
 
   export let room: Room;
-  export let state: RoomState;
   export let me: PlayerState | undefined;
 
   type PermissionAwarePlayer = PlayerState & {
@@ -48,7 +47,6 @@
   // ── Mode state ──────────────────────────────────────────────────
 
   let gameMode: "individual" | "team" = "individual";
-  let controlType: "dpad" | "shake" = "dpad";
 
   // ── Team state ──────────────────────────────────────────────────
 
@@ -58,8 +56,6 @@
 
   // ── Position / movement ─────────────────────────────────────────
 
-  let myX = 1;
-  let myY = 1;
   let escaped = false;
   let escapeOrder = 0;
   let escapeTimeMs = 0;
@@ -77,13 +73,6 @@
   let lastAccelMagnitude = 0;
   const SHAKE_THRESHOLD = 15; // m/s^2 above gravity
   let motionBlockedMsg = "";
-
-  // ── Maze info ───────────────────────────────────────────────────
-
-  let mazeWidth = 0;
-  let mazeHeight = 0;
-  let exitX = 0;
-  let exitY = 0;
 
   // ── Message handlers ────────────────────────────────────────────
 
@@ -105,7 +94,6 @@
     listen("maze_role", (msg) => {
       if (msg.mode === "team") {
         gameMode = "team";
-        controlType = "shake";
         teamId = msg.teamId;
         myDirection = msg.direction;
         teamMembers = msg.teamMembers;
@@ -117,30 +105,22 @@
         }
       } else {
         gameMode = "individual";
-        controlType = "dpad";
       }
       subPhase = "playing";
     });
 
-    listen("maze_generated", (msg) => {
-      mazeWidth = msg.width;
-      mazeHeight = msg.height;
-      exitX = msg.exitX;
-      exitY = msg.exitY;
-      myX = msg.startX;
-      myY = msg.startY;
+    listen("maze_generated", () => {
       escaped = false;
       escapeOrder = 0;
       escapeTimeMs = 0;
       subPhase = "playing";
     });
 
-    listen("maze_move_ok", (msg) => {
-      myX = msg.x;
-      myY = msg.y;
+    listen("maze_move_ok", () => {
+      // Position updates are tracked server-side; the client no longer renders them.
     });
 
-    listen("maze_wall_bump", (_msg) => {
+    listen("maze_wall_bump", () => {
       wallBumpFeedback = true;
       if (wallBumpTimeout) clearTimeout(wallBumpTimeout);
       wallBumpTimeout = setTimeout(() => {
@@ -148,9 +128,8 @@
       }, 200);
     });
 
-    listen("maze_team_moved", (msg) => {
-      myX = msg.x;
-      myY = msg.y;
+    listen("maze_team_moved", () => {
+      // Position updates are tracked server-side; the client no longer renders them.
     });
 
     listen("maze_you_escaped", (msg) => {
@@ -322,7 +301,6 @@
     {/if}
 
     <!-- Full-screen tap zones (tap side of screen to move in that direction) -->
-    <!-- svelte-ignore a11y-click-events-have-key-events -->
     <div
       class="flex-1 relative"
       style="touch-action:manipulation"

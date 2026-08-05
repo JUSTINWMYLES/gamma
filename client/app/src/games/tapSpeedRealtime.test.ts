@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   getTapSpeedPerspectiveCounts,
+  getTapSpeedPlayerCounts,
   getTapSpeedTimeRemainingSecs,
   resolveTapSpeedEndsAt,
 } from "./tapSpeedRealtime";
@@ -51,5 +52,60 @@ describe("tapSpeedRealtime", () => {
         player2Taps: 4,
       }),
     ).toBeNull();
+  });
+
+  it("maps a multi-heat players[] payload into a participant's perspective", () => {
+    const multi = {
+      matchId: "heat-m",
+      players: [
+        { playerId: "a", taps: 3 },
+        { playerId: "b", taps: 9 },
+        { playerId: "c", taps: 6 },
+      ],
+    };
+    expect(getTapSpeedPerspectiveCounts("c", multi)).toEqual({ myTaps: 6, opponentTaps: 9 });
+    expect(getTapSpeedPerspectiveCounts("a", multi)).toEqual({ myTaps: 3, opponentTaps: 9 });
+  });
+
+  it("returns null for a non-participant in a multi heat", () => {
+    expect(
+      getTapSpeedPerspectiveCounts("spectator", {
+        matchId: "heat-m",
+        players: [
+          { playerId: "a", taps: 3 },
+          { playerId: "b", taps: 9 },
+        ],
+      }),
+    ).toBeNull();
+  });
+
+  it("extracts a uniform roster from both tap_counts shapes", () => {
+    expect(
+      getTapSpeedPlayerCounts({
+        matchId: "h1",
+        player1Id: "a",
+        player1Taps: 6,
+        player2Id: "b",
+        player2Taps: 4,
+      }),
+    ).toEqual([
+      { playerId: "a", taps: 6 },
+      { playerId: "b", taps: 4 },
+    ]);
+
+    expect(
+      getTapSpeedPlayerCounts({
+        matchId: "h2",
+        players: [
+          { playerId: "a", taps: 6 },
+          { playerId: "b", taps: 4 },
+          { playerId: "c", taps: 5 },
+        ],
+      }),
+    ).toEqual([
+      { playerId: "a", taps: 6 },
+      { playerId: "b", taps: 4 },
+      { playerId: "c", taps: 5 },
+    ]);
   });
 });

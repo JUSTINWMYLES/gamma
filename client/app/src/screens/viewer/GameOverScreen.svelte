@@ -1,14 +1,10 @@
 <script lang="ts">
-  import type { Room } from "colyseus.js";
-  import type { RoomState, PlayerState } from "../../../../shared/types";
+  import type { PlayerState } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
-  export let room: Room;
-  export let state: RoomState;
   export let sortedPlayers: PlayerState[];
 
   const TV_STANDINGS_LIMIT = 5;
 
-  $: winner = sortedPlayers[0];
   $: allTied = sortedPlayers.length > 1 && sortedPlayers.every((p) => p.score === sortedPlayers[0].score);
 
   // Top-3 podium data (bar chart)

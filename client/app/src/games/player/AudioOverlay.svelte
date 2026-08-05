@@ -17,11 +17,11 @@
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
-  import type { RoomState, PlayerState } from "../../../../shared/types";
+  import type { PlayerState } from "../../../../shared/types";
+  import { requestRoundState } from "../roundStateSync";
   import { getCachedMicStream, cacheMicStream } from "../../lib/permissions";
 
   export let room: Room;
-  export let state: RoomState;
   export let me: PlayerState | undefined;
 
   type PermissionAwarePlayer = PlayerState & {
@@ -66,7 +66,6 @@
   }
 
   let categories: CategoryInfo[] = [];
-  let categoryChooserId = "";
   let categoryChooserName = "";
   let categoryTimeLeft = 0;
   let categoryEndTime = 0;
@@ -98,7 +97,6 @@
   let gifSelectionTimeLeft = 0;
   let gifSelectionEndTime = 0;
   let gifSelectionTimer: ReturnType<typeof setInterval> | null = null;
-  let gifSelectionConfirmed = false;
   let selectionsSubmitted = 0;
   let selectionsTotal = 0;
   let gifCategoryInfo: CategoryInfo | null = null;
@@ -123,7 +121,6 @@
   let clipTimer: ReturnType<typeof setInterval> | null = null;
   let recordingStopTimer: ReturnType<typeof setTimeout> | null = null;
 
-  let micAllowed = false;
   let micError = "";
   let isRecording = false;
   let recordingDone = false;
@@ -131,6 +128,7 @@
   let audioPreviewUrl = "";
   let recordingSubmitted = false;
   let recordingSubmitPending = false;
+  let recordingError = "";
   let recordedDurationSecs = 0;
   let recordingStartedAt = 0;
 
@@ -176,18 +174,15 @@
 
   async function requestMic(): Promise<boolean> {
     if (!micGranted) {
-      micAllowed = false;
       micError = "Enable microphone in the lobby to join Audio Overlay recording.";
       return false;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
-      micAllowed = false;
       micError = "Microphone is unavailable in this browser/context. Use Safari/Chrome on HTTPS.";
       return false;
     }
 
     if (!window.isSecureContext) {
-      micAllowed = false;
       micError = "Microphone requires HTTPS (or localhost). Open the game over a secure connection.";
       return false;
     }
@@ -200,11 +195,9 @@
       if (!cached && mediaStream) {
         cacheMicStream(mediaStream);
       }
-      micAllowed = true;
       micError = "";
       return true;
     } catch (err) {
-      micAllowed = false;
       const name = err instanceof DOMException ? err.name : "UnknownError";
       if (name === "NotAllowedError" || name === "SecurityError") {
         micError = "Microphone permission denied. Allow mic access in browser settings and try again.";
@@ -231,12 +224,10 @@
     // Keep the cached consent stream alive so the browser does not prompt again.
     if (getCachedMicStream() === mediaStream) {
       mediaStream = null;
-      micAllowed = false;
       return;
     }
     mediaStream.getTracks().forEach((track) => track.stop());
     mediaStream = null;
-    micAllowed = false;
   }
 
   function clearClipTimers() {
@@ -253,6 +244,7 @@
     recordingDone = false;
     audioBase64 = "";
     recordingSubmitPending = false;
+    recordingError = "";
     recordedDurationSecs = 0;
     recordingStartedAt = 0;
     recordingProgress = 0;
@@ -410,7 +402,6 @@
     serverTimestamp: number;
   }) {
     categories = data.categories;
-    categoryChooserId = data.chooserId;
     categoryChooserName = data.chooserName;
     amCategoryChooser = data.chooserId === me?.id;
     chosenCategory = null;
@@ -447,7 +438,6 @@
     gifCategoryInfo = data.category;
     selectedGifUrl = "";
     selectedGifLabel = "";
-    gifSelectionConfirmed = false;
     // Pre-populate search with the category's search term
     searchQuery = data.searchTerm ?? "";
     isSearching = false;
@@ -463,7 +453,6 @@
   }
 
   function onGifSelectionConfirmed() {
-    gifSelectionConfirmed = true;
     subPhase = "gif_confirmed";
     if (gifSelectionTimer) { clearInterval(gifSelectionTimer); gifSelectionTimer = null; }
   }
@@ -558,6 +547,7 @@
     maxClipDurationMs = data.maxClipDurationMs;
     recordingSubmitted = false;
     recordingSubmitPending = false;
+    recordingError = "";
     resetTakeState();
   }
 
@@ -575,6 +565,17 @@
     } else {
       // Someone else finished — advance their wait UI
     }
+  }
+
+  /** M13: the server rejected our take (too large / un-decodable / empty).
+   * Clear the "Submitting..." state so the player can re-record instead of
+   * waiting forever on a stuck submit. */
+  function onRecordingRejected(data: { reason: string }) {
+    recordingSubmitPending = false;
+    recordingError =
+      data.reason === "clip_too_large"
+        ? "That take is too long to submit. Try a shorter recording."
+        : "Your recording couldn't be submitted. Please try again.";
   }
 
   function onPlaybackEntry(data: {
@@ -641,6 +642,11 @@
   // ── Lifecycle ───────────────────────────────────────────────────
 
   onMount(() => {
+    // M21 (theme #1): if this phone remounted mid-round (page refresh), the
+    // one-shot phase broadcasts have already passed. Ask the server to re-send
+    // the current phase so we don't sit on a blank/waiting screen.
+    requestRoundState(room);
+
     unsubs = [
       room.onMessage("category_selection_start", onCategorySelectionStart),
       room.onMessage("category_chosen", onCategoryChosen),
@@ -652,6 +658,7 @@
       room.onMessage("recording_prepare", onRecordingPrepare),
       room.onMessage("recording_turn", onRecordingTurn),
       room.onMessage("recording_submitted", onRecordingSubmitted),
+      room.onMessage("recording_rejected", onRecordingRejected),
       room.onMessage("playback_entry", onPlaybackEntry),
       room.onMessage("playback_done", onPlaybackDone),
       room.onMessage("voting_start", onVotingStart),
@@ -1046,6 +1053,8 @@
 
       {#if recordingSubmitted}
         <p class="text-sm text-green-400">Waiting for next player...</p>
+      {:else if recordingError}
+        <p class="text-sm text-red-400">{recordingError}</p>
       {:else if recordingSubmitPending}
         <p class="text-sm text-yellow-400">Submitting your take...</p>
       {/if}

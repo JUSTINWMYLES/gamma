@@ -104,9 +104,17 @@ interface NewsBroadcastInput {
   logoDesign?: string;
 }
 
-const INITIAL_TTS_READY_POLL_MS = 500;
-const PRESENTATION_TTS_READY_POLL_MS = 500;
+// 2.14: status polling lengthened (500→1000/750ms) AND windowed (only the
+// next `TTS_STATUS_POLL_WINDOW` entries are polled) to cut the ~1,920-request
+// polling storm during buffering.
+const INITIAL_TTS_READY_POLL_MS = 1000;
+const PRESENTATION_TTS_READY_POLL_MS = 750;
+const TTS_STATUS_POLL_WINDOW = 2;
 const TERMINAL_TTS_STATUSES = new Set<string>(["ready", "failed_final", "expired", "unavailable"]);
+
+/** 2.19: create-job retry budget for a transient API timeout. */
+const TTS_JOB_CREATE_ATTEMPTS = 3;
+const TTS_JOB_CREATE_RETRY_DELAY_MS = 1000;
 
 export default class NewsBroadcastGame extends BaseGame {
   static override requiresTV = true;
@@ -221,7 +229,7 @@ export default class NewsBroadcastGame extends BaseGame {
     if (this.isCancelled() || !this.session) return;
 
     this.session.stage = "buffering";
-    await this._refreshAllTTSStatuses();
+    await this._refreshTTSStatusWindow(0);
     await this._promoteUpcomingJobs(0);
 
     this.broadcast("broadcast_buffering_start", {
@@ -241,7 +249,7 @@ export default class NewsBroadcastGame extends BaseGame {
       const entry = this.session.broadcastSubmissions.get(playerId);
       if (!entry) continue;
 
-      await this._refreshAllTTSStatuses();
+      await this._refreshTTSStatusWindow(index);
       await this._promoteUpcomingJobs(index);
 
       this.broadcast("presentation_prepare", {
@@ -277,6 +285,10 @@ export default class NewsBroadcastGame extends BaseGame {
           voicePresetId: entry.voicePresetId,
           voiceLabel: entry.voiceLabel,
           selectedMedia: entry.selectedMedia,
+          // 2.3 (explicit user request): the player's created logo never
+          // appeared on air because it was omitted from this payload (logos
+          // only showed in round_result).
+          logoDesign: entry.logoDesign,
           estimatedSpeechMs: entry.estimatedSpeechMs,
           artifactJobId: artifactReady ? entry.ttsJobId : null,
           artifactReady,
@@ -852,35 +864,58 @@ export default class NewsBroadcastGame extends BaseGame {
     const priority = this._priorityForPresentationPlayer(submission.playerId);
     submission.ttsPriority = priority;
 
-    const job = await createTTSJob({
-      roomId: this.room.roomId,
-      roundId: this.session.roundId,
-      playerId: submission.playerId,
-      locale: "en",
-      voicePresetId: submission.voicePresetId,
-      text: submission.spokenText,
-      priority,
-      estimatedSpeechMs: submission.estimatedSpeechMs,
-    });
+    // 2.19: a deterministic idempotency key makes a retried POST resolve to the
+    // same job, so an 8s client timeout can't leave an orphaned synthesis and a
+    // permanently-`failed_final` submission.
+    const idempotencyKey = `${this.room.roomId}:${this.session.roundId}:${submission.playerId}`;
 
-    if (job) {
-      submission.ttsJobId = job.id;
-      submission.ttsStatus = job.status;
-      submission.audioDurationMs = job.durationMs;
-      submission.audioMimeType = job.mimeType;
-      return;
+    for (let attempt = 0; attempt < TTS_JOB_CREATE_ATTEMPTS; attempt++) {
+      const job = await createTTSJob({
+        roomId: this.room.roomId,
+        roundId: this.session.roundId,
+        playerId: submission.playerId,
+        locale: "en",
+        voicePresetId: submission.voicePresetId,
+        text: submission.spokenText,
+        priority,
+        estimatedSpeechMs: submission.estimatedSpeechMs,
+        idempotencyKey,
+      });
+
+      if (job) {
+        submission.ttsJobId = job.id;
+        submission.ttsStatus = job.status;
+        submission.audioDurationMs = job.durationMs;
+        submission.audioMimeType = job.mimeType;
+        return;
+      }
+
+      // Transient failure — back off briefly then retry with the same key.
+      if (attempt < TTS_JOB_CREATE_ATTEMPTS - 1) {
+        await this.delay(TTS_JOB_CREATE_RETRY_DELAY_MS);
+      }
     }
 
     submission.ttsStatus = "failed_final";
   }
 
-  private async _refreshAllTTSStatuses(): Promise<void> {
+  /**
+   * 2.14: refresh TTS status only for the next `windowSize` presentation
+   * entries (current + next). Polling every pending submission every 500ms was
+   * ~16 concurrent GETs × ~120 polls ≈ 1,920 requests during buffering.
+   */
+  private async _refreshTTSStatusWindow(startIndex: number, windowSize: number = TTS_STATUS_POLL_WINDOW): Promise<void> {
     if (!this.session) return;
-    const pendingSubmissions = [...this.session.broadcastSubmissions.values()]
-      .filter((submission) => submission.ttsJobId && !this._isTerminalTTSStatus(submission.ttsStatus));
-    if (pendingSubmissions.length === 0) return;
-
-    await Promise.allSettled(pendingSubmissions.map((submission) => this._refreshEntryTTSStatus(submission)));
+    const targets: BroadcastSubmission[] = [];
+    for (let offset = 0; offset < windowSize; offset++) {
+      const playerId = this.session.presentationOrder[startIndex + offset];
+      if (!playerId) continue;
+      const submission = this.session.broadcastSubmissions.get(playerId);
+      if (submission?.ttsJobId && !this._isTerminalTTSStatus(submission.ttsStatus)) {
+        targets.push(submission);
+      }
+    }
+    await Promise.allSettled(targets.map((submission) => this._refreshEntryTTSStatus(submission)));
   }
 
   private async _refreshEntryTTSStatus(submission: BroadcastSubmission): Promise<void> {
@@ -930,7 +965,7 @@ export default class NewsBroadcastGame extends BaseGame {
     if (targetReadyCount <= 0) return;
     const deadline = Date.now() + BUFFERING_MAX_WAIT_MS;
     while (!this.isCancelled() && Date.now() < deadline) {
-      await this._refreshAllTTSStatuses();
+      await this._refreshTTSStatusWindow(0);
       const entriesWithJobs = [...this.session.broadcastSubmissions.values()].filter((entry) => !!entry.ttsJobId);
       const readyCount = entriesWithJobs.filter((entry) => entry.ttsStatus === "ready").length;
       if (readyCount >= targetReadyCount) return;

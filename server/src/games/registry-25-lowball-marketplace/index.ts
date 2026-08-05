@@ -71,6 +71,10 @@ import { seededRng, seededShuffle, stringSeed } from "../../utils/rng";
 const BIDDING_DURATION_MS = 20_000;
 /** Time to show the reveal animation (ms). */
 const REVEAL_DURATION_MS = 8_000;
+/** M16: the TV animates one bid every 800 ms before the reserve reveal. */
+const REVEAL_PER_BID_MS = 800;
+/** M16: cap the scaled reveal wait so huge groups don't stall the round. */
+const MAX_REVEAL_DURATION_MS = 25_000;
 /** Time to show results (ms). */
 const RESULTS_DISPLAY_MS = 15_000;
 
@@ -1820,6 +1824,10 @@ interface FmRoundData {
   votingResolve: (() => void) | null;
   /** Timestamp when the combined browse+write phase started. */
   browseWriteStartedAt: number;
+  /** M5/S46: true only while the FM voting phase is active. A vote that
+   * arrives before `fm_voting_start` (e.g. a delayed replay from a previous
+   * round) is rejected so it can't resolve the voting wait prematurely. */
+  votingOpen: boolean;
 }
 
 // ── Game class ────────────────────────────────────────────────────────────────
@@ -1840,6 +1848,11 @@ export default class LowballMarketplaceGame extends BaseGame {
   private fmRoundData: FmRoundData | null = null;
   /** Items already used this session to avoid repeats. */
   private usedItemIndices: Set<number> = new Set();
+  /**
+   * M21 (theme #1): most recent one-shot round-phase broadcast so a client
+   * that refreshed mid-round can be re-sent it via `sendRoundStateSync`.
+   */
+  private lastSync: { type: string; payload: unknown } | null = null;
   // S44: wait-loop poll intervals + fallback timeouts must be cleared on
   // teardown; otherwise they keep ticking against nulled roundData/fmRoundData
   // (the interval condition goes falsy but never resolves → bounded leak up
@@ -1851,7 +1864,6 @@ export default class LowballMarketplaceGame extends BaseGame {
 
   protected override async onLoad(): Promise<void> {
     for (const p of this.room.state.players.values()) {
-      p.score = 0;
       p.isReady = false;
       p.isEliminated = false;
     }
@@ -1914,6 +1926,17 @@ export default class LowballMarketplaceGame extends BaseGame {
       this.fmRoundData.votingResolve();
     }
     this.fmRoundData = null;
+    this.lastSync = null;
+  }
+
+  /**
+   * M21 (theme #1): re-send the most recent round-phase broadcast so a client
+   * that refreshed mid-round resumes the right phase (bidding, FM browse, or
+   * FM voting) instead of sitting on "waiting".
+   */
+  override sendRoundStateSync(client: Client): void {
+    if (this.room.state.phase !== "in_round" || !this.lastSync) return;
+    client.send(this.lastSync.type, this.lastSync.payload);
   }
 
   override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
@@ -1990,22 +2013,26 @@ export default class LowballMarketplaceGame extends BaseGame {
     }
 
     // Phase 1: Show listing + accept bids
-    this.broadcast("item_listing", {
-      item: {
-        name: item.name,
-        description: item.description,
-        category: item.category,
-        imageHint: item.imageHint,
+    this.lastSync = {
+      type: "item_listing",
+      payload: {
+        item: {
+          name: item.name,
+          description: item.description,
+          category: item.category,
+          imageHint: item.imageHint,
+        },
+        askingPrice: item.askingPrice,
+        characteristics: characteristics.map((c) => ({
+          label: c.label,
+          value: c.value,
+          // Don't send the raw multiplier — players must reason about it
+        })),
+        durationMs: BIDDING_DURATION_MS,
+        serverTimestamp: Date.now(),
       },
-      askingPrice: item.askingPrice,
-      characteristics: characteristics.map((c) => ({
-        label: c.label,
-        value: c.value,
-        // Don't send the raw multiplier — players must reason about it
-      })),
-      durationMs: BIDDING_DURATION_MS,
-      serverTimestamp: Date.now(),
-    });
+    };
+    this.broadcast("item_listing", this.lastSync.payload);
 
     // Wait for all bids or timeout
     await this._waitForAllBidsOrTimeout(BIDDING_DURATION_MS + 2000);
@@ -2033,7 +2060,15 @@ export default class LowballMarketplaceGame extends BaseGame {
       serverTimestamp: Date.now(),
     });
 
-    await this.delay(REVEAL_DURATION_MS);
+    // M16: the TV animates one bid every 800 ms then reveals the reserve
+    // (≈ (N+1)×800 ms). A fixed 8 s delay truncated the reveal at ~10+ players
+    // — the reserve price never appeared. Scale the wait to the bid count
+    // (capped) so the full animation has time to play.
+    const revealMs = Math.min(
+      MAX_REVEAL_DURATION_MS,
+      Math.max(REVEAL_DURATION_MS, (bids.length + 1) * REVEAL_PER_BID_MS),
+    );
+    await this.delay(revealMs);
 
     // Phase 3: Results
     const results = this._computeClassicResults();
@@ -2233,6 +2268,7 @@ export default class LowballMarketplaceGame extends BaseGame {
       votes: new Map(),
       votingResolve: null,
       browseWriteStartedAt,
+      votingOpen: false,
     };
 
     // Reset ready flags
@@ -2245,11 +2281,15 @@ export default class LowballMarketplaceGame extends BaseGame {
     // When a player picks an item, they immediately receive fm_write_start
     // and can start writing while others are still browsing.
 
-    this.broadcast("fm_browse_start", {
-      items: itemPool,
-      durationMs: FM_BROWSE_WRITE_DURATION_MS,
-      serverTimestamp: browseWriteStartedAt,
-    });
+    this.lastSync = {
+      type: "fm_browse_start",
+      payload: {
+        items: itemPool,
+        durationMs: FM_BROWSE_WRITE_DURATION_MS,
+        serverTimestamp: browseWriteStartedAt,
+      },
+    };
+    this.broadcast("fm_browse_start", this.lastSync.payload);
 
     // Wait for all messages to be submitted OR timeout
     await this._waitForConditionOrTimeout(
@@ -2301,17 +2341,24 @@ export default class LowballMarketplaceGame extends BaseGame {
 
     // ── Phase 4: Voting ─────────────────────────────────────────────
     if (entries.length >= 2) {
-      this.broadcast("fm_voting_start", {
-        durationMs: FM_VOTING_DURATION_MS,
-        serverTimestamp: Date.now(),
-        totalVoters: this.getWaitBlockingPlayers().length,
-        entries: entries.map((e) => ({
-          playerId: e.playerId,
-          playerName: e.playerName,
-          item: e.item,
-          message: e.message,
-        })),
-      });
+      // M5/S46: gate voting so only votes that arrive during the voting phase
+      // count (a stale replay can't resolve the wait prematurely).
+      if (this.fmRoundData) this.fmRoundData.votingOpen = true;
+      this.lastSync = {
+        type: "fm_voting_start",
+        payload: {
+          durationMs: FM_VOTING_DURATION_MS,
+          serverTimestamp: Date.now(),
+          totalVoters: this.getWaitBlockingPlayers().length,
+          entries: entries.map((e) => ({
+            playerId: e.playerId,
+            playerName: e.playerName,
+            item: e.item,
+            message: e.message,
+          })),
+        },
+      };
+      this.broadcast("fm_voting_start", this.lastSync.payload);
 
       await this._waitForConditionOrTimeout(
         () => {
@@ -2320,6 +2367,7 @@ export default class LowballMarketplaceGame extends BaseGame {
         },
         FM_VOTING_DURATION_MS + 2000,
       );
+      if (this.fmRoundData) this.fmRoundData.votingOpen = false;
     }
 
     // ── Phase 5: Results ────────────────────────────────────────────
@@ -2342,19 +2390,30 @@ export default class LowballMarketplaceGame extends BaseGame {
   // ── FM input handlers ─────────────────────────────────────────────────────
 
   private _handleFmPick(client: Client, itemIndex?: number): void {
-    if (!this.fmRoundData || itemIndex == null) return;
+    if (!this.fmRoundData) return;
     const player = this.room.state.players.get(client.sessionId);
     if (!player) return;
 
-    if (itemIndex < 0 || itemIndex >= this.fmRoundData.itemPool.length) return;
+    // S55/1.4: msgpack can deliver non-integer / NaN itemIndex (e.g. a float
+    // 0.0 or NaN). `NaN < 0` and `NaN >= len` are both false, so the old range
+    // check passed and poisoned `picks` with `itemPool[NaN] = undefined`,
+    // crashing `_computeFmResults` for the whole round. Require a real integer.
+    if (
+      !Number.isInteger(itemIndex) ||
+      itemIndex! < 0 ||
+      itemIndex! >= this.fmRoundData.itemPool.length
+    ) {
+      return;
+    }
+    const validItemIndex: number = itemIndex as number;
 
     // Already submitted a message — can't re-pick
     if (this.fmRoundData.entries.has(client.sessionId)) return;
 
     // Allow re-picking (overwrite previous pick)
-    this.fmRoundData.picks.set(client.sessionId, itemIndex);
+    this.fmRoundData.picks.set(client.sessionId, validItemIndex);
 
-    const selectedItem = this.fmRoundData.itemPool[itemIndex];
+    const selectedItem = this.fmRoundData.itemPool[validItemIndex];
     const elapsed = Date.now() - this.fmRoundData.browseWriteStartedAt;
     const remainingMs = Math.max(0, FM_BROWSE_WRITE_DURATION_MS - elapsed);
 
@@ -2392,12 +2451,22 @@ export default class LowballMarketplaceGame extends BaseGame {
     // Must have picked first
     if (!this.fmRoundData.picks.has(client.sessionId)) return;
 
+    // Defensive (1.4): a pick stored before the Number.isInteger guard was
+    // added could be NaN — don't build an entry off `itemPool[NaN]`.
+    const storedIndex = this.fmRoundData.picks.get(client.sessionId);
+    if (
+      !Number.isInteger(storedIndex) ||
+      storedIndex! < 0 ||
+      storedIndex! >= this.fmRoundData.itemPool.length
+    ) {
+      return;
+    }
+    const itemIndex: number = storedIndex as number;
+    const selectedItem = this.fmRoundData.itemPool[itemIndex];
+
     // Trim and cap length
     const trimmed = message.trim().slice(0, 200);
     if (!trimmed) return;
-
-    const itemIndex = this.fmRoundData.picks.get(client.sessionId) ?? 0;
-    const selectedItem = this.fmRoundData.itemPool[itemIndex];
 
     this.fmRoundData.entries.set(client.sessionId, {
       playerId: client.sessionId,
@@ -2424,6 +2493,10 @@ export default class LowballMarketplaceGame extends BaseGame {
 
   private _handleFmVote(client: Client, targetId?: string): void {
     if (!this.fmRoundData || !targetId) return;
+    // M5/S46: only accept votes while the voting phase is open. A vote that
+    // arrives outside it (delayed replay from a previous round) used to be
+    // counted and could resolve the voting wait prematurely.
+    if (!this.fmRoundData.votingOpen) return;
     if (targetId === client.sessionId) return; // can't vote for self
     if (this.fmRoundData.votes.has(client.sessionId)) return; // already voted
     if (!this.fmRoundData.entries.has(targetId)) return; // target must exist
@@ -2465,21 +2538,27 @@ export default class LowballMarketplaceGame extends BaseGame {
     let maxVotes = 0;
     let winner: string | null = null;
 
-    const entries = [...this.fmRoundData.entries.values()].map((e) => {
+    const entries = [...this.fmRoundData.entries.values()].flatMap((e) => {
+      // Defensive (1.4): drop any entry whose item reference is missing (a
+      // poisoned NaN pick stored before the guard) so it can't throw here and
+      // abort the async round for everyone.
+      if (!e.item || typeof e.item.name !== "string") return [];
       const vc = voteCounts.get(e.playerId) ?? 0;
       scores[e.playerId] = FM_PARTICIPATION_POINTS + vc * FM_POINTS_PER_VOTE;
       if (vc > maxVotes) {
         maxVotes = vc;
       }
-      return {
-        playerId: e.playerId,
-        playerName: e.playerName,
-        itemName: e.item.name,
-        itemDescription: e.item.description,
-        itemCategory: e.item.category,
-        message: e.message,
-        voteCount: vc,
-      };
+      return [
+        {
+          playerId: e.playerId,
+          playerName: e.playerName,
+          itemName: e.item.name,
+          itemDescription: e.item.description,
+          itemCategory: e.item.category,
+          message: e.message,
+          voteCount: vc,
+        },
+      ];
     });
 
     // S45: award the winner bonus to ALL players tied at the top vote count,

@@ -208,9 +208,13 @@ export class MusicManager {
 
     const next = desiredTrack(role, phase, selectedGame, viewerTrackOverride);
     if (!next) {
+      // Clear the source so a later viewer click doesn't resume a stale track
+      // (previously only paused — the old audio kept playing on interaction).
       this.pause();
       this.audio.loop = false;
       this.audio.currentTime = 0;
+      this.audio.src = "";
+      this.audio.load();
       this.currentTrack = null;
       return;
     }

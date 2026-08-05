@@ -46,7 +46,6 @@
   let myTapCount = 0;
   let lastTapTimeMs = 0;
   let activePlayerIds: string[] = [];
-  let activePlayerNames: string[] = [];
   let isMyTurn = false;
   let announcePlayerNames: string[] = [];
   let announceCountdown = 10;
@@ -119,9 +118,8 @@
     subPhase = "player_announce";
   }
 
-  function onGroupStart(data: { playerIds: string[]; playerNames: string[] }) {
+  function onGroupStart(data: { playerIds: string[] }) {
     activePlayerIds = data.playerIds;
-    activePlayerNames = data.playerNames;
     isMyTurn = data.playerIds.includes(me?.id ?? "");
     myTapCount = 0;
     lastTapTimeMs = 0;
@@ -285,16 +283,18 @@
             class="mx-auto flex h-32 w-32 items-center justify-center rounded-full animate-pulse"
             style="background: {litColor}; box-shadow: 0 0 60px {litColor}"
           >
-            <p class="text-5xl font-black text-app-primary">TAP!</p>
+            <!-- M18: text-app-primary (white in dark mode) was invisible on
+                 bright lit tiles. Dark text contrasts with every grid color. -->
+            <p class="text-5xl font-black text-gray-950">TAP!</p>
           </div>
           <div class="mx-auto w-48">
-            <div class="h-2 overflow-hidden rounded-full bg-app-surface-dim">
-              <div class="h-full rounded-full bg-app-inverse transition-all duration-150" style="width: {tapProgressPct}%"></div>
+            <div class="h-2 overflow-hidden rounded-full bg-black/30">
+              <div class="h-full rounded-full bg-white transition-all duration-150" style="width: {tapProgressPct}%"></div>
             </div>
-            <p class="mt-1 text-sm text-app-primary">{myTapCount} / {totalTaps}</p>
+            <p class="mt-1 text-sm text-gray-950">{myTapCount} / {totalTaps}</p>
           </div>
           {#if lastTapTimeMs > 0}
-            <p class="text-xs text-app-primary">{lastTapTimeMs}ms</p>
+            <p class="text-xs text-gray-950">{lastTapTimeMs}ms</p>
           {/if}
         </div>
       {:else}

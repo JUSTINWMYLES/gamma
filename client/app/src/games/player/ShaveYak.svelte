@@ -16,13 +16,13 @@
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
-  import type { RoomState, PlayerState } from "../../../../shared/types";
+  import type { RoomState } from "../../../../shared/types";
+  import { requestRoundState } from "../roundStateSync";
   import * as THREE from "three";
   import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
   export let room: Room;
   export let state: RoomState;
-  export let me: PlayerState | undefined;
 
   /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
    * every room.onMessage handler (the player side leaked both). */
@@ -44,10 +44,6 @@
   let shavedPercent = 0;
   let score = 0;
   let combo = 0;
-  let comboMax = 0;
-  let yakOffsetX = 0;
-  let yakOffsetY = 0;
-  let yakRotation = 0;
   let timeLeft = 0;
 
   // ── Three.js refs ─────────────────────────────────────────────────────
@@ -516,7 +512,7 @@
     };
   }
 
-  function onPointerUp(_e: PointerEvent) {
+  function onPointerUp() {
     if (swiping) {
       flushPendingSwipe();
       swiping = false;
@@ -564,28 +560,15 @@
     shavedPercent: number;
     score: number;
     combo: number;
-    comboMax: number;
-    yakOffsetX: number;
-    yakOffsetY: number;
-    yakRotation: number;
   }) {
     shavedPercent = data.shavedPercent;
     score = data.score;
     combo = data.combo;
-    comboMax = data.comboMax;
-    yakOffsetX = data.yakOffsetX;
-    yakOffsetY = data.yakOffsetY;
-    yakRotation = data.yakRotation;
   }
 
   function onYakNudge(data: {
-    yakOffsetX: number;
-    yakOffsetY: number;
     yakRotation: number;
   }) {
-    yakOffsetX = data.yakOffsetX;
-    yakOffsetY = data.yakOffsetY;
-    yakRotation = data.yakRotation;
     // Apply nudge to the yak group rotation as a brief visual jolt
     if (yakGroup) {
       yakGroup.rotation.y += data.yakRotation * 0.5;
@@ -605,6 +588,10 @@
   let timerInterval: ReturnType<typeof setInterval>;
 
   onMount(() => {
+    // M21 (theme #1): a refresh mid-round lost the player's shave progress;
+    // ask the server to re-send the current shavedPercent/score/combo.
+    requestRoundState(room);
+
     // Setup Three.js
     const w = containerEl.clientWidth;
     const h = containerEl.clientHeight;
@@ -720,6 +707,23 @@
     if (headFurTexture) headFurTexture.dispose();
     if (renderer) {
       renderer.dispose();
+    }
+    // M24: dispose the ~30 procedural geometries/materials in the yak group —
+    // previously only the fur textures, renderer, and particles were released,
+    // leaking every body/head/horn mesh across playlist games.
+    if (yakGroup) {
+      yakGroup.traverse((child) => {
+        const mesh = child as THREE.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+        const material = mesh.material as THREE.Material | THREE.Material[] | undefined;
+        if (Array.isArray(material)) {
+          material.forEach((m) => m.dispose());
+        } else if (material) {
+          material.dispose();
+        }
+      });
+      scene?.remove(yakGroup);
+      yakGroup = null as unknown as THREE.Group;
     }
     for (const particle of particlePool) {
       scene?.remove(particle.mesh);
