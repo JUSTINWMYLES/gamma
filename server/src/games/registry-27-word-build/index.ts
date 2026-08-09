@@ -96,6 +96,12 @@ export default class WordBuildGame extends BaseGame {
   static override maxRounds = 10;
   static override hasInstructionsPhase = true;
   static override instructionsDelivery = "broadcast" as const;
+  // S17 + CRITICAL fix: mirror GameMeta's bounds but cap max at the lobby limit
+  // (16). Previously the class declared no statics — so GammaRoom enforced
+  // nothing, a 4-player lobby started a game that skipped every round, and the
+  // GameMeta max of 20 was unreachable behind MAX_LOBBY_PLAYERS=16 anyway.
+  static override minPlayers = 6;
+  static override maxPlayers = 16;
 
   static override activityLevel: "none" | "some" | "full" = "some";
   static override requiresSameRoom = true;
@@ -135,11 +141,13 @@ export default class WordBuildGame extends BaseGame {
     const teams = [teamA, teamB];
 
     // ── 2. Select word ────────────────────────────────────────────────────
-    // Pick a word that fits the smaller team size
+    // Pick a word that fits BOTH team sizes: long enough for the larger team
+    // (no empty fragments), short enough for the smaller team (≤2 letters each).
     const minTeamSize = Math.min(teamA.playerIds.length, teamB.playerIds.length);
+    const maxTeamSize = Math.max(teamA.playerIds.length, teamB.playerIds.length);
     // M35: seeded word selection (deterministic per roomCode+round).
     const wordRng = seededRng(stringSeed(`${this.room.state.roomCode}:${roundNum}:word`));
-    const wordEntry = selectWord(minTeamSize, this.usedWords, wordRng);
+    const wordEntry = selectWord(minTeamSize, maxTeamSize, this.usedWords, wordRng);
 
     if (!wordEntry) {
       this.broadcast("round_skipped", { reason: "No suitable words available" });
@@ -294,6 +302,86 @@ export default class WordBuildGame extends BaseGame {
       const score = this.pendingScores.get(oldId) ?? 0;
       this.pendingScores.delete(oldId);
       this.pendingScores.set(newId, (this.pendingScores.get(newId) ?? 0) + score);
+    }
+  }
+
+  /**
+   * S52 (theme #1): re-send the player's assignment so a mid-round refresh
+   * resumes with their fragment + done-button instead of a blank "waiting"
+   * screen. `remainingMs` keeps the countdown honest rather than restarting it.
+   */
+  override sendRoundStateSync(client: Client): void {
+    const rd = this.round;
+    if (!rd || rd.ended) return;
+
+    const assignment = rd.assignments.get(client.sessionId);
+    if (!assignment) return;
+
+    const teamsPayload = rd.teams.map((t) => ({
+      teamId: t.teamId,
+      playerIds: t.playerIds,
+      playerNames: t.playerIds.map((id) => this.room.state.players.get(id)?.name ?? "Unknown"),
+    }));
+
+    client.send("wb_round_setup", {
+      teams: teamsPayload,
+      myTeamId: assignment.teamId,
+      myFragment: assignment.fragment.letters,
+      myFragmentIndex: assignment.fragment.index,
+      hasDoneButton: assignment.hasDoneButton,
+      roundDurationMs: rd.roundDurationMs,
+      remainingMs: Math.max(0, rd.roundDurationMs - (Date.now() - rd.roundStartMs)),
+    });
+
+    // Also replay the TV's go signal (the phone ignores wb_round_go; the TV
+    // ignores wb_round_setup, so one sync payload covers both).
+    client.send("wb_round_go", {
+      serverTimestamp: rd.roundStartMs,
+      roundDurationMs: rd.roundDurationMs,
+      teams: rd.teams.map((t) => ({
+        teamId: t.teamId,
+        playerNames: t.playerIds.map((id) => this.room.state.players.get(id)?.name ?? "Unknown"),
+      })),
+    });
+  }
+
+  /**
+   * A permanently-dropped player's assignment must be removed, and if they
+   * were the done-button holder the button is reassigned to a remaining
+   * teammate — otherwise that team can never lock in and always stalls to the
+   * full timeout.
+   */
+  override onPlayerDropped(sessionId: string): void {
+    const rd = this.round;
+    if (!rd || rd.ended) return;
+
+    const droppedAssignment = rd.assignments.get(sessionId);
+    rd.assignments.delete(sessionId);
+
+    const team = rd.teams.find((t) => t.playerIds.includes(sessionId));
+    if (team) {
+      team.playerIds = team.playerIds.filter((id) => id !== sessionId);
+    }
+
+    if (droppedAssignment?.hasDoneButton && team && team.playerIds.length > 0) {
+      const newHolderId = team.playerIds[0];
+      const newHolder = rd.assignments.get(newHolderId);
+      if (newHolder) {
+        newHolder.hasDoneButton = true;
+        this.send(newHolderId, "wb_round_setup", {
+          teams: rd.teams.map((t) => ({
+            teamId: t.teamId,
+            playerIds: t.playerIds,
+            playerNames: t.playerIds.map((id) => this.room.state.players.get(id)?.name ?? "Unknown"),
+          })),
+          myTeamId: newHolder.teamId,
+          myFragment: newHolder.fragment.letters,
+          myFragmentIndex: newHolder.fragment.index,
+          hasDoneButton: true,
+          roundDurationMs: rd.roundDurationMs,
+          remainingMs: Math.max(0, rd.roundDurationMs - (Date.now() - rd.roundStartMs)),
+        });
+      }
     }
   }
 

@@ -103,6 +103,10 @@ export default class OddOneOutGame extends BaseGame {
   static override maxRounds = 5;
   static override hasInstructionsPhase = true;
   static override instructionsDelivery = "private" as const;
+  // S17: mirror GameMeta's 3–12 bounds so GammaRoom._startGame enforces them
+  // (the design doc and GameMeta demand at least 3 for meaningful deduction).
+  static override minPlayers = 3;
+  static override maxPlayers = 12;
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = true;
@@ -130,6 +134,10 @@ export default class OddOneOutGame extends BaseGame {
   }
 
   protected override async runRound(round: number): Promise<void> {
+    // Null the previous round's results FIRST so a skipped round (players < 2)
+    // can't re-apply the prior round's scores via scoreRound's _computeResults.
+    this.roundData = null;
+
     const players = this._activePlayers();
     if (players.length < 2) {
       // Need at least 2 players for any deduction
@@ -346,6 +354,19 @@ export default class OddOneOutGame extends BaseGame {
         serverTimestamp: Date.now(),
       });
     }
+
+    // Re-open voting so a refreshed normal player can actually cast a vote.
+    // voting_open/voting_final are one-shot broadcasts; without a replay the
+    // client's votablePlayers stays empty, so it can't vote and the round
+    // stalls to the full final-voting timeout.
+    const voters = this._activePlayers().filter(
+      (p) => this.isPlayerBlockingWait(p) && !oddPlayerIds.has(p.id),
+    );
+    client.send("voting_open", {
+      serverTimestamp: Date.now(),
+      playerIds: [...this.room.state.players.values()].map((p) => ({ id: p.id, name: p.name })),
+      voterCount: voters.length,
+    });
   }
 
   override onPlayerDropped(sessionId: string): void {
@@ -360,6 +381,15 @@ export default class OddOneOutGame extends BaseGame {
         this.roundData.voteTimestamps.delete(voterId);
       }
     }
+
+    // The dropped player was also a vote target/counter — push an updated
+    // anonymous count so the clients' "x/y voted" doesn't go stale.
+    this.broadcast("vote_count_update", {
+      votesIn: this._votesInCount(),
+      totalVoters: this._activePlayers().filter(
+        (p) => this.isPlayerBlockingWait(p) && !this.roundData!.oddPlayerIds.has(p.id),
+      ).length,
+    });
 
     if (this._allVotesIn()) {
       this.roundResolve?.();
@@ -421,7 +451,6 @@ export default class OddOneOutGame extends BaseGame {
 
   /** Determine how many "odd" players for a given player count. */
   private _oddCountForPlayerCount(playerCount: number): number {
-    if (playerCount <= 3) return 1;
     if (playerCount <= 5) return 1;
     if (playerCount <= 8) return 2;
     return 3;

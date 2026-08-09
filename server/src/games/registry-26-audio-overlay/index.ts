@@ -332,6 +332,9 @@ export default class AudioOverlayGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = true;
+  // Mirror GameMeta bounds (2/12) so S17 lobby gating enforces them.
+  static override minPlayers = 2;
+  static override maxPlayers = 12;
 
   private session: SessionData | null = null;
   private readonly storedClipIds = new Set<string>();
@@ -397,13 +400,19 @@ export default class AudioOverlayGame extends BaseGame {
     };
 
     // ── Phase 0: Category Selection ─────────────────────────────────────
-    this.broadcast("category_selection_start", {
-      chooserId: chooser.id,
-      chooserName: chooser.name,
-      categories: CATEGORIES,
-      durationMs: CATEGORY_SELECTION_DURATION_MS,
-      serverTimestamp: Date.now(),
-    });
+    // M21: cache every one-shot phase broadcast so a mid-phase refresh gets a
+    // re-send instead of sitting on "waiting".
+    this.roundSync = {
+      type: "category_selection_start",
+      payload: {
+        chooserId: chooser.id,
+        chooserName: chooser.name,
+        categories: CATEGORIES,
+        durationMs: CATEGORY_SELECTION_DURATION_MS,
+        serverTimestamp: Date.now(),
+      },
+    };
+    this.broadcast("category_selection_start", this.roundSync.payload);
 
     await this._waitForCategoryOrTimeout(CATEGORY_SELECTION_DURATION_MS);
     if (!this.session) return; // Room disposed during wait
@@ -420,10 +429,12 @@ export default class AudioOverlayGame extends BaseGame {
       (c) => c.id === this.session!.chosenCategory,
     ) ?? CATEGORIES[0];
 
-    this.broadcast("category_chosen", {
+    const categoryChosenPayload = {
       category: chosenCategoryInfo,
       chooserName: chooser.name,
-    });
+    };
+    this.roundSync = { type: "category_chosen", payload: categoryChosenPayload };
+    this.broadcast("category_chosen", categoryChosenPayload);
 
     // Brief reveal delay
     await this.delay(CATEGORY_REVEAL_DELAY_MS);
@@ -511,6 +522,10 @@ export default class AudioOverlayGame extends BaseGame {
       const playerId = order[i];
       const assignment = this.session.assignments.get(playerId);
       if (!assignment) continue;
+      // A permanently-dropped recorder is gone for good — skip their turn
+      // instead of stalling the whole session (onPlayerDropped also resolves
+      // the wait if the drop happens DURING their turn).
+      if (!this.isPlayerActive(this.room.state.players.get(playerId))) continue;
 
       this.send(playerId, "gif_assigned", {
         gifUrl: assignment.gifUrl,
@@ -520,12 +535,14 @@ export default class AudioOverlayGame extends BaseGame {
         mode,
       });
 
-      this.broadcast("recording_prepare", {
+      const preparePayload = {
         playerId: assignment.playerId,
         playerName: assignment.playerName,
         durationMs: RECORDING_PREPARE_MS,
         serverTimestamp: Date.now(),
-      });
+      };
+      this.roundSync = { type: "recording_prepare", payload: preparePayload };
+      this.broadcast("recording_prepare", preparePayload);
 
       await this.delay(RECORDING_PREPARE_MS);
       if (!this.session) return;
@@ -574,6 +591,7 @@ export default class AudioOverlayGame extends BaseGame {
       await this.delay(audioDurationMs + viewScreen.introDurationMs + viewScreen.postDurationMs);
     }
     if (!this.session) return;
+    this.roundSync = { type: "playback_done", payload: {} };
     this.broadcast("playback_done", {});
 
     // M28: once playback is over the clips aren't needed — drop the in-memory
@@ -756,7 +774,7 @@ export default class AudioOverlayGame extends BaseGame {
     const { type, payload } = this.roundSync;
     client.send(type, payload);
 
-    if (type === "recording_turn") {
+    if (type === "recording_turn" || type === "recording_prepare") {
       const recorderId = (payload as { playerId?: string }).playerId;
       if (recorderId && client.sessionId === recorderId) {
         const assignment = this.session?.assignments.get(recorderId);
@@ -770,6 +788,44 @@ export default class AudioOverlayGame extends BaseGame {
           });
         }
       }
+    }
+  }
+
+  /**
+   * A permanently-dropped player can never respond again. Without this, a
+   * dropped recorder's turn waited the full RECORDING_DURATION_MS + 6s grace
+   * for a submission that never arrives (stalling the whole room), and a
+   * dropped category chooser burned the full 30s window.
+   */
+  override onPlayerDropped(sessionId: string): void {
+    const session = this.session;
+    if (!session) return;
+
+    // If they were mid-recording, resolve their wait so the loop advances.
+    const wait = session.recordingWait;
+    if (wait?.playerId === sessionId) {
+      this._resolveRecordingWait(sessionId, wait.turnToken);
+    }
+
+    // If they were choosing the category and hadn't picked, resolve so the
+    // auto-pick runs immediately.
+    if (session.categoryChooserId === sessionId && session.categoryResolve) {
+      session.categoryResolve();
+      session.categoryResolve = null;
+    }
+
+    // Clean them out of the session maps. Future waits (GIF selection,
+    // voting) re-derive eligibility from active players, so this mostly keeps
+    // the maps honest.
+    session.selections.delete(sessionId);
+    session.assignments.delete(sessionId);
+    session.votes.delete(sessionId);
+    session.votingEligibleVoterIds.delete(sessionId);
+    session.recordingOrder = session.recordingOrder.filter((id) => id !== sessionId);
+
+    // Their entry won't be played back, so votes cast against it are void.
+    for (const [voterId, targetId] of [...session.votes.entries()]) {
+      if (targetId === sessionId) session.votes.delete(voterId);
     }
   }
 
@@ -854,11 +910,20 @@ export default class AudioOverlayGame extends BaseGame {
     if (!this.hasMicPermission(player)) return;
 
     const recordingWait = this.session.recordingWait;
-    if (!recordingWait || recordingWait.playerId !== client.sessionId) return;
+    if (!recordingWait || recordingWait.playerId !== client.sessionId) {
+      // Late (post grace) or out-of-turn submission: reject explicitly instead
+      // of silently dropping it, so the phone doesn't hang on "Submitting…"
+      // until the next phase broadcast (M13 pattern).
+      this.send(client.sessionId, "recording_rejected", { reason: "recording_window_closed" });
+      return;
+    }
 
     // Only accept from the current recorder
     const currentId = this._currentRecorderId();
-    if (client.sessionId !== currentId) return;
+    if (client.sessionId !== currentId) {
+      this.send(client.sessionId, "recording_rejected", { reason: "not_your_turn" });
+      return;
+    }
 
     // M13: a rejected submission used to be dropped silently — the phone sat
     // on "Submitting..." forever (the "submissions don't register" playtest

@@ -147,8 +147,10 @@ export default class EscapeMazeGame extends BaseGame {
   static override requiresTV = false;
   static override supportsBracket = true;
   static override bracketCapable = true;
-  static override minPlayers = 2;
-  static override maxPlayers = 20;
+  /** Advertised 1–16 players; solo play is supported in normal mode, and the
+   * 1v1 bracket path self-guards at ≥2 entrants (onLoad). */
+  static override minPlayers = 1;
+  static override maxPlayers = 16;
   static override defaultRoundCount = 2;
   static override minRounds = 1;
   static override maxRounds = 5;
@@ -385,6 +387,12 @@ export default class EscapeMazeGame extends BaseGame {
     const input = data as MazeInput;
     if (!input) return;
 
+    // Phase gate: only accept movement while the round is live. A phone that
+    // missed the countdown→in_round transition (or a stale handler firing at
+    // round_end) would otherwise keep moving the avatar after the round was
+    // scored — producing spurious "ESCAPED!" broadcasts and late score reads.
+    if (this.room.state.phase !== "in_round") return;
+
     if (this.gameMode === "individual" && input.action === "move") {
       this._handleIndividualMove(client.sessionId, input.direction);
     } else if (this.gameMode === "team" && input.action === "shake") {
@@ -401,6 +409,96 @@ export default class EscapeMazeGame extends BaseGame {
     this.playerPositions.clear();
     this.teams = [];
     this.roundResolve = null;
+  }
+
+  /**
+   * S52 (theme #1): re-send the full round state so a phone/TV that refreshed
+   * mid-round resumes the live maze instead of sitting on "Generating maze..."
+   * (the pre-sync phone had no recovery until the next maze_generated, which
+   * only fires on a fresh round).
+   */
+  override sendRoundStateSync(client: Client): void {
+    if (this.room.state.phase !== "in_round") return;
+
+    client.send("maze_mode", { mode: this.gameMode });
+
+    // Maze — same payload shape as maze_generated so the TV canvas and the
+    // phone's "playing" transition both recover.
+    if (this.mazeTiles.length > 0) {
+      client.send("maze_generated", {
+        width: MAP_W,
+        height: MAP_H,
+        startX: this.startPos.x,
+        startY: this.startPos.y,
+        exitX: this.exitPos.x,
+        exitY: this.exitPos.y,
+        tiles: [...this.mazeTiles],
+      });
+    }
+
+    // Per-player role (also flips the phone out of "waiting" via subPhase).
+    const sessionId = client.sessionId;
+    if (this.gameMode === "individual") {
+      client.send("maze_role", { mode: "individual", controlType: "dpad" });
+    } else {
+      const team = this.teams.find((t) => t.memberIds.includes(sessionId));
+      if (team) {
+        client.send("maze_role", {
+          mode: "team",
+          teamId: team.teamId,
+          direction: team.roles.get(sessionId),
+          teamMembers: team.memberIds.map((id) => {
+            const p = this.room.state.players.get(id);
+            return { id, name: p?.name ?? "Unknown", direction: team.roles.get(id) };
+          }),
+        });
+      } else {
+        client.send("maze_role", { mode: "team", teamId: -1 });
+      }
+    }
+
+    // Timer + positions so both screens render immediately.
+    const elapsed = Date.now() - this.roundStartMs;
+    client.send("maze_timer", {
+      timeRemaining: Math.max(0, ROUND_DURATION_SECS * 1000 - elapsed),
+      finishCount: this.finishCount,
+    });
+
+    if (this.gameMode === "individual") {
+      client.send("maze_positions", {
+        positions: [...this.playerPositions.entries()].map(([id, pos]) => ({
+          id,
+          name: this.room.state.players.get(id)?.name ?? "Unknown",
+          x: pos.x,
+          y: pos.y,
+          escaped: pos.escaped,
+        })),
+      });
+    } else {
+      client.send("maze_team_positions", {
+        teams: this.teams.map((t) => ({
+          teamId: t.teamId,
+          x: t.pos.x,
+          y: t.pos.y,
+          escaped: t.pos.escaped,
+        })),
+      });
+    }
+  }
+
+  /**
+   * Clean up a permanently-dropped player's avatar/team/roles so the round
+   * keeps running with the remaining players (their stale position would
+   * otherwise keep the avatar frozen at its last spot for the whole round).
+   */
+  override onPlayerDropped(sessionId: string): void {
+    this.playerPositions.delete(sessionId);
+    for (const team of this.teams) {
+      const idx = team.memberIds.indexOf(sessionId);
+      if (idx !== -1) team.memberIds.splice(idx, 1);
+      team.roles.delete(sessionId);
+      team.lastShakeAt.delete(sessionId);
+    }
   }
 
   override onPlayerReconnected(oldId: string, newId: string): void {

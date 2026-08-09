@@ -11,6 +11,7 @@
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
   import type { PlayerState } from "../../../../shared/types";
+  import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
   export let me: PlayerState | undefined;
@@ -89,12 +90,15 @@
   }
 
   // ── Timer ───────────────────────────────────────────────────────
-  function startTimer() {
+  // `initialRemainingMs` is supplied by a mid-round state sync so a refreshed
+  // phone counts down the ACTUAL remaining time instead of a fresh full round.
+  function startTimer(initialRemainingMs?: number) {
     clearTimer();
     roundStartedAt = Date.now();
+    const baseMs = initialRemainingMs ?? roundDurationMs;
     timerInterval = setInterval(() => {
       const elapsed = Date.now() - roundStartedAt;
-      timeLeft = Math.max(0, (roundDurationMs - elapsed) / 1000);
+      timeLeft = Math.max(0, (baseMs - elapsed) / 1000);
     }, 100);
   }
 
@@ -113,6 +117,7 @@
     myFragmentIndex: number;
     hasDoneButton: boolean;
     roundDurationMs: number;
+    remainingMs?: number;
   }) {
     subPhase = "playing";
     myTeamId = data.myTeamId;
@@ -124,7 +129,7 @@
     otherTeamDone = false;
     confirmSent = false;
     roundSkipped = false;
-    startTimer();
+    startTimer(data.remainingMs);
   }
 
   function onRoundGo() {
@@ -175,6 +180,10 @@
 
   // ── Lifecycle ───────────────────────────────────────────────────
   onMount(() => {
+    // S52 (theme #1): a refresh mid-round missed the one-shot wb_round_setup;
+    // ask the server to replay our assignment so we're not stranded.
+    requestRoundState(room);
+
     unsubs = [
       room.onMessage("wb_round_setup", onRoundSetup),
       room.onMessage("wb_round_go", onRoundGo),

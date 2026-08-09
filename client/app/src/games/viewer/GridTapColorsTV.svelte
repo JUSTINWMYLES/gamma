@@ -141,9 +141,12 @@
 
   function onPhoneState(data: { phoneIndex: number; color: string; lit: boolean }) {
     if (data.phoneIndex < 0 || data.phoneIndex >= phones.length) return;
+    // Only update the phone at data.phoneIndex. The old version blanket-unlit
+    // every other phone, so in concurrent (2/4-player) groups the second lit
+    // phone turned the first off and the grid could never show both lit at once.
     phones = phones.map((phone, index) => index === data.phoneIndex
       ? { ...phone, lit: data.lit, litColor: data.color }
-      : { ...phone, lit: false, litColor: phone.color });
+      : phone);
 
     if (subPhase === "turn_complete") {
       return;

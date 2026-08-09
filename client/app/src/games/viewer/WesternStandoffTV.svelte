@@ -1,11 +1,18 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, createEventDispatcher } from "svelte";
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
 
   export let room: Room;
   export let state: RoomState;
+
+  // M21: GameScreen wires on:musictrackchange (GameScreen.svelte:349) but this
+  // component never dispatched, so GameMeta musicTrack "le_grand_chase" never
+  // played. Mirror the AudioOverlayTV/NewsBroadcastTV dispatcher pattern.
+  const dispatch = createEventDispatcher<{
+    musictrackchange: { trackId: "le_grand_chase" | null };
+  }>();
 
   type SubPhase = "waiting" | "preview" | "calibrating" | "countdown" | "draw" | "result" | "between_rounds" | "skipped" | "champion";
 
@@ -207,6 +214,25 @@
   $: sortedPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);
   $: player1 = state.players.get(player1Id);
   $: player2 = state.players.get(player2Id);
+
+  let activeMusicTrack: "le_grand_chase" | null = null;
+
+  $: {
+    const nextMusicTrack = !skipReason && (
+      subPhase === "waiting" ||
+      subPhase === "preview" ||
+      subPhase === "calibrating" ||
+      subPhase === "countdown" ||
+      subPhase === "draw" ||
+      subPhase === "result"
+    )
+      ? "le_grand_chase"
+      : null;
+    if (nextMusicTrack !== activeMusicTrack) {
+      activeMusicTrack = nextMusicTrack;
+      dispatch("musictrackchange", { trackId: nextMusicTrack });
+    }
+  }
 </script>
 
 <div class="western-standoff-theme flex flex-1 flex-col bg-[radial-gradient(circle_at_top,rgba(251,191,36,0.18),transparent_35%),linear-gradient(180deg,#1c0f07_0%,#09090b_100%)] p-10 text-white" data-testid="western-standoff-tv" style="--game-accent: #f59e0b; --game-accent-strong: #d97706;">

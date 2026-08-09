@@ -779,7 +779,16 @@ export default class WesternStandoffGame extends BaseGame {
 
   private _resolveLiveTimeout(match: MatchState): void {
     if (match.ended) return;
-    const winnerId = pickDeterministicWinner([match.player1Id, match.player2Id], match.timeoutSeed);
+    // A deterministic timeout winner must be drawn from players still in the
+    // room — otherwise a survivor who stalls can be beaten by a player who
+    // disconnected mid-duel (still inside reconnect grace). Both players
+    // active (or both gone) keeps the seeded coin-flip.
+    const activeIds = [match.player1Id, match.player2Id].filter((id) =>
+      this.isPlayerActive(this.room.state.players.get(id)),
+    );
+    const winnerId = activeIds.length === 1
+      ? activeIds[0]
+      : pickDeterministicWinner([match.player1Id, match.player2Id], match.timeoutSeed);
     const loserId = winnerId === match.player1Id ? match.player2Id : match.player1Id;
 
     this._resolveCurrentMatch({

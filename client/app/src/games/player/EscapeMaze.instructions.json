@@ -13,7 +13,7 @@
       },
       {
         "heading": "Use the Controls",
-        "body": "Swipe or use the joystick on your phone to move through the maze.",
+        "body": "Tap the edge of your phone screen to move — top for up, bottom for down, left and right sides for their directions.",
         "bgClass": "bg-gradient-to-br from-indigo-900 via-blue-900 to-cyan-900",
         "headingColor": "text-indigo-300",
         "bodyColor": "text-indigo-100",
@@ -51,7 +51,7 @@
       },
       {
         "heading": "Use the Controls",
-        "body": "Swipe or use the joystick on your phone to move through the maze.",
+        "body": "Tap the edge of your phone screen to move — top for up, bottom for down, left and right sides for their directions.",
         "bgClass": "bg-gradient-to-br from-indigo-900 via-blue-900 to-cyan-900",
         "headingColor": "text-indigo-300",
         "bodyColor": "text-indigo-100",

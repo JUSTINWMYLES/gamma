@@ -30,8 +30,8 @@
         "icon": "⚡"
       },
       {
-        "heading": "One Player at a Time",
-        "body": "Each player gets announced with time to get into position, then runs the full sequence on their own turn.",
+        "heading": "Groups Race Head-to-Head",
+        "body": "Players are announced in groups — with 8+ players, two (or four in a full 16-player room) race their tap sequences at the same time on their own phones.",
         "bgClass": "bg-gradient-to-br from-emerald-900 via-green-900 to-teal-900",
         "headingColor": "text-emerald-300",
         "bodyColor": "text-emerald-100",

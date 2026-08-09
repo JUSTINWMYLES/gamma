@@ -9,6 +9,7 @@
    *   wb_round_go, wb_team_done, wb_round_reveal, wb_round_result, round_skipped
    */
   import { onMount, onDestroy } from "svelte";
+  import { requestRoundState } from "../roundStateSync";
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
@@ -130,6 +131,10 @@
 
   // ── Lifecycle ───────────────────────────────────────────────────
   onMount(() => {
+    // S52 (theme #1): a TV that refreshes mid-round missed the one-shot
+    // wb_round_go; ask the server to replay it so the round isn't blank.
+    requestRoundState(room);
+
     unsubs = [
       room.onMessage("wb_round_go", onRoundGo),
       room.onMessage("wb_team_done", onTeamDone),

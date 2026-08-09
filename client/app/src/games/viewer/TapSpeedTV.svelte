@@ -120,10 +120,12 @@
 
   // ── Message handlers ────────────────────────────────────────────
 
-  function onBracketInit(data: { totalPlayers: number; totalRounds: number }) {
+  function onBracketInit(data: { totalPlayers: number; totalWaves: number }) {
     subPhase = "bracket_overview";
     totalPlayers = data.totalPlayers;
-    totalBracketRounds = data.totalRounds;
+    // Server broadcasts `totalWaves`; previously the client read `totalRounds`
+    // and rendered "undefined rounds" in the bracket banner.
+    totalBracketRounds = data.totalWaves;
     matchHistory = [];
   }
 

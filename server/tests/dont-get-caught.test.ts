@@ -88,7 +88,7 @@ describe("DontGetCaughtGame round timing", () => {
     await secondRound;
   });
 
-  it("spawns guards with more divergent patrol routes at the faster baseline speed", () => {
+  it("spawns guards on distinct positions with spread-out wander destinations", () => {
     const room = createRoomStub(["p1"]);
     const game = new DontGetCaughtGame(room) as any;
 
@@ -101,11 +101,84 @@ describe("DontGetCaughtGame round timing", () => {
 
     expect(guards).toHaveLength(6);
     expect(game.guardSpeed).toBeCloseTo(3.168, 6);
-    expect(runtimes.map((rt: { patrolDir: number }) => rt.patrolDir)).toContain(1);
-    expect(runtimes.map((rt: { patrolDir: number }) => rt.patrolDir)).toContain(-1);
-    expect(new Set(runtimes.map((rt: { patrolStride: number }) => rt.patrolStride)).size).toBeGreaterThan(1);
-    expect(new Set(guards.map((guard: { patrolIndex: number }) => guard.patrolIndex)).size).toBeGreaterThan(4);
+
+    // Guards spawn on distinct positions so they don't clump at round start.
     expect(new Set(guards.map((guard: { x: number; y: number }) => `${guard.x},${guard.y}`)).size).toBeGreaterThan(4);
+
+    // Every guard immediately has a destination at least WANDER_MIN_DIST away
+    // from its spawn — they fan out instead of sharing one corridor route.
+    for (let i = 0; i < guards.length; i++) {
+      const rt = runtimes[i];
+      const guard = guards[i];
+      expect(rt.wanderTarget, `guard ${i} has a wander target`).not.toBeNull();
+      const dist = Math.hypot(rt.wanderTarget.x - guard.x, rt.wanderTarget.y - guard.y);
+      expect(dist, `guard ${i} wander target is far enough`).toBeGreaterThanOrEqual(4);
+    }
+  });
+
+  it("guards wander across the map instead of cycling a fixed loop", () => {
+    const room = createRoomStub(["p1"]);
+    const game = new DontGetCaughtGame(room) as any;
+
+    game.guardPatrolSeed = 7;
+    game.guardDecisionRng = seededRng(7);
+    game._spawnGuards(6);
+    game.guardSpeed = 3.168;
+
+    const startPositions = [...room.state.guards.values()].map((g) => ({ x: g.x, y: g.y }));
+    const visited = new Set<string>();
+    const maxDistFromSpawn = startPositions.map(() => 0);
+
+    // Simulate 15s of gameplay (300 ticks @ 20 Hz).
+    for (let i = 0; i < 300; i++) {
+      [...room.state.guards.values()].forEach((g, gi) => {
+        visited.add(`${Math.floor(g.x)},${Math.floor(g.y)}`);
+        const d = Math.hypot(g.x - startPositions[gi].x, g.y - startPositions[gi].y);
+        if (d > maxDistFromSpawn[gi]) maxDistFromSpawn[gi] = d;
+      });
+      game._tick();
+    }
+
+    // Every guard left its spawn area — each reached a point well away from
+    // where it started (net displacement is a poor metric: a wanderer that
+    // sweeps a loop and returns home has ~0 net movement).
+    for (let i = 0; i < maxDistFromSpawn.length; i++) {
+      expect(maxDistFromSpawn[i], `guard ${i} wandered away from spawn`).toBeGreaterThan(4);
+    }
+
+    // No guard is stuck (position delta below threshold for 4+ ticks).
+    for (const rt of game.guardRuntimes) {
+      expect(rt.stuckTicks, `guard ${rt.id} is not stuck`).toBeLessThan(4);
+    }
+
+    // The guards collectively swept a broad area — well beyond the handful of
+    // corridor waypoints the old fixed patrol path covered.
+    expect(visited.size).toBeGreaterThanOrEqual(120);
+  });
+
+  it("same round seed produces identical wander destinations", () => {
+    const room = createRoomStub(["p1"]);
+    const game = new DontGetCaughtGame(room) as any;
+    game.guardPatrolSeed = 99;
+    game.guardDecisionRng = seededRng(99);
+    game._spawnGuards(6);
+    const first = [...room.state.guards.values()].map((g) => ({ x: g.x, y: g.y }));
+    const targets1 = game.guardRuntimes.map((rt: { wanderTarget: { x: number; y: number } | null }) =>
+      rt.wanderTarget ? `${rt.wanderTarget.x},${rt.wanderTarget.y}` : "none",
+    );
+
+    const room2 = createRoomStub(["p1"]);
+    const game2 = new DontGetCaughtGame(room2) as any;
+    game2.guardPatrolSeed = 99;
+    game2.guardDecisionRng = seededRng(99);
+    game2._spawnGuards(6);
+    const second = [...room2.state.guards.values()].map((g) => ({ x: g.x, y: g.y }));
+    const targets2 = game2.guardRuntimes.map((rt: { wanderTarget: { x: number; y: number } | null }) =>
+      rt.wanderTarget ? `${rt.wanderTarget.x},${rt.wanderTarget.y}` : "none",
+    );
+
+    expect(first).toEqual(second);
+    expect(targets1).toEqual(targets2);
   });
 
   it("adds interior patrol waypoints to reduce blind interior pockets", () => {

@@ -175,8 +175,35 @@ describe("fixed map generation", () => {
     for (let i = 0; i < PATROL_PATH.length; i++) {
       const from = PATROL_PATH[i];
       const to = PATROL_PATH[(i + 1) % PATROL_PATH.length];
-      const path = findPath(from.x + 0.5, from.y + 0.5, to.x + 0.5, to.y + 0.5, 400);
+      const path = findPath(from.x + 0.5, from.y + 0.5, to.x + 0.5, to.y + 0.5);
       expect(path).not.toBeNull();
     }
+  });
+
+  it("routes across the full map — far corner pairs are reachable (regression)", () => {
+    // Guards wander to arbitrary tiles; the old 200-step BFS cap silently
+    // reported far-corner pairs as unreachable, freezing guards. Any pair of
+    // walkable tiles must be connected by a path that fits in the map-size
+    // budget (each walkable tile is visited at most once).
+    const walkable: Array<{ x: number; y: number }> = [];
+    for (let r = 0; r < MAP_HEIGHT; r++) {
+      for (let c = 0; c < MAP_WIDTH; c++) {
+        if (isWalkable(c, r)) walkable.push({ x: c + 0.5, y: r + 0.5 });
+      }
+    }
+
+    // Probe far-apart pairs (Manhattan distance ≥ 40) — the old cap failed here.
+    let probed = 0;
+    for (let i = 0; i < walkable.length && probed < 200; i++) {
+      for (let j = i + 1; j < walkable.length && probed < 200; j++) {
+        const a = walkable[i];
+        const b = walkable[j];
+        if (Math.abs(a.x - b.x) + Math.abs(a.y - b.y) < 40) continue;
+        const path = findPath(a.x, a.y, b.x, b.y);
+        expect(path, `path ${a.x.toFixed(0)},${a.y.toFixed(0)} → ${b.x.toFixed(0)},${b.y.toFixed(0)}`).not.toBeNull();
+        probed++;
+      }
+    }
+    expect(probed).toBeGreaterThan(0);
   });
 });

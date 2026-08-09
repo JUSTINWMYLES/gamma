@@ -72,6 +72,44 @@
   let ctx: CanvasRenderingContext2D;
   let animFrame: number;
 
+  // ── Tile rendering ─────────────────────────────────────────────────────
+  // Walls are rendered as raised beveled blocks (light top/left highlight,
+  // dark bottom/right shadow) so blocked tiles are unmistakable against the
+  // dark floor — the old code drew both near-black and obstacles were
+  // invisible. Floor tiles get a subtle checkerboard so movement is readable.
+  const FLOOR_BASE = "#1e1e2e";
+  const FLOOR_ALT = "#222230";
+  const WALL_BASE = "#4b5563";
+  const WALL_HIGHLIGHT = "#8b98ab";
+  const WALL_SHADOW = "#1f2937";
+  const BEVEL = Math.max(2, Math.round(TILE_SIZE_PX * 0.08));
+
+  function drawTile(lc: CanvasRenderingContext2D, col: number, row: number, tileId: number): void {
+    const x = col * TILE_SIZE_PX;
+    const y = row * TILE_SIZE_PX;
+
+    if (tileId === TILE.WALL) {
+      // Raised block body
+      lc.fillStyle = WALL_BASE;
+      lc.fillRect(x, y, TILE_SIZE_PX, TILE_SIZE_PX);
+      // Top + left highlight (catch the light)
+      lc.fillStyle = WALL_HIGHLIGHT;
+      lc.fillRect(x, y, TILE_SIZE_PX, BEVEL);
+      lc.fillRect(x, y, BEVEL, TILE_SIZE_PX);
+      // Bottom + right shadow (drop the shadow)
+      lc.fillStyle = WALL_SHADOW;
+      lc.fillRect(x, y + TILE_SIZE_PX - BEVEL, TILE_SIZE_PX, BEVEL);
+      lc.fillRect(x + TILE_SIZE_PX - BEVEL, y, BEVEL, TILE_SIZE_PX);
+    } else {
+      lc.fillStyle = FLOOR_BASE;
+      lc.fillRect(x, y, TILE_SIZE_PX, TILE_SIZE_PX);
+      if ((col + row) % 2 === 0) {
+        lc.fillStyle = FLOOR_ALT;
+        lc.fillRect(x, y, TILE_SIZE_PX, TILE_SIZE_PX);
+      }
+    }
+  }
+
   // C28: cache the parsed tile array — re-parse only when state.mapTiles
   // changes, not every animation frame. The previous code JSON.parse'd the
   // 36×24 array on every rAF tick despite the inline "cached" comment.
@@ -109,11 +147,7 @@
     const tiles = cachedTiles;
     for (let row = 0; row < mapHeight; row++) {
       for (let col = 0; col < mapWidth; col++) {
-        const tileId = tiles[row * mapWidth + col] ?? TILE.WALL;
-        lctx.fillStyle = tileId === TILE.WALL ? "#374151" : "#1e1e2e";
-        lctx.fillRect(col * TILE_SIZE_PX, row * TILE_SIZE_PX, TILE_SIZE_PX, TILE_SIZE_PX);
-        lctx.strokeStyle = "rgba(255,255,255,0.03)";
-        lctx.strokeRect(col * TILE_SIZE_PX, row * TILE_SIZE_PX, TILE_SIZE_PX, TILE_SIZE_PX);
+        drawTile(lctx, col, row, tiles[row * mapWidth + col] ?? TILE.WALL);
       }
     }
     tileLayerCanvas = layer;
@@ -171,11 +205,7 @@
       const tiles = cachedTiles;
       for (let row = 0; row < mapHeight; row++) {
         for (let col = 0; col < mapWidth; col++) {
-          const tileId = tiles[row * mapWidth + col] ?? TILE.WALL;
-          ctx.fillStyle = tileId === TILE.WALL ? "#374151" : "#1e1e2e";
-          ctx.fillRect(col * TILE_SIZE_PX, row * TILE_SIZE_PX, TILE_SIZE_PX, TILE_SIZE_PX);
-          ctx.strokeStyle = "rgba(255,255,255,0.03)";
-          ctx.strokeRect(col * TILE_SIZE_PX, row * TILE_SIZE_PX, TILE_SIZE_PX, TILE_SIZE_PX);
+          drawTile(ctx, col, row, tiles[row * mapWidth + col] ?? TILE.WALL);
         }
       }
     }

@@ -112,6 +112,8 @@
 
   interface SyncPayload {
     stage: Exclude<SubPhase, "waiting">;
+    durationMs?: number;
+    serverTimestamp?: number;
     voices: VoiceOption[];
     assignedHeadline: string | null;
     headlineSubmitted: boolean;
@@ -639,6 +641,11 @@
     roundSkipped = false;
     skipReason = "";
     subPhase = data.stage;
+    // M21: a refreshed phone needs the current stage deadline to rebuild its
+    // countdown; the one-shot stage broadcasts carry the same fields.
+    if (typeof data.durationMs === "number" && typeof data.serverTimestamp === "number") {
+      startStageTimer(data.serverTimestamp, data.durationMs);
+    }
     voices = data.voices ?? voices;
     assignedHeadline = data.assignedHeadline ?? assignedHeadline;
     headlineSubmitted = Boolean(data.headlineSubmitted);

@@ -1,5 +1,6 @@
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
+import { seededRng, stringSeed } from "../../utils/rng";
 import {
   CHARACTER_CREATION_DURATION_SECS,
   computeRoundPoints,
@@ -35,6 +36,8 @@ interface WantedAdInput {
   targetAuthorId?: string;
 }
 
+type RoundPhase = "character" | "poster" | "reveal" | "voting" | "result";
+
 interface RoundData {
   characterAssignments: Map<string, WantedCharacterAssignment>;
   characters: Map<string, WantedCharacterSubmission>;
@@ -44,6 +47,14 @@ interface RoundData {
   votes: Map<string, string>;
   votedPlayers: Set<string>;
   results: WantedPosterResult[] | null;
+  /** Current sub-phase — lets sendRoundStateSync replay the right broadcast. */
+  phase: RoundPhase;
+  /** Absolute wall-clock end of the current phase (for countdown recovery). */
+  phaseEndsAt: number;
+  /** Reveal loop cursor, so a mid-reveal reconnect resumes on the right poster. */
+  revealIndex: number;
+  revealTotal: number;
+  currentRevealPoster: WantedPosterSubmission | null;
 }
 
 export default class WantedAdGame extends BaseGame {
@@ -57,9 +68,15 @@ export default class WantedAdGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = false;
+  // Mirror GameMeta bounds (2/12) so GammaRoom's S17 lobby gating enforces them.
+  static override minPlayers = 2;
+  static override maxPlayers = 12;
 
   private round: RoundData | null = null;
   private pendingScores: Map<string, number> = new Map();
+  // Maps a dropped/reconnected session id to its replacement so a vote that
+  // referenced the pre-reconnect poster id still resolves (see onPlayerReconnected).
+  private posterIdAliases: Map<string, string> = new Map();
   private characterResolve: (() => void) | null = null;
   private posterResolve: (() => void) | null = null;
   private votingResolve: (() => void) | null = null;
@@ -76,7 +93,7 @@ export default class WantedAdGame extends BaseGame {
     }
   }
 
-  protected override async runRound(_roundNum: number): Promise<void> {
+  protected override async runRound(roundNum: number): Promise<void> {
     const players = this.activePlayers();
     if (players.length < MIN_PLAYERS) {
       this.broadcast("round_skipped", { reason: "Not enough connected players (need 2+)" });
@@ -93,6 +110,11 @@ export default class WantedAdGame extends BaseGame {
       votes: new Map(),
       votedPlayers: new Set(),
       results: null,
+      phase: "character",
+      phaseEndsAt: 0,
+      revealIndex: 0,
+      revealTotal: 0,
+      currentRevealPoster: null,
     };
 
     await this.runCharacterCreationPhase(playerIds);
@@ -103,7 +125,10 @@ export default class WantedAdGame extends BaseGame {
       return;
     }
 
-    this.round.characterAssignments = buildCharacterAssignments(createdCharacters);
+    // M35: seed the assignment shuffle so it's deterministic per (room, round)
+    // instead of Math.random (AGENTS.md ban).
+    const assignmentRng = seededRng(stringSeed(`${this.room.state.roomCode}:${roundNum}:wa-assign`));
+    this.round.characterAssignments = buildCharacterAssignments(createdCharacters, assignmentRng);
 
     const posterAuthorIds = [...this.round.characterAssignments.keys()];
     await this.runPosterCreationPhase(posterAuthorIds);
@@ -114,12 +139,17 @@ export default class WantedAdGame extends BaseGame {
       return;
     }
 
+    this.round.phase = "reveal";
+    this.round.revealTotal = posters.length;
     this.broadcast("wa_reveal_start", {
       totalPosters: posters.length,
       displayMs: POSTER_REVEAL_MS,
     });
 
     for (let index = 0; index < posters.length; index++) {
+      this.round.revealIndex = index;
+      this.round.currentRevealPoster = posters[index];
+      this.round.phaseEndsAt = Date.now() + POSTER_REVEAL_MS;
       this.broadcast("wa_reveal_poster", {
         poster: posters[index],
         index,
@@ -135,8 +165,14 @@ export default class WantedAdGame extends BaseGame {
     if (posters.length === 1) {
       results = [{ ...posters[0], voteCount: 0, isWinner: true }];
     } else {
+      // The `.some(...)` filter resolves to "every active player" whenever more
+      // than one poster exists (any poster not authored by `playerId`); the
+      // no-self-vote rule is enforced per-vote in handleVote. Kept as-is so a
+      // poster author who dropped still leaves the rest able to vote.
       const eligibleVoterIds = playerIds.filter((playerId) => posters.some((poster) => poster.authorId !== playerId));
 
+      this.round.phase = "voting";
+      this.round.phaseEndsAt = Date.now() + VOTING_DURATION_SECS * 1000;
       this.broadcast("wa_voting_start", {
         posters,
         durationMs: VOTING_DURATION_SECS * 1000,
@@ -148,6 +184,7 @@ export default class WantedAdGame extends BaseGame {
       results = tallyPosterVotes(posters, this.round.votes);
     }
 
+    this.round.phase = "result";
     this.round.results = results;
     this.pendingScores = computeRoundPoints(results);
 
@@ -214,6 +251,10 @@ export default class WantedAdGame extends BaseGame {
         this.round.posters.delete(oldId);
         poster.authorId = newId;
         this.round.posters.set(newId, poster);
+        // Remember the old id so a vote already queued against it (from a
+        // client that received wa_voting_start before the reconnect) still
+        // resolves to the poster instead of "no longer available".
+        this.posterIdAliases.set(oldId, newId);
       }
 
       for (const poster of this.round.posters.values()) {
@@ -253,12 +294,149 @@ export default class WantedAdGame extends BaseGame {
     }
   }
 
+  /**
+   * S52 (theme #1): a phone or TV that refreshed mid-round missed the one-shot
+   * wa_* broadcast that opened the current sub-phase. Replay it — targeted to
+   * the reconnecting client — with the ACTUAL remaining time so the countdown
+   * resumes honestly instead of restarting.
+   */
+  override sendRoundStateSync(client: Client): void {
+    const rd = this.round;
+    if (!rd) return;
+
+    const remainingMs = Math.max(0, rd.phaseEndsAt - Date.now());
+    const now = Date.now();
+
+    switch (rd.phase) {
+      case "character":
+        client.send("wa_character_creation_start", {
+          totalPlayers: this.expectedCharacterPlayerIds.length,
+          durationMs: remainingMs,
+          serverTimestamp: now,
+        });
+        break;
+
+      case "poster": {
+        client.send("wa_submission_start", {
+          totalPlayers: this.expectedPosterPlayerIds.length,
+          durationMs: remainingMs,
+          serverTimestamp: now,
+          maxBountyLength: MAX_BOUNTY_LENGTH,
+        });
+        const assignment = rd.characterAssignments.get(client.sessionId);
+        if (assignment) {
+          client.send("wa_assignment", {
+            character: assignment,
+            durationMs: remainingMs,
+            serverTimestamp: now,
+            maxBountyLength: MAX_BOUNTY_LENGTH,
+          });
+        }
+        break;
+      }
+
+      case "reveal":
+        client.send("wa_reveal_start", {
+          totalPosters: rd.revealTotal,
+          displayMs: POSTER_REVEAL_MS,
+        });
+        if (rd.currentRevealPoster) {
+          client.send("wa_reveal_poster", {
+            poster: rd.currentRevealPoster,
+            index: rd.revealIndex,
+            totalPosters: rd.revealTotal,
+            displayMs: remainingMs,
+            serverTimestamp: now,
+          });
+        }
+        break;
+
+      case "voting":
+        client.send("wa_voting_start", {
+          posters: [...rd.posters.values()],
+          durationMs: remainingMs,
+          serverTimestamp: now,
+          totalVoters: this.expectedVotingPlayerIds.length,
+        });
+        break;
+
+      case "result":
+        if (rd.results) {
+          client.send("wa_round_result", {
+            posters: rd.results,
+            winnerAuthorIds: rd.results.filter((result) => result.isWinner).map((result) => result.authorId),
+            scores: Object.fromEntries(this.pendingScores),
+            totalVotes: rd.votes.size,
+          });
+        }
+        break;
+    }
+  }
+
+  /**
+   * A permanently-dropped player can never respond again, so remove them from
+   * every phase's expected list and re-check whether everyone remaining has
+   * responded — otherwise a drop mid-phase stalls to the full timeout. Their
+   * poster stays on the wall (it's already part of reveal/voting).
+   */
+  override onPlayerDropped(sessionId: string): void {
+    this.expectedCharacterPlayerIds = this.expectedCharacterPlayerIds.filter((id) => id !== sessionId);
+    this.expectedPosterPlayerIds = this.expectedPosterPlayerIds.filter((id) => id !== sessionId);
+    this.expectedVotingPlayerIds = this.expectedVotingPlayerIds.filter((id) => id !== sessionId);
+
+    const rd = this.round;
+    if (rd) {
+      rd.characterAssignments.delete(sessionId);
+      rd.characters.delete(sessionId);
+      rd.characterSubmittedPlayers.delete(sessionId);
+      rd.posterSubmittedPlayers.delete(sessionId);
+      rd.votedPlayers.delete(sessionId);
+      rd.votes.delete(sessionId);
+    }
+
+    // Re-broadcast honest progress counts so phones/TVs don't show stale totals.
+    if (this.expectedCharacterPlayerIds.length > 0) {
+      this.broadcast("wa_character_progress", {
+        submittedCount: rd?.characterSubmittedPlayers.size ?? 0,
+        totalPlayers: this.expectedCharacterPlayerIds.length,
+      });
+    }
+    if (this.expectedPosterPlayerIds.length > 0) {
+      this.broadcast("wa_submission_progress", {
+        submittedCount: rd?.posterSubmittedPlayers.size ?? 0,
+        totalPlayers: this.expectedPosterPlayerIds.length,
+      });
+    }
+    if (this.expectedVotingPlayerIds.length > 0) {
+      this.broadcast("wa_vote_update", {
+        votesIn: rd?.votedPlayers.size ?? 0,
+        totalVoters: this.expectedVotingPlayerIds.length,
+      });
+    }
+
+    // If everyone left has responded, resolve the current phase's wait early.
+    // `.every([])` is true, so an emptied expected list also resolves.
+    if (this.characterResolve &&
+        haveAllExpectedPlayersResponded(rd?.characterSubmittedPlayers ?? new Set(), this.expectedCharacterPlayerIds)) {
+      this.characterResolve();
+    }
+    if (this.posterResolve &&
+        haveAllExpectedPlayersResponded(rd?.posterSubmittedPlayers ?? new Set(), this.expectedPosterPlayerIds)) {
+      this.posterResolve();
+    }
+    if (this.votingResolve &&
+        haveAllExpectedPlayersResponded(rd?.votedPlayers ?? new Set(), this.expectedVotingPlayerIds)) {
+      this.votingResolve();
+    }
+  }
+
   override teardown(): void {
     super.teardown();
     for (const timer of this.extraTimers) clearTimeout(timer);
     this.extraTimers = [];
     this.round = null;
     this.pendingScores.clear();
+    this.posterIdAliases.clear();
     this.characterResolve = null;
     this.posterResolve = null;
     this.votingResolve = null;
@@ -275,6 +453,11 @@ export default class WantedAdGame extends BaseGame {
     const durationMs = CHARACTER_CREATION_DURATION_SECS * 1000;
     const serverTimestamp = Date.now();
 
+    if (this.round) {
+      this.round.phase = "character";
+      this.round.phaseEndsAt = serverTimestamp + durationMs;
+    }
+
     this.broadcast("wa_character_creation_start", {
       totalPlayers: playerIds.length,
       durationMs,
@@ -287,6 +470,11 @@ export default class WantedAdGame extends BaseGame {
   private async runPosterCreationPhase(playerIds: string[]) {
     const durationMs = POSTER_SUBMISSION_DURATION_SECS * 1000;
     const serverTimestamp = Date.now();
+
+    if (this.round) {
+      this.round.phase = "poster";
+      this.round.phaseEndsAt = serverTimestamp + durationMs;
+    }
 
     this.broadcast("wa_submission_start", {
       totalPlayers: playerIds.length,
@@ -456,14 +644,24 @@ export default class WantedAdGame extends BaseGame {
       });
       return;
     }
-    if (targetAuthorId === client.sessionId) {
+
+    // Resolve through reconnect aliases: a client that received wa_voting_start
+    // before a poster's author reconnected may still hold the old author id.
+    let resolvedTarget = targetAuthorId;
+    let hops = 0;
+    while (this.posterIdAliases.has(resolvedTarget) && hops < 16) {
+      resolvedTarget = this.posterIdAliases.get(resolvedTarget)!;
+      hops++;
+    }
+
+    if (resolvedTarget === client.sessionId) {
       this.send(client.sessionId, "wa_vote_ack", {
         accepted: false,
         reason: "You can't vote for your own poster.",
       });
       return;
     }
-    if (!this.round.posters.has(targetAuthorId)) {
+    if (!this.round.posters.has(resolvedTarget)) {
       this.send(client.sessionId, "wa_vote_ack", {
         accepted: false,
         reason: "That poster is no longer available.",
@@ -471,10 +669,10 @@ export default class WantedAdGame extends BaseGame {
       return;
     }
 
-    this.round.votes.set(client.sessionId, targetAuthorId);
+    this.round.votes.set(client.sessionId, resolvedTarget);
     this.round.votedPlayers.add(client.sessionId);
 
-    this.send(client.sessionId, "wa_vote_ack", { accepted: true, targetAuthorId });
+    this.send(client.sessionId, "wa_vote_ack", { accepted: true, targetAuthorId: resolvedTarget });
     this.broadcast("wa_vote_update", {
       votesIn: this.round.votedPlayers.size,
       totalVoters: this.expectedVotingPlayerIds.length,

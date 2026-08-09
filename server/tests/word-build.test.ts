@@ -87,23 +87,38 @@ describe("splitWordIntoFragments", () => {
 
 describe("selectWord", () => {
   it("returns a word from the dictionary", () => {
-    const word = selectWord(3);
+    const word = selectWord(3, 3);
     expect(word).not.toBeNull();
     expect(WORD_LIST.some((e) => e.word === word!.word)).toBe(true);
   });
 
-  it("returns a word whose length fits the team size", () => {
-    const word = selectWord(3);
+  it("returns a word whose length fits the team sizes", () => {
+    const word = selectWord(3, 3);
     expect(word).not.toBeNull();
-    // Word length should be >= teamSize and <= teamSize * 2
+    // Word length should be >= maxTeamSize and <= minTeamSize * 2
     expect(word!.word.length).toBeGreaterThanOrEqual(3);
     expect(word!.word.length).toBeLessThanOrEqual(6);
+  });
+
+  it("never returns a word shorter than the larger team (no empty fragments)", () => {
+    // 16 players split 8/8 — every word must be >= 8 letters.
+    for (let i = 0; i < 50; i++) {
+      const word = selectWord(8, 8);
+      expect(word).not.toBeNull();
+      expect(word!.word.length).toBeGreaterThanOrEqual(8);
+    }
+    // Uneven split 8/7 — must still fit the larger team.
+    for (let i = 0; i < 50; i++) {
+      const word = selectWord(7, 8);
+      expect(word).not.toBeNull();
+      expect(word!.word.length).toBeGreaterThanOrEqual(8);
+    }
   });
 
   it("avoids words already used", () => {
     const usedWords = new Set(WORD_LIST.filter((e) => e.word.length === 6).map((e) => e.word));
     // Even with all 6-letter words used, it should still find longer/shorter words
-    const word = selectWord(3, usedWords);
+    const word = selectWord(3, 3, usedWords);
     // If it returns something, it shouldn't be one of the used words
     if (word) {
       expect(usedWords.has(word.word)).toBe(false);
@@ -112,23 +127,34 @@ describe("selectWord", () => {
 
   it("returns null if all words are used", () => {
     const allUsed = new Set(WORD_LIST.map((e) => e.word));
-    const word = selectWord(3, allUsed);
+    const word = selectWord(3, 3, allUsed);
     expect(word).toBeNull();
   });
 
   it("is deterministic with a fixed rng", () => {
     const rng = () => 0.5;
-    const word1 = selectWord(3, new Set(), rng);
-    const word2 = selectWord(3, new Set(), rng);
+    const word1 = selectWord(3, 3, new Set(), rng);
+    const word2 = selectWord(3, 3, new Set(), rng);
     expect(word1).toEqual(word2);
   });
 
   it("selects words fitting larger team sizes", () => {
-    const word = selectWord(5);
+    const word = selectWord(5, 5);
     expect(word).not.toBeNull();
     // Should find words 5–10 letters
     expect(word!.word.length).toBeGreaterThanOrEqual(5);
     expect(word!.word.length).toBeLessThanOrEqual(10);
+  });
+
+  it("fallback still respects the larger team size when candidates are exhausted", () => {
+    // Use every 6–7 letter word so the normal candidate path is empty; the
+    // fallback must still never return a word too short for the 8-player team.
+    const usedWords = new Set(
+      WORD_LIST.filter((e) => e.word.length <= 7).map((e) => e.word),
+    );
+    const word = selectWord(6, 8, usedWords);
+    expect(word).not.toBeNull();
+    expect(word!.word.length).toBeGreaterThanOrEqual(8);
   });
 });
 
@@ -264,8 +290,8 @@ describe("constants", () => {
     expect(MIN_PLAYERS).toBe(6);
   });
 
-  it("supports up to 20 players", () => {
-    expect(MAX_PLAYERS).toBe(20);
+  it("caps max players at the lobby limit of 16", () => {
+    expect(MAX_PLAYERS).toBe(16);
   });
 
   it("first correct team gets 100 points", () => {
@@ -322,7 +348,8 @@ describe("integration: full round flow", () => {
     expect(teamB.playerIds.length).toBe(3);
 
     const minTeamSize = Math.min(teamA.playerIds.length, teamB.playerIds.length);
-    const word = selectWord(minTeamSize);
+    const maxTeamSize = Math.max(teamA.playerIds.length, teamB.playerIds.length);
+    const word = selectWord(minTeamSize, maxTeamSize);
     expect(word).not.toBeNull();
 
     const fragmentsA = splitWordIntoFragments(word!.word, teamA.playerIds.length);

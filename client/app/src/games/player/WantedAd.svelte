@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from "svelte";
   import type { Room } from "colyseus.js";
   import type { PlayerState, RoomState } from "../../../../shared/types";
+  import { requestRoundState } from "../roundStateSync";
   import IconDesignEditor from "../../components/IconDesignEditor.svelte";
   import WantedPosterCard, { type WantedPosterViewData } from "../../components/WantedPosterCard.svelte";
   import {
@@ -277,6 +278,10 @@
   }
 
   onMount(() => {
+    // S52 (theme #1): a refresh mid-round missed the one-shot wa_* broadcast
+    // that opened the current sub-phase; ask the server to replay it.
+    requestRoundState(room);
+
     unsubs = [
       room.onMessage("wa_character_creation_start", onCharacterCreationStart),
       room.onMessage("wa_character_ack", onCharacterAck),

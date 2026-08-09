@@ -15,6 +15,7 @@
   import type { Room } from "colyseus.js";
   import type { PlayerState } from "../../../../shared/types";
   import { isMotionPermissionGrantedThisSession } from "../../lib/permissions";
+  import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
   export let me: PlayerState | undefined;
@@ -84,6 +85,11 @@
   }
 
   onMount(() => {
+    // S52 (theme #1): if we (re)joined mid-round the one-shot maze_* broadcasts
+    // already fired, so ask the server to replay the round state or the phone
+    // would sit on "Generating maze..." for the rest of the round.
+    requestRoundState(room);
+
     listen("maze_mode", (msg) => {
       gameMode = msg.mode;
       if (msg.mode !== "team") {

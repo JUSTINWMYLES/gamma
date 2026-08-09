@@ -3,6 +3,7 @@
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
+  import { requestRoundState } from "../roundStateSync";
   import WantedPosterCard, { type WantedPosterViewData } from "../../components/WantedPosterCard.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
 
@@ -148,6 +149,10 @@
   }
 
   onMount(() => {
+    // S52 (theme #1): a refresh mid-round missed the one-shot wa_* broadcast
+    // that opened the current sub-phase; ask the server to replay it.
+    requestRoundState(room);
+
     unsubs = [
       room.onMessage("wa_character_creation_start", onCharacterCreationStart),
       room.onMessage("wa_character_progress", onCharacterProgress),

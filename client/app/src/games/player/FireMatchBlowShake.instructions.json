@@ -4,7 +4,7 @@
     "default": [
       {
         "heading": "Camp Fire",
-        "body": "Work together to build the ultimate bonfire!",
+        "body": "It's a race — each player builds their own fire through four stages. Fastest to finish wins!",
         "bgClass": "bg-gradient-to-br from-orange-900 via-red-900 to-yellow-900",
         "headingColor": "text-orange-300",
         "bodyColor": "text-orange-100",
@@ -31,7 +31,7 @@
       },
       {
         "heading": "Extinguish!",
-        "body": "When it's time, tap rapidly to put out the fire. Team effort gets bonus points!",
+        "body": "When it's time, tap rapidly to put out the fire before the timer runs out!",
         "bgClass": "bg-gradient-to-br from-blue-900 via-cyan-900 to-teal-900",
         "headingColor": "text-blue-300",
         "bodyColor": "text-blue-100",

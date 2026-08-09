@@ -9,6 +9,7 @@
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
   import type { RoomState, PlayerState } from "../../../../shared/types";
+  import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
   export let state: RoomState;
@@ -215,6 +216,11 @@
 
   // ── Lifecycle ────────────────────────────────────────────────────
   onMount(() => {
+    // M21 (theme #1): if this phone remounted mid-round (page refresh), the
+    // one-shot phase broadcasts already fired. Ask the server to re-send the
+    // current phase so we don't sit on a stale "waiting" screen.
+    requestRoundState(room);
+
     unsubs = [
       room.onMessage("tr_category_phase", onCategoryPhase),
       room.onMessage("tr_category_chosen", onCategoryChosen),

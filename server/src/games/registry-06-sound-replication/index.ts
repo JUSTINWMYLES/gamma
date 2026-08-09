@@ -163,7 +163,9 @@ export default class SoundReplicationGame extends BaseGame {
   static override instructionsDelivery = "broadcast" as const;
 
   static override activityLevel: "none" | "some" | "full" = "none";
-  static override requiresSameRoom = false;
+  // Hearing a shared TV sound is inherently same-room; mirrors GameMeta
+  // (client/shared/types.ts:382) which the lobby displays as "Same room required".
+  static override requiresSameRoom = true;
 
   /** All attempts for the current round. */
   private attempts: Map<string, PlayerAttempt> = new Map();
@@ -796,9 +798,15 @@ export default class SoundReplicationGame extends BaseGame {
       if (start >= data.length) break;
 
       // Compute byte-level variance as energy proxy
+      const n = end - start;
+      // Guard against a zero-length chunk (tiny buffers make chunkSize floor to
+      // 0): sum/0 yields NaN, which poisons the whole energy profile downstream.
+      if (n <= 0) {
+        energies.push(0);
+        continue;
+      }
       let sum = 0;
       let sumSq = 0;
-      const n = end - start;
       for (let i = start; i < end; i++) {
         sum += data[i];
         sumSq += data[i] * data[i];

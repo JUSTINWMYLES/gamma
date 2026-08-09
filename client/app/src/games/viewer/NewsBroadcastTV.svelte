@@ -144,6 +144,7 @@
   let results:
     | {
         winner: string | null;
+        winners?: string[];
         scores: Record<string, number>;
         entries: ResultEntry[];
         presentationOrder: string[];
@@ -775,7 +776,13 @@
           </div>
           <div class="rounded-[28px] border border-emerald-500/20 bg-emerald-950/15 px-6 py-5 text-right">
             <p class="text-xs uppercase tracking-[0.3em] text-emerald-200/70">Winning anchor</p>
-            <p class="mt-2 text-3xl font-black text-app-primary">{getPlayerName(results?.winner)}</p>
+            <p class="mt-2 text-3xl font-black text-app-primary">
+              {#if winningEntries.length > 0}
+                {winningEntries.map((entry) => entry.playerName).join(" & ")}
+              {:else}
+                {getPlayerName(results?.winner)}
+              {/if}
+            </p>
           </div>
         </div>
 

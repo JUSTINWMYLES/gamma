@@ -84,10 +84,16 @@ export default class PaintMatchGame extends BaseGame {
   // ── Plugin metadata ─────────────────────────────────────────────────────
 
   static override requiresTV = true;
-  static override supportsBracket = true;
+  // This game has no bracket path (no matchMode handling, no runBracketWaves) —
+  // the previous `supportsBracket = true` advertised a 1v1 mode that would
+  // silently run as FFA. Real bracket games also set `bracketCapable = true`.
+  static override supportsBracket = false;
   static override defaultRoundCount = 5;
   static override minRounds = 1;
   static override maxRounds = 10;
+  /** Mirror GameMeta bounds (2/16) so GammaRoom's S17 lobby gating enforces them. */
+  static override minPlayers = 2;
+  static override maxPlayers = 16;
   static override hasInstructionsPhase = true;
   static override instructionsDelivery = "broadcast" as const;
 
@@ -112,6 +118,9 @@ export default class PaintMatchGame extends BaseGame {
 
   protected override async runRound(round: number): Promise<void> {
     const players = this._activePlayers();
+    // Clear prior-round results up-front: if this round early-returns (no active
+    // players) scoreRound would otherwise re-award the previous round's points.
+    this.roundResults = [];
     if (players.length === 0) return;
 
     // 1. Generate target colour (distinct from previous rounds)

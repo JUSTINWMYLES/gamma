@@ -96,11 +96,19 @@ export default class TierRankingGame extends BaseGame {
   static override maxRounds = 10;
   static override hasInstructionsPhase = true;
   static override instructionsDelivery = "broadcast" as const;
+  /** Mirror GameMeta bounds (2/16) so GammaRoom's S17 lobby gating enforces them. */
+  static override minPlayers = 2;
+  static override maxPlayers = 16;
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = false;
 
   private round: RoundData | null = null;
+
+  /** Current sub-phase — drives sendRoundStateSync re-sends on reconnect (M21). */
+  private phase: "category" | "entry" | "ranking" | "results" | "idle" = "idle";
+  /** Absolute server timestamp (ms) when the current phase's window closes. */
+  private phaseEndsAt = 0;
 
   /** Resolves when the category chooser submits (or timeout fires). */
   private categoryResolve: ((category: string) => void) | null = null;
@@ -153,6 +161,8 @@ export default class TierRankingGame extends BaseGame {
     };
 
     // Notify all players of the category-pick phase
+    this.phase = "category";
+    this.phaseEndsAt = Date.now() + CATEGORY_PICK_DURATION_SECS * 1000;
     this.broadcast("tr_category_phase", {
       chooserId,
       chooserName,
@@ -167,6 +177,8 @@ export default class TierRankingGame extends BaseGame {
     this.broadcast("tr_category_chosen", { category });
 
     // ── 3. Entry submission phase ──────────────────────────────────────────
+    this.phase = "entry";
+    this.phaseEndsAt = Date.now() + ENTRY_SUBMIT_DURATION_SECS * 1000;
     this.broadcast("tr_entry_phase", {
       category,
       durationMs: ENTRY_SUBMIT_DURATION_SECS * 1000,
@@ -182,6 +194,8 @@ export default class TierRankingGame extends BaseGame {
     }
 
     // ── 4. Tier ranking phase ──────────────────────────────────────────────
+    this.phase = "ranking";
+    this.phaseEndsAt = Date.now() + TIER_RANK_DURATION_SECS * 1000;
     this.broadcast("tr_ranking_phase", {
       items: entries,
       category,
@@ -205,6 +219,8 @@ export default class TierRankingGame extends BaseGame {
       this.pendingScores.set(id, pts);
     }
 
+    this.phase = "results";
+    this.phaseEndsAt = Date.now() + getResultsDisplayMs(results.length);
     this.broadcast("tr_round_result", {
       finalTiers: orderResultsForReveal(results).map((r) => ({
         item: r.item,
@@ -257,6 +273,8 @@ export default class TierRankingGame extends BaseGame {
     this.expectedEntryPlayerIds = [];
     this.expectedRankingPlayerIds = [];
     this.pendingScores.clear();
+    this.phase = "idle";
+    this.phaseEndsAt = 0;
   }
 
   override onPlayerReconnected(oldId: string, newId: string): void {
@@ -289,6 +307,99 @@ export default class TierRankingGame extends BaseGame {
       const score = this.pendingScores.get(oldId) ?? 0;
       this.pendingScores.delete(oldId);
       this.pendingScores.set(newId, (this.pendingScores.get(newId) ?? 0) + score);
+    }
+  }
+
+  /**
+   * M21 (theme #1): a page refresh mid-round missed the one-shot phase
+   * broadcasts. Re-send the current phase's message with the true remaining
+   * window so the reconnecting phone/TV resumes on the right screen with an
+   * accurate countdown (clients start their timer at receipt time, so passing
+   * `durationMs = remaining` is correct).
+   */
+  override sendRoundStateSync(client: Client): void {
+    const rd = this.round;
+    if (!rd) return;
+
+    const remainingMs = Math.max(0, this.phaseEndsAt - Date.now());
+    const chooserName = this.room.state.players.get(rd.chooserId)?.name ?? "Unknown";
+
+    switch (this.phase) {
+      case "category":
+        client.send("tr_category_phase", {
+          chooserId: rd.chooserId,
+          chooserName,
+          suggestions: CATEGORY_SUGGESTIONS,
+          durationMs: remainingMs,
+        });
+        break;
+      case "entry":
+        client.send("tr_category_chosen", { category: rd.category });
+        client.send("tr_entry_phase", { category: rd.category, durationMs: remainingMs });
+        // If this player already submitted, re-sync their accepted state so the
+        // UI doesn't show a fresh (editable) input they can no longer use.
+        if (rd.entryPlayersSubmitted.has(client.sessionId)) {
+          client.send("tr_entry_ack", {
+            accepted: true,
+            currentEntryCount: rd.entries.length,
+          });
+        }
+        break;
+      case "ranking":
+        client.send("tr_category_chosen", { category: rd.category });
+        client.send("tr_ranking_phase", {
+          items: rd.entries,
+          category: rd.category,
+          durationMs: remainingMs,
+        });
+        break;
+      case "results":
+        client.send("tr_round_result", {
+          finalTiers: orderResultsForReveal(rd.results ?? []).map((r) => ({
+            item: r.item,
+            tier: r.tier,
+            voteCounts: r.voteCounts,
+          })),
+          scores: Object.fromEntries(this.pendingScores),
+          category: rd.category,
+          revealStepMs: RESULT_REVEAL_STEP_MS,
+        });
+        break;
+      default:
+        break;
+    }
+  }
+
+  /**
+   * Drop cleanup: don't let a permanently-disconnected player stall a phase or
+   * skew aggregation.
+   */
+  override onPlayerDropped(sessionId: string): void {
+    // If the chooser drops mid-category-pick, resolve immediately with a seeded
+    // fallback instead of making everyone wait out the full timeout.
+    if (this.round?.chooserId === sessionId && this.categoryResolve) {
+      const suggestionRng = seededRng(stringSeed(`${this.room.state.roomCode}:${this.round.roundToken}:suggestion`));
+      const resolve = this.categoryResolve;
+      this.categoryResolve = null;
+      resolve(pickRandomSuggestion(suggestionRng));
+    }
+
+    // Trim expected-responder lists so `.every()` completion checks no longer
+    // wait on a player who will never respond.
+    const removeId = (arr: string[]) => {
+      const i = arr.indexOf(sessionId);
+      if (i >= 0) arr.splice(i, 1);
+    };
+    removeId(this.expectedEntryPlayerIds);
+    removeId(this.expectedRankingPlayerIds);
+
+    // Their partial votes shouldn't count once they're gone.
+    if (this.round) {
+      this.round.playerVotes.delete(sessionId);
+      this.round.rankingsSubmitted.delete(sessionId);
+      this.round.entryPlayersSubmitted.delete(sessionId);
+      this._checkEntryPhaseComplete(this.expectedEntryPlayerIds);
+      this._checkRankingPhaseComplete(this.expectedRankingPlayerIds);
     }
   }
 

@@ -97,9 +97,10 @@ export default class ShaveYakGame extends BaseGame {
   static override requiresTV = false;
   static override supportsBracket = true;
   static override bracketCapable = true;
-  /** Bracket needs at least 2 entrants; the fixed tree supports up to 20. */
-  static override minPlayers = 2;
-  static override maxPlayers = 20;
+  /** Advertised 1–16 players; solo play is supported in normal mode, and the
+   * 1v1 bracket path self-guards at ≥2 entrants (onLoad). */
+  static override minPlayers = 1;
+  static override maxPlayers = 16;
   static override defaultRoundCount = 1;
   static override minRounds = 1;
   static override maxRounds = 3;
@@ -222,6 +223,11 @@ export default class ShaveYakGame extends BaseGame {
     }
 
     const timeSecs = this.room.state.gameConfig.timeLimitSecs ?? DEFAULT_ROUND_TIME_SECS;
+    // Bracket mode drives waves via runRound() directly, bypassing
+    // _runConfiguredRound (which normally mirrors timeLimitSecs into
+    // roundDurationSecs). Mirror it here or the TV/phone countdown renders the
+    // stale 60s RoomState default while the round actually ends at `timeSecs`.
+    this.room.state.roundDurationSecs = timeSecs;
 
     // Broadcast all-player shave progress to view_screen clients every 500ms
     this.progressInterval = setInterval(() => {
@@ -368,7 +374,11 @@ export default class ShaveYakGame extends BaseGame {
 
   /**
    * M21 (theme #1): re-send the player's current shave progress so a refresh
-   * mid-round resumes with their stats instead of a reset fur texture.
+   * mid-round resumes their HUD stats (shaved %, score, combo). NOTE: the fur
+   * texture itself is NOT re-synced — onShaveUpdate only sets HUD fields, so a
+   * reconnecting player's yak re-renders with full fur even though the server's
+   * mask retains progress. Restoring the texture would need a mask transfer in
+   * this payload (see Part B diff doc).
    */
   override sendRoundStateSync(client: Client): void {
     if (this.room.state.phase !== "in_round") return;

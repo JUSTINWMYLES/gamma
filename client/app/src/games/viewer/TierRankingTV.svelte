@@ -10,6 +10,7 @@
    *   tr_ranking_phase, tr_round_result, round_skipped
    */
   import { onMount, onDestroy } from "svelte";
+  import { requestRoundState } from "../roundStateSync";
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
@@ -173,6 +174,11 @@
 
   // ── Lifecycle ────────────────────────────────────────────────────
   onMount(() => {
+    // M21 (theme #1): if this TV remounted mid-round (page refresh), the
+    // one-shot phase broadcasts already fired. Ask the server to re-send the
+    // current phase.
+    requestRoundState(room);
+
     unsubs = [
       room.onMessage("tr_category_phase", onCategoryPhase),
       room.onMessage("tr_category_chosen", onCategoryChosen),

@@ -87,8 +87,10 @@ export default class FireMatchBlowShakeGame extends BaseGame {
   static override requiresTV = false;
   static override supportsBracket = true;
   static override bracketCapable = true;
-  static override minPlayers = 2;
-  static override maxPlayers = 20;
+  /** Advertised 1–16 players; solo play is supported in normal mode, and the
+   * 1v1 bracket path self-guards at ≥2 entrants (onLoad). */
+  static override minPlayers = 1;
+  static override maxPlayers = 16;
   static override defaultRoundCount = 3;
   static override minRounds = 1;
   static override maxRounds = 6;
@@ -111,6 +113,8 @@ export default class FireMatchBlowShakeGame extends BaseGame {
   private updateTimer: ReturnType<typeof setInterval> | null = null;
   private roundResolve: (() => void) | null = null;
   private roundEndAt = 0;
+  /** The round the safety-net timer belongs to (see runRound). */
+  private activeRound = 0;
   private updateDirty = false;
   private lastUpdateBroadcastAt = 0;
 
@@ -208,6 +212,9 @@ export default class FireMatchBlowShakeGame extends BaseGame {
       this.broadcast("fire_timeout", { reason: "No active players" });
       return;
     }
+    // Tracks which round the safety-net timeout is scoped to (see runRound's
+    // safety net guard — a stale timer must not end the NEXT round).
+    this.activeRound = round;
 
     // Compute per-stage targets for this round.
     const stageTargets = STAGE_ORDER.map((stage) => {
@@ -284,10 +291,16 @@ export default class FireMatchBlowShakeGame extends BaseGame {
         }
       }, UPDATE_INTERVAL_MS);
 
-      // Safety net timeout.
+      // Safety net timeout. CRITICAL: this fires totalDurationMs+2s after the
+      // ROUND it was scheduled for, and `roundResolve` is reused by the next
+      // round — so an early-finished round N's stale net used to fire mid-round
+      // N+1, call _endRound(N) on N+1's progress, resolve N+1's promise early,
+      // and leave N+1 with no points (scoreRound found no roundResults entry).
+      // Guard on the round it belongs to so a stale net is a no-op.
+      const safetyRound = round;
       this.delay(totalDurationMs + 2000).then(() => {
-        if (this.roundResolve) {
-          this._endRound(round, false);
+        if (this.roundResolve && this.activeRound === safetyRound) {
+          this._endRound(safetyRound, false);
         }
       });
     });

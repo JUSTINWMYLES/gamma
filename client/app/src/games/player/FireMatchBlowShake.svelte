@@ -247,11 +247,17 @@
         myStage = myState.stage as FireStage;
         myCurrent = myState.current;
         myTarget = myState.target;
+        // A reconnect re-send carries `finished: true` for players who already
+        // cleared all stages — honour it so a finished player doesn't briefly
+        // see the active-stage UI before the next fire_update.
+        myFinished = myState.finished;
+        if (myState.finished) phase = "finished";
       } else {
         myStageIndex = 0;
         myStage = "strike";
         myCurrent = 0;
         myTarget = 0;
+        myFinished = false;
       }
 
       if (previousStage !== myStage) {

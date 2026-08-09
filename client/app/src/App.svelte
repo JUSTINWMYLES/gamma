@@ -422,7 +422,9 @@
   $: showHostEndToLobby = isPlayerHost && phase !== "lobby";
   $: themeTogglePositionClass = room && role === "viewer" && viewerView === "room" ? "right-14" : "right-3";
   $: leaveButtonPositionClass = role === "viewer" ? "right-3" : "left-3";
-  $: viewerChromeInsetClass = "";
+  // Reserve a top strip so no TV screen content (lobby, HUDs, bracket panel,
+  // scoreboards) ever sits under the fixed leave/theme/room-code buttons.
+  $: viewerChromeInsetClass = role === "viewer" && viewerView === "room" ? "pt-16" : "";
 
   $: if (viewerTrackOverride !== undefined && !gamesWithViewerMusicOverrides.has(state?.selectedGame ?? "")) {
     viewerTrackOverride = undefined;
@@ -456,10 +458,14 @@
     && !error
     && !!activeTrackAttribution;
 
-  // Viewer room mode: lock to viewport height to prevent TV scrolling
+  // Viewer room mode: lock to viewport height to prevent TV scrolling.
+  // Players in a room get the same top strip so the fixed leave/theme buttons
+  // don't sit over phone HUDs (detection meter, timers, game controls).
   $: appRootClass = role === "viewer" && viewerView === "room" && state && !error
     ? "h-screen overflow-hidden flex flex-col bg-app-base text-app-primary"
-    : "min-h-screen flex flex-col bg-app-base text-app-primary";
+    : `min-h-screen flex flex-col bg-app-base text-app-primary ${
+        role === "player" && room && state && !error ? "pt-16" : ""
+      }`;
 
   // Show floating background on pre-game screens only (not during active games)
   const gamePhases: Phase[] = ["instructions", "countdown", "in_round", "round_end", "scoreboard", "game_over", "game_loading"];

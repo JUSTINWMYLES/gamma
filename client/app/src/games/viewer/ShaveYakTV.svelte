@@ -58,22 +58,23 @@
     return "#94a3b8";
   }
 
+  // Thresholds must mirror server `assignRank` (shavedPercent.ts) or the live
+  // TV badge won't match the final scoreboard. Server: S≥90/A≥70/B≥50/C≥25/D<25
+  // (no "F" tier exists).
   function rankLabel(pct: number): string {
     if (pct >= 90) return "S";
-    if (pct >= 75) return "A";
-    if (pct >= 60) return "B";
-    if (pct >= 40) return "C";
-    if (pct >= 20) return "D";
-    return "F";
+    if (pct >= 70) return "A";
+    if (pct >= 50) return "B";
+    if (pct >= 25) return "C";
+    return "D";
   }
 
   function rankColor(pct: number): string {
     if (pct >= 90) return "#f59e0b";
-    if (pct >= 75) return "#10b981";
-    if (pct >= 60) return "#6366f1";
-    if (pct >= 40) return "#3b82f6";
-    if (pct >= 20) return "#a78bfa";
-    return "#94a3b8";
+    if (pct >= 70) return "#10b981";
+    if (pct >= 50) return "#6366f1";
+    if (pct >= 25) return "#3b82f6";
+    return "#a78bfa";
   }
 
   // ── Message handlers ──────────────────────────────────────────────

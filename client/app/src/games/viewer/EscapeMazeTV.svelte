@@ -14,6 +14,7 @@
   import type { RoomState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
   export let state: RoomState;
@@ -149,6 +150,10 @@
   onMount(() => {
     ctx = canvas.getContext("2d")!;
     animFrame = requestAnimationFrame(draw);
+
+    // S52 (theme #1): a TV that refreshes mid-round missed the one-shot maze_*
+    // broadcasts; ask the server to replay the maze so the canvas isn't blank.
+    requestRoundState(room);
 
     unsubs.push(room.onMessage("maze_mode", (msg) => {
       gameMode = msg.mode;

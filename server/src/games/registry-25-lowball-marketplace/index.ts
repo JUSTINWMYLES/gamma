@@ -255,7 +255,12 @@ function generateCharacteristics(item: MarketItem): ItemCharacteristic[] {
  */
 function computeReserve(item: MarketItem): number {
   if (item.characteristics && item.characteristics.length > 0) {
-    const multiplier = item.characteristics.reduce((acc, c) => acc * c.priceMultiplier, 1);
+    // Cap the combined multiplier so the reserve can never exceed ~95% of the
+    // asking price. generateCharacteristics picks closest-fit multipliers
+    // without bounding the product, so two ~1.35x traits can overshoot to a
+    // reserve ABOVE the asking price — where every bid (capped at asking) is
+    // rejected and the round is unwinnable for all players.
+    const multiplier = Math.min(0.95, item.characteristics.reduce((acc, c) => acc * c.priceMultiplier, 1));
     return Math.round(item.askingPrice * multiplier);
   }
   return Math.round(item.askingPrice * item.reserveFraction);
@@ -1791,6 +1796,13 @@ interface RoundData {
   reserve: number;
   bids: Map<string, BidEntry>;
   biddingStartedAt: number;
+  /**
+   * Gates _handleBid: bids are only accepted while "bidding". Without this a
+   * bid submitted during the reveal animation (where the phone already shows
+   * the reserve) is scored — a guaranteed-accept exploit and a mid-reveal
+   * refresh landing back on the listing screen re-opened the same window.
+   */
+  phase: "bidding" | "reveal" | "results";
 }
 
 // ── Funny Messages per-round tracking ─────────────────────────────────────────
@@ -1843,6 +1855,10 @@ export default class LowballMarketplaceGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = false;
+  // Mirror GameMeta bounds (2/12) so S17 lobby gating enforces them; a 1-player
+  // lobby previously started then self-skipped every round, and >12 were allowed.
+  static override minPlayers = 2;
+  static override maxPlayers = 12;
 
   private roundData: RoundData | null = null;
   private fmRoundData: FmRoundData | null = null;
@@ -2005,6 +2021,7 @@ export default class LowballMarketplaceGame extends BaseGame {
       reserve,
       bids: new Map(),
       biddingStartedAt: Date.now(),
+      phase: "bidding",
     };
 
     // Reset ready flags
@@ -2043,7 +2060,11 @@ export default class LowballMarketplaceGame extends BaseGame {
       return a.timestamp - b.timestamp; // earlier first for ties
     });
 
-    this.broadcast("reveal_start", {
+    // M21 (theme #1): cache the reveal broadcast so a refresh mid-reveal
+    // resumes on the reveal screen instead of the listing/bidding screen
+    // (which, combined with the phase gate, was the reserve-exploit path).
+    if (this.roundData) this.roundData.phase = "reveal";
+    const revealPayload = {
       item: {
         name: item.name,
         description: item.description,
@@ -2058,7 +2079,9 @@ export default class LowballMarketplaceGame extends BaseGame {
         amount: b.amount,
       })),
       serverTimestamp: Date.now(),
-    });
+    };
+    this.lastSync = { type: "reveal_start", payload: revealPayload };
+    this.broadcast("reveal_start", revealPayload);
 
     // M16: the TV animates one bid every 800 ms then reveals the reserve
     // (≈ (N+1)×800 ms). A fixed 8 s delay truncated the reveal at ~10+ players
@@ -2071,7 +2094,9 @@ export default class LowballMarketplaceGame extends BaseGame {
     await this.delay(revealMs);
 
     // Phase 3: Results
+    if (this.roundData) this.roundData.phase = "results";
     const results = this._computeClassicResults();
+    this.lastSync = { type: "round_result", payload: results };
     this.broadcast("round_result", results);
     await this.delay(RESULTS_DISPLAY_MS);
   }
@@ -2091,15 +2116,20 @@ export default class LowballMarketplaceGame extends BaseGame {
 
   private _handleBid(client: Client, amount?: number): void {
     if (!this.roundData || amount == null) return;
+    // CRITICAL fix: only accept bids while the bidding phase is open. During
+    // the reveal the phone already shows the reserve, so a late bid would be a
+    // guaranteed-accept exploit.
+    if (this.roundData.phase !== "bidding") return;
     const player = this.room.state.players.get(client.sessionId);
     if (!player) return;
 
     // Already bid
     if (this.roundData.bids.has(client.sessionId)) return;
 
-    // Bid must be positive and not exceed asking price
+    // Bid must be a positive integer not exceeding asking price. Number.isInteger
+    // also rejects NaN (Math.round(NaN) === NaN, which slipped past < and >).
     const bid = Math.round(amount);
-    if (bid < 1 || bid > this.roundData.item.askingPrice) return;
+    if (!Number.isInteger(bid) || bid < 1 || bid > this.roundData.item.askingPrice) return;
 
     this.roundData.bids.set(client.sessionId, {
       playerId: client.sessionId,
@@ -2123,7 +2153,9 @@ export default class LowballMarketplaceGame extends BaseGame {
     return new Promise<void>((resolve) => {
       const check = setInterval(() => {
         const blockingPlayers = this.getWaitBlockingPlayers();
-        const allBid = blockingPlayers.every((p) => this.roundData?.bids.has(p.id));
+        // `?? false`: if roundData is nulled mid-tick (teardown), the optional
+        // chain would otherwise throw `undefined.has is not a function`.
+        const allBid = blockingPlayers.every((p) => this.roundData?.bids.has(p.id) ?? false);
         if (allBid) {
           clearInterval(check);
           resolve();
@@ -2295,7 +2327,7 @@ export default class LowballMarketplaceGame extends BaseGame {
     await this._waitForConditionOrTimeout(
       () => {
         const blockingPlayers = this.getWaitBlockingPlayers();
-        return blockingPlayers.every((p) => this.fmRoundData?.entries.has(p.id));
+        return blockingPlayers.every((p) => this.fmRoundData?.entries.has(p.id) ?? false);
       },
       FM_BROWSE_WRITE_DURATION_MS + 2000,
     );
@@ -2363,7 +2395,7 @@ export default class LowballMarketplaceGame extends BaseGame {
       await this._waitForConditionOrTimeout(
         () => {
           const blockingPlayers = this.getWaitBlockingPlayers();
-          return blockingPlayers.every((p) => this.fmRoundData?.votes.has(p.id));
+          return blockingPlayers.every((p) => this.fmRoundData?.votes.has(p.id) ?? false);
         },
         FM_VOTING_DURATION_MS + 2000,
       );

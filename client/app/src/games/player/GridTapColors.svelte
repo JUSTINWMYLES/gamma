@@ -145,7 +145,10 @@
     tapTimeMs: number;
     totalTaps: number;
   }) {
-    if (data.playerId !== activePlayerIds[0]) return;
+    // Only my own tap confirmations should advance my progress. Previously the
+    // gate was `data.playerId !== activePlayerIds[0]`, which made every player
+    // except the first in a concurrent group ignore their own confirmations.
+    if (data.playerId !== me?.id) return;
     totalTaps = data.totalTaps;
     lastTapTimeMs = data.tapTimeMs;
     if (me?.id === data.playerId) {

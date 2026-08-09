@@ -133,9 +133,9 @@ export default class TapSpeedGame extends BaseGame {
   static override requiresTV = false;
   static override supportsBracket = true;
   static override bracketCapable = true;
-  /** 1v1 + 3p tap duels need at least 2 entrants; fixed tree supports up to 20. */
+  /** 1v1 + 3p tap duels need at least 2 entrants; advertised max is 16. */
   static override minPlayers = 2;
-  static override maxPlayers = 20;
+  static override maxPlayers = 16;
   static override defaultRoundCount = 1; // bracket-driven, not round-driven
   static override minRounds = 1;
   static override maxRounds = 1;

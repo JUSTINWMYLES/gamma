@@ -73,6 +73,14 @@ interface SessionData {
   seed: number;
   roundId: string;
   stage: Stage;
+  /** The absolute deadline (Date.now()) of the current stage, set when each
+   * timed broadcast fires. `_sendSync` uses it so a refreshed phone gets a
+   * live countdown instead of a dead screen (M21-style). */
+  stageEndsAt: number;
+  /** Mutable copy of the round-start playerIds; `onPlayerDropped` removes a
+   * permanently-disconnected player so wait gates don't stall the whole round
+   * on a session that can never respond. */
+  expectedPlayerIds: string[];
   voices: VoiceOption[];
   headlineDrafts: Map<string, string>;
   headlineSubmissions: Map<string, HeadlineSubmission>;
@@ -155,6 +163,8 @@ export default class NewsBroadcastGame extends BaseGame {
       seed: roundSeed,
       roundId,
       stage: "headline_submission",
+      stageEndsAt: Date.now() + HEADLINE_SUBMISSION_DURATION_MS,
+      expectedPlayerIds: [...playerIds],
       voices,
       headlineDrafts: new Map(),
       headlineSubmissions: new Map(),
@@ -179,13 +189,14 @@ export default class NewsBroadcastGame extends BaseGame {
       serverTimestamp: Date.now(),
       totalPlayers: playerIds.length,
     });
-    await this._waitForResponses(() => haveAllExpectedPlayersResponded(new Set(this.session?.headlineSubmissions.keys() ?? []), playerIds), HEADLINE_SUBMISSION_DURATION_MS);
+    await this._waitForResponses(() => haveAllExpectedPlayersResponded(new Set(this.session?.headlineSubmissions.keys() ?? []), this.session?.expectedPlayerIds ?? playerIds), HEADLINE_SUBMISSION_DURATION_MS);
     if (this.isCancelled() || !this.session) return;
 
     this._finalizeHeadlineSubmissions(players);
     if (this.isCancelled() || !this.session) return;
 
     this.session.stage = "assignment_reveal";
+    this.session.stageEndsAt = Date.now() + ASSIGNMENT_REVEAL_DURATION_MS;
     this._assignHeadlines(playerIds);
     this.broadcast("headline_assignment_reveal", {
       durationMs: ASSIGNMENT_REVEAL_DURATION_MS,
@@ -195,40 +206,44 @@ export default class NewsBroadcastGame extends BaseGame {
     if (this.isCancelled() || !this.session) return;
 
     this.session.stage = "script_voice_submission";
+    this.session.stageEndsAt = Date.now() + SCRIPT_VOICE_DURATION_MS;
     this.broadcast("script_voice_submission_start", {
       durationMs: SCRIPT_VOICE_DURATION_MS,
       serverTimestamp: Date.now(),
       voices: this.session.voices,
       totalPlayers: playerIds.length,
     });
-    await this._waitForResponses(() => haveAllExpectedPlayersResponded(this.session?.scriptVoiceSubmitted ?? new Set(), playerIds), SCRIPT_VOICE_DURATION_MS);
+    await this._waitForResponses(() => haveAllExpectedPlayersResponded(this.session?.scriptVoiceSubmitted ?? new Set(), this.session?.expectedPlayerIds ?? playerIds), SCRIPT_VOICE_DURATION_MS);
     if (this.isCancelled() || !this.session) return;
 
     await this._finalizeScriptVoiceSubmissions(players);
     if (this.isCancelled() || !this.session) return;
 
     this.session.stage = "gif_selection";
+    this.session.stageEndsAt = Date.now() + GIF_SELECTION_DURATION_MS;
     this.broadcast("gif_selection_start", {
       durationMs: GIF_SELECTION_DURATION_MS,
       serverTimestamp: Date.now(),
       totalPlayers: playerIds.length,
     });
-    await this._waitForResponses(() => haveAllExpectedPlayersResponded(this.session?.gifSelectedPlayers ?? new Set(), playerIds), GIF_SELECTION_DURATION_MS);
+    await this._waitForResponses(() => haveAllExpectedPlayersResponded(this.session?.gifSelectedPlayers ?? new Set(), this.session?.expectedPlayerIds ?? playerIds), GIF_SELECTION_DURATION_MS);
     if (this.isCancelled() || !this.session) return;
 
     this.session.stage = "logo_creation";
+    this.session.stageEndsAt = Date.now() + LOGO_CREATION_DURATION_MS;
     this.broadcast("logo_creation_start", {
       durationMs: LOGO_CREATION_DURATION_MS,
       serverTimestamp: Date.now(),
       totalPlayers: playerIds.length,
     });
-    await this._waitForResponses(() => haveAllExpectedPlayersResponded(this.session?.logoSubmittedPlayers ?? new Set(), playerIds), LOGO_CREATION_DURATION_MS);
+    await this._waitForResponses(() => haveAllExpectedPlayersResponded(this.session?.logoSubmittedPlayers ?? new Set(), this.session?.expectedPlayerIds ?? playerIds), LOGO_CREATION_DURATION_MS);
     if (this.isCancelled() || !this.session) return;
 
     await this._finalizeBroadcastSubmissions(players);
     if (this.isCancelled() || !this.session) return;
 
     this.session.stage = "buffering";
+    this.session.stageEndsAt = Date.now() + BUFFERING_MAX_WAIT_MS;
     await this._refreshTTSStatusWindow(0);
     await this._promoteUpcomingJobs(0);
 
@@ -241,6 +256,7 @@ export default class NewsBroadcastGame extends BaseGame {
     if (this.isCancelled() || !this.session) return;
 
     this.session.stage = "presentation";
+    this.session.stageEndsAt = Date.now() + PRESENTATION_PREPARE_MS;
     for (let index = 0; index < this.session.presentationOrder.length; index++) {
       if (this.isCancelled() || !this.session) return;
 
@@ -252,6 +268,7 @@ export default class NewsBroadcastGame extends BaseGame {
       await this._refreshTTSStatusWindow(index);
       await this._promoteUpcomingJobs(index);
 
+      this.session.stageEndsAt = Date.now() + PRESENTATION_PREPARE_MS;
       this.broadcast("presentation_prepare", {
         index,
         total: this.session.presentationOrder.length,
@@ -274,6 +291,7 @@ export default class NewsBroadcastGame extends BaseGame {
         ? Math.min(MAX_SPOKEN_DURATION_MS, Math.max(5_000, entry.audioDurationMs ?? entry.estimatedSpeechMs))
         : Math.min(8_000, Math.max(4_000, entry.estimatedSpeechMs));
 
+      this.session.stageEndsAt = Date.now() + presentationDurationMs;
       this.broadcast("presentation_start", {
         index,
         total: this.session.presentationOrder.length,
@@ -305,6 +323,7 @@ export default class NewsBroadcastGame extends BaseGame {
     if (this.isCancelled() || !this.session) return;
 
     this.session.stage = "voting";
+    this.session.stageEndsAt = Date.now() + VOTING_DURATION_MS;
     const votingEntries = this.session.presentationOrder
       .map((playerId) => this.session?.broadcastSubmissions.get(playerId))
       .filter((entry): entry is BroadcastSubmission => Boolean(entry))
@@ -321,10 +340,11 @@ export default class NewsBroadcastGame extends BaseGame {
       totalVoters: playerIds.length,
       entries: votingEntries,
     });
-    await this._waitForResponses(() => haveAllExpectedPlayersResponded(this.session?.votedPlayers ?? new Set(), playerIds), VOTING_DURATION_MS);
+    await this._waitForResponses(() => haveAllExpectedPlayersResponded(this.session?.votedPlayers ?? new Set(), this.session?.expectedPlayerIds ?? playerIds), VOTING_DURATION_MS);
     if (this.isCancelled() || !this.session) return;
 
     this.session.stage = "results";
+    this.session.stageEndsAt = Date.now() + RESULTS_DISPLAY_MS;
     const orderedSubmissions = this.session.presentationOrder
       .map((playerId) => this.session?.broadcastSubmissions.get(playerId))
       .filter((entry): entry is BroadcastSubmission => Boolean(entry));
@@ -334,9 +354,13 @@ export default class NewsBroadcastGame extends BaseGame {
       this.pendingScores.set(playerId, (this.pendingScores.get(playerId) ?? 0) + score);
     }
 
-    const winner = results.find((entry) => entry.isWinner) ?? null;
+    // winners[] covers all tied winners; `winner` stays for backward compat
+    // (both client screens already derive the display from entries[].isWinner).
+    const winners = results.filter((entry) => entry.isWinner).map((entry) => entry.playerId);
+    const winner = winners[0] ?? null;
     this.broadcast("round_result", {
-      winner: winner?.playerId ?? null,
+      winner,
+      winners,
       scores: Object.fromEntries(points),
       entries: results,
       presentationOrder: this.session.presentationOrder,
@@ -432,6 +456,24 @@ export default class NewsBroadcastGame extends BaseGame {
     }
 
     this._sendSync(client.sessionId);
+  }
+
+  override onPlayerDropped(sessionId: string): void {
+    if (!this.session) return;
+    // Stop wait gates from stalling on a session that can never respond.
+    this.session.expectedPlayerIds = this.session.expectedPlayerIds.filter((id) => id !== sessionId);
+
+    this.session.headlineDrafts.delete(sessionId);
+    this.session.headlineSubmissions.delete(sessionId);
+    this.session.headlineAssignments.delete(sessionId);
+    this.session.assignedHeadlines.delete(sessionId);
+    this.session.broadcastDrafts.delete(sessionId);
+    this.session.scriptVoiceSubmitted.delete(sessionId);
+    this.session.gifSelectedPlayers.delete(sessionId);
+    this.session.logoSubmittedPlayers.delete(sessionId);
+    this.session.submittedPlayers.delete(sessionId);
+    this.session.votedPlayers.delete(sessionId);
+    this.session.votes.delete(sessionId);
   }
 
   private _activePlayers() {
@@ -1012,8 +1054,14 @@ export default class NewsBroadcastGame extends BaseGame {
   private _sendSync(sessionId: string): void {
     if (!this.session) return;
     const submission = this.session.broadcastSubmissions.get(sessionId) ?? null;
+    // M21: carry the current stage's deadline so a refreshed phone can rebuild
+    // its countdown via startStageTimer(serverTimestamp, durationMs) — the sync
+    // previously omitted it, leaving a dead "0s" timer after a refresh.
+    const remainingMs = Math.max(0, this.session.stageEndsAt - Date.now());
     this.send(sessionId, "news_broadcast_sync", {
       stage: this.session.stage,
+      durationMs: remainingMs,
+      serverTimestamp: Date.now(),
       voices: this.session.voices,
       assignedHeadline: this.session.assignedHeadlines.get(sessionId) ?? null,
       headlineSubmitted: this.session.headlineSubmissions.has(sessionId),

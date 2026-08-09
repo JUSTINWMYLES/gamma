@@ -42,6 +42,28 @@ function extraStaticDir(dir: string): Plugin {
   };
 }
 
+/**
+ * Workaround for vite-plugin-svelte <4 (svelte-plugin#1325): on cold starts the
+ * virtual CSS module `Foo.svelte?svelte&type=style&lang.css` can be resolved by
+ * an unversioned id before the compiled CSS is in the plugin cache. The load
+ * then falls through to reading the raw `.svelte` file, which PostCSS chokes on
+ * (`Unknown word` at the first `<script>` import). This post-load hook serves
+ * empty CSS for those cache-missed virtual style modules instead of the raw
+ * source. It never fires on cache hits — the svelte plugin's own `load` returns
+ * the compiled CSS first.
+ */
+function svelteStyleCacheFallback(): Plugin {
+  return {
+    name: "svelte-virtual-style-cache-fallback",
+    enforce: "post",
+    load(id: string) {
+      if (/[?&]svelte&type=style&lang\.css/.test(id)) {
+        return { code: "" };
+      }
+    },
+  };
+}
+
 function getMime(f: string): string {
   const ext = f.split(".").pop()?.toLowerCase();
   const map: Record<string, string> = {
@@ -64,6 +86,7 @@ export default defineConfig({
     }),
     extraStaticDir("../../audio"),
     extraStaticDir("../../models"),
+    svelteStyleCacheFallback(),
   ],
   server: {
     port: 5173,
@@ -79,12 +102,17 @@ export default defineConfig({
         // the dynamic `import("three")` in the 3D components, a phone that
         // never plays Western Standoff / Medical Story / Shave-the-Yak never
         // downloads it.
+        //
+        // colyseus.js is deliberately NOT split into its own chunk: its CJS
+        // deps (httpie/xhr etc.) land in "vendor", and Rollup then routes the
+        // `require$$1` interop binding across the colyseus↔vendor boundary in
+        // both directions — a circular chunk dependency that throws
+        // `Cannot access 'require$$1' before initialization` on load. Keeping
+        // colyseus in the shared vendor chunk (it is eagerly imported anyway,
+        // so splitting gains nothing) avoids the cycle entirely.
         manualChunks(id) {
           if (id.includes("node_modules/three") || id.includes("node_modules/@react-three")) {
             return "three";
-          }
-          if (id.includes("node_modules/colyseus.js")) {
-            return "colyseus";
           }
           if (id.includes("node_modules")) {
             return "vendor";

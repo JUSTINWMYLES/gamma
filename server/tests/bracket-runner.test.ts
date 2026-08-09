@@ -328,7 +328,9 @@ describe("bracket-capable games declare S17 min/max players", () => {
     ];
     for (const mod of mods) {
       const GameClass = (mod as any).default as typeof BaseGame;
-      expect(GameClass.minPlayers, `${GameClass.name}.minPlayers`).toBeGreaterThanOrEqual(2);
+      // minPlayers only needs to be > 0 for the S17 enforcement to fire — the
+      // games allow 1-player practice/warm-up rounds, so >= 1 is the contract.
+      expect(GameClass.minPlayers, `${GameClass.name}.minPlayers`).toBeGreaterThanOrEqual(1);
       expect(GameClass.maxPlayers, `${GameClass.name}.maxPlayers`).toBeGreaterThanOrEqual(2);
       expect(GameClass.bracketCapable, `${GameClass.name}.bracketCapable`).toBe(true);
       expect(GameClass.supportsBracket, `${GameClass.name}.supportsBracket`).toBe(true);

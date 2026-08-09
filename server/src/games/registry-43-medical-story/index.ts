@@ -13,7 +13,9 @@
  *   1. Complaint  — describe the patient's primary complaint + select a body part
  *   2. Diagnosis  — invent a fake medical term + select a body part
  *   3. Procedure  — devise an emergency procedure name + pick an action
- *   4. Catchphrase — complete "well that's why they call me the ___ doctor"
+ *   4. Catchphrase — complete "That's why they call me ___." (matches the
+ *      player prompt in MedicalStory.svelte; the design doc words it as
+ *      "well that's why they call me the ___ doctor in the country").
  *
  * After each submission phase, all players vote for the funniest entry.
  * The winning author earns points.
@@ -125,6 +127,8 @@ interface RoundData {
 export default class MedicalStoryGame extends BaseGame {
   static override requiresTV = false;
   static override supportsBracket = false;
+  static override minPlayers = 3;
+  static override maxPlayers = 12;
   static override defaultRoundCount = 3;
   static override minRounds = 1;
   static override maxRounds = 6;

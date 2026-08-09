@@ -112,31 +112,41 @@ export function splitWordIntoFragments(word: string, count: number): Fragment[] 
 // ── Word selection ───────────────────────────────────────────────────────────
 
 /**
- * Select a random word from the dictionary that fits the team size.
+ * Select a random word from the dictionary that fits both team sizes.
  * Prefers words where the letter count allows meaningful fragments
  * (each fragment gets 1–2 letters).
  *
- * @param teamSize        Number of players on the team
+ * The word must be long enough for the LARGER team (every member gets ≥1
+ * letter — a shorter word makes `splitWordIntoFragments` emit empty-string
+ * fragments that are unplayable) and short enough for the SMALLER team
+ * (≤2 letters each, so fragments stay meaningful).
+ *
+ * @param minTeamSize     Players on the smaller team
+ * @param maxTeamSize     Players on the larger team
  * @param usedWords       Words already used this session (to avoid repeats)
  * @param rng             Optional random function for testability
  * @returns               The selected WordEntry, or null if none fit
  */
 export function selectWord(
-  teamSize: number,
+  minTeamSize: number,
+  maxTeamSize: number,
   usedWords: Set<string> = new Set(),
   rng: () => number = Math.random,
 ): WordEntry | null {
-  // Filter to words where teamSize fits: each fragment gets 1–2 letters
-  // So word length must be >= teamSize and <= teamSize * 2
+  // Filter to words where both teams fit: each fragment gets 1–2 letters.
   const candidates = WORD_LIST.filter((entry) => {
     if (usedWords.has(entry.word)) return false;
     const len = entry.word.length;
-    return len >= teamSize && len <= teamSize * 2;
+    return len >= maxTeamSize && len <= minTeamSize * 2;
   });
 
   if (candidates.length === 0) {
-    // Fallback: allow any word not yet used
-    const fallback = WORD_LIST.filter((e) => !usedWords.has(e.word));
+    // Fallback: allow any unused word still long enough that no team member
+    // gets an empty fragment. If none exists, the caller skips the round
+    // rather than emitting unplayable empty fragments.
+    const fallback = WORD_LIST.filter(
+      (e) => !usedWords.has(e.word) && e.word.length >= maxTeamSize,
+    );
     if (fallback.length === 0) return null;
     return fallback[Math.floor(rng() * fallback.length)];
   }
@@ -250,5 +260,5 @@ export const ROUND_DURATION_SECS = 60;
 /** Minimum players required to play. */
 export const MIN_PLAYERS = 6;
 
-/** Maximum players supported. */
-export const MAX_PLAYERS = 20;
+/** Maximum players supported — capped at the lobby limit (GammaRoom.MAX_LOBBY_PLAYERS = 16). */
+export const MAX_PLAYERS = 16;

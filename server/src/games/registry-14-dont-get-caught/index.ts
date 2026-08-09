@@ -1,14 +1,14 @@
 /**
  * server/src/games/registry-14-dont-get-caught/index.ts
  *
- * "Don't Get Caught" — run from guards on a fixed stealth map.
+ * "Don't Get Caught" — run from guards on a procedural stealth map.
  *
  * Game Rules
  * ──────────
- * • Players spawn on a fixed tile map and move via joystick
+ * • Players spawn on a fresh seeded tile map each round and move via joystick
  *   or device tilt.
- * • Guards patrol waypoints and respect walls (axis-sliding collision).
- * • 5 guards patrol every round.
+ * • Guards wander for map coverage and respect walls (axis-sliding collision).
+ * • 6 guards patrol every round (MAX_GUARDS).
  * • If a guard has LOS to a player, that player's detection meter fills.
  *   Detection is faster when the player is near the centre of the guard's
  *   vision cone (direct line of sight boost).
@@ -18,12 +18,17 @@
  *
  * Guard behaviour
  * ───────────────
- * • Smooth patrol: facing angle is lerped rather than snapped — no twitching.
- * • Patrols follow a deterministic coverage route tailored to the fixed map.
+ * • Smooth movement: facing angle is lerped rather than snapped — no twitching.
+ * • Coverage wander: guards pick random far-off walkable destinations biased
+ *   toward tiles they have not recently visited, so they sweep the whole map
+ *   instead of cycling a fixed patrol loop (previously large regions stayed
+ *   untouched and guards rattled along the same corridor route all round).
+ * • Guards pause briefly at each destination and sweep their cone while idle.
  * • Guards collide with walls (axis-sliding), same as players.
  * • On alert (detection meter >= ALERT_THRESHOLD): enters "alert" mode.
- * • On full detection (meter >= 100): enters "chase" mode.
- * • After player is caught: guard returns to patrol immediately.
+ * • On full detection (meter >= 100): enters "chase" mode and pathfinds to
+ *   the player. When the target escapes, the guard investigates its last
+ *   known position before resuming wander.
  *
  * Player movement
  * ───────────────
@@ -46,7 +51,6 @@ import { pickTopNSorted } from "../../utils/ranking";
 import { Heat, BracketState } from "../../schema/BracketState";
 import {
   GAME_MAP,
-  getPatrolPath,
   getSpawnPositions,
   getGuardSpawnPositions,
   getGuardStart,
@@ -111,6 +115,29 @@ const PLAYER_COLLISION_RADIUS = 0.55;
 /** Minimum tile distance required between any two guard spawns. */
 const MIN_GUARD_GUARD_DIST = 3.5;
 
+/** Min distance (tiles) a wander destination must be from the guard. */
+const WANDER_MIN_DIST = 4;
+
+/** Walkable tiles sampled per wander target pick. Higher = broader coverage. */
+const WANDER_SAMPLE_COUNT = 16;
+
+/**
+ * Recency window (ticks) for global tile coverage. Tiles any guard occupied
+ * within this window are deprioritised for new wander targets, so the pack
+ * spreads itself across the whole map instead of clustering on the same
+ * corridors. 120 ticks @ 20 Hz = 6s.
+ */
+const RECENT_GLOBAL_WINDOW = 120;
+
+/** Max score penalty applied to a tile occupied by any guard within the window. */
+const RECENT_GLOBAL_PENALTY = 10;
+
+/** Max ticks a guard hesitates at a waypoint before moving on. */
+const IDLE_TICKS_MAX = 12;
+
+/** Ticks after which a remembered last-seen player position goes stale. */
+const LAST_SEEN_STALE_TICKS = 120;
+
 // ── Input message type ────────────────────────────────────────────────────────
 
 interface InputMessage {
@@ -123,10 +150,6 @@ interface InputMessage {
 
 interface GuardRuntime {
   id: string;
-  /** +1 or -1 — patrol direction multiplier. */
-  patrolDir: number;
-  /** Number of patrol waypoints to skip when advancing. */
-  patrolStride: number;
   /** Small per-guard speed variance to reduce synchronisation. */
   speedMultiplier: number;
   /** BFS-computed path (list of tile centres). Empty = no active path. */
@@ -138,6 +161,14 @@ interface GuardRuntime {
   prevY: number;
   /** Number of consecutive ticks with negligible movement. */
   stuckTicks: number;
+  /** Current wander destination (tile centre). Null = needs a new target. */
+  wanderTarget: { x: number; y: number } | null;
+  /** Ticks of idle hesitation remaining after arriving at a waypoint. */
+  idleTicks: number;
+  /** Last position where this guard actually saw a player (investigation). */
+  lastKnownPos: { x: number; y: number } | null;
+  /** Tick at which lastKnownPos was recorded. */
+  lastKnownAt: number;
 }
 
 /** Number of ticks with negligible movement before forcing BFS recompute. */
@@ -161,8 +192,10 @@ export default class DontGetCaughtGame extends BaseGame {
   static override requiresTV = false;
   static override supportsBracket = true;
   static override bracketCapable = true;
-  static override minPlayers = 2;
-  static override maxPlayers = 20;
+  /** Advertised 1–12 players; solo play is supported in normal mode, and the
+   * 1v1 bracket path self-guards at ≥2 entrants (onLoad). */
+  static override minPlayers = 1;
+  static override maxPlayers = 12;
   static override defaultRoundCount = 3;
   static override minRounds = 1;
   static override maxRounds = 5;
@@ -179,6 +212,19 @@ export default class DontGetCaughtGame extends BaseGame {
   private roundResolve: (() => void) | null = null;
   private currentRound = 0;
   private guardRuntimes: GuardRuntime[] = [];
+
+  /** Walkable tile list for the current map — rebuilt each round for wander
+   * target selection. */
+  private walkableTiles: Array<{ x: number; y: number }> = [];
+
+  /** Total update ticks elapsed this round — used to timestamp guard memory. */
+  private tickCount = 0;
+
+  /**
+   * Tick each tile was last occupied by any guard (global coverage memory).
+   * Wander targets avoid recently-occupied tiles so the pack spreads out.
+   */
+  private tileLastVisitAt: Int32Array | null = null;
 
   /** M3/S56: last accepted move per player (ms), to enforce a per-move budget
    * that caps effective speed at the intended ~20 events/s (the global 60 msg/s
@@ -431,6 +477,17 @@ export default class DontGetCaughtGame extends BaseGame {
     this._replaceBracketPlayerId(oldId, newId);
   }
 
+  override onPlayerDropped(sessionId: string): void {
+    // A permanently-removed slot leaves orphaned per-session state behind:
+    // dgcPlayers is replicated to every client, and lastMoveAt/caughtThisRound
+    // linger until the next round. Clean them up (onPlayerReconnected already
+    // migrated the state for grace-period reconnects, so deleting here can't
+    // lose an in-flight player).
+    this.room.state.dgcPlayers.delete(sessionId);
+    this.lastMoveAt.delete(sessionId);
+    this.caughtThisRound.delete(sessionId);
+  }
+
   /** Remap a player's sessionId across all bracket heats/advancers. */
   private _replaceBracketPlayerId(oldId: string, newId: string): void {
     const bracket = this.room.state.bracket;
@@ -452,16 +509,19 @@ export default class DontGetCaughtGame extends BaseGame {
   private _spawnGuards(count: number): void {
     this.room.state.guards.clear();
     this.guardRuntimes = [];
+    this.tickCount = 0;
 
-    const patrolPath = getPatrolPath();
+    // Cache the walkable tile list for this map — used for wander targeting.
+    this.walkableTiles = [];
+    for (let row = 0; row < MAP_HEIGHT; row++) {
+      for (let col = 0; col < MAP_WIDTH; col++) {
+        if (isWalkable(col, row)) this.walkableTiles.push({ x: col, y: row });
+      }
+    }
+    this.tileLastVisitAt = new Int32Array(MAP_WIDTH * MAP_HEIGHT).fill(-100_000);
+
     const guardSpawnPositions = this._buildGuardSpawnOrder(getGuardSpawnPositions(), count);
-    if (patrolPath.length === 0 || guardSpawnPositions.length === 0) return;
-
-    const patrolDirections = seededShuffle(
-      Array.from({ length: count }, (_, index) => (index % 2 === 0 ? 1 : -1)),
-      this.guardPatrolSeed ^ 0x85ebca6b,
-    );
-    const waypointJitterRange = Math.max(1, Math.floor(patrolPath.length / Math.max(count, 1)));
+    if (this.walkableTiles.length === 0 || guardSpawnPositions.length === 0) return;
 
     for (let i = 0; i < count; i++) {
       const g = new GuardState();
@@ -469,48 +529,40 @@ export default class DontGetCaughtGame extends BaseGame {
       g.id = key;
 
       const spawn = guardSpawnPositions[i % guardSpawnPositions.length] ?? getGuardStart();
-      const patrolDir = patrolDirections[i] ?? (i % 2 === 0 ? 1 : -1);
-      const baseStartIdx = Math.floor((i * patrolPath.length) / count) % patrolPath.length;
-      const startJitter = Math.floor(this.guardDecisionRng() * (waypointJitterRange + 1));
-      const patrolStride = 1 + Math.floor(this.guardDecisionRng() * 3);
-      const speedMultiplier = 1 + this.guardDecisionRng() * 0.12;
-      const startIdx = this._normalizePatrolIndex(
-        baseStartIdx + patrolDir * startJitter,
-        patrolPath.length,
-      );
-      const initialTargetIndex = this._normalizePatrolIndex(
-        startIdx + patrolDir * patrolStride,
-        patrolPath.length,
-      );
-      const initialTarget = patrolPath[initialTargetIndex] ?? patrolPath[startIdx];
-
       g.x = spawn.x + 0.5;
       g.y = spawn.y + 0.5;
-      g.facingAngle = initialTarget
-        ? Math.atan2(initialTarget.y + 0.5 - g.y, initialTarget.x + 0.5 - g.x)
-        : (i / count) * Math.PI * 2;
-      g.patrolIndex = startIdx;
+      g.facingAngle = this.guardDecisionRng() * Math.PI * 2;
+      g.patrolIndex = 0;
       g.guardMode = "patrol";
       g.targetPlayerId = "";
 
-      this.room.state.guards.set(key, g);
-      this.guardRuntimes.push({
+      const rt: GuardRuntime = {
         id: key,
-        patrolDir,
-        patrolStride,
-        speedMultiplier,
+        speedMultiplier: 1 + this.guardDecisionRng() * 0.12,
         bfsPath: [],
         bfsAge: 0,
         prevX: g.x,
         prevY: g.y,
         stuckTicks: 0,
-      });
+        wanderTarget: null,
+        idleTicks: 0,
+        lastKnownPos: null,
+        lastKnownAt: 0,
+      };
+      this.guardRuntimes.push(rt);
+
+      // Give each guard an immediate, spread-out destination so they fan out
+      // across the map instead of all heading for the same corridor.
+      rt.wanderTarget = this._pickWanderTarget(g, rt);
+
+      this.room.state.guards.set(key, g);
     }
   }
 
   // ── Tick ──────────────────────────────────────────────────────────────────
 
   private _tick(): void {
+    this.tickCount++;
     this._moveAllGuards();
     this._checkDetections();
     this._applyPlayerCollisions();
@@ -521,7 +573,6 @@ export default class DontGetCaughtGame extends BaseGame {
 
   private _moveAllGuards(): void {
     const dt = TICK_RATE_MS / 1000;
-    const patrolPath = getPatrolPath();
 
     for (let i = 0; i < this.guardRuntimes.length; i++) {
       const rt = this.guardRuntimes[i];
@@ -533,19 +584,22 @@ export default class DontGetCaughtGame extends BaseGame {
 
       rt.bfsAge++;
 
-      // Chase mode: pathfind towards target player
+      // Record the tile this guard occupies for global coverage dispersion.
+      if (this.tileLastVisitAt) {
+        this.tileLastVisitAt[Math.floor(guard.y) * MAP_WIDTH + Math.floor(guard.x)] = this.tickCount;
+      }
+
+      // ── Chase mode: pathfind towards target player ─────────────────────
       if (guard.guardMode === "chase" && guard.targetPlayerId) {
         const target = this.room.state.players.get(guard.targetPlayerId);
         const targetDgc = this.room.state.dgcPlayers.get(guard.targetPlayerId);
         if (!target || !targetDgc || target.isEliminated || !target.isConnected) {
-          guard.guardMode = "patrol";
-          guard.targetPlayerId = "";
-          rt.bfsPath = [];
-          this._advancePatrolWaypoint(guard, rt, patrolPath.length, true);
+          // Target gone — investigate where we last saw them, then wander.
+          this._transitionToPatrol(guard, rt);
         } else {
           // Recompute BFS path every 10 ticks (0.5s) or if no path
           if (rt.bfsPath.length === 0 || rt.bfsAge >= 10) {
-            const newPath = findPath(guard.x, guard.y, targetDgc.x, targetDgc.y, 300);
+            const newPath = findPath(guard.x, guard.y, targetDgc.x, targetDgc.y);
             if (newPath && newPath.length > 0) {
               rt.bfsPath = newPath;
             }
@@ -573,92 +627,196 @@ export default class DontGetCaughtGame extends BaseGame {
               chaseSpeed,
             );
             if (result.blocked) {
-              guard.guardMode = "patrol";
-              guard.targetPlayerId = "";
-              this._advancePatrolWaypoint(guard, rt, patrolPath.length, true);
+              this._transitionToPatrol(guard, rt);
             }
           }
-          continue;
         }
+        continue;
       }
 
-      // Patrol: move toward the next deterministic coverage waypoint
-      const waypointIdx = this._normalizePatrolIndex(guard.patrolIndex, patrolPath.length);
-      const waypoint = patrolPath[waypointIdx % patrolPath.length];
-      if (!waypoint) continue;
+      // ── Patrol mode: coverage wander ──────────────────────────────────
+      this._runPatrol(guard, rt, patrolSpeed);
+    }
+  }
 
-      const targetX = waypoint.x + 0.5;
-      const targetY = waypoint.y + 0.5;
-
-      // Try direct movement first; if blocked, use BFS pathfinding
-      const hasDirectRoute = hasLineOfSight(
-        GAME_MAP,
-        { x: guard.x, y: guard.y },
-        { x: targetX, y: targetY },
-      );
-      const moveResult = hasDirectRoute
-        ? this._moveTowardsSmooth(guard, targetX, targetY, patrolSpeed)
-        : { arrived: false, blocked: true };
-
-      // ── Stuck detection: track position delta across ticks ──
-      const posDx = guard.x - rt.prevX;
-      const posDy = guard.y - rt.prevY;
-      const posDist = Math.sqrt(posDx * posDx + posDy * posDy);
+  /**
+   * Patrol tick: hesitate at a waypoint, otherwise move toward the current
+   * wander destination, picking a fresh one on arrival.
+   */
+  private _runPatrol(guard: GuardState, rt: GuardRuntime, patrolSpeed: number): void {
+    // Idle hesitation after arriving at a destination — gives patrols a
+    // natural rhythm and players breathing room. The cone sweeps while idle
+    // instead of standing frozen.
+    if (rt.idleTicks > 0) {
+      rt.idleTicks--;
+      guard.facingAngle += (this.guardDecisionRng() - 0.5) * 0.06;
       rt.prevX = guard.x;
       rt.prevY = guard.y;
+      rt.stuckTicks = 0;
+      return;
+    }
 
-      if (posDist < STUCK_DISTANCE_THRESHOLD) {
-        rt.stuckTicks++;
-      } else {
-        rt.stuckTicks = 0;
+    if (!rt.wanderTarget) {
+      rt.wanderTarget = this._pickWanderTarget(guard, rt);
+      if (!rt.wanderTarget) return; // no walkable tiles — stay put
+    }
+
+    const targetX = rt.wanderTarget.x;
+    const targetY = rt.wanderTarget.y;
+
+    // Try direct movement first; if blocked, use BFS pathfinding.
+    const hasDirectRoute = hasLineOfSight(
+      GAME_MAP,
+      { x: guard.x, y: guard.y },
+      { x: targetX, y: targetY },
+    );
+    const moveResult = hasDirectRoute
+      ? this._moveTowardsSmooth(guard, targetX, targetY, patrolSpeed)
+      : { arrived: false, blocked: true };
+
+    // ── Stuck detection: track position delta across ticks ──
+    const posDist = Math.hypot(guard.x - rt.prevX, guard.y - rt.prevY);
+    rt.prevX = guard.x;
+    rt.prevY = guard.y;
+
+    if (posDist < STUCK_DISTANCE_THRESHOLD) {
+      rt.stuckTicks++;
+    } else {
+      rt.stuckTicks = 0;
+    }
+
+    const isStuck = rt.stuckTicks >= STUCK_TICK_THRESHOLD;
+
+    if (moveResult.arrived) {
+      this._arriveAtWanderTarget(rt);
+    } else if (moveResult.blocked || isStuck) {
+      this._navigateStuckGuard(guard, rt, targetX, targetY, patrolSpeed);
+    } else {
+      // Moving fine with direct movement — clear any stale BFS path
+      if (rt.bfsPath.length > 0) rt.bfsPath = [];
+    }
+  }
+
+  /**
+   * Pick a new wander destination: sample walkable tiles, prefer ones far from
+   * the guard and not recently visited, with random jitter so patrols look
+   * organic. This is what pushes guards into every pocket of the map.
+   */
+  private _pickWanderTarget(
+    guard: GuardState,
+    rt: GuardRuntime,
+  ): { x: number; y: number } | null {
+    if (this.walkableTiles.length === 0) return null;
+
+    let best: { x: number; y: number } | null = null;
+    let bestScore = -Infinity;
+
+    for (let i = 0; i < WANDER_SAMPLE_COUNT; i++) {
+      const tile = this.walkableTiles[Math.floor(this.guardDecisionRng() * this.walkableTiles.length)];
+      const cx = tile.x + 0.5;
+      const cy = tile.y + 0.5;
+      const dist = Math.hypot(cx - guard.x, cy - guard.y);
+      if (dist < WANDER_MIN_DIST) continue;
+
+      // Penalise tiles any guard occupied recently so the pack disperses to
+      // untouched pockets instead of re-walking the same corridors.
+      let coveragePenalty = 0;
+      const lastVisit = this.tileLastVisitAt ? this.tileLastVisitAt[tile.y * MAP_WIDTH + tile.x] : -100_000;
+      const age = this.tickCount - lastVisit;
+      if (age < RECENT_GLOBAL_WINDOW) {
+        coveragePenalty = RECENT_GLOBAL_PENALTY * (1 - age / RECENT_GLOBAL_WINDOW);
       }
 
-      // If stuck for too many ticks, force BFS recompute and clear wander
-      const isStuck = rt.stuckTicks >= STUCK_TICK_THRESHOLD;
-      if (isStuck) {
-        rt.bfsPath = [];
-        rt.bfsAge = 999; // force recompute below
+      // Distance spreads guards, jitter breaks ties + adds organic variety.
+      const score = dist * 2 - coveragePenalty + this.guardDecisionRng() * 5;
+      if (score > bestScore) {
+        bestScore = score;
+        best = { x: cx, y: cy };
       }
+    }
 
-      if (moveResult.arrived) {
-        this._advancePatrolWaypoint(guard, rt, patrolPath.length);
-        rt.bfsPath = [];
-        rt.stuckTicks = 0;
-      } else if (moveResult.blocked || isStuck) {
-        // Guard is stuck — use BFS to navigate around the wall
-        if (rt.bfsPath.length === 0 || rt.bfsAge >= 4) {
-          const newPath = findPath(guard.x, guard.y, targetX, targetY, 200);
-          if (newPath && newPath.length > 0) {
-            rt.bfsPath = newPath;
-          } else {
-            // No path found — skip to next waypoint
-            this._advancePatrolWaypoint(guard, rt, patrolPath.length, true);
-            rt.bfsPath = [];
-            rt.stuckTicks = 0;
-          }
-          rt.bfsAge = 0;
-        }
-
-        // Follow BFS path step
-        if (rt.bfsPath.length > 0) {
-          const nextStep = rt.bfsPath[0];
-          const bfsResult = this._moveTowardsSmooth(guard, nextStep.x, nextStep.y, patrolSpeed);
-          if (bfsResult.arrived) {
-            rt.bfsPath.shift();
-            rt.stuckTicks = 0;
-          } else if (bfsResult.blocked) {
-            // BFS step also blocked — recompute
-            rt.bfsPath = [];
-            rt.bfsAge = 4;
-          }
-        }
-      } else {
-        // Moving fine with direct movement — clear any stale BFS path
-        if (rt.bfsPath.length > 0) {
-          rt.bfsPath = [];
+    // Extremely unlikely fallback: all samples were within min-dist. Take the
+    // farthest sample regardless so the guard never freezes.
+    if (!best) {
+      let farthestDist = -1;
+      for (let i = 0; i < WANDER_SAMPLE_COUNT; i++) {
+        const tile = this.walkableTiles[Math.floor(this.guardDecisionRng() * this.walkableTiles.length)];
+        const dist = Math.hypot(tile.x + 0.5 - guard.x, tile.y + 0.5 - guard.y);
+        if (dist > farthestDist) {
+          farthestDist = dist;
+          best = { x: tile.x + 0.5, y: tile.y + 0.5 };
         }
       }
     }
+
+    return best;
+  }
+
+  /** Arrived at the current destination — set up a brief hesitation. */
+  private _arriveAtWanderTarget(rt: GuardRuntime): void {
+    rt.wanderTarget = null;
+    rt.bfsPath = [];
+    rt.stuckTicks = 0;
+    rt.idleTicks = Math.floor(this.guardDecisionRng() * (IDLE_TICKS_MAX + 1));
+  }
+
+  /** Guard is blocked/stuck on the way to its destination — BFS around walls. */
+  private _navigateStuckGuard(
+    guard: GuardState,
+    rt: GuardRuntime,
+    targetX: number,
+    targetY: number,
+    speed: number,
+  ): void {
+    if (rt.bfsPath.length === 0 || rt.bfsAge >= 4) {
+      const newPath = findPath(guard.x, guard.y, targetX, targetY);
+      if (newPath && newPath.length > 0) {
+        rt.bfsPath = newPath;
+      } else {
+        // Destination unreachable — bail to a fresh waypoint instead of
+        // grinding against the wall.
+        rt.wanderTarget = null;
+        rt.bfsPath = [];
+        rt.stuckTicks = 0;
+      }
+      rt.bfsAge = 0;
+    }
+
+    if (rt.bfsPath.length > 0) {
+      const nextStep = rt.bfsPath[0];
+      const bfsResult = this._moveTowardsSmooth(guard, nextStep.x, nextStep.y, speed);
+      if (bfsResult.arrived) {
+        rt.bfsPath.shift();
+        rt.stuckTicks = 0;
+      } else if (bfsResult.blocked) {
+        // BFS step also blocked — recompute
+        rt.bfsPath = [];
+        rt.bfsAge = 4;
+      }
+    }
+  }
+
+  /** Leave chase mode. Investigate the last-seen player position while fresh,
+   * otherwise resume random wander. */
+  private _transitionToPatrol(guard: GuardState, rt: GuardRuntime): void {
+    guard.guardMode = "patrol";
+    guard.targetPlayerId = "";
+    rt.bfsPath = [];
+    rt.idleTicks = 0;
+
+    if (
+      rt.lastKnownPos &&
+      this.tickCount - rt.lastKnownAt < LAST_SEEN_STALE_TICKS &&
+      isWalkable(Math.floor(rt.lastKnownPos.x), Math.floor(rt.lastKnownPos.y))
+    ) {
+      rt.wanderTarget = { ...rt.lastKnownPos };
+    } else {
+      rt.wanderTarget = this._pickWanderTarget(guard, rt);
+    }
+  }
+
+  private _runtimeForGuard(guardId: string): GuardRuntime | null {
+    return this.guardRuntimes.find((rt) => rt.id === guardId) ?? null;
   }
 
   /**
@@ -798,35 +956,6 @@ export default class DontGetCaughtGame extends BaseGame {
     return normalized;
   }
 
-  private _normalizePatrolIndex(index: number, length: number): number {
-    if (length <= 0) return 0;
-    return ((index % length) + length) % length;
-  }
-
-  private _advancePatrolWaypoint(
-    guard: GuardState,
-    rt: GuardRuntime,
-    pathLength: number,
-    forceVariation: boolean = false,
-  ): void {
-    if (pathLength <= 0) return;
-
-    if (forceVariation || this.guardDecisionRng() < 0.18) {
-      rt.patrolDir *= -1;
-    }
-
-    if (forceVariation || this.guardDecisionRng() < 0.35) {
-      rt.patrolStride = 1 + Math.floor(this.guardDecisionRng() * 3);
-    }
-
-    const extraStep = this.guardDecisionRng() < 0.25 ? 1 : 0;
-    const step = Math.max(1, Math.min(pathLength - 1, rt.patrolStride + extraStep));
-    guard.patrolIndex = this._normalizePatrolIndex(
-      guard.patrolIndex + rt.patrolDir * step,
-      pathLength,
-    );
-  }
-
   private _buildGuardSpawnOrder(
     spawnPositions: Array<{ x: number; y: number }>,
     count: number,
@@ -902,6 +1031,15 @@ export default class DontGetCaughtGame extends BaseGame {
 
         if (visible) {
           seenByAnyGuard = true;
+
+          // Remember where this guard last saw a player, so a chase that ends
+          // in an escape becomes an investigation of that spot before the
+          // guard resumes wandering.
+          const rt = this._runtimeForGuard(guard.id);
+          if (rt) {
+            rt.lastKnownPos = { x: dgc.x, y: dgc.y };
+            rt.lastKnownAt = this.tickCount;
+          }
 
           // Detection rate increases with proximity
           const dx = guard.x - dgc.x;

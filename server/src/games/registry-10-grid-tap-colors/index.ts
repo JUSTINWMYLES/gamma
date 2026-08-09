@@ -117,6 +117,9 @@ export default class GridTapColorsGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "some";
   static override requiresSameRoom = true;
+  /** Mirror GameMeta bounds (2/16) so GammaRoom's S17 lobby gating enforces them. */
+  static override minPlayers = 2;
+  static override maxPlayers = 16;
 
   // ── Instance state ───────────────────────────────────────────────
 
@@ -266,6 +269,30 @@ export default class GridTapColorsGame extends BaseGame {
     }
   }
 
+  override onPlayerDropped(sessionId: string): void {
+    // Drop from future group rotations so an emptied room never schedules them.
+    for (const group of this.playerGroups) {
+      const idx = group.indexOf(sessionId);
+      if (idx >= 0) group.splice(idx, 1);
+    }
+
+    // If they were mid-run, complete+remove their state so the group wait
+    // doesn't hang on them for the full 20s cap (their taps will never come).
+    if (this.activeSpeedTaps.has(sessionId)) {
+      const st = this.activeSpeedTaps.get(sessionId)!;
+      st.completed = true;
+      this.activeSpeedTaps.delete(sessionId);
+      this._checkAllSpeedTapsDone();
+    }
+
+    // Blank their phone so it is never lit as a tap target again. (Excluding
+    // dropped phones from in-flight sequences is part of the shared-grid design
+    // issue documented in the Part B diff — here we at least stop lighting it
+    // and stop sending to a dead session.)
+    const assignment = this.phoneAssignments.find((a) => a.phoneId === sessionId);
+    if (assignment) assignment.phoneId = "";
+  }
+
   // ── Mode 1: Speed Tap ──────────────────────────────────────────
 
   private async _runSpeedTapRound(round: number): Promise<void> {
@@ -381,22 +408,24 @@ export default class GridTapColorsGame extends BaseGame {
   }
 
   private _lightUpPhone(playerId: string, phoneIndex: number): void {
-    // Notify the specific phone to light up
+    // Notify the specific phone to light up. Skip assignments whose owner has
+    // dropped (phoneId blanked by onPlayerDropped) — lighting a dead phone
+    // would send to a gone session and light the TV grid for a phone no one
+    // can tap.
     const assignment = this.phoneAssignments[phoneIndex];
-    if (assignment) {
-      this.send(assignment.phoneId, "grid_phone_light", {
-        playerId,
-        phoneIndex,
-        color: assignment.color,
-        lit: true,
-      });
-    }
+    if (!assignment || !assignment.phoneId) return;
+    this.send(assignment.phoneId, "grid_phone_light", {
+      playerId,
+      phoneIndex,
+      color: assignment.color,
+      lit: true,
+    });
 
     // Broadcast to TV for real-time grid display
     this.broadcast("grid_phone_state", {
       playerId,
       phoneIndex,
-      color: assignment?.color ?? GRID_COLORS[0],
+      color: assignment.color,
       lit: true,
     });
   }
@@ -573,7 +602,7 @@ export default class GridTapColorsGame extends BaseGame {
 
     this.broadcast("grid_setup", {
       phoneAssignments: this.phoneAssignments,
-      concurrentPlayers: 1,
+      concurrentPlayers: this.concurrentPlayerCount,
       gameMode: "speed_tap",
       totalTaps: this.totalTaps,
       musicTrack: MUSIC_TRACK_ID,
@@ -593,7 +622,7 @@ export default class GridTapColorsGame extends BaseGame {
         displayNumber: assignment.displayNumber,
         color: assignment.color,
         groupIndex: assignment.groupIndex,
-        totalGroups: 1,
+        totalGroups: this.playerGroups.length,
         gridLayout,
       });
     }

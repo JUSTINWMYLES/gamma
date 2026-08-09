@@ -255,7 +255,7 @@ export function isHidingSpot(_col: number, _row: number): boolean {
 export function findPath(
   sx: number, sy: number,
   gx: number, gy: number,
-  maxSteps: number = 200,
+  maxSteps?: number,
 ): Vec2[] | null {
   // Convert to tile coordinates
   const startCol = Math.floor(sx);
@@ -269,6 +269,10 @@ export function findPath(
 
   const w = _currentMap.width;
   const h = _currentMap.height;
+  // BFS visits each walkable tile at most once, so the whole map bounds the
+  // search. A fixed 200-step cap silently returned "unreachable" for far
+  // corners on the 36×24 maze and froze guards mid-wander.
+  const stepsBudget = maxSteps ?? (w * h);
 
   // BFS
   const visited = new Uint8Array(w * h);
@@ -288,7 +292,7 @@ export function findPath(
   let steps = 0;
   let queueHead = 0;
 
-  while (queueHead < queue.length && steps < maxSteps) {
+  while (queueHead < queue.length && steps < stepsBudget) {
     const current = queue[queueHead++];
     steps++;
     const cr = Math.floor(current / w);

@@ -148,6 +148,12 @@ export default class HotPotatoGame extends BaseGame {
    * outlive teardown, since `_allVotesIn()` checks nulled `this.round`). */
   private _extraIntervals: ReturnType<typeof setInterval>[] = [];
 
+  /** Absolute server timestamp (ms) when the voting window closes (M21 re-sync). */
+  private votingEndsAt = 0;
+
+  /** Cached `potato_result` payload so a reconnecting phone can re-render it. */
+  private lastResultPayload: unknown = null;
+
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
   protected override async onLoad(): Promise<void> {
@@ -260,6 +266,8 @@ export default class HotPotatoGame extends BaseGame {
     this.round = null;
     this.roundResolve = null;
     this.pendingScores.clear();
+    this.votingEndsAt = 0;
+    this.lastResultPayload = null;
   }
 
   override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
@@ -309,6 +317,51 @@ export default class HotPotatoGame extends BaseGame {
     }
   }
 
+  /**
+   * M21 (theme #1): a phone refreshed mid-round missed the one-shot
+   * broadcasts. Re-send the current sub-phase state with the true remaining
+   * window (the potato phone also gets its current target again).
+   */
+  override sendRoundStateSync(client: Client): void {
+    const rd = this.round;
+    if (!rd) return;
+
+    if (!rd.exploded) {
+      const potatoPlayer = this.room.state.players.get(rd.potatoDeviceId);
+      client.send("potato_round_start", {
+        potatoDeviceId: rd.potatoDeviceId,
+        potatoDeviceName: potatoPlayer?.name ?? "Unknown",
+        timerDurationMs: Math.max(0, rd.timerEndsAt - Date.now()),
+      });
+      if (client.sessionId === rd.potatoDeviceId) {
+        const target = this.room.state.players.get(rd.targetId);
+        client.send("potato_show_target", {
+          targetId: rd.targetId,
+          targetName: target?.name ?? "Unknown",
+          passNumber: rd.passCount,
+        });
+      }
+      return;
+    }
+
+    if (rd.votingOpen) {
+      const holder = this.room.state.players.get(rd.holderId);
+      const target = this.room.state.players.get(rd.targetId);
+      client.send("potato_vote_start", {
+        holderId: rd.holderId,
+        holderName: holder?.name ?? "Unknown",
+        targetId: rd.targetId,
+        targetName: target?.name ?? "Unknown",
+        durationMs: Math.max(0, this.votingEndsAt - Date.now()),
+        serverTimestamp: Date.now(),
+      });
+      return;
+    }
+
+    // Results phase — replay the cached round result.
+    if (this.lastResultPayload) client.send("potato_result", this.lastResultPayload);
+  }
+
   // ── Input handlers ────────────────────────────────────────────────────────
 
   /**
@@ -326,6 +379,13 @@ export default class HotPotatoGame extends BaseGame {
 
     // Only the potato device can send this action
     if (client.sessionId !== rd.potatoDeviceId) return;
+
+    // Don't record a pass when fewer than 2 active players remain — previously
+    // the pass was recorded and the holder advanced *before* this check, so a
+    // 1-player round kept running with a stale target and the eventual
+    // explosion named an invalid receiver.
+    const players = this._activePlayers();
+    if (players.length < 2) return;
 
     // Record the pass
     rd.passCount++;
@@ -345,11 +405,11 @@ export default class HotPotatoGame extends BaseGame {
       passNumber: rd.passCount,
     });
 
-    // Pick a new target (excluding the current holder)
-    const players = this._activePlayers();
-    if (players.length < 2) return;
-
-    const targetRng = seededRng(stringSeed(`${this.room.state.roomCode}:${rd.roundNum}:holder`));
+    // Pick a new target (excluding the current holder). Seed per pass, not per
+    // round: the old seed `${roomCode}:${roundNum}:holder` was identical to the
+    // initial-holder seed and reused every pass, so each new target was the
+    // "first draw" of the same sequence rather than a fresh pick.
+    const targetRng = seededRng(stringSeed(`${this.room.state.roomCode}:${rd.roundNum}:pass:${rd.passCount}`));
     const newTarget = this._randomPlayerExcluding(players, [rd.holderId], targetRng);
     rd.targetId = newTarget.id;
 
@@ -458,6 +518,7 @@ export default class HotPotatoGame extends BaseGame {
     if (!rd) return;
 
     rd.votingOpen = true;
+    this.votingEndsAt = Date.now() + VOTING_DURATION_MS;
 
     const holder = this.room.state.players.get(rd.holderId);
     const target = this.room.state.players.get(rd.targetId);
@@ -562,7 +623,7 @@ export default class HotPotatoGame extends BaseGame {
 
     const loser = this.room.state.players.get(loserId);
 
-    this.broadcast("potato_result", {
+    const resultPayload = {
       loserId,
       loserName: loser?.name ?? "Unknown",
       loserPenalty: LOSER_PENALTY,
@@ -575,7 +636,10 @@ export default class HotPotatoGame extends BaseGame {
       passLeaderCount: maxPasses,
       holderVotes,
       targetVotes,
-    });
+    };
+    // Cache so sendRoundStateSync can replay it to a mid-results reconnect.
+    this.lastResultPayload = resultPayload;
+    this.broadcast("potato_result", resultPayload);
   }
 
   // ── Utilities ─────────────────────────────────────────────────────────────

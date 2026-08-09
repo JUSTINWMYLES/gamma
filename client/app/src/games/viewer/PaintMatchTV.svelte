@@ -15,6 +15,7 @@
   import type { RoomState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
   export let state: RoomState;
@@ -49,6 +50,11 @@
       const elapsed = (Date.now() - state.phaseStartedAt) / 1000;
       timeLeft = Math.max(0, state.roundDurationSecs - elapsed);
     }, 200);
+
+    // M21 (theme #1): if this TV remounted mid-round (page refresh), the one-shot
+    // `color_target` broadcast has already fired. Ask the server to re-send it
+    // so the target doesn't sit blank.
+    requestRoundState(room);
 
     unsubs.push(room.onMessage("color_target", (msg: { roundId: number; targetRGB: [number, number, number] }) => {
       targetRGB = msg.targetRGB;

@@ -18,6 +18,7 @@
    *   { action: "potato_vote", targetId }
    */
   import { onMount, onDestroy } from "svelte";
+  import { requestRoundState } from "../roundStateSync";
   import type { Room } from "colyseus.js";
   import type { PlayerState } from "../../../../shared/types";
 
@@ -246,6 +247,11 @@
   // ── Lifecycle ──────────────────────────────────────────────────
 
   onMount(() => {
+    // M21 (theme #1): if this phone remounted mid-round (page refresh), the
+    // one-shot broadcasts already fired. Ask the server to re-send the current
+    // sub-phase so we don't sit on "waiting" for the rest of the round.
+    requestRoundState(room);
+
     unsubs = [
       room.onMessage("potato_round_start", onPotatoRoundStart),
       room.onMessage("potato_show_target", onPotatoShowTarget),
