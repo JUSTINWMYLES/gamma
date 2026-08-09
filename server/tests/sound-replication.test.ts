@@ -265,6 +265,89 @@ describe("_computeScores", () => {
   });
 });
 
+// ── MP4 container parsing (§8.2) ─────────────────────────────────────────────
+
+/** Build a minimal MP4: ftyp box + moov→trak→mdia→minf→stbl→stsz. */
+function buildBox(type: string, body: Buffer): Buffer {
+  const header = Buffer.alloc(8);
+  header.writeUInt32BE(8 + body.length, 0);
+  header.write(type, 4, "latin1");
+  return Buffer.concat([header, body]);
+}
+
+function buildFakeMP4(sampleSizes: number[]): Buffer {
+  const stszBody = Buffer.alloc(12 + sampleSizes.length * 4);
+  stszBody.writeUInt32BE(0, 0); // version/flags
+  stszBody.writeUInt32BE(0, 4); // sample_size = 0 → per-sample table
+  stszBody.writeUInt32BE(sampleSizes.length, 8); // sample_count
+  sampleSizes.forEach((s, i) => stszBody.writeUInt32BE(s, 12 + i * 4));
+  const stsz = buildBox("stsz", stszBody);
+  const stbl = buildBox("stbl", stsz);
+  const minf = buildBox("minf", stbl);
+  const mdia = buildBox("mdia", minf);
+  const trak = buildBox("trak", mdia);
+  const moov = buildBox("moov", trak);
+  const ftyp = buildBox("ftyp", Buffer.from("M4A     ", "latin1"));
+  return Buffer.concat([ftyp, moov]);
+}
+
+describe("mp4 container parsing (§8.2)", () => {
+  it("extracts sample sizes from an mp4 recording by magic bytes", () => {
+    const game = new SoundReplicationGame(createRoomStub()) as any;
+    const sizes = game._extractFrameSizes(buildFakeMP4([100, 200, 300, 400, 500, 600]));
+    expect(sizes).toEqual([100, 200, 300, 400, 500, 600]);
+  });
+
+  it("detects mp4 by mimeType even without ftyp magic", () => {
+    const game = new SoundReplicationGame(createRoomStub()) as any;
+    const sizes = game._extractFrameSizes(buildFakeMP4([100, 200, 300, 400, 500, 600]), "audio/mp4");
+    expect(sizes).toEqual([100, 200, 300, 400, 500, 600]);
+  });
+
+  it("falls back to chunk-based energy for unknown containers", () => {
+    const game = new SoundReplicationGame(createRoomStub()) as any;
+    const bytes = Buffer.alloc(2_000);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 37 + 11) % 256;
+    const sizes = game._extractFrameSizes(bytes, undefined);
+    expect(sizes.length).toBeGreaterThanOrEqual(5);
+  });
+
+  it("scores an mp4 submission end-to-end", () => {
+    const room = createRoomStub();
+    const game = new SoundReplicationGame(room) as any;
+    game.attempts.set("p1", {
+      playerId: "p1",
+      playerName: "p1",
+      audioBase64: buildFakeMP4([100, 200, 300, 400, 500, 600]).toString("base64"),
+      mimeType: "audio/mp4",
+      durationSecs: 1.5,
+      similarityScore: 0,
+      energyProfile: [],
+      alignmentOffset: 0,
+      retries: 0,
+      submittedAt: Date.now(),
+    });
+    game.attempts.set("p2", {
+      playerId: "p2",
+      playerName: "p2",
+      audioBase64: "",
+      durationSecs: 0,
+      similarityScore: 0,
+      energyProfile: [],
+      alignmentOffset: 0,
+      retries: 0,
+      submittedAt: Date.now(),
+    });
+    game._computeScores();
+
+    const attempt = game.attempts.get("p1");
+    expect(attempt.energyProfile.length).toBe(20);
+    expect(attempt.similarityScore).toBeGreaterThanOrEqual(0);
+    expect(attempt.similarityScore).toBeLessThanOrEqual(100);
+    expect(game.pendingScores.get("p1")).toBeGreaterThan(50);
+  });
+});
+
 describe("scoreRound", () => {
   it("applies pending scores to player state and clears the map", () => {
     const room = createRoomStub();

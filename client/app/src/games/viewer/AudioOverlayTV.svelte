@@ -27,7 +27,9 @@
   const dispatch = createEventDispatcher<{
     musictrackchange: { trackId: "two_finger_johnny" | null };
   }>();
-  const SERVER_HTTP_BASE_URL = getServerHttpBaseUrl();
+  // §8.3: server URL resolution is async (native Preferences / web fallback);
+  // resolve in onMount before any clip playback.
+  let SERVER_HTTP_BASE_URL = "";
 
   interface Unsubscribe { (): void; }
   let unsubs: Unsubscribe[] = [];
@@ -346,6 +348,11 @@
   // ── Lifecycle ───────────────────────────────────────────────────
 
   onMount(() => {
+    // §8.3: resolve the HTTP base URL for clip playback (async now).
+    void getServerHttpBaseUrl().then((url) => {
+      SERVER_HTTP_BASE_URL = url;
+    });
+
     // M21 (theme #1): a TV that remounted mid-round missed the phase
     // broadcasts; ask the server to re-send the current phase.
     requestRoundState(room);

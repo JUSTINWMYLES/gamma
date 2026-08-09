@@ -9,18 +9,25 @@
  * 3. **Shake-to-undo suppression** — prevents the iOS "Undo Typing" popup
  *    and similar browser shake-triggered dialogs by intercepting devicemotion
  *    events during gameplay.
- * 4. **Screen wake lock** — keeps the display awake while the app is visible
- *    when the Screen Wake Lock API is available.
+ * 4. **Screen wake lock** — keeps the display awake while the app is visible.
+ *    On native (Capacitor) this uses `@capacitor-community/keep-awake`
+ *    (`UIApplication.isIdleTimerDisabled` / `FLAG_KEEP_SCREEN_ON`); in browsers
+ *    it falls back to the Screen Wake Lock API when available.
  *
  * Call `installDeviceLockdown()` once at app startup (e.g. in main.ts).
  * Call `teardownDeviceLockdown()` on app teardown (rarely needed — SPA stays alive).
  */
+
+import { Capacitor } from "@capacitor/core";
+import { KeepAwake } from "@capacitor-community/keep-awake";
 
 /** State for tracking active listeners so they can be removed. */
 let installed = false;
 let lastSingleTouchY: number | null = null;
 let wakeLockSentinel: ScreenWakeLockSentinelLike | null = null;
 let wakeLockRequestInFlight: Promise<void> | null = null;
+/** True while the native keep-awake plugin is holding the screen on. */
+let nativeWakeLockHeld = false;
 
 /**
  * Minimum acceleration magnitude (m/s²) that triggers shake-to-undo
@@ -169,6 +176,22 @@ async function requestScreenWakeLock(): Promise<void> {
     return;
   }
 
+  // Native: the keep-awake plugin maps to the reliable OS primitives
+  // (UIApplication.isIdleTimerDisabled / FLAG_KEEP_SCREEN_ON). WKWebView does
+  // not hold the web Screen Wake Lock, so this is the only path that works.
+  if (Capacitor.isNativePlatform()) {
+    if (nativeWakeLockHeld) {
+      return;
+    }
+    try {
+      await KeepAwake.keepAwake();
+      nativeWakeLockHeld = true;
+    } catch {
+      // Gracefully degrade when the plugin is unavailable.
+    }
+    return;
+  }
+
   if (wakeLockSentinel?.released) {
     detachWakeLockSentinel();
   }
@@ -213,6 +236,20 @@ async function requestScreenWakeLock(): Promise<void> {
 }
 
 async function releaseScreenWakeLock(): Promise<void> {
+  if (Capacitor.isNativePlatform()) {
+    if (!nativeWakeLockHeld) {
+      return;
+    }
+    try {
+      await KeepAwake.allowSleep();
+    } catch {
+      // Ignore release failures during teardown/backgrounding.
+    } finally {
+      nativeWakeLockHeld = false;
+    }
+    return;
+  }
+
   const sentinel = detachWakeLockSentinel();
   if (!sentinel || sentinel.released) {
     return;
@@ -245,7 +282,8 @@ function onVisibilityChange(): void {
  * - Blocks pinch-to-zoom
  * - Blocks pull-to-refresh at the top edge
  * - Suppresses shake-to-undo / browser shake dialogs
- * - Requests a screen wake lock while the page is visible (when supported)
+ * - Requests a screen wake lock while the page is visible (native keep-awake
+ *   plugin on Capacitor, Screen Wake Lock API in browsers)
  *
  * Safe to call multiple times — only installs once.
  */

@@ -112,7 +112,9 @@
     height: 720,
   };
 
-  const SERVER_HTTP_BASE_URL = getServerHttpBaseUrl();
+  // §8.3: server URL resolution is async (native Preferences / web fallback);
+  // resolve in onMount before any TTS audio playback.
+  let SERVER_HTTP_BASE_URL = "";
 
   let subPhase: SubPhase = "waiting";
   let roundSkipped = false;
@@ -379,6 +381,11 @@
   }
 
   onMount(() => {
+    // §8.3: resolve the HTTP base URL for TTS audio playback (async now).
+    void getServerHttpBaseUrl().then((url) => {
+      SERVER_HTTP_BASE_URL = url;
+    });
+
     unsubs = [
       room.onMessage("headline_submission_start", onHeadlineSubmissionStart),
       room.onMessage("headline_submission_update", onHeadlineSubmissionUpdate),

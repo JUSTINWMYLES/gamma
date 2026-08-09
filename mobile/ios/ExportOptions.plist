@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- mobile-app-design §14.2: `app-store-connect` is the current value
+	     (the deprecated `app-store` is no longer accepted). The .ipa produced
+	     with this method is uploaded to TestFlight by the private deploy repo. -->
+	<key>method</key>
+	<string>app-store-connect</string>
+</dict>
+</plist>

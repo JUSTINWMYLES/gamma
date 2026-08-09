@@ -5,11 +5,49 @@ import fs from "fs";
 import type { Plugin } from "vite";
 
 /**
- * Serve an additional static directory alongside the main publicDir.
- * Vite only supports one publicDir, so this plugin adds a second one
- * for dev (middleware) and build (copy to outDir).
+ * §8.8 (mobile-app-design): `audio/` is ~90 MB of background music + SFX.
+ * Vite only supports one publicDir, so this plugin serves extra static
+ * directories for dev (middleware) and copies them into the build output.
+ * `allow` (when given) filters which files are copied — without it, the whole
+ * dir ships and the mobile binary balloons.
+ *
+ * Two build profiles (same source, one dist):
+ *   • Web/TV build (default): ships every referenced track. The TV is a
+ *     browser; ~90 MB of music is fine to stream from the web server.
+ *   • Mobile build (VITE_MOBILE_BUILD=1): ships ONLY the SFX that actually
+ *     plays on a phone. The 15 background tracks are viewer-only (musicManager
+ *     returns null for any non-viewer role) and would be dead weight in every
+ *     phone download. Keep whip_crack.wav — Western Standoff plays it on the
+ *     player device at duel draws. This is set by mobile-release.yml and
+ *     `make ios-build`; dev (`npm run dev`) always serves the full set.
+ *
+ * Keep REFERENCED_AUDIO in sync with the app: the 15 TRACK_CONFIG files in
+ * src/lib/musicManager.ts, the SFX <audio>/new Audio() call sites, and the CC
+ * BY license file (ATTRIBUTION.txt) that must ship with the music in builds
+ * that include it. Adding an unused file here ships dead MB; adding a used one
+ * without listing it breaks playback in production.
  */
-function extraStaticDir(dir: string): Plugin {
+const REFERENCED_AUDIO = new Set([
+  // musicManager.ts TRACK_CONFIG (15 tracks — viewer-only)
+  "cloud_dancer.mp3", "discovery_hit.mp3", "farting_around.mp3",
+  "newer_wave.mp3", "zazie.mp3", "pixelland.mp3", "vivacity.mp3",
+  "le_grand_chase.mp3", "thinking_music.mp3", "the_entertainer.mp3",
+  "ouroboros.mp3", "two_finger_johnny.mp3", "pinball_spring_160.mp3",
+  "hyperfun.mp3", "celebration.mp3",
+  // SFX: SoundReplicationTV (viewer), WesternStandoff player (phone), LowballMarketplaceTV (viewer)
+  "whoosh.flac", "whip_crack.wav", "disco_clap.wav",
+  // CC BY 4.0 attribution — required with the Kevin MacLeod tracks
+  "ATTRIBUTION.txt",
+]);
+
+/** §8.8: audio that actually plays on a phone (Western Standoff draw). */
+const MOBILE_ONLY_AUDIO = new Set(["whip_crack.wav"]);
+
+/** Build-profile switch: mobile release builds ship only phone-played SFX. */
+const MOBILE_BUILD = process.env.VITE_MOBILE_BUILD === "1";
+const AUDIO_ALLOWLIST = MOBILE_BUILD ? MOBILE_ONLY_AUDIO : REFERENCED_AUDIO;
+
+function extraStaticDir(dir: string, allow?: (name: string) => boolean): Plugin {
   const absDir = resolve(__dirname, dir);
   return {
     name: "extra-static-dir",
@@ -29,6 +67,7 @@ function extraStaticDir(dir: string): Plugin {
       // Copy extra static files into the build output
       if (!fs.existsSync(absDir)) return;
       for (const file of fs.readdirSync(absDir)) {
+        if (allow && !allow(file)) continue; // §8.8: skip unreferenced assets
         const full = resolve(absDir, file);
         if (fs.statSync(full).isFile()) {
           this.emitFile({
@@ -84,7 +123,7 @@ export default defineConfig({
     svelte({
       preprocess: (await import("svelte-preprocess")).default(),
     }),
-    extraStaticDir("../../audio"),
+    extraStaticDir("../../audio", (name) => AUDIO_ALLOWLIST.has(name)),
     extraStaticDir("../../models"),
     svelteStyleCacheFallback(),
   ],

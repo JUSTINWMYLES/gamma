@@ -1,0 +1,131 @@
+name: Deploy iOS (TestFlight)
+
+# REFERENCE COPY — belongs in the PRIVATE `gamma-deploy` repo, NOT this one.
+#
+# This is the private repo's iOS release workflow (mobile-app-design §14.2/§14.3).
+# The signed .ipa is built ON THE MAC (`make ios-build` in the public repo) and
+# uploaded to THIS repo's own GitHub Release as `App.ipa` + `App.ipa.sha256`.
+# This workflow downloads it, VERIFIES the checksum, and uploads to TestFlight
+# via the App Store Connect REST API — no Apple runner needed.
+#
+# Setup (one-time, in the private repo):
+#   - Repo secrets: ASC_KEY_ID, ASC_ISSUER_ID, APP_STORE_CONNECT_API_KEY_P8
+#     (from App Store Connect → Users and Access → Integration; App Manager role
+#     is enough for uploads. Back up the .p8 in your password manager — it is
+#     downloadable only once.)
+#   - The distribution cert + provisioning profile live in the Mac keychain
+#     (that is where the build signs) — they never enter this CI.
+#
+# Trigger: manual only. NEVER pull_request / pull_request_target.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag in THIS repo holding App.ipa (e.g. v1.2.3)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  upload-testflight:
+    name: Upload IPA to TestFlight
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node (for the ASC REST upload helper)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Download signed IPA + checksum from this repo's release
+        run: |
+          set -euo pipefail
+          VERSION="${{ inputs.version }}"
+          BASE="https://github.com/JUSTINWMYLES/gamma-deploy/releases/download/$VERSION"
+          curl -fL -o App.ipa "$BASE/App.ipa"
+          curl -fL -o App.ipa.sha256 "$BASE/App.ipa.sha256"
+          ls -la App.ipa*
+
+      - name: Verify SHA-256 checksum
+        run: |
+          set -euo pipefail
+          shasum -a 256 -c App.ipa.sha256
+
+      - name: Upload to TestFlight via App Store Connect API
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_P8: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+        shell: bash
+        # Self-contained Node helper (Node 20 = global fetch + crypto.sign with
+        # dsaEncoding 'ieee-p1363' for a raw r||s ES256 JWT). Embedded here so the
+        # deploy repo stays at exactly two files. Alternative: swap this step for
+        # `fastlane pilot upload` if you later adopt fastlane.
+        run: |
+          set -euo pipefail
+          cat > /tmp/asc-upload.mjs <<'NODE'
+          import fs from "node:fs";
+          import crypto from "node:crypto";
+
+          const KEY_ID = process.env.ASC_KEY_ID;
+          const ISSUER_ID = process.env.ASC_ISSUER_ID;
+          const P8 = process.env.APP_STORE_CONNECT_API_KEY_P8;
+          const IPA = "App.ipa";
+          const API = "https://api.appstoreconnect.apple.com";
+
+          // ── ES256 JWT (App Store Connect API auth) ──────────────────────────
+          function b64url(buf) { return Buffer.from(buf).toString("base64url"); }
+          const header = b64url(JSON.stringify({ alg: "ES256", kid: KEY_ID, typ: "JWT" }));
+          const payload = b64url(JSON.stringify({
+            iss: ISSUER_ID,
+            exp: Math.floor(Date.now() / 1000) + 20 * 60, // 20 min max
+            aud: "appstoreconnect-v1",
+          }));
+          const key = crypto.createPrivateKey(P8);
+          const sig = crypto.sign("sha256", Buffer.from(`${header}.${payload}`), {
+            key, dsaEncoding: "ieee-p1363", // raw r||s — exactly what JWT ES256 needs
+          });
+          const token = `${header}.${payload}.${b64url(sig)}`;
+
+          // ── 1. Create a build upload, get the chunk operations ──────────────
+          const create = await fetch(`${API}/v1/buildUploads`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ data: { type: "buildUploads", attributes: { fileName: IPA } } }),
+          });
+          if (!create.ok) { console.error(await create.text()); process.exit(1); }
+          const created = (await create.json()).data;
+          const uploadId = created.id;
+          const ops = created.attributes.uploadOperations;
+          console.log(`Build upload ${uploadId}: ${ops.length} chunk(s), ${created.attributes.totalSize} bytes`);
+
+          // ── 2. PUT each chunk (presigned S3-style URLs) ──────────────────────
+          const buf = fs.readFileSync(IPA);
+          for (const op of ops) {
+            const start = op.offset;
+            const end = start + op.length - 1;
+            const chunk = buf.subarray(start, start + op.length);
+            const headers = {
+              "Content-Type": "application/octet-stream",
+              "Content-Length": String(chunk.length),
+              "Content-Range": `bytes ${start}-${end}/${buf.length}`,
+            };
+            for (const h of op.headers ?? []) headers[h.name] = h.value;
+            const res = await fetch(op.url, { method: op.method, headers, body: chunk });
+            if (!res.ok) { console.error(`Chunk ${op.requestIdentifier} failed:`, await res.text()); process.exit(1); }
+            console.log(`  uploaded chunk ${start}-${end}`);
+          }
+
+          // ── 3. Complete the upload ──────────────────────────────────────────
+          const done = await fetch(`${API}/v1/buildUploads/${uploadId}/complete`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          });
+          if (!done.ok) { console.error(await done.text()); process.exit(1); }
+          console.log(`Upload complete. Build appears in App Store Connect → TestFlight (${uploadId}).`);
+          NODE
+          node /tmp/asc-upload.mjs

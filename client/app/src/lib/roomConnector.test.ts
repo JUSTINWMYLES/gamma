@@ -44,30 +44,30 @@ describe("roomConnector storage", () => {
     vi.unstubAllGlobals();
   });
 
-  it("stores player profile in localStorage separately from the active session", () => {
+  it("stores player profile in localStorage separately from the active session", async () => {
     const drawing = serializeIconDesign(createEmptyIconDesign("#22c55e"));
 
     saveSavedPlayerName(" Monica ");
     saveSavedPlayerDrawing(drawing);
-    saveSession({ roomCode: "ABCD", name: "Monica", role: "player" });
+    await saveSession({ roomCode: "ABCD", name: "Monica", role: "player" });
 
     expect(loadSavedPlayerProfile()).toEqual({
       name: "Monica",
       drawing,
     });
-    expect(loadSession()).toEqual({ roomCode: "ABCD", name: "Monica", role: "player" });
+    expect(await loadSession()).toEqual({ roomCode: "ABCD", name: "Monica", role: "player" });
   });
 
-  it("clears only the active session cache", () => {
+  it("clears only the active session cache", async () => {
     const drawing = serializeIconDesign(createEmptyIconDesign("#6366f1"));
 
     saveSavedPlayerName("Monica");
     saveSavedPlayerDrawing(drawing);
-    saveSession({ roomCode: "WXYZ", name: "Monica", role: "player" });
+    await saveSession({ roomCode: "WXYZ", name: "Monica", role: "player" });
 
-    clearSession();
+    await clearSession();
 
-    expect(loadSession()).toBeNull();
+    expect(await loadSession()).toBeNull();
     expect(loadSavedPlayerProfile()).toEqual({
       name: "Monica",
       drawing,

@@ -20,6 +20,7 @@
   import type { PlayerState } from "../../../../shared/types";
   import { requestRoundState } from "../roundStateSync";
   import { getCachedMicStream, cacheMicStream } from "../../lib/permissions";
+  import { createMediaRecorder, pickRecorderMimeType } from "../../lib/recorder";
 
   export let room: Room;
   export let me: PlayerState | undefined;
@@ -269,11 +270,10 @@
     recordingStartedAt = Date.now();
     micError = "";
 
-    const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-      ? "audio/webm;codecs=opus"
-      : "audio/webm";
-
-    mediaRecorder = new MediaRecorder(mediaStream!, { mimeType });
+    // §8.1: pick a mime type the current engine actually supports (iOS
+    // WKWebView only records audio/mp4; desktop records audio/webm).
+    const mimeType = pickRecorderMimeType();
+    mediaRecorder = createMediaRecorder(mediaStream!);
 
     mediaRecorder.ondataavailable = (e) => {
       if (e.data.size > 0) audioChunks.push(e.data);
@@ -372,6 +372,9 @@
       action: "submit_recording",
       audioBase64,
       durationSecs: recordedDurationSecs,
+      // §8.1: tell the server which container we recorded so it can pick a
+      // parser (webm vs mp4) instead of assuming WebM.
+      mimeType: pickRecorderMimeType(),
     });
   }
 

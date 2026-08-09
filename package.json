@@ -5,7 +5,8 @@
   "private": true,
   "workspaces": [
     "server",
-    "client/app"
+    "client/app",
+    "mobile"
   ],
   "scripts": {
     "install:all": "npm install && npm install --workspace=server && npm install --workspace=client/app",

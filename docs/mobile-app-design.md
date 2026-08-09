@@ -13,7 +13,7 @@
 
 Gamma is a networked party-game platform: phones are controllers, a shared display (TV / laptop / projector) is the view screen, and a Node/Colyseus server brokers rooms over WebSocket. It currently ships as a web app only. This plan turns the phone role into a **native iOS + Android app** by wrapping the existing Svelte SPA in **Capacitor 8** (the current stable major), with a small set of prerequisite fixes and native-bridge plugins.
 
-**The recommendation in one sentence:** add a `mobile/` Capacitor workspace that builds the existing `client/app` bundle into native iOS (`ios/`) and Android (`android/`) projects, persist a **server URL** in a settings screen (the phone must reach the Colyseus server, and a WebView cannot auto-derive it), allowlist the WebView origins on the server, wire four native plugins (haptics, keep-awake, preferences), and fix **one game-breaking iOS bug** (MediaRecorder emits `audio/mp4` on iOS, but the server only parses WebM — Sound Replication and Audio Overlay cannot work on iPhones today).
+**The recommendation in one sentence:** add a `mobile/` Capacitor workspace that builds the existing `client/app` bundle into native iOS (`ios/`) and Android (`android/`) projects, point the app at the **centrally-hosted server** (`wss://gammagames.xyz`) by default with a server-address setting for testing/advanced use (a WebView cannot auto-derive the server URL), allowlist the WebView origins on the server, wire four native plugins (haptics, keep-awake, preferences), and fix **one game-breaking iOS bug** (MediaRecorder emits `audio/mp4` on iOS, but the server only parses WebM — Sound Replication and Audio Overlay cannot work on iPhones today).
 
 ### Why Capacitor, not alternatives
 
@@ -30,11 +30,11 @@ Capacitor's WebView is the *same* engine the web app already runs in (WKWebView 
 
 ## 2. Goal & Constraints
 
-- **Goal:** installable Android + iPhone apps that let a phone join a Gamma room as a player (and, for tablets/TVs, as a view screen) against both a LAN-hosted Colyseus server and a public one.
+- **Goal:** installable Android + iPhone apps that let a phone join a Gamma room as a player (and, for tablets/TVs, as a view screen) against the **centrally-hosted server** (`wss://gammagames.xyz`). Local/LAN hosting is a **dev/testing path only** — the store app always points at the hosted server.
 - **Constraints:**
   - Reuse the existing Svelte SPA and all game code; do not fork the client.
   - The Colyseus server continues to support the existing web client (no regression).
-  - The app must work over plain-LAN `ws://` (the primary party-use case) and `wss://` for a public host.
+  - The app connects over `wss://` to the hosted server (uniform across all device types); `ws://` LAN is used only in dev builds for local testing.
   - Must pass Apple App Review and Google Play policy (Guideline 4.2 / minimum functionality, privacy, permissions).
   - The user reviews this plan before any implementation.
 
@@ -57,7 +57,7 @@ Capacitor's WebView is the *same* engine the web app already runs in (WKWebView 
 | TTS audio proxy `/api/tts/audio/:jobId` | HTTP | News Broadcast |
 | Audio-overlay clip proxy | HTTP | Audio Overlay |
 | Klipy GIFs (News Broadcast) | HTTPS external | Optional |
-| `config.js` runtime config | HTTP, injected by Docker entrypoint | **Not present in native app** |
+| `config.js` runtime config | HTTP, injected by Docker entrypoint | **Not present in native app** — server URL baked at build time (`VITE_SERVER_URL`) |
 
 Everything else (audio files, three.js models) is bundled. So the *only* network dependency is the Colyseus server (+ external HTTPS for GIFs). Good news: no API-key distribution in the client.
 
@@ -80,8 +80,8 @@ Everything else (audio files, three.js models) is bundled. So the *only* network
 3. **MediaRecorder codec (breaks 2.5 games on iOS).** `SoundReplication.svelte:152` and `AudioOverlay.svelte:272` pick `audio/webm` only, and `new MediaRecorder(stream, {mimeType})` is called with no fallback and no try/catch. On iOS WKWebView the only supported container is `audio/mp4` → `new MediaRecorder` throws / recording never starts. The server's `registry-06-sound-replication/_extractWebMFrameSizes` (line 728) parses **Matroska/WebM** frame sizes; even if the client recorded mp4, scoring would fail. **This is the single most user-visible bug: Sound Replication, Audio Overlay, and FireMatchBlowShake's mic path are dead on iPhones.**
 4. **Haptics.** `navigator.vibrate` is unimplemented in WebKit (all iOS browsers, WKWebView). HotPotato gives iPhone players zero tactile feedback. No Capacitor plugin is wired.
 5. **Wake lock.** `deviceLockdown.ts` requests the web Screen Wake Lock, which does not reliably hold inside WKWebView (WebKit requires a host-app private SPI). Screen can sleep mid-round on iOS.
-6. **Cleartext WS on Android.** Android 9+ (API 28+) blocks `ws://` by default. Capacitor debug mode adds cleartext; a release build needs a network-security-config domain entry or `wss://`.
-7. **Local Network permission (iOS 14+).** Any connection to a LAN IP triggers the Local Network consent prompt; without `NSLocalNetworkUsageDescription` the app is *blocked from the network*, not just prompted.
+6. **Cleartext WS on Android.** Android 9+ (API 28+) blocks `ws://` by default. **Resolved by the wss-only decision (§11.2):** the release app only uses `wss://` to the hosted server, so no cleartext config is needed; dev builds already permit cleartext.
+7. **Local Network permission (iOS 14+).** Any connection to a LAN IP triggers the Local Network consent prompt. **Not a release concern** — the app connects only to the hosted server over `wss://`; LAN joins are dev/testing only (§10.1).
 8. **Bundle size.** 93 MB dist (91 MB audio). As a mobile binary this is acceptable-but-large (Play warns over 100 MB; iOS over 200 MB needs extra). Worth pruning (§8.7) but not a blocker.
 
 ---
@@ -160,7 +160,7 @@ Facts that shape the design (verified from the WebView/Capacitor research + inst
 
 ---
 
-## 6. Server URL Configuration (the key UX problem)
+## 6. Server URL Configuration (default = hosted server; settings for testing)
 
 ### 6.1 Why it must change
 
@@ -168,29 +168,33 @@ Today `colyseusClient.ts` auto-derives the server from `window.location` — bri
 
 ### 6.2 Settings UX
 
-Add a **Server settings screen** reachable from the app landing/home screen (visible to both player and view roles):
+**Default (all app-store users):** the app connects to the **centrally-hosted server** `wss://gammagames.xyz` — baked in at build time via `VITE_SERVER_URL` (unchanged mechanism). No address entry on first run; the app just works.
 
-- **Primary input:** server address. Accepts three forms:
-  - `192.168.1.5:2567` (LAN, most common party use)
+**Advanced / testing:** a **Server settings screen** (reachable from the app landing/home screen, visible to both roles) lets a developer or power user point the app at a different server — e.g. a local laptop server for testing:
+
+- **Custom address field.** Accepts three forms:
+  - `192.168.1.5:2567` (LAN, dev/testing)
   - `ws://192.168.1.5:2567` / `wss://games.example.com/ws` (explicit protocol)
   - a bare hostname `roomserver.local:2567`
 - **Normalization rule:** bare host:port → `ws://host:port` for LAN; if the user types `https://` → `wss://`; if no port → assume `2567` for LAN, `/ws` for a public hostname. Store the **normalized** URL, not the raw text.
 - **Test connection button** — attempts a short WebSocket handshake (a real `colyseus.js` `getAvailableRooms` or a raw `ws` ping) and shows green/red with the server's response, without joining a room.
-- **Saved presets:** remember the last N successful addresses (drop-down). "Public server" preset configurable at build time via `VITE_SERVER_URL` (unchanged mechanism) — useful for the App Review demo server (§15.2).
-- **First-run flow:** on first launch with no saved address, show a "Where is your game server?" prompt with a short explainer and the address field (gate the iOS Local Network prompt behind this user action — required by App Review practice).
-- **View role:** same screen (a tablet view screen also needs the server address).
+- **"Use default server" reset** — one tap returns to `wss://gammagames.xyz`.
+- **Saved presets:** remember the last N successful custom addresses (drop-down).
+- **First-run flow:** no server prompt. On first launch the app connects to the default server; the settings screen is tucked under a small "server" link for those who need it. (No iOS Local Network prompt is needed — the app never scans or joins LAN in release.)
+- **View role:** same screen (a tablet view screen also uses the default server).
 
 ### 6.3 Persistence & resolution order (client change)
 
-Replace the synchronous top-level `resolveServerUrl()` with an **async, two-phase** resolver:
+Replace the synchronous top-level `resolveServerUrl()` with an **async resolver**:
 
 ```
 Phase A (native, async):  await Preferences.get("gamma-server-url")
-   └─ if set and reachable → use it
-Phase B (web fallbacks, unchanged semantics):
+   └─ if set (user override in Settings) → use it
+Phase B (default):        VITE_SERVER_URL build define
+   └─ wss://gammagames.xyz in release builds (baked in at build time)
+Phase C (web fallbacks, unchanged semantics):
    └─ window.__GAMMA_CONFIG__.serverUrl
    └─ __SERVER_URL__ build define
-   └─ import.meta.env.VITE_SERVER_URL
    └─ auto-derive from window.location (web only; no-op in WebView)
 ```
 
@@ -232,8 +236,8 @@ onAuth(client: Client, options: JoinOptions, request?: IncomingMessage): boolean
 - `http://localhost` (Android cleartext/dev scheme)
 
 Options:
-- **For self-hosted/LAN (the primary case):** set `ALLOWED_ORIGINS` in the server env to include the WebView origins. E.g. `ALLOWED_ORIGINS=capacitor://localhost,https://localhost,http://localhost,http://localhost:5173`.
-- **For the managed k8s deployment:** the operator injects `ALLOWED_ORIGINS`; update the default/Helm value to include the two WebView origins. Document in `docs/security.md` (currently says WebView origins are rejected — this section supersedes it).
+- **For the managed k8s deployment (the primary case):** the operator injects `ALLOWED_ORIGINS`; update the default/Helm value to include the WebView origins. E.g. `ALLOWED_ORIGINS=capacitor://localhost,https://localhost,http://localhost,http://localhost:5173`. Document in `docs/security.md` (currently says WebView origins are rejected — this section supersedes it).
+- **For a local test server:** same env var — set `ALLOWED_ORIGINS` to include the WebView origins so dev builds can join.
 
 No change to the no-Origin ⇒ allow rule (keeps curl/health probes and any future native SDK working).
 
@@ -372,7 +376,7 @@ What the WebView gives you for free vs. what needs a plugin/native config. All i
 | **Device motion/orientation** | ✅ (+permission) | ✅ Capacitor auto-grants; needs `NSMotionUsageDescription` | ✅ no gate | Info.plist key only (§8.6) |
 | **Mic + MediaRecorder** | ✅ | ✅ 14.3+; **`audio/mp4` only**; needs `NSMicrophoneUsageDescription` | ✅ needs `RECORD_AUDIO` + runtime grant | codec fix (§8.1/8.2) + permissions (§10/§11) |
 | **Record + play simultaneously** | ✅ | ⚠️ fragile (separate-process audio session; can mute playback) | ✅ | test; if broken, use iOS 17 `navigator.audioSession.type='play-and-record'` or a native mic plugin |
-| **LAN `ws://` WebSocket** | ✅ | ⚠️ needs Local Network consent + ATS nuance; `ws://` to raw IP OK (ATS exempts IP literals) | ⚠️ cleartext blocked 9+; needs network-security-config | permission strings (§10.1) + network config (§11.2) |
+| **LAN `ws://` WebSocket (dev/testing only)** | ✅ | ⚠️ needs Local Network consent + ATS nuance; `ws://` to raw IP OK (ATS exempts IP literals) | ⚠️ cleartext blocked 9+; dev builds only | release is `wss://` to the hosted server — no LAN config needed (§11.2) |
 | **AudioContext** | ✅ | ⚠️ muted when Silent switch on (iOS 16.3+ regression); HTML `<audio>` ignores the switch | ✅ | prefer HTMLAudio for SFX in WebView, or set `navigator.audioSession.type='playback'` (iOS 17+) |
 | **CORS origin** | your host | `capacitor://localhost` | `https://localhost` | allowlist server (§7.2) |
 | **fetch to `http://` LAN (mixed content)** | blocked in secure context | blocked | allowed w/ cleartext | use `ws://` not `http://` fetch; TTS/overlay proxies go through the same host |
@@ -382,7 +386,7 @@ What the WebView gives you for free vs. what needs a plugin/native config. All i
 
 1. Vibration on iOS → zero feedback without Haptics plugin. **Fix: §8.4.**
 2. Mic recording → works on iOS 14.3+ but **mp4-only**; server must accept it. **Fix: §8.1/8.2.**
-3. LAN `ws://192.168.x.x` → needs Local Network consent (iOS) + cleartext config (Android). **Fix: §7.2/§10.1/§11.2.**
+3. LAN `ws://192.168.x.x` → dev/testing only; release uses `wss://` to the hosted server, so no Local Network consent or cleartext config is needed. **Fix: §11.2 (wss-only).**
 4. Screen wake → unreliable in WKWebView; use native plugin. **Fix: §8.5.**
 5. Motion → needs `NSMotionUsageDescription` + user gesture. **Fix: §8.6.**
 6. Silent switch → Web Audio muted on silent; choose HTMLAudio or `audioSession.type`. **Fix: §9.**
@@ -398,19 +402,16 @@ All in `mobile/ios/App/App/Info.plist` (plus Capacitor's generated files). The `
 ```xml
 <key>NSMicrophoneUsageDescription</key>
 <string>Gamma records a short audio clip (only during Sound Replication / Audio
-  Overlay rounds) and sends it to the other players on your local network so
-  they can imitate it. Recordings are not stored.</string>
+  Overlay rounds) and sends it to the game server so the other players can
+  imitate it. Recordings are not stored.</string>
 <key>NSMotionUsageDescription</key>
 <string>Gamma uses motion sensors for tilt and shake controls in some games.</string>
-<key>NSLocalNetworkUsageDescription</key>
-<string>Gamma connects to a game server on your network so your phone can join a
-  party room shown on the TV. Choose the server address in Settings.</string>
 ```
 
-- `NSLocalNetworkUsageDescription` is **mandatory** for LAN joins; the prompt must be triggered by a user action (our Settings screen / "Join" button). Do **not** silently scan the network.
-- Do **not** add `NSBonjourServices` unless we later do mDNS auto-discovery (out of scope; keep prompt minimal).
-- **App Transport Security:** no ATS exception needed for raw IP literals (`ws://192.168.x.x` is exempt on iOS 10+). For local *hostnames* (`roomserver.local`) add `NSAllowsLocalNetworking` (do **not** use `NSAllowsArbitraryLoads`). For a public host, require `wss://` (ATS blocks cleartext to public hosts).
-- **Android cleartext has no iOS equivalent beyond ATS** — iOS simply does not block `ws://` to LAN IPs.
+- `NSLocalNetworkUsageDescription` is **not required** — the release app connects only to the hosted server over `wss://` and never joins the LAN. (If you ever test a release build against a local server, add it then.)
+- Do **not** add `NSBonjourServices` (no mDNS in v1).
+- **App Transport Security:** the release app uses `wss://` to the hosted server — ATS-clean, no exceptions. (Dev builds testing a local server: raw IP literals `ws://192.168.x.x` are ATS-exempt on iOS 10+; local *hostnames* would need `NSAllowsLocalNetworking` — do **not** use `NSAllowsArbitraryLoads`.)
+- **Android cleartext has no iOS equivalent beyond ATS** — iOS simply does not block `ws://` to LAN IPs (dev-only anyway).
 
 ### 10.2 Privacy manifest (required iOS 17+, App Review 2024+)
 
@@ -442,36 +443,23 @@ All in `mobile/android/`. Committed, hand-edited.
 - `MODIFY_AUDIO_SETTINGS`: fixes the "Unable to select communication device!" error on some devices when recording while audio plays.
 - **Do NOT declare** `ACCESS_LOCAL_NETWORK` / `NEARBY_WIFI_DEVICES` (see §11.4).
 
-### 11.2 Cleartext traffic / network security config
+### 11.2 Cleartext traffic — **wss-only release, no cleartext flag**
 
-Android 9+ blocks `ws://` in release builds. **Do not** use global `android:usesCleartextTraffic="true"` (deprecated for API 38+, sloppy). Use a **network security config** allowlisting only the game-server hosts:
+**Decision (2026-08-09):** the release app connects **only over `wss://`** to the hosted server (`gammagames.xyz`). Android 9+ blocks `ws://` in release builds, but the app never uses `ws://` in release — so **no `android:usesCleartextTraffic` flag and no network security config are needed.** This is the most device-compatible posture: every device type (phones, tablets, TVs, laptops) connects identically over `wss://`, with no per-device cleartext exceptions.
 
-`mobile/android/app/src/main/res/xml/network_security_config.xml`:
-```xml
-<network-security-config>
-  <base-config cleartextTrafficPermitted="false" />
-  <domain-config cleartextTrafficPermitted="true">
-    <!-- LAN party servers the user configures; add your known hosts/IPs -->
-    <domain includeSubdomains="false">192.168.1.5</domain>
-  </domain-config>
-</network-security-config>
-```
-
-**Problem:** LAN IPs are dynamic/unknown in advance. Two practical approaches:
-1. Ship with a small set of documented LAN ranges allowed (e.g., `192.168.0.0/16`, `10.0.0.0/8`, `172.16.0.0/12` — Android network security config supports CIDR ranges via `<domain>`? **No** — it matches hostnames, not ranges). The reliable options are:
-   - **`server.cleartext: true` in `capacitor.config.ts`** — Capacitor sets `android:usesCleartextTraffic="true"` and the `networkSecurityConfig` to permit localhost + cleartext for dev. For a party app whose whole point is arbitrary LAN servers, this is the pragmatic choice; it is exactly what debug builds already do.
-   - Prefer `wss://` for any public/server-managed deployment.
-2. **Recommendation:** ship release with `server.cleartext: true` **and** document that production deployments should offer `wss://`. Rationale: LAN party play is the core use case and the server host is user-chosen; a global cleartext flag on a game app with no login/private data is acceptable and consistent with the app's purpose. Note in store review notes that all data is LAN-local party-game traffic. (If policy friction appears, narrow via network security config with the operator-injected server host.)
+- **Local testing** (laptop server over `ws://192.168.x.x:2567`) happens in **dev builds** — Capacitor's debug mode already permits cleartext (`server.cleartext: true` in `capacitor.config.ts` applies to debug; verify it does not leak into release). The Settings screen's custom address is how a dev build points at the laptop.
+- **If you ever need a release build to reach a local server** (e.g. a venue with no internet), add a network security config allowlisting that host then — it is a small, additive change, not a v1 requirement.
+- **Do not** use global `android:usesCleartextTraffic="true"` (deprecated for API 38+, sloppy).
 
 ### 11.3 Target API level
 
 - Google Play requires **target API 36 (Android 16)** for new apps/updates effective **Aug 31, 2026**. Set `targetSdk = 36`, `compileSdk = 36` in `mobile/android/app/build.gradle` (Capacitor 8 defaults align; verify).
-- **Android 16 Local Network Protections (LNP): opt-in only** at API 36 — no new permission required to connect to LAN IPs today. Do **not** declare `ACCESS_LOCAL_NETWORK` (it's an API 37+ permission). Budget a follow-up: when we must target **API 37**, LNP becomes mandatory and we'll need the `ACCESS_LOCAL_NETWORK` runtime permission (NEARBY_DEVICES group) or an NsdManager system picker. Track this as a known future requirement, not a 2026 blocker.
+- **Android 16 Local Network Protections (LNP):** irrelevant for the release app — it never connects to LAN IPs (wss-only). Do **not** declare `ACCESS_LOCAL_NETWORK`. If a future release build ever needs LAN (self-hosted fallback), LNP at API 37+ would require the `ACCESS_LOCAL_NETWORK` runtime permission (NEARBY_DEVICES group) or an NsdManager system picker — track as a known future requirement, not a 2026 blocker.
 
 ### 11.4 Signing (Android)
 
-- Generate `release.keystore` once (`keytool -genkey -v -keystore release.keystore -alias gamma -keyalg RSA -keysize 2048 -validity 10000`); base64 it into a CI secret; configure `signingConfigs.release` reading env (`KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`). Never commit the keystore.
-- `versionCode` from CI run number (see §14.4).
+- Generate `release.keystore` once (`keytool -genkey -v -keystore release.keystore -alias gamma -keyalg RSA -keysize 2048 -validity 10000`); **store it in the private deploy repo + a password-manager backup — never in the public `gamma` repo.** The public repo builds an *unsigned* AAB; the deploy repo signs post-build with `jarsigner` (§14.1/14.3). Play App Signing uses a dedicated upload key.
+- `versionCode` from `git rev-list --count HEAD` (see §14.4).
 
 ---
 
@@ -479,9 +467,9 @@ Android 9+ blocks `ws://` in release builds. **Do not** use global `android:uses
 
 Minimal, deliberate — the SPA already does the heavy lifting.
 
-1. **Server settings screen** (§6.2) — accessible from the landing/home of both roles. Shows current address, edit field, test-connection, saved presets, and the privacy-relevant copy for mic/local-network.
-2. **First-run onboarding** — "Join a room on your TV" + server address field + permission consent (mic + motion) already exists in LobbyScreen; keep the native permission requests in the same flow.
-3. **Connection error overlay** — improve the existing error screen to distinguish *"can't reach server at X"* (offered "change server address") from room-level errors. This is the app's most important failure state.
+1. **Server settings screen** (§6.2) — advanced/testing only. Shows the current server (default `wss://gammagames.xyz`), a custom-address field, test-connection, saved presets, and a "use default server" reset.
+2. **First-run onboarding** — "Join a room on your TV" + permission consent (mic + motion) already exists in LobbyScreen; keep the native permission requests in the same flow. No server address entry — the app connects to the default server.
+3. **Connection error overlay** — improve the existing error screen to distinguish *"can't reach gammagames.xyz"* (offered "retry" + "change server address" for testing) from room-level errors. This is the app's most important failure state.
 4. **View-screen mode on tablets** — the SPA already supports view role; no change beyond ensuring the server-settings screen is reachable. Landscape orientation on tablet is handled by existing CSS.
 5. **Safe-area / notch** — Capacitor injects a viewport-fit=cover-capable WebView; add safe-area insets (env(safe-area-inset-*)) to the app's top bars so the player HUD clears the Dynamic Island/notch. Small CSS pass.
 6. **Haptics on key moments** — beyond HotPotato, consider subtle haptics for round-start/end and WesternStandoff shots (optional polish).
@@ -499,83 +487,148 @@ Minimal, deliberate — the SPA already does the heavy lifting.
 
 | Device | iOS version | Key checks |
 |---|---|---|
-| iPhone 12+ | iOS 18.x | mic recording (mp4) end-to-end; motion; vibration (Haptics); screen wake; LAN join; background→reconnect; Silent switch audio behavior |
+| iPhone 12+ | iOS 18.x | mic recording (mp4) end-to-end; motion; vibration (Haptics); screen wake; `wss://` join to hosted server; background→reconnect; Silent switch audio behavior |
 | iPhone (older) | iOS 15/16 | same, plus `navigator.audioSession` absence paths |
-| Android Pixel/OnePlus | Android 14–16 | cleartext `ws://` join; RECORD_AUDIO runtime grant; vibration; wake |
+| Android Pixel/OnePlus | Android 14–16 | `wss://` join to hosted server; RECORD_AUDIO runtime grant; vibration; wake |
 | Tablet (view role) | iOS/Android | join_code view; landscape; server settings |
 
 ### 13.3 LAN test harness
 
-- A dev script that starts the Colyseus server on `0.0.0.0:2567` and prints the machine's LAN IP; the app's Test-connection button validates reachability.
-- Automatable end-to-end: Playwright already drives the web client; for the native app, add a **smoke test on CI** that boots the built Android app in an emulator (Capacitor supports `npx cap run android`) against a CI-hosted server and asserts a join. iOS simulator smoke is a follow-up (macOS runner).
+- A dev script that starts the Colyseus server on `0.0.0.0:2567` and prints the machine's LAN IP; a dev build's Test-connection button validates reachability. (Release builds always use the hosted server.)
+- Automatable end-to-end: Playwright already drives the web client; for the native app, add a **smoke test on CI** that boots the built Android app in an emulator (Capacitor supports `npx cap run android`) against a CI-hosted server and asserts a join. iOS simulator smoke is a **local** follow-up (the Mac's Xcode simulator), since there are no Apple CI runners.
 - Manual party test: 2+ phones + 1 TV/laptop, over Wi-Fi, for the full game catalog (at least the mic/motion/vibrate games).
 
 ---
 
 ## 14. CI/CD & Distribution
 
-### 14.1 Build pipeline (GitHub Actions)
+### 14.0 Release model (revised — no Apple runners, both stores released from one private repo)
+
+**Decision:** No Apple-hosted runners. **Both platforms are released from a single private `gamma-deploy` repo**; the public `gamma` repo holds the code + tests and never touches the stores — its only mobile output is an **unsigned, uninstallable** build artifact. Android is **built** in GitHub Actions on `ubuntu-latest` (free) as an **unsigned** AAB (§14.1); iOS **must be built on the Mac** (macOS + Xcode are unavoidable) but the resulting signed `.ipa` is handed to the deploy repo, which owns the TestFlight upload via the App Store Connect REST API (§14.2). The deploy repo is the single place that signs and ships to both stores (§14.3). This was changed from the original all-CI design because Apple-hosted runners are cost-prohibitive, and because the public repo should never hold signing secrets.
 
 ```
-on: push to main / tag → workflow:
-  build web        → cd client/app && npm ci && npm run build   (webDir ready)
-  cap sync         → cd mobile && npx cap sync android && npx cap sync ios
-  android          → ubuntu-latest: JDK 21 + Android SDK 36 → ./gradlew bundleRelease → .aab
-  ios              → macos-latest: Xcode 26 → xcodebuild archive + export (or fastlane gym)
-  upload           → r0adkll/upload-google-play (internal track) + fastlane pilot (TestFlight)
+ANDROID BUILD   (gamma repo, public — GitHub Actions, ubuntu-latest, free)
+  workflow_dispatch (manual, inputs: ref + version) →
+    build web → cap sync android → bundleRelease (UNSIGNED) →
+    publish AAB + .sha256 to GitHub Release $version
+
+IOS BUILD       (local, on the Mac — macOS/Xcode unavoidable)
+  make ios-build →
+    npm ci → build web → cap sync ios → bump version →
+    xcodebuild archive → export signed .ipa →
+    gh release create $version --repo gamma-deploy (private)
+      with App.ipa + App.ipa.sha256
+
+DEPLOY          (gamma-deploy repo, private — the only place that ships to stores)
+  deploy-android.yml (manual, input: version + track) →
+    download AAB → verify sha256 → jarsigner sign → upload to Play
+  deploy-ios.yml (manual, input: version) →
+    download .ipa → verify sha256 → upload to TestFlight via ASC REST API
 ```
 
-- **Runner split:** Android on `ubuntu-latest` (cheap); iOS on `macos-latest` (required for Xcode). If one job must do both, use macOS for both.
-- **Env setup:** either hand-roll (actions/setup-node, setup-java, ruby/setup-ruby) or use `coturiv/setup-ionic@v2` which provisions Capacitor + Android SDK + CocoaPods/SPM with caching. Hand-rolled is most transparent; recommend hand-rolled to match the repo's existing explicit CI style.
-- **Fastlane** (`maierj/fastlane-action` or ruby/setup-ruby + gem) for both platforms; it is the de-facto Capacitor standard and makes signing/upload one command.
-- `npx cap sync` = copy + update. Run **after** the web build (webDir must exist). Commit `ios/`/`android/`; the workflow only needs `npm ci → build → cap sync → native build`.
+### 14.1 Android build pipeline (GitHub Actions, this repo)
 
-### 14.2 iOS signing + TestFlight
+**Decision:** the public `gamma` repo **builds but does not sign or deploy.** It produces an **unsigned** AAB + checksum and publishes them as a GitHub Release asset. A separate **private deploy repo** (see §14.3) downloads, verifies, signs, and uploads to Play. This keeps every signing secret out of the public repo's CI entirely.
 
-- **App Store Connect API key** (Users & Access → Integration): `key_id`, `issuer_id`, `.p8` (content only downloadable once; base64 into secret). App Manager role is enough for uploads.
-- **Signing material** — two options:
-  - *Fastlane match* (recommended for a team): certs + provisioning profiles in an encrypted private git repo; CI unlocks with `MATCH_PASSWORD`, uses `readonly: true` + temp keychain (`setup_ci`).
-  - *Raw secrets* (simpler, single-dev): distribution `.p12` + provisioning profile as base64 secrets, imported into a temp keychain. No match needed.
-- **Lane** (`mobile/fastlane/Fastfile`):
-  ```ruby
-  lane :testflight do
-    setup_ci
-    app_store_connect_api_key(key_id: ENV["ASC_KEY_ID"], issuer_id: ENV["ASC_ISSUER_ID"], key_content: ENV["ASC_KEY"])
-    match(type: "appstore", readonly: true)
-    build_app(scheme: "App", export_method: "app-store")
-    upload_to_testflight(skip_waiting_for_build_processing: true)
-  end
-  ```
-- **No notarization needed** — notary only applies to Developer ID (outside App Store). TestFlight upload uses the ASC API key (via `pilot`/`altool`).
+New, **separate** workflow file `mobile-release.yml` (do NOT bolt onto the existing `release.yml`, which fires on every push and cuts Docker/GitHub releases — you must not build the app on every push).
+
+- **Triggers:** `workflow_dispatch` (manual) with inputs `ref` (the git ref to build, default `main`) and `version` (the release tag to attach to, e.g. `v1.2.3`). Optionally also `push` on `v*` tags. Never `pull_request` / `pull_request_target` (see §14.5 — fork PRs must not reach secrets).
+- **Job** on `ubuntu-latest`: checkout `ref` → setup-node + `npm ci` in `client/app` → `npm run build` with `VITE_SERVER_URL=wss://gammagames.xyz` (the default server, §6.2) → `cd mobile && npx cap sync android` → `./gradlew bundleRelease` (JDK 21 + Android SDK 36) → outputs **unsigned** `.aab` + `mapping.txt`.
+- **Publish:** compute SHA-256 of the AAB → `gh release upload "$version" app.aab app.aab.sha256 mapping.txt` (create the release if the tag's release doesn't exist). The `version` input tells it which release to attach to — the tag is created by the existing `release.yml` or manually.
+- **Env setup:** hand-rolled steps (`actions/setup-node`, `actions/setup-java`, Android SDK via the built-in runner image) — matches the repo's existing explicit CI style; avoids third-party action supply-chain surface.
+- `npx cap sync` = copy + update. Run **after** the web build (webDir must exist). Commit `mobile/android/`; the workflow only needs `npm ci → build → cap sync → gradle`.
+- **Why unsigned:** an AAB can be signed after build with `jarsigner` (§14.3). Building unsigned means this public repo holds **no keystore at all** — the strongest possible posture for a public repo.
+
+### 14.2 iOS build (local, on the Mac) + TestFlight upload (deploy repo)
+
+iOS **must be built on the Mac** — the public repo has no macOS runner, and signing is baked into the build. The Mac produces the **signed** `.ipa` and hands it to the private deploy repo, which owns the TestFlight upload. A `make ios-build` target (or `mobile/scripts/ios-build.sh`) drives the build:
+
+```bash
+# from repo root
+npm ci                          # reproducible deps
+npm run build --workspace client/app   # produces client/app/dist (webDir)
+cd mobile && npx cap sync ios
+node scripts/bump-mobile-version.mjs --build "$(git rev-list --count HEAD)"   # §14.4
+xcodebuild -workspace App.xcworkspace -scheme App -configuration Release \
+  -archivePath build/App.xcarchive archive
+xcodebuild -exportArchive -archivePath build/App.xcarchive \
+  -exportOptionsPlist ExportOptions.plist -exportPath build/ipa
+# hand the signed .ipa to the deploy repo (private) — never the public repo
+gh release create "$VERSION" build/ipa/App.ipa build/ipa/App.ipa.sha256 \
+  --repo gamma-deploy --title "iOS $VERSION" \
+  --notes "Signed .ipa for TestFlight upload"
+```
+
+- **Prerequisite (confirmed):** the Mac has only Command Line Tools today — install the full **Xcode** (App Store, ~7 GB) + accept the license + install iOS platform. Then the one-time `xcodebuild -runFirstLaunch` / Xcode → Settings → Components to fetch the iOS simulator/runtime if you want simulator smoke tests (not required for the archive path).
+- **Signing:** with local builds, **skip Fastlane match entirely** — use Xcode automatic signing with your Apple Developer account (cert + provisioning profile live in the Mac keychain), or manual Distribution cert. Only a plain `ExportOptions.plist` with `method: app-store-connect` is needed.
+- **App Store Connect API key** (Users & Access → Integration): `key_id`, `issuer_id`, `.p8` (content downloadable once; store in your password manager). App Manager role is enough for uploads. The `.p8` is needed by the **deploy repo** for the TestFlight upload (§14.3) — it is a secret there, never in the public repo's CI.
+- **No notarization needed** — notary only applies to Developer ID (outside App Store). TestFlight upload via the ASC REST API (§14.3) uses the API key.
 - `ExportOptions.plist` uses `app-store-connect` (current value), not the deprecated `app-store`.
+- **Why this is safe:** the signed `.ipa` goes only to the **private** deploy repo (or straight to TestFlight) — it is never published to the public repo, where anyone could download and install it. The `.p8` lives in the private deploy repo + password manager, never in the public repo's CI.
 
-### 14.3 Android signing + Play internal
+**Why the deploy-repo split for iOS (decided 2026-08-09):** the user wants **one place that owns all store releases**, for consistency with Android. The public repo cannot build iOS (needs macOS), so the "build here" leg stays on the Mac — but the **release** (TestFlight upload) is managed from the same private `gamma-deploy` repo as Android. This is not a security necessity like Android (the `.p8` is revocable and the cert lives in the Mac keychain regardless), but it gives a single, consistent release surface: `gamma` = code + tests, `gamma-deploy` = every store release.
 
-- Keystore base64 secret (§11.4); `signingConfigs.release` reads env.
-- **Lane:**
-  ```ruby
-  lane :play_internal do
-    gradle(task: "bundleRelease")
-    upload_to_play_store(track: "internal",
-      json_key_data: ENV["GOOGLE_PLAY_SERVICE_ACCOUNT_JSON"])
-  end
-  ```
-- **Google Play service account** with Play Developer API enabled; first-time Play setup (listing, first AAB, Data safety form) is **manual** in Play Console before API uploads work.
-- Upload `mapping.txt` alongside the AAB for crash deobfuscation; use `validate_only: true` for the first upload.
+**Fallback (if you ever want to skip the deploy repo):** the Mac can upload directly with `xcrun altool --upload-package build/ipa/App.ipa --type ios --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"` — one command, no repo round-trip. Keep this as a documented escape hatch, not the default.
+
+**Never publish a signed `.ipa` to the public repo's release** — unlike the unsigned AAB (harmless/uninstallable), a signed IPA is directly installable by anyone who downloads it. The public-release artifact path is Android-only by design.
+
+### 14.3 Deploy repo (separate, private) — the only place that ships to stores
+
+**Decision:** a small **private** repo (e.g. `gamma-deploy`) is the **single place that signs and uploads to both stores**. It has no app source — just workflows that pull a published artifact and ship it. Android artifacts come from the public `gamma` repo's GitHub Release (unsigned AAB); iOS artifacts come from the Mac (signed `.ipa`), pushed to this repo's own GitHub Release (§14.2).
+
+- **Repo contents:** `.github/workflows/deploy-android.yml` + `.github/workflows/deploy-ios.yml`; nothing else. Secrets on the repo: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` (optional if uploading manually), `ASC_KEY_ID`, `ASC_ISSUER_ID`, `APP_STORE_CONNECT_API_KEY_P8`.
+- **Workflow `deploy-android.yml`** — trigger: `workflow_dispatch` with input `version` (e.g. `v1.2.3`) and `track` (internal / beta / production):
+  1. Download `https://github.com/JUSTINWMYLES/gamma/releases/download/$version/gamma-$version.aab` (public repo → no auth needed) + its `.sha256`.
+  2. **Verify the checksum** before doing anything with it.
+  3. Decode `ANDROID_KEYSTORE_BASE64` → `jarsigner -keystore upload.keystore -storepass "$ANDROID_KEYSTORE_PASSWORD" gamma-$version.aab "$ANDROID_KEY_ALIAS"` (Play App Signing upload key; an unsigned AAB is signable post-build this way).
+  4. Upload: `r0adkll/upload-google-play` action (with `service_account_json`, `aab_file`, `track`) **or** `gplay upload --track-name internal`, **or** skip CI upload and drop the signed AAB into Play Console's web UI.
+- **Workflow `deploy-ios.yml`** — trigger: `workflow_dispatch` with input `version`:
+  1. Download the signed `.ipa` + `.sha256` from **this repo's own** GitHub Release `$version` (created by the Mac in §14.2).
+  2. **Verify the checksum.**
+  3. Upload to TestFlight via the **App Store Connect REST API** (`POST /v1/buildUploads`) using `ASC_KEY_ID` / `ASC_ISSUER_ID` / `APP_STORE_CONNECT_API_KEY_P8` — works from `ubuntu-latest`, no Apple runner needed. (Or `fastlane pilot` if you later want it.)
+- **Trigger options:**
+  - *Manual in deploy repo (recommended):* a human types `v1.2.3` → ship. No cross-repo tokens.
+  - *Automatic via `repository_dispatch`:* gamma's `mobile-release.yml` fires a dispatch event at the private repo after publishing; requires a PAT (scoped to the deploy repo) stored as a gamma secret — adds a cross-repo secret to the public repo, so only worth it if shipping often.
+- **Google Play service account** with Play Developer API enabled; first-time Play setup (listing, first AAB, Data safety form) is **manual** in Play Console before API uploads work. Upload `mapping.txt` alongside the AAB for crash deobfuscation; `validate_only: true` on the first upload.
+- **Keystore backup:** back the keystore up in your password manager — Play requires the same key forever; losing it means you can never update the app.
 
 ### 14.4 Versioning
 
 Capacitor does **not** propagate versions to native projects. Add `mobile/scripts/bump-mobile-version.mjs` that, from `--version`/`--build` args, sets:
 - Android: `versionName` + `versionCode` in `android/app/build.gradle`
 - iOS: `CFBundleShortVersionString` + `CFBundleVersion` in `ios/App/App/Info.plist` (or `MARKETING_VERSION`/`CURRENT_PROJECT_VERSION` in project.pbxproj)
-- Use `GITHUB_RUN_NUMBER` as the monotonic build number for **both** platforms (both must strictly increase; keeping them identical gives one source of truth).
+- **Build number = `git rev-list --count HEAD`** (currently **151**) for **both** platforms. This is the single source of truth for a hybrid local-iOS / CI-Android setup: identical everywhere, always strictly increasing, no reliance on `GITHUB_RUN_NUMBER` (which iOS-locally never sees). Both stores require monotonically increasing build numbers.
+- Human-readable version (`versionName` / `CFBundleShortVersionString`) stays `1.0.0` → bumped per release, decoupled from the build counter.
 - (`capacitor-set-version` npm package also does this — pick one; the repo's own script is more controllable.)
+- The `version` passed to `mobile-release.yml` and to the deploy repo's workflows (`deploy-android.yml` / `deploy-ios.yml`) is the **same release tag** (`v1.2.3`), so a given tag maps 1:1 to a downloadable, shipable artifact.
 
-### 14.5 Secrets checklist (GitHub Actions / env)
+### 14.5 Security: public build repo + private deploy repo
 
-- iOS: `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_API_KEY_P8_BASE64`, `MATCH_PASSWORD` + `MATCH_GIT_URL`/`MATCH_GIT_TOKEN` (or `IOS_CERTIFICATE_P12_BASE64`, `IOS_CERTIFICATE_PASSWORD`, `IOS_PROVISIONING_PROFILE_BASE64`, `APPLE_TEAM_ID`, `IOS_KEYCHAIN_PASSWORD`).
-- Android: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`.
-- Server (unchanged): `ALLOWED_ORIGINS` extended with WebView origins (§7.2).
+The repo is **public** (`github.com/JUSTINWMYLES/gamma`). The architecture makes that safe by construction:
+
+- **The public repo holds zero signing secrets.** It builds an *unsigned* AAB. Even a fully compromised public CI build cannot leak a keystore/service-account that was never there.
+- **Never expose secrets to PRs.** GitHub does not inject secrets into fork-PR runs, and `mobile-release.yml` must **never** use `pull_request` / `pull_request_target` triggers — only `workflow_dispatch` or tag pushes on the default branch.
+- **All signing secrets live only in the private deploy repo** — Android keystore + Play service-account, and the iOS `.p8` API key. The iOS distribution cert + provisioning profile necessarily live in the Mac keychain (that's where the build signs), but the `.p8` used for uploads is a deploy-repo secret. The deploy repo should stay private and low-access.
+- **Checksum verification** in the deploy workflow guards against a tampered/corrupted AAB download (the artifact is unsigned and public by design).
+- **Keystore offline backup is mandatory** (§14.3) — treat it like the app's private key; it cannot be regenerated.
+- **Keep release workflows minimal** and only official actions; a compromised third-party action in the public build could only alter the unsigned artifact (caught by checksum) — it cannot read signing secrets.
+- Do not commit `mobile/ios/App/App/GoogleService-Info.plist` or any `.p12`/`.p8`/keystore if they ever appear (add to `.gitignore`).
+
+### 14.6 Secrets checklist (private deploy repo + local Mac)
+
+- **iOS (private deploy repo — never in the public repo):** `ASC_KEY_ID`, `ASC_ISSUER_ID`, `APP_STORE_CONNECT_API_KEY_P8` (also backed up in your password manager). Distribution cert + provisioning profile live in the **Mac keychain** (that's where the build signs) — they never enter any CI.
+- **Android (private deploy repo only — never in the public repo):** `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` (+ optional `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`).
+- **Public repo (`gamma`):** no signing secrets. (Optionally a `repository_dispatch` PAT if auto-deploy is later wanted — §14.3.)
+- **Server (unchanged):** `ALLOWED_ORIGINS` extended with WebView origins (§7.2).
+
+### 14.7 App ↔ server version compatibility (central-server model)
+
+With all app-store users pointed at the centrally-hosted server, the app and server must stay compatible. They release on different cadences (app via stores, server via this repo), so:
+
+- **Server reports its version** on join (a `version` field in the room state, or a `/version` HTTP endpoint).
+- **The app checks it** at connect: if the server is older than the app's minimum supported version, show a clear "this server is out of date — update the game server" message instead of a confusing join failure.
+- **Keep the minimum-version constant in one place** (`client/shared/`), bumped when a breaking protocol change ships.
+- In practice the user controls both, so this is a guardrail, not a feature — but it turns a silent protocol mismatch into a readable error.
 
 ---
 
@@ -583,7 +636,7 @@ Capacitor does **not** propagate versions to native projects. Add `mobile/script
 
 ### 15.1 Privacy policy + data safety (required on both stores)
 
-- Publish a privacy policy URL. **Content:** mic access and that recordings are broadcast on the LAN for a round and **not stored**; TTS text is sent to the game server; WebSocket connections to LAN/public game servers; **no accounts and no persistent server-side user data** (room state is ephemeral). Provide contact info.
+- Publish a privacy policy URL. **Content:** mic access and that recordings are transmitted to the game server (gammagames.xyz) and relayed to the shared display for a round, then **not stored**; TTS text is sent to the game server; WebSocket connections to the game server; **no accounts and no persistent server-side user data** (room state is ephemeral). Provide contact info.
 - **App Privacy / Data safety forms:**
   - Declare **"Audio Data" / "Voice or sound recordings"** — collected, used for App Functionality (because a recording is transmitted off the phone to the TV/server; safe reading).
   - Declare **User Content** for the typed TTS text.
@@ -593,10 +646,9 @@ Capacitor does **not** propagate versions to native projects. Add `mobile/script
 
 ### 15.2 App Review practical mitigations (Apple)
 
-- Reviewers **cannot join your LAN** and their test network blocks non-443 traffic. Mitigations:
-  1. Provide a **publicly reachable demo server** (wss://) during review and note it in the review notes.
-  2. Optionally support **WSS-over-443** for the public path (already the plan for public servers).
-  3. Include a short video demo (mic round + motion game + LAN join on a shared display) attached to the review.
+- Reviewers connect to the **real production server** (`wss://gammagames.xyz`) — no LAN needed, no demo-server setup. Mitigations:
+  1. Ensure the hosted server is reachable over `wss://` on 443 during review and note the URL in the review notes.
+  2. Include a short video demo (mic round + motion game + a room on a shared display) attached to the review.
 - Guideline 2.5.5 (IPv6-only networks): the public `wss://` path satisfies this; do not assume LAN-only.
 
 ### 15.3 App Store Connect / Play Console artifacts
@@ -631,15 +683,15 @@ Each phase is independently shippable and reviewable. **No phase has been implem
 - Server tests for origin policy. *Exit: web + Capacitor dev builds both join the same server.*
 
 ### Phase 3 — Server URL settings
-- §6 settings screen + first-run onboarding; async resolver in `colyseusClient.ts`; `setServerUrl`/`getServerUrl` + Preferences persistence (native) / localStorage (web).
-- Connection-error overlay distinguishes "can't reach server."
-- Test-connection button.
+- §6 default to `wss://gammagames.xyz` (baked via `VITE_SERVER_URL`); advanced settings screen + async resolver in `colyseusClient.ts`; `setServerUrl`/`getServerUrl` + Preferences persistence (native) / localStorage (web).
+- Connection-error overlay distinguishes "can't reach gammagames.xyz."
+- Test-connection button (dev builds).
 
 ### Phase 4 — Native capability wiring
 - §8.5 wake lock → keep-awake plugin (with web fallback).
 - §8.6 `NSMotionUsageDescription` + verify motion games on device.
-- §10 Info.plist keys (mic, motion, local network, ATS local networking), §10.2 privacy manifest (CA92.1).
-- §11 Android manifest (RECORD_AUDIO, MODIFY_AUDIO_SETTINGS), `server.cleartext` decision, network security config.
+- §10 Info.plist keys (mic, motion), §10.2 privacy manifest (CA92.1). No local-network key (wss-only).
+- §11 Android manifest (RECORD_AUDIO, MODIFY_AUDIO_SETTINGS). No cleartext config (wss-only, §11.2).
 - §12 safe-area insets + haptics polish.
 - On-device QA matrix (§13.2).
 
@@ -649,12 +701,14 @@ Each phase is independently shippable and reviewable. **No phase has been implem
 - Bundle-size pass (§8.8) if binary too large.
 
 ### Phase 6 — CI/CD + distribution
-- §14.1 GitHub Actions workflow (web build → cap sync → android AAB + iOS archive).
-- §14.2/14.3 signing secrets + Fastlane lanes; versioning script (§14.4).
-- First TestFlight + Play internal build from CI.
+- §14.1 `mobile-release.yml` in `gamma`: build **unsigned** AAB + checksum, publish to a GitHub Release, gated on `workflow_dispatch` (inputs: ref + version).
+- §14.3 create the **private `gamma-deploy` repo**: `deploy-android.yml` (download → verify checksum → `jarsigner` sign → upload to Play) + `deploy-ios.yml` (download `.ipa` → verify checksum → upload to TestFlight via ASC REST API); Android keystore + Play service-account + iOS `.p8` stored there.
+- §14.2 local `make ios-build` runbook (build + sign `.ipa` on the Mac, push to the deploy repo); §14.4 versioning script (`git rev-list --count HEAD` build number).
+- §14.7 app↔server version handshake (server reports version; app checks minimum).
+- First TestFlight upload (deploy repo) + Play internal upload (deploy repo).
 
 ### Phase 7 — Store submission
-- §15 privacy policy URL, data-safety/App-Privacy forms, review notes, demo server, screenshots, icons.
+- §15 privacy policy URL, data-safety/App-Privacy forms, review notes (production server URL), screenshots, icons.
 - Submit to TestFlight → App Review; Play internal → closed → production.
 
 **Total effort estimate:** Phase 0 ~1–2 days (bug fixes + tests); Phases 1–4 ~3–5 days; Phase 5–6 ~2–3 days (CI + signing friction is the unpredictable part); Phase 7 ~1–2 days + store review wait. Realistically **1–2 weeks of focused work** to first TestFlight build, plus store review latency.
@@ -666,28 +720,36 @@ Each phase is independently shippable and reviewable. **No phase has been implem
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
 | iOS MediaRecorder mp4 → server scoring mismatch | Certain (bug) | High | §8.2 fallback chunking + sample-table parser; test on device before Phase 3 |
-| App Review 2.1 "can't join your LAN" | High | Medium | Public demo server (wss://) + video + clear review notes (§15.2) |
-| Android cleartext policy blocks LAN joins in release | Medium | High | `server.cleartext` for release (party-app rationale) or operator-injected network-security-config domain (§11.2) |
-| iOS Local Network consent denied / confusing | Medium | Medium | Settings-screen-gated prompt; clear purpose string; graceful error |
+| App Review 2.1 "can't join your LAN" | Low (resolved) | Medium | Reviewers use the real production server `wss://gammagames.xyz` + video + clear review notes (§15.2) |
+| Central server outage = app unusable for store users | Low | High | Hosted server is the only path for store users; monitor + redeploy; the settings screen lets a dev point at a local server as a fallback (§6.2) |
+| App/server version mismatch (silent protocol break) | Low | Medium | §14.7 version handshake — server reports version, app checks minimum |
 | Backgrounded iOS drops WS (~6–9s) | High | Medium | ping tuning + foreground reconnect (§7.4); 30s grace covers it |
 | `onAuth` third-arg change regresses web joins | Low | High | Server unit tests; keep no-Origin ⇒ allow; verify Playwright e2e |
 | WKWebView storage eviction loses reconnect token | Medium | Low | Preferences for `gamma-session` (§8.7) |
 | Record + playback simultaneous on iOS | Medium | Medium | Test; `navigator.audioSession.type='play-and-record'` or native mic plugin if needed (§9) |
 | Bundle >100 MB Play warning | Low | Medium | §8.8 audio pruning |
 | API 37 LNP mandatory in future | Later | Medium | Track; add `ACCESS_LOCAL_NETWORK` when forced (§11.3) |
+| Android keystore lost (Play cannot update app ever) | Low | **Critical** | Offline backup in password manager + private deploy repo (§14.3) |
+| Public repo leaks signing secrets | Very low | Critical | Public repo holds **no signing secrets** (unsigned AAB); all secrets in private deploy repo / Mac (§14.5). Residual: fork PRs must not reach any secret — `workflow_dispatch`/tag triggers only |
+| Signed `.ipa` accidentally published to public release | Low | Medium | iOS artifact goes Mac → **private** deploy repo (or straight to TestFlight); never the public release (§14.2) |
+| Local iOS build drifts from CI (deps/Xcode mismatch) | Medium | Medium | `make ios-build` does `npm ci` + documents Xcode version; build number from `git rev-list --count` keeps both stores consistent (§14.2/14.4) |
+| No Xcode installed on dev Mac (prereq gap) | Certain | Blocking | Install full Xcode (App Store) before Phase 6; documented in §14.2 |
+| Human version desync between Android/iOS | Medium | Low | Single `bump-mobile-version.mjs` + shared `--build` from git count (§14.4) |
 
 ---
 
 ## 18. Open Questions for Review
 
-1. **App identity:** confirm appId/bundle-id (`com.gamma.party` placeholder) and the store name.
-2. **Android cleartext policy** (§11.2): OK with `server.cleartext: true` in release, or prefer a narrower network-security-config + wss-only posture? (Recommendation: cleartext true for the party use case.)
-3. **Demo server for App Review:** is there a publicly reachable `wss://` deployment we can point reviewers at? (Hosted k8s deployment with ingress — likely yes.)
-4. **Scope of the app:** player role only, or include view-screen role on tablets? (Recommendation: both — it's free, the SPA already does it.)
-5. **mDNS auto-discovery** ("find server on network" button) — nice-to-have later; needs `NSBonjourServices` + `ACCESS_LOCAL_NETWORK` planning. Out of v1?
+1. **App identity:** **Decided (placeholder):** appId/bundle-id `com.gamma.party` — **review before first store submission** (it is permanent once submitted). Store name TBD.
+2. **Android cleartext policy** (§11.2): **Decided (2026-08-09):** wss-only release, no cleartext flag — the app always connects to the hosted server over `wss://`; local testing uses dev builds.
+3. **Demo server for App Review:** **Resolved by the central-server model** — reviewers use the real production server `wss://gammagames.xyz` (§15.2).
+4. **Scope of the app:** **Decided:** both roles — player on phones, view-screen on tablets/TVs (the SPA already does both; different device types should be able to play).
+5. **mDNS auto-discovery** — **dropped for v1** (central-server model; no LAN discovery needed). Revisit only if a self-hosted fallback is ever added.
 6. **Haptics depth** (§8.4): HotPotato only, or a broader haptic pass across games in v1?
 7. **TTS in the app:** TTS text is typed on the TV (view screen), not the phone — confirm no phone-side TTS is needed, so the proxy is only for audio playback. (Audit says TTS input is on the TV role.)
-8. **Version/CI ownership:** confirm Fastlane is acceptable (vs raw xcodebuild/altool) and that match vs raw-cert signing preference.
+8. **Version/CI ownership:** **Decided (2026-08-09):** no Apple runners — iOS builds locally via `make ios-build` (raw `xcodebuild`, no Fastlane needed) and the `.ipa` is released from the private deploy repo; Android builds in GitHub Actions; build number = `git rev-list --count HEAD` for both platforms (§14).
+9. **Android build/deploy split:** **Decided:** `gamma` (public) builds an **unsigned** AAB + checksum into a GitHub Release; a separate **private `gamma-deploy` repo** verifies, signs, and uploads to Play — zero signing secrets in the public repo (§14.1/14.3).
+10. **iOS deploy-repo split:** **Decided (2026-08-09):** iOS release is **also managed from the private `gamma-deploy` repo**, for consistency with Android. The Mac still builds + signs the `.ipa` (macOS is unavoidable), but the TestFlight upload happens in the deploy repo via the ASC REST API. `gamma` = code + tests only; `gamma-deploy` = every store release (§14.2/14.3).
 
 ---
 

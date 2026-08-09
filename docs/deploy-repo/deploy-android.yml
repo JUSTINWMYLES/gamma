@@ -1,0 +1,95 @@
+name: Deploy Android (Google Play)
+
+# REFERENCE COPY — belongs in the PRIVATE `gamma-deploy` repo, NOT this one.
+#
+# This is the private repo's Android release workflow (mobile-app-design §14.3).
+# The public `gamma` repo builds an UNSIGNED AAB and publishes it to a GitHub
+# Release. This workflow downloads that AAB, VERIFIES its SHA-256, signs it with
+# the upload keystore (Play App Signing key), and uploads to Google Play.
+#
+# Setup (one-time, in the private repo):
+#   - Repo secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
+#     ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD, GOOGLE_PLAY_SERVICE_ACCOUNT_JSON
+#   - keystore generated once: keytool -genkey -v -keystore release.keystore
+#       -alias gamma -keyalg RSA -keysize 2048 -validity 10000
+#     then: base64 -i release.keystore   (store the base64 as the secret)
+#   - BACK UP the keystore offline (password manager). Play requires the same
+#     upload key forever; losing it means you can never update the app.
+#   - Google Play: enable the Play Developer API, create the service account,
+#     grant it "Release" access to the app, and add the app's first AAB + Data
+#     safety form manually before API uploads work.
+#
+# Trigger: manual only. NEVER pull_request / pull_request_target — this repo is
+# private, but the same rule keeps fork/PR runs away from signing secrets.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag in the public gamma repo (e.g. v1.2.3)"
+        required: true
+      track:
+        description: "Play track (internal / beta / production)"
+        required: false
+        default: "internal"
+
+permissions:
+  contents: read
+
+jobs:
+  sign-and-upload:
+    name: Sign + upload AAB
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download unsigned AAB + checksum from public gamma release
+        run: |
+          set -euo pipefail
+          VERSION="${{ inputs.version }}"
+          BASE="https://github.com/JUSTINWMYLES/gamma/releases/download/$VERSION"
+          curl -fL -o gamma-$VERSION.aab "$BASE/gamma-$VERSION.aab"
+          curl -fL -o gamma-$VERSION.aab.sha256 "$BASE/gamma-$VERSION.aab.sha256"
+          ls -la gamma-$VERSION.*
+
+      - name: Verify SHA-256 checksum (guards against tampered/corrupt download)
+        run: |
+          set -euo pipefail
+          VERSION="${{ inputs.version }}"
+          # The release publishes "<hash>  gamma-$VERSION.aab".
+          shasum -a 256 -c "gamma-$VERSION.aab.sha256"
+
+      - name: Sign with upload keystore (Play App Signing upload key)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ inputs.version }}"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > upload.keystore
+          chmod 600 upload.keystore
+          # An unsigned AAB is signable post-build with jarsigner; no apksigner
+          # step needed — Play signs with the app-signing key after upload.
+          jarsigner -keystore upload.keystore \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+            -keypass "$ANDROID_KEY_PASSWORD" \
+            "gamma-$VERSION.aab" "$ANDROID_KEY_ALIAS"
+          # Verify the signature actually took.
+          jarsigner -verify "gamma-$VERSION.aab"
+
+      - name: Upload to Google Play
+        uses: r0adkll/upload-google-play@v1
+        with:
+          service_account_json: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          package_name: com.gamma.party
+          aab_file: gamma-${{ inputs.version }}.aab
+          mapping_file_path: gamma-${{ inputs.version }}-mapping.txt
+          track: ${{ inputs.track }}
+          release_status: completed
+        env:
+          # First-ever upload: set validate_only=true to dry-run without
+          # committing, then flip it to false on the real push.
+          VALIDATE_ONLY: false

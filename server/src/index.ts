@@ -19,7 +19,7 @@ import { initTelemetry, shutdownTelemetry } from "./telemetry";
 import express from "express";
 import cors from "cors";
 import { createServer } from "http";
-import { Server } from "@colyseus/core";
+import { Server, matchMaker } from "@colyseus/core";
 import { WebSocketTransport } from "@colyseus/ws-transport";
 import { RedisPresence } from "@colyseus/redis-presence";
 import { RedisDriver } from "@colyseus/redis-driver";
@@ -145,6 +145,12 @@ async function main() {
     transport: new WebSocketTransport({
       server: httpServer,
       maxPayload: 4 * 1024 * 1024, // 4 MB – accommodates large game state payloads
+      // §7.4: mobile tolerance. Defaults are pingInterval 3000ms / pingMaxRetries
+      // 2 → a backgrounded iOS app (pongs suspended) is dropped in ~6–9s. Raising
+      // both gives the app time to survive screen-lock / brief backgrounding
+      // without spurious drops; RECONNECT_GRACE_MS (30s) still covers reconnect.
+      pingInterval: 12_000,
+      pingMaxRetries: 4,
     }),
   };
 
@@ -160,6 +166,21 @@ async function main() {
 
   /** Register all Colyseus rooms. Game plugins are loaded inside GammaRoom. */
   gameServer.define("gamma_room", GammaRoom);
+
+  // §7.3: Colyseus core intercepts /matchmake/* before Express middleware and
+  // its default handler reflects ANY origin. Override the controller so the
+  // whole HTTP+WS surface shares the same fail-closed origin policy (D19).
+  matchMaker.controller.getCorsHeaders = (req) => {
+    const origin = req.headers.origin;
+    if (!isOriginAllowed(origin, req.headers.host)) {
+      // Fail closed: no CORS headers → the browser blocks the response.
+      return {} as { [header: string]: string };
+    }
+    return {
+      "Access-Control-Allow-Origin": origin ?? "*",
+      "Access-Control-Allow-Credentials": "true",
+    };
+  };
 
   // ── Boot ───────────────────────────────────────────────────────────────────
   let sweep: ReturnType<typeof startAudioOverlaySweep> = null;

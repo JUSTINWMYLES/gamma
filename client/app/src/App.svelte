@@ -33,6 +33,8 @@
     applySavedPlayerDrawingToRoom,
   } from "./lib/roomConnector";
   import { MusicManager, type TrackId } from "./lib/musicManager";
+  import { vibrate } from "./lib/haptics";
+  import { isServerVersionCompatible, MIN_SERVER_VERSION } from "../../shared/version";
 
   // ── Shared components ─────────────────────────────────────────────
   import FloatingBackground from "./components/FloatingBackground.svelte";
@@ -41,6 +43,7 @@
 
   // ── Role selection ────────────────────────────────────────────────
   import RoleSelectScreen from "./screens/RoleSelectScreen.svelte";
+  import ServerSettingsScreen from "./screens/ServerSettingsScreen.svelte";
 
   // ── Viewer screens ────────────────────────────────────────────────
   import ViewerLobby from "./screens/viewer/LobbyScreen.svelte";
@@ -80,6 +83,8 @@
   let myId: string = "";
   let error: string = "";
   let joinError: string = "";
+  // §14.7: set when the connected server is older than MIN_SERVER_VERSION.
+  let serverVersionError: string = "";
   let connecting = false;
   let leavingVoluntarily = false;
   let showLeaveConfirm = false;
@@ -98,6 +103,8 @@
   let savedPlayerDrawing = "";
   let cachedPlayerRoomCode = "";
   let joinRoomCodePrefill = "";
+  // §6.2: advanced server-address settings (native + web dev).
+  let showServerSettings = false;
 
   // ── Music manager ─────────────────────────────────────────────────
   const music = new MusicManager();
@@ -107,6 +114,13 @@
     "registry-45-news-broadcast",
   ]);
   const handleMusicInteraction = () => music.onUserInteraction();
+
+  /** §12.3: distinguish "can't reach the server" from room-level errors. */
+  function isConnectionError(message: string): boolean {
+    return /could not reach|timed out connecting|failed to fetch|networkerror|websocket.*(closed|error)/i.test(
+      message,
+    );
+  }
 
   function refreshSavedPlayerProfile() {
     const savedProfile = loadSavedPlayerProfile();
@@ -126,7 +140,7 @@
     refreshSavedPlayerProfile();
     cachedPlayerRoomCode = normalizedRoomCode;
     joinRoomCodePrefill = normalizedRoomCode;
-    saveSession({ roomCode: normalizedRoomCode, name: name.trim(), role: "player" });
+    void saveSession({ roomCode: normalizedRoomCode, name: name.trim(), role: "player" });
   }
 
   function maybeApplySavedDrawing(roomToCustomize: Room<RoomState>) {
@@ -144,6 +158,7 @@
     phase = "lobby";
     myId = "";
     error = "";
+    serverVersionError = "";
     connecting = false;
     showLeaveConfirm = false;
     joinError = "";
@@ -160,7 +175,7 @@
     refreshSavedPlayerProfile();
 
     if (options?.clearSession !== false) {
-      clearSession();
+      void clearSession();
     }
     if (options?.clearCachedRoomCode !== false) {
       cachedPlayerRoomCode = "";
@@ -179,6 +194,24 @@
     viewerView = "join_code";
   }
 
+  /**
+   * Shared onStateChange handler. Stores the room state and enforces the
+   * §14.7 app↔server version handshake: if the server is older than this
+   * app build's minimum, surface a readable error instead of a confusing
+   * join failure.
+   */
+  function handleRoomState(s: RoomState, p: string) {
+    state = s;
+    phase = p as Phase;
+    if (!isServerVersionCompatible(s.serverVersion)) {
+      serverVersionError =
+        `This app requires a newer game server. ` +
+        `The server you connected to is running v${s.serverVersion || "unknown"}, ` +
+        `but this app build requires v${MIN_SERVER_VERSION} or newer. ` +
+        `Please update the game server.`;
+    }
+  }
+
   async function viewerJoinRoom(roomCode: string) {
     leavingVoluntarily = false;
     connecting = true;
@@ -188,7 +221,7 @@
       viewerRoomCode = roomCode.toUpperCase();
       reconnectAttempted = false;
       cleanupRoomListeners = wireRoom(r, {
-        onStateChange: (s, p) => { state = s; phase = p as Phase; },
+        onStateChange: (s, p) => handleRoomState(s, p),
         onError: (err) => void handleUnexpectedDisconnect(err),
         onLeave: (err, kicked) => void handleUnexpectedDisconnect(err, kicked),
       });
@@ -198,7 +231,7 @@
       phase = state.phase;
       viewerView = "room";
       connecting = false;
-      saveSession({ roomCode: roomCode.toUpperCase(), name: "", role: "viewer" });
+      void saveSession({ roomCode: roomCode.toUpperCase(), name: "", role: "viewer" });
     } catch (e) {
       error = `Could not join room: ${describeError(e)}`;
       connecting = false;
@@ -223,7 +256,7 @@
       const r = await doJoin(normalizedRoomCode, trimmedName);
       reconnectAttempted = false;
       cleanupRoomListeners = wireRoom(r, {
-        onStateChange: (s, p) => { state = s; phase = p as Phase; },
+        onStateChange: (s, p) => handleRoomState(s, p),
         onError: (err) => void handleUnexpectedDisconnect(err),
         onLeave: (err, kicked) => void handleUnexpectedDisconnect(err, kicked),
       });
@@ -253,7 +286,7 @@
       const r = await doHost(trimmedName);
       reconnectAttempted = false;
       cleanupRoomListeners = wireRoom(r, {
-        onStateChange: (s, p) => { state = s; phase = p as Phase; },
+        onStateChange: (s, p) => handleRoomState(s, p),
         onError: (err) => void handleUnexpectedDisconnect(err),
         onLeave: (err, kicked) => void handleUnexpectedDisconnect(err, kicked),
       });
@@ -287,7 +320,7 @@
     try {
       await onJoin(cachedPlayerRoomCode, savedPlayerName);
     } catch {
-      clearSession();
+      void clearSession();
       resetToPlayerLanding({ clearSession: false, clearCachedRoomCode: true });
       joinRoomCodePrefill = failedRoomCode;
       playerView = "join";
@@ -363,7 +396,7 @@
     showLeaveConfirm = false;
   }
 
-  onMount(() => {
+  onMount(async () => {
     music.bind(musicAudio);
 
     window.addEventListener("pointerdown", handleMusicInteraction);
@@ -372,7 +405,7 @@
 
     refreshSavedPlayerProfile();
 
-    const saved = loadSession();
+    const saved = await loadSession();
     if (saved) {
       if (saved.role === "player" && saved.roomCode && saved.name) {
         const reconnectRoomCode = saved.roomCode.toUpperCase();
@@ -462,14 +495,26 @@
   // Players in a room get the same top strip so the fixed leave/theme buttons
   // don't sit over phone HUDs (detection meter, timers, game controls).
   $: appRootClass = role === "viewer" && viewerView === "room" && state && !error
-    ? "h-screen overflow-hidden flex flex-col bg-app-base text-app-primary"
-    : `min-h-screen flex flex-col bg-app-base text-app-primary ${
+    ? "h-screen overflow-hidden flex flex-col bg-app-base text-app-primary safe-area-top safe-area-x"
+    : `min-h-screen flex flex-col bg-app-base text-app-primary safe-area-top safe-area-x ${
         role === "player" && room && state && !error ? "pt-16" : ""
       }`;
 
   // Show floating background on pre-game screens only (not during active games)
   const gamePhases: Phase[] = ["instructions", "countdown", "in_round", "round_end", "scoreboard", "game_over", "game_loading"];
   $: showBackground = !gamePhases.includes(phase);
+
+  // §12.6: subtle haptics on round start/end (native + web vibrate). A single
+  // tap when a round begins, a triple tap when it ends. Fires only on phase
+  // transitions, so reconnects that restore an in-progress phase are silent.
+  let prevHapticPhase: Phase = "lobby";
+  $: {
+    if (phase !== prevHapticPhase) {
+      if (phase === "in_round") void vibrate([30]);
+      else if (phase === "round_end") void vibrate([30, 30, 30]);
+      prevHapticPhase = phase;
+    }
+  }
 
 </script>
 
@@ -487,14 +532,14 @@
 
   <!-- Theme toggle — ALWAYS visible, including in-game, so a player stuck in a
        light-broken game can switch back to dark without leaving the room. -->
-  <div class={`fixed top-3 ${themeTogglePositionClass} z-50`}>
+  <div class={`fixed top-[calc(env(safe-area-inset-top)+0.75rem)] ${themeTogglePositionClass} z-50`}>
     <ThemeToggle />
   </div>
 
   <!-- ── Leave Room button (visible when connected to a room) ──── -->
   {#if room && state && !error}
     <button
-      class={`fixed top-3 ${leaveButtonPositionClass} z-50 w-9 h-9 flex items-center justify-center rounded-lg bg-app-overlay border border-app text-app-muted hover:text-app-primary hover:bg-app-dim active:bg-red-900 transition-colors`}
+      class={`fixed top-[calc(env(safe-area-inset-top)+0.75rem)] ${leaveButtonPositionClass} z-50 w-9 h-9 flex items-center justify-center rounded-lg bg-app-overlay border border-app text-app-muted hover:text-app-primary hover:bg-app-dim active:bg-red-900 transition-colors`}
       title="Leave room"
       aria-label="Leave room"
       on:click={() => (showLeaveConfirm = true)}
@@ -507,7 +552,7 @@
   {/if}
 
   {#if role === "viewer" && state && !error && viewerView === "room"}
-    <div class="fixed top-3 left-3 z-50 rounded-lg bg-black/60 border border-indigo-400/80 px-3 py-1.5 text-left backdrop-blur-sm">
+    <div class="fixed top-[calc(env(safe-area-inset-top)+0.75rem)] left-3 z-50 rounded-lg bg-black/60 border border-indigo-400/80 px-3 py-1.5 text-left backdrop-blur-sm">
       <p class="text-[10px] uppercase tracking-[0.2em] text-indigo-300">Room</p>
       <p class="font-mono text-base font-black tracking-[0.25em] text-yellow-300" data-testid="persistent-room-code">{state.roomCode}</p>
     </div>
@@ -549,8 +594,28 @@
     </div>
   {/if}
 
+  <!-- ── Server version mismatch (14.7) ────────────────────────────── -->
+  {#if serverVersionError}
+    <div class="flex-1 flex items-center justify-center p-6">
+      <div class="text-center space-y-4 max-w-sm">
+        <p class="text-3xl">🔄</p>
+        <p class="text-amber-400 text-xl font-bold">Server out of date</p>
+        <p class="text-app-muted text-sm">{serverVersionError}</p>
+        <div class="flex justify-center gap-3">
+          <button
+            class="px-6 py-2 bg-indigo-600 rounded-lg hover:bg-indigo-500"
+            on:click={() => { showServerSettings = true; }}
+          >Change Server</button>
+          <button
+            class="px-6 py-2 bg-app-surface-alt border border-app rounded-lg hover:bg-app-dim"
+            on:click={resetToRoleSelect}
+          >Back to Start</button>
+        </div>
+      </div>
+    </div>
+
   <!-- ── Reconnecting overlay (2.5) ────────────────────────────────── -->
-  {#if reconnecting}
+  {:else if reconnecting}
     <div class="flex-1 flex items-center justify-center p-6">
       <div class="text-center space-y-4">
         <p class="text-2xl animate-pulse text-indigo-400">Reconnecting...</p>
@@ -564,10 +629,26 @@
       <div class="text-center space-y-4">
         <p class="text-red-400 text-xl">{error}</p>
         <p class="text-app-faint text-sm">Returning to start...</p>
-        <button
-          class="px-6 py-2 bg-indigo-600 rounded-lg hover:bg-indigo-500"
-          on:click={resetToRoleSelect}
-        >Back to Start</button>
+        {#if isConnectionError(error)}
+          <p class="text-app-muted text-sm max-w-sm mx-auto">
+            Can't reach the game server. Check your connection, or point this device at a different server.
+          </p>
+          <div class="flex justify-center gap-3">
+            <button
+              class="px-6 py-2 bg-indigo-600 rounded-lg hover:bg-indigo-500"
+              on:click={() => { showServerSettings = true; }}
+            >Change Server</button>
+            <button
+              class="px-6 py-2 bg-app-surface-alt border border-app rounded-lg hover:bg-app-dim"
+              on:click={resetToRoleSelect}
+            >Back to Start</button>
+          </div>
+        {:else}
+          <button
+            class="px-6 py-2 bg-indigo-600 rounded-lg hover:bg-indigo-500"
+            on:click={resetToRoleSelect}
+          >Back to Start</button>
+        {/if}
       </div>
     </div>
 
@@ -576,6 +657,7 @@
     <RoleSelectScreen
       on:selectViewer={selectViewer}
       on:selectPlayer={selectPlayer}
+      on:server={() => (showServerSettings = true)}
     />
 
   <!-- ═══════════════════════════════════════════════════════════════ -->
@@ -670,6 +752,7 @@
         on:host={() => { playerView = "host"; error = ""; joinError = ""; }}
         on:rejoin={rejoinSavedPlayerSession}
         on:saveProfile={(event) => rememberSavedPlayerProfile(event.detail.name, event.detail.drawing)}
+        on:server={() => (showServerSettings = true)}
       />
       <div class="absolute top-4 left-4 z-50">
         <button
@@ -720,6 +803,11 @@
         <PlayerGameOver room={typedRoom} state={typedState} {me} />
       {/if}
     {/if}
+  {/if}
+
+  <!-- ── Server settings overlay (§6.2) ─────────────────────────────── -->
+  {#if showServerSettings}
+    <ServerSettingsScreen on:onClose={() => (showServerSettings = false)} />
   {/if}
 
 </div>

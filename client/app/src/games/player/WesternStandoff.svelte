@@ -3,6 +3,7 @@
   import type { Room } from "colyseus.js";
   import type { PlayerState, RoomState } from "../../../../shared/types";
   import { isMotionPermissionGrantedThisSession } from "../../lib/permissions";
+  import { vibrate } from "../../lib/haptics";
   import { requestRoundState } from "../roundStateSync";
   import RevolverModel from "../../components/RevolverModel.svelte";
 
@@ -473,6 +474,8 @@
 
   function shoot() {
     if (!isInMatch) return;
+    // §12.6: subtle double-tap haptic for the gunshot (native + web vibrate).
+    void vibrate([60, 40, 60]);
     room.send("game_input", {
       action: "standoff_shoot",
       ...latestOrientation,

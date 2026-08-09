@@ -152,7 +152,10 @@ services:
       TTS_API_TOKEN: ${TTS_API_TOKEN:-}
       # D19: browser origins allowed to connect. Compose serves the client on
       # host port 5173.
-      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:5173}
+      # §7.2: include the Capacitor WebView origins so native app builds can
+      # join a locally-hosted server for testing (iOS: capacitor://localhost,
+      # Android: https://localhost). Override with ALLOWED_ORIGINS for prod.
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:5173,capacitor://localhost,https://localhost,http://localhost}
       # 1.5: default the Audio Overlay clip store on in the full stack so
       # generated clips stream over the HTTP proxy instead of being shipped as
       # base64 through the WebSocket. The SeaweedFS service auto-creates the

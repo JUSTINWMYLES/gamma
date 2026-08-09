@@ -1,0 +1,110 @@
+name: Mobile Release
+
+# Builds an UNSIGNED Android App Bundle (AAB) from the public `gamma` repo and
+# publishes it to a GitHub Release (mobile-app-design §14.1).
+#
+# Security posture (§14.5): this public repo holds ZERO signing secrets. The
+# AAB is unsigned and uninstallable — anyone can download it, but it cannot be
+# installed. A separate PRIVATE `gamma-deploy` repo downloads the AAB, verifies
+# its SHA-256, signs it with `jarsigner`, and uploads to Google Play.
+#
+# iOS is NOT built here — it requires macOS/Xcode and is built locally on the
+# Mac (`make ios-build`, §14.2), then handed to the private deploy repo.
+#
+# Triggers: manual only (`workflow_dispatch`). NEVER `pull_request` /
+# `pull_request_target` — fork PRs must not reach any secret-bearing path.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to build (branch, tag, or SHA)"
+        required: false
+        default: "main"
+      version:
+        description: "Release tag to attach the AAB to (e.g. v1.2.3)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-aab:
+    name: Build unsigned AAB
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0 # full history for the build-number counter (§14.4)
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install root workspace dependencies
+        run: npm ci
+
+      # The release app always points at the centrally-hosted server (§6.2).
+      # VITE_SERVER_URL is the build-time default; the Server settings screen
+      # can still override it at runtime for testing.
+      #
+      # VITE_MOBILE_BUILD (§8.8): this is the phone build, so the ~89 MB of
+      # viewer-only background music is excluded — only the SFX that plays on a
+      # phone ships (whip_crack.wav). The TV/web build keeps all tracks.
+      - name: Build mobile client (release server URL, phone-only audio)
+        run: npm run build --workspace=client/app
+        env:
+          VITE_SERVER_URL: wss://gammagames.xyz
+          VITE_MOBILE_BUILD: "1"
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+        working-directory: mobile
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Bump Android version (build number = commit count)
+        run: node scripts/bump-mobile-version.mjs --version 1.0.0 --build "$(git rev-list --count HEAD)"
+
+      - name: Build unsigned release AAB
+        run: ./gradlew bundleRelease
+        working-directory: mobile/android
+
+      - name: Stage AAB + mapping + checksum
+        run: |
+          set -euo pipefail
+          VERSION="${{ inputs.version }}"
+          AAB="app/build/outputs/bundle/release/app-release.aab"
+          MAPPING="app/build/outputs/mapping/release/mapping.txt"
+          test -f "$AAB" || { echo "::error::AAB not found at $AAB"; exit 1; }
+          mkdir -p dist
+          cp "$AAB" "dist/gamma-${VERSION}.aab"
+          if [ -f "$MAPPING" ]; then cp "$MAPPING" "dist/gamma-${VERSION}-mapping.txt"; fi
+          (cd dist && shasum -a 256 "gamma-${VERSION}.aab" > "gamma-${VERSION}.aab.sha256")
+          ls -la dist
+
+      - name: Publish to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ inputs.version }}"
+          # Attach to the release for this tag; create it if the tag's release
+          # does not exist yet (the tag itself is cut by release.yml or manually).
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "Release $VERSION exists — uploading assets."
+            gh release upload "$VERSION" dist/* --clobber
+          else
+            echo "Release $VERSION does not exist — creating it."
+            gh release create "$VERSION" dist/* \
+              --title "$VERSION" \
+              --notes "Unsigned Android AAB for $VERSION. Sign + upload to Google Play from the private gamma-deploy repo (§14.3)."
+          fi

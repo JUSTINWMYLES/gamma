@@ -21,6 +21,7 @@
   import { requestRoundState } from "../roundStateSync";
   import type { Room } from "colyseus.js";
   import type { PlayerState } from "../../../../shared/types";
+  import { vibrate } from "../../lib/haptics";
 
   export let room: Room;
   export let me: PlayerState | undefined;
@@ -130,8 +131,8 @@
 
     if (iAmPotatoDevice) {
       subPhase = "i_am_potato";
-      // Vibrate to alert: you are the potato!
-      if (navigator.vibrate) navigator.vibrate([200, 100, 200, 100, 200]);
+      // Vibrate to alert: you are the potato! (§8.4 haptics polyfill)
+      void vibrate([200, 100, 200, 100, 200]);
     } else {
       subPhase = "spectating";
     }
@@ -169,15 +170,15 @@
     explodedTargetName = data.targetName;
     explodedPassCount = data.passCount;
 
-    // Vibrate on explosion
-    if (navigator.vibrate) navigator.vibrate([500, 200, 500]);
+    // Vibrate on explosion (§8.4 haptics polyfill)
+    void vibrate([500, 200, 500]);
   }
 
   function onPotatoPlaySound() {
     // SOUND_PLACEHOLDER: Replace with actual explosion/alarm sound
     // Example: new Audio('/sounds/potato-explosion.mp3').play();
     // For now, just trigger a longer vibration pattern as haptic feedback
-    if (navigator.vibrate) navigator.vibrate([100, 50, 100, 50, 300, 100, 500]);
+    void vibrate([100, 50, 100, 50, 300, 100, 500]);
   }
 
   function onPotatoVoteStart(data: {

@@ -65,9 +65,23 @@ Game plugins validate numeric inputs with `typeof x === 'number' && Number.isFin
 
 HTTP CORS is configurable via the `ALLOWED_ORIGINS` environment variable (comma-separated). The policy is **fail-closed**: when `ALLOWED_ORIGINS` is unset or empty, only requests with no `Origin` header (non-browser clients) and same-origin requests are allowed — arbitrary origins are never reflected. Set `ALLOWED_ORIGINS` explicitly in production (e.g. `https://gamma.example.com`) and in browser-based local development (e.g. `http://localhost:5173`).
 
+The `/matchmake/*` endpoints are intercepted by Colyseus core before Express middleware; the controller's `getCorsHeaders` is overridden to apply the same fail-closed policy (mobile-app-design §7.3).
+
 ### WebSocket Origin Validation
 
 `onAuth()` in `GammaRoom` applies the same fail-closed policy to the WebSocket upgrade `Origin` header: non-browser clients (no `Origin` header) are always allowed; otherwise the origin must appear in `ALLOWED_ORIGINS`, or — when it is unset — match the request `Host` (same-origin). Connections from disallowed origins are rejected with ServerError 4001.
+
+The origin is read from the third `onAuth` argument (the HTTP request), not `client.upgradeReq`, which is never populated with the installed `ws-transport@0.15.3` (mobile-app-design §7.1).
+
+### Capacitor WebView origins
+
+Native app builds (Capacitor) connect from WebView origins that are not browser origins. To let a native build join a locally-hosted server for testing, include the WebView origins in `ALLOWED_ORIGINS` (mobile-app-design §7.2):
+
+- `capacitor://localhost` (iOS)
+- `https://localhost` (Android default scheme)
+- `http://localhost` (Android cleartext/dev scheme)
+
+Example: `ALLOWED_ORIGINS=http://localhost:5173,capacitor://localhost,https://localhost,http://localhost`. Production deployments should list the public web origin plus the WebView origins.
 
 ---
 

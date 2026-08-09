@@ -24,6 +24,9 @@ export type Phase =
   | "game_over";
 
 export class RoomState extends Schema {
+  /** Server version, for the app↔server version handshake (§14.7). */
+  @type("string") serverVersion: string = "";
+
   /** Current phase of the game session. All clients react to phase changes. */
   @type("string") phase: Phase = "lobby";
 

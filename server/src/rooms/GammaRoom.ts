@@ -20,11 +20,13 @@
  */
 
 import { Room, Client, ServerError } from "@colyseus/core";
+import type { IncomingMessage } from "http";
 import { RoomState } from "../schema/RoomState";
 import { PlayerState } from "../schema/PlayerState";
 import { GameConfig } from "../schema/GameConfig";
 import { BracketState } from "../schema/BracketState";
 import { BaseGame } from "../games/BaseGame";
+import { SERVER_VERSION } from "../version";
 import { loadGame, getAvailableGames } from "../games/gameLoader";
 import { generateRoomCode } from "../utils/rng";
 import { meter, tracer } from "../telemetry";
@@ -193,6 +195,9 @@ export class GammaRoom extends Room<RoomState> {
     this.setState(new RoomState());
     this.state.roomCode = await this._generateUniqueRoomCode();
     this.state.gameConfig = new GameConfig();
+    // §14.7: report the server version so clients can guard against protocol
+    // mismatches instead of failing with a confusing join error.
+    this.state.serverVersion = SERVER_VERSION;
 
     // Expose room in Colyseus lobby (visible via monitor endpoint)
     this.setMetadata({ roomCode: this.state.roomCode });
@@ -241,12 +246,16 @@ export class GammaRoom extends Room<RoomState> {
     this._onPlayerJoin(client, options);
   }
 
-  onAuth(client: Client, options: JoinOptions): boolean {
+  onAuth(client: Client, options: JoinOptions, request?: IncomingMessage): boolean {
     // D19: fail-closed origin validation, sharing the HTTP CORS policy. When
     // ALLOWED_ORIGINS is unset, only non-browser clients (no Origin header)
     // and same-origin upgrades pass — arbitrary origins are never allowed.
-    const origin = client.upgradeReq?.headers?.origin as string | undefined;
-    const host = client.upgradeReq?.headers?.host as string | undefined;
+    //
+    // NOTE: `client.upgradeReq` is never populated with the installed
+    // ws-transport@0.15.3 + ws@7.5.10, so the origin must be read from the
+    // third `onAuth` argument (the supported hook; Room._onJoin forwards it).
+    const origin = request?.headers?.origin as string | undefined;
+    const host = request?.headers?.host as string | undefined;
     if (!isOriginAllowed(origin, host)) {
       throw new ServerError(4001, "Origin not allowed");
     }

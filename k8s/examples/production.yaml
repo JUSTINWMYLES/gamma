@@ -33,6 +33,11 @@ spec:
         value: "60"
       - name: NODE_ENV
         value: "production"
+      # §7.2: allow the Capacitor WebView origins (iOS: capacitor://localhost,
+      # Android: https://localhost) plus the web client origin. The operator
+      # joins these with commas into the server's ALLOWED_ORIGINS env var.
+      - name: ALLOWED_ORIGINS
+        value: "https://gamma.example.com,capacitor://localhost,https://localhost,http://localhost"
 
   client:
     image: ghcr.io/gamma/gamma-client:v1.0.0

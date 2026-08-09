@@ -130,6 +130,8 @@ export interface GuardState {
 }
 
 export interface RoomState {
+  /** Server version, for the app↔server version handshake (§14.7). */
+  serverVersion: string;
   phase: Phase;
   roomCode: string;
   hostSessionId: string;

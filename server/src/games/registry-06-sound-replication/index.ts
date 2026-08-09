@@ -122,6 +122,8 @@ interface PlayerAttempt {
   playerName: string;
   /** Base64-encoded audio from the player's recording. */
   audioBase64: string;
+  /** Container mime type reported by the client (webm vs mp4). §8.1. */
+  mimeType?: string;
   /** Duration of the recording in seconds (reported by client). */
   durationSecs: number;
   /** Computed similarity score 0–100. */
@@ -146,6 +148,8 @@ interface SoundReplicationInput {
   action: "submit_recording" | "retry_recording" | "ready_for_turn";
   audioBase64?: string;
   durationSecs?: number;
+  /** Container mime type reported by the client (webm vs mp4). §8.1. */
+  mimeType?: string;
 }
 
 /** Maximum allowed base64-encoded audio size (~375KB decoded, sufficient for 5s Opus). */
@@ -399,6 +403,7 @@ export default class SoundReplicationGame extends BaseGame {
           playerId: sessionId,
           playerName: player?.name ?? "Unknown",
           audioBase64,
+          mimeType: input.mimeType,
           durationSecs: input.durationSecs ?? 0,
           similarityScore: 0, // computed later
           energyProfile: [], // computed later
@@ -619,7 +624,7 @@ export default class SoundReplicationGame extends BaseGame {
 
       // Decode base64 and extract frame-level energy proxy
       const audioBytes = Buffer.from(attempt.audioBase64, "base64");
-      const frameSizes = this._extractWebMFrameSizes(audioBytes);
+      const frameSizes = this._extractFrameSizes(audioBytes, attempt.mimeType);
 
       // Build a 20-window energy profile from the frame sizes
       const rawRecordingProfile = this._buildEnergyProfile(frameSizes, 20);
@@ -716,6 +721,57 @@ export default class SoundReplicationGame extends BaseGame {
   }
 
   /**
+   * Extract frame/block sizes from a recording as an energy proxy.
+   *
+   * Dispatches on the container: WebM (Matroska/EBML) recordings from desktop
+   * browsers are parsed for SimpleBlock sizes; MP4 recordings from iOS
+   * WKWebView (audio/mp4) are parsed for sample sizes. Unknown containers
+   * fall back to byte-chunk variance. §8.2.
+   */
+  private _extractFrameSizes(data: Buffer, mimeType?: string): number[] {
+    if (this._isWebM(data, mimeType)) {
+      const frameSizes = this._extractWebMFrameSizes(data);
+      if (frameSizes.length >= 5) return frameSizes;
+    } else if (this._isMP4(data, mimeType)) {
+      const sampleSizes = this._extractMP4SampleSizes(data);
+      if (sampleSizes.length >= 5) return sampleSizes;
+    }
+
+    // Fallback: if container parsing found very few frames, use a chunking
+    // approach. This handles edge cases where the container format is
+    // slightly different or the recording is tiny.
+    return this._chunkBasedEnergy(data);
+  }
+
+  /** True if the bytes look like a WebM/Matroska stream (EBML magic). */
+  private _isWebM(data: Buffer, mimeType?: string): boolean {
+    if (mimeType && mimeType.includes("mp4")) return false;
+    if (mimeType && mimeType.includes("webm")) return true;
+    // EBML magic: 0x1A 0x45 0xDF 0xA3
+    return (
+      data.length >= 4 &&
+      data[0] === 0x1a &&
+      data[1] === 0x45 &&
+      data[2] === 0xdf &&
+      data[3] === 0xa3
+    );
+  }
+
+  /** True if the bytes look like an MP4/M4A stream (ftyp box at offset 4). */
+  private _isMP4(data: Buffer, mimeType?: string): boolean {
+    if (mimeType && mimeType.includes("webm")) return false;
+    if (mimeType && mimeType.includes("mp4")) return true;
+    // MP4 starts with a 4-byte box size followed by "ftyp".
+    return (
+      data.length >= 12 &&
+      data[4] === 0x66 && // f
+      data[5] === 0x74 && // t
+      data[6] === 0x79 && // y
+      data[7] === 0x70 //   p
+    );
+  }
+
+  /**
    * Extract frame/block sizes from a WebM (Matroska) container as an energy proxy.
    *
    * WebM uses EBML (Extensible Binary Meta Language). Audio data lives inside
@@ -741,13 +797,85 @@ export default class SoundReplicationGame extends BaseGame {
       }
     }
 
-    // Fallback: if WebM parsing found very few frames, use a chunking approach
-    // This handles edge cases where the container format is slightly different
-    if (frameSizes.length < 5) {
-      return this._chunkBasedEnergy(data);
+    return frameSizes;
+  }
+
+  /**
+   * Extract sample sizes from an MP4/M4A container as an energy proxy.
+   *
+   * MP4 audio is stored as a sequence of samples whose sizes are listed in
+   * the `stsz` (sample size) box inside the `moov`/`trak`/`mdia`/`minf`/
+   * `stbl` hierarchy. AAC uses variable bitrate, so sample size correlates
+   * with encoded energy — the same proxy the WebM path uses.
+   *
+   * We walk top-level boxes, find `moov`, then walk its children for
+   * `trak` → `mdia` → `minf` → `stbl` → `stsz`. Boxes are length-prefixed
+   * (4-byte big-endian size + 4-byte type), so this is a simple scan.
+   */
+  private _extractMP4SampleSizes(data: Buffer): number[] {
+    const sampleSizes: number[] = [];
+
+    // Find the moov box (top-level).
+    const moov = this._findBox(data, 0, "moov");
+    if (!moov) return sampleSizes;
+
+    // moov → trak → mdia → minf → stbl → stsz
+    // Each nested scan starts after the parent's 8-byte box header so we
+    // iterate the parent's children, not the parent itself.
+    const trak = this._findBox(data, moov.start + 8, "trak");
+    if (!trak) return sampleSizes;
+    const mdia = this._findBox(data, trak.start + 8, "mdia");
+    if (!mdia) return sampleSizes;
+    const minf = this._findBox(data, mdia.start + 8, "minf");
+    if (!minf) return sampleSizes;
+    const stbl = this._findBox(data, minf.start + 8, "stbl");
+    if (!stbl) return sampleSizes;
+    const stsz = this._findBox(data, stbl.start + 8, "stsz");
+    if (!stsz) return sampleSizes;
+
+    // stsz: 4 bytes version/flags, 4 bytes sample_size (0 = per-sample),
+    // 4 bytes sample_count, then sample_count × 4-byte sizes.
+    const body = stsz.start + 8; // skip box header (size + type)
+    if (body + 12 > data.length) return sampleSizes;
+
+    const uniformSize = data.readUInt32BE(body);
+    const sampleCount = data.readUInt32BE(body + 8);
+    if (sampleCount === 0 || sampleCount > 100_000) return sampleSizes;
+
+    if (uniformSize > 0) {
+      // Constant sample size — no per-sample table. Fall back to chunking.
+      return sampleSizes;
     }
 
-    return frameSizes;
+    const tableStart = body + 12;
+    const tableEnd = Math.min(tableStart + sampleCount * 4, data.length);
+    for (let i = tableStart; i + 4 <= tableEnd; i += 4) {
+      const size = data.readUInt32BE(i);
+      if (size > 0 && size < 65536) sampleSizes.push(size);
+    }
+
+    return sampleSizes;
+  }
+
+  /**
+   * Find a box with the given 4-char type at or after `start`, scanning
+   * top-level boxes only (each box is length-prefixed). Returns the byte
+   * offset of the box header, or null.
+   */
+  private _findBox(
+    data: Buffer,
+    start: number,
+    type: string,
+  ): { start: number } | null {
+    let offset = start;
+    while (offset + 8 <= data.length) {
+      const size = data.readUInt32BE(offset);
+      const boxType = data.toString("latin1", offset + 4, offset + 8);
+      if (boxType === type) return { start: offset };
+      if (size < 8) return null; // malformed
+      offset += size;
+    }
+    return null;
   }
 
   /**

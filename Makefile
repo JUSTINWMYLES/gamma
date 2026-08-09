@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-.PHONY: install dev dev-server dev-client compose-up compose-down compose-logs build docker-build docker-push tts-api-test tts-worker-check tts-health test test-unit test-e2e test-e2e-headed test-coverage smoke lint helm-lint helm-template helm-install-operator helm-uninstall-operator operator-manifests generate operator-build operator-test operator-docker-build operator-docker-push clean clean-deps help
+.PHONY: install dev dev-server dev-client compose-up compose-down compose-logs build docker-build docker-push tts-api-test tts-worker-check tts-health test test-unit test-e2e test-e2e-headed test-coverage smoke lint helm-lint helm-template helm-install-operator helm-uninstall-operator operator-manifests generate operator-build operator-test operator-docker-build operator-docker-push ios-build clean clean-deps help
 
 # ── Variables ────────────────────────────────────────────────────────────────
 # D52/L3: the release workflow pushes to ghcr.io/<owner> (the GitHub
@@ -118,6 +118,35 @@ operator-docker-build: ## Build the operator Docker image
 
 operator-docker-push: ## Push the operator Docker image
 	cd operator && make docker-push IMG=$(REGISTRY)/gamma-operator:$(TAG)
+
+# ── iOS build (local, on the Mac) ─────────────────────────────────────────────
+# mobile-app-design §14.2: iOS must be built on a Mac (macOS + Xcode are
+# unavoidable). This produces a SIGNED .ipa and hands it to the PRIVATE
+# gamma-deploy repo — never publish it to the public repo (a signed .ipa is
+# directly installable by anyone). Requires full Xcode (not just Command Line
+# Tools) + an Apple Developer account configured for automatic signing.
+#
+#   VERSION=v1.2.3 make ios-build
+#
+# The .ipa + checksum land in mobile/build/ipa/; upload them to the private
+# deploy repo's GitHub Release for TestFlight (§14.3), or use the documented
+# `xcrun altool` escape hatch to upload directly.
+ios-build: ## Build a signed iOS .ipa for TestFlight (Mac + Xcode required)
+	@test -n "$$VERSION" || { echo "Set VERSION=vX.Y.Z (the release tag)"; exit 1; }
+	npm ci
+	# VITE_MOBILE_BUILD (§8.8): phone build — exclude the viewer-only background
+	# music (~89 MB); only the phone-played SFX (whip_crack.wav) ships.
+	VITE_MOBILE_BUILD=1 npm run build --workspace=client/app
+	cd mobile && npx cap sync ios
+	node mobile/scripts/bump-mobile-version.mjs --build "$$(git rev-list --count HEAD)"
+	cd mobile/ios && xcodebuild -project App.xcodeproj -scheme App \
+		-configuration Release -archivePath build/App.xcarchive archive
+	cd mobile/ios && xcodebuild -exportArchive -archivePath build/App.xcarchive \
+		-exportOptionsPlist ExportOptions.plist -exportPath build/ipa
+	cd mobile/ios && shasum -a 256 build/ipa/App.ipa > build/ipa/App.ipa.sha256
+	@echo "Signed .ipa ready: mobile/ios/build/ipa/App.ipa"
+	@echo "Upload to the PRIVATE gamma-deploy repo (never the public repo):"
+	@echo "  gh release create $$VERSION mobile/ios/build/ipa/App.ipa mobile/ios/build/ipa/App.ipa.sha256 --repo JUSTINWMYLES/gamma-deploy --title \"iOS $$VERSION\" --notes \"Signed .ipa for TestFlight upload\""
 
 # ── Cleanup ───────────────────────────────────────────────────────────────────
 clean: ## Remove build artifacts (NOT dependencies — L10)

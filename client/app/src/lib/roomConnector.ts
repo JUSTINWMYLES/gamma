@@ -5,6 +5,8 @@
  * Extracted from App.svelte (M1).
  */
 import type { Room } from "colyseus.js";
+import { Capacitor } from "@capacitor/core";
+import { Preferences } from "@capacitor/preferences";
 import type { RoomState, ClientRole } from "../../../shared/types";
 import { joinRoom, createRoom, joinAsViewer } from "../../../shared/colyseusClient";
 import {
@@ -47,13 +49,31 @@ function normalizePlayerDrawing(raw: string | null | undefined): string {
   });
 }
 
-export function saveSession(info: SessionInfo): void {
+/**
+ * Session persistence (mobile-app-design §8.7). The reconnect token is the
+ * most critical persisted value (auto-rejoin), so on native it lives in
+ * `@capacitor/preferences` (UserDefaults / SharedPreferences) — WKWebView
+ * storage can be evicted by iOS. Web keeps using sessionStorage.
+ */
+export async function saveSession(info: SessionInfo): Promise<void> {
+  const raw = JSON.stringify(info);
+  if (Capacitor.isNativePlatform()) {
+    try { await Preferences.set({ key: SESSION_KEY, value: raw }); } catch { /* non-critical */ }
+    return;
+  }
   try {
-    sessionStorage.setItem(SESSION_KEY, JSON.stringify(info));
+    sessionStorage.setItem(SESSION_KEY, raw);
   } catch { /* quota exceeded or private browsing — non-critical */ }
 }
 
-export function loadSession(): SessionInfo | null {
+export async function loadSession(): Promise<SessionInfo | null> {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const { value } = await Preferences.get({ key: SESSION_KEY });
+      if (!value) return null;
+      return JSON.parse(value) as SessionInfo;
+    } catch { return null; }
+  }
   try {
     const raw = sessionStorage.getItem(SESSION_KEY);
     if (!raw) return null;
@@ -61,7 +81,11 @@ export function loadSession(): SessionInfo | null {
   } catch { return null; }
 }
 
-export function clearSession(): void {
+export async function clearSession(): Promise<void> {
+  if (Capacitor.isNativePlatform()) {
+    try { await Preferences.remove({ key: SESSION_KEY }); } catch { /* non-critical */ }
+    return;
+  }
   try { sessionStorage.removeItem(SESSION_KEY); } catch { /* non-critical */ }
 }
 
