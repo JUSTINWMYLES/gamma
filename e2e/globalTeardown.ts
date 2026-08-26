@@ -20,4 +20,21 @@ export default async function globalTeardown() {
   }
   // Give the processes a moment to release sockets before Playwright exits.
   await new Promise((resolve) => setTimeout(resolve, 300));
+
+  // LOW fix (orphan hardening): SIGTERM is graceful — a wedged server or vite
+  // child can ignore it and keep its ports bound, orphaning the process group
+  // for the next run. Escalate to SIGKILL after a grace window for any group
+  // that is still alive. `process.kill(-pid, 0)` probes existence without
+  // signaling; it throws once the whole group is gone.
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  for (const p of procs) {
+    if (!p.pid) continue;
+    try {
+      process.kill(-p.pid, 0); // Throws if the group no longer exists.
+      process.kill(-p.pid, "SIGKILL");
+      console.log(`[globalTeardown] SIGKILL escalation for process group ${p.pid}`);
+    } catch {
+      // Group already reaped by the SIGTERM above.
+    }
+  }
 }

@@ -91,6 +91,64 @@ describe("GammaRoom onAuth origin check (D19 / §7.1)", () => {
     ).toBe(true);
   });
 
+  it("allows same-hostname different-port (dev: Vite :5173 → server :2567 over LAN IP)", () => {
+    // The phone loads http://192.168.0.135:5173 from the host's LAN IP and opens
+    // the WS to 192.168.0.135:2567. Same hostname, different port must be
+    // allowed so dev works without hardcoding the LAN IP in ALLOWED_ORIGINS.
+    const room = createRoomHarness();
+    const client = { sessionId: "c1" } as any;
+
+    expect(
+      room.onAuth(
+        client,
+        { role: "view_screen" },
+        fakeRequest("http://192.168.0.135:5173", "192.168.0.135:2567"),
+      ),
+    ).toBe(true);
+  });
+
+  it("allows same-hostname different-port even when ALLOWED_ORIGINS is set", () => {
+    // ALLOWED_ORIGINS may list localhost + capacitor, but NOT the LAN IP. The
+    // phone's LAN-IP origin must still pass via the same-hostname rule, or dev
+    // breaks every time DHCP changes the host's IP.
+    vi.stubEnv("ALLOWED_ORIGINS", "http://localhost:5173,capacitor://localhost");
+    try {
+      const room = createRoomHarness();
+      const client = { sessionId: "c1" } as any;
+
+      expect(
+        room.onAuth(
+          client,
+          { role: "view_screen" },
+          fakeRequest("http://192.168.0.135:5173", "192.168.0.135:2567"),
+        ),
+      ).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("rejects a different-hostname origin even when the port matches the server", () => {
+    // Same-hostname is the trust boundary: a different hostname is rejected
+    // regardless of port, so an attacker on evil.example can't reach the server
+    // even if they mimic the server's port.
+    vi.stubEnv("ALLOWED_ORIGINS", "http://localhost:5173");
+    try {
+      const room = createRoomHarness();
+      const client = { sessionId: "c1" } as any;
+
+      expect(() =>
+        room.onAuth(
+          client,
+          { role: "view_screen" },
+          fakeRequest("http://evil.example:2567", "192.168.0.135:2567"),
+        ),
+      ).toThrow(ServerError);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("passes an allowed origin through to role validation", () => {
     const room = createRoomHarness();
     const client = { sessionId: "c1" } as any;

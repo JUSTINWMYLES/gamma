@@ -49,6 +49,13 @@ USER node
 
 EXPOSE 2567
 
+# D47: the release version is injected at build time (release.yml passes the
+# computed version as the VERSION build-arg). version.ts prefers SERVER_VERSION
+# over the pinned server/package.json version so the app↔server version
+# handshake reports the actual release tag.
+ARG VERSION=0.0.0
+ENV SERVER_VERSION=$VERSION
+
 ENV PORT=2567 \
     LOG_LEVEL=info \
     RECONNECT_GRACE_SECONDS=30 \

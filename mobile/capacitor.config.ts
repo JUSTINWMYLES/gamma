@@ -4,8 +4,9 @@ import type { CapacitorConfig } from "@capacitor/cli";
  * Capacitor config (mobile-app-design §5.1).
  *
  * webDir points at the built Svelte SPA. The app is bundled offline-first;
- * it only needs the network to reach a game server (wss://gammagames.xyz by
- * default, configurable in the Server settings screen).
+ * it only needs the network to reach a game server. The server URL is baked
+ * in at build time via VITE_SERVER_URL (wss://gammagames.xyz in release
+ * builds) — there is no in-app Server settings screen.
  *
  * appId is a PLACEHOLDER (com.gamma.party) — review before first store
  * submission; it is permanent once submitted.

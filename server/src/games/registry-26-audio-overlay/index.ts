@@ -57,6 +57,7 @@ import {
   buildAudioOverlayClipProxyPath,
   deleteAudioOverlayClips,
   isAudioOverlayObjectStoreEnabled,
+  normalizeAudioContentType,
   storeAudioOverlayClip,
 } from "../../utils/audioOverlayObjectStore";
 
@@ -282,6 +283,12 @@ interface GifAssignment {
   audioClipId: string | null;
   /** Client-reported audio duration in seconds, clamped server-side. */
   audioDurationSecs: number;
+  /**
+   * Container the client actually recorded (audio/webm on desktop, audio/mp4 on
+   * iOS WKWebView). Normalized against the store allowlist; used for the stored
+   * Content-Type and the TV playback data URL (LEAD fix).
+   */
+  audioMimeType: string;
 }
 
 interface RecordingWaitState {
@@ -655,6 +662,7 @@ export default class AudioOverlayGame extends BaseGame {
       gifLabel?: string;
       audioBase64?: string;
       durationSecs?: number;
+      mimeType?: string;
       targetId?: string;
       category?: string;
       query?: string;
@@ -672,7 +680,7 @@ export default class AudioOverlayGame extends BaseGame {
         this._handleGifSearch(client, input.query);
         break;
       case "submit_recording":
-        void this._handleRecordingSubmission(client, input.audioBase64, input.durationSecs);
+        void this._handleRecordingSubmission(client, input.audioBase64, input.durationSecs, input.mimeType);
         break;
       case "vote":
         this._handleVote(client, input.targetId);
@@ -904,6 +912,7 @@ export default class AudioOverlayGame extends BaseGame {
     client: Client,
     audioBase64?: string,
     durationSecs?: number,
+    mimeType?: string,
   ): Promise<void> {
     if (!this.session || !audioBase64) return;
     const player = this.room.state.players.get(client.sessionId);
@@ -952,6 +961,7 @@ export default class AudioOverlayGame extends BaseGame {
 
     assignment.audioBase64 = audioBase64;
     assignment.audioClipId = null;
+    assignment.audioMimeType = normalizeAudioContentType(mimeType);
     assignment.audioDurationSecs =
       Number.isFinite(durationSecs) && (durationSecs as number) > 0
         ? Math.min(MAX_RECORDING_CLIP_MS / 1000, durationSecs as number)
@@ -993,7 +1003,10 @@ export default class AudioOverlayGame extends BaseGame {
     clipBytes: Buffer,
   ): Promise<void> {
     try {
-      const stored = await storeAudioOverlayClip(clipBytes, "audio/webm");
+      // LEAD fix: store with the client-reported container (audio/mp4 on iOS),
+      // not a hardcoded audio/webm — otherwise stored clips are served with a
+      // mismatched Content-Type + nosniff and WebKit UAs fail to decode them.
+      const stored = await storeAudioOverlayClip(clipBytes, assignment.audioMimeType);
       if (!stored) return;
 
       if (!this.session || this.isCancelled()) {
@@ -1053,6 +1066,7 @@ export default class AudioOverlayGame extends BaseGame {
         audioBase64: "",
         audioClipId: null,
         audioDurationSecs: 0,
+        audioMimeType: "audio/webm",
       });
 
       order.push(assigneeId);
@@ -1299,6 +1313,7 @@ export default class AudioOverlayGame extends BaseGame {
       gifLabel: string;
       audioBase64?: string;
       audioClipPath?: string;
+      audioMimeType?: string;
       audioDurationMs: number;
       introDurationMs: number;
       postDurationMs: number;
@@ -1329,6 +1344,7 @@ export default class AudioOverlayGame extends BaseGame {
         audioClipPath: entry.audioClipId
           ? buildAudioOverlayClipProxyPath(entry.audioClipId)
           : undefined,
+        audioMimeType: entry.audioMimeType || undefined,
       },
       player: common,
     };
@@ -1403,7 +1419,9 @@ export default class AudioOverlayGame extends BaseGame {
   }
 
   private _createSessionRng(round: number, playerIds: string[]): () => number {
-    const seedSource = `${this.room.roomId}:${round}:${Date.now()}:${playerIds.sort().join(",")}`;
+    // LOW fix: drop the Date.now() component so the FNV hash is a pure function
+    // of room id + round + roster — deterministic and replayable per room code.
+    const seedSource = `${this.room.roomId}:${round}:${playerIds.sort().join(",")}`;
     let seed = 2166136261;
     for (let i = 0; i < seedSource.length; i++) {
       seed ^= seedSource.charCodeAt(i);

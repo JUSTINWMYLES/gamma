@@ -89,13 +89,25 @@ func (r *GammaInstanceReconciler) reconcileObjectStoreDeployment(ctx context.Con
 		},
 	}
 
+	// C36: checksum of the object-store auth Secret, stamped on the pod
+	// template so rotating the Secret rolls the Deployment (the store itself
+	// must pick up the new creds before its clients do).
+	objectStoreChecksum, err := r.objectStoreSecretChecksum(ctx, instance)
+	if err != nil {
+		return err
+	}
+
 	return r.createOrUpdate(ctx, instance, deploy, func() error {
 		deploy.Labels = labels
+		podAnnotations := map[string]string{}
+		if objectStoreChecksum != "" {
+			podAnnotations[objectStoreSecretChecksumAnnotation] = objectStoreChecksum
+		}
 		deploy.Spec = appsv1.DeploymentSpec{
 			Replicas: &replicas,
 			Selector: &metav1.LabelSelector{MatchLabels: selectorLabels},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: podAnnotations},
 				Spec: corev1.PodSpec{
 					// D8: restricted Pod Security. fsGroup 1000 makes the /data
 					// PVC group-writable by the non-root seaweedfs process.

@@ -172,19 +172,33 @@ export abstract class BaseGame {
    */
   async start(): Promise<void> {
     this.setPhase("game_loading");
-    await this.onLoad();
-    if (this.isCancelled()) return;
-
-    const ctor = this.constructor as typeof BaseGame;
-    if (ctor.hasInstructionsPhase) {
-      this.setPhase("instructions");
-      await this.waitForAllReady();
+    try {
+      await this.onLoad();
       if (this.isCancelled()) return;
-    }
 
-    await this.runRounds();
-    if (this.isCancelled()) return;
-    this.setPhase("game_over");
+      const ctor = this.constructor as typeof BaseGame;
+      if (ctor.hasInstructionsPhase) {
+        this.setPhase("instructions");
+        await this.waitForAllReady();
+        if (this.isCancelled()) return;
+      }
+
+      await this.runRounds();
+      if (this.isCancelled()) return;
+      this.setPhase("game_over");
+    } catch (err) {
+      // HIGH fix: an unhandled game exception used to propagate to GammaRoom's
+      // catch, which only logged — the room stayed wedged in its current phase
+      // with no game_over broadcast, so play_again/end_game_to_lobby were the
+      // only recovery. Set phase to game_over so clients show the scoreboard
+      // and the room can advance, then rethrow for GammaRoom to tear down the
+      // game and reset to lobby.
+      if (!this.isCancelled()) {
+        console.error(`[BaseGame] ${this.constructor.name} error:`, err);
+        this.setPhase("game_over");
+      }
+      throw err;
+    }
   }
 
   // ── Overridable hooks ─────────────────────────────────────────────────────

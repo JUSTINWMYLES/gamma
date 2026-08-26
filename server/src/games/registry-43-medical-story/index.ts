@@ -167,7 +167,8 @@ export default class MedicalStoryGame extends BaseGame {
 
   protected override async onLoad(): Promise<void> {
     for (const p of this.room.state.players.values()) {
-      p.score = 0;
+      // MEDIUM fix: do NOT zero scores here — GammaRoom preserves scores
+      // between queued games for cumulative tracking (see registry-28 note).
       p.isReady = false;
       p.isEliminated = false;
     }

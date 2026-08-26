@@ -63,6 +63,13 @@ func (r *GammaInstanceReconciler) reconcileTTSAPIDeployment(ctx context.Context,
 	// via secretKeyRef — the Deployment spec never carries the plaintext.
 	env := buildTTSEnv(instance, true)
 
+	// C36: checksum of the object-store auth Secret, stamped on the pod
+	// template so rotating the Secret rolls the Deployment.
+	objectStoreChecksum, err := r.objectStoreSecretChecksum(ctx, instance)
+	if err != nil {
+		return err
+	}
+
 	deploy := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -72,11 +79,15 @@ func (r *GammaInstanceReconciler) reconcileTTSAPIDeployment(ctx context.Context,
 
 	return r.createOrUpdate(ctx, instance, deploy, func() error {
 		deploy.Labels = labels
+		podAnnotations := map[string]string{}
+		if objectStoreChecksum != "" {
+			podAnnotations[objectStoreSecretChecksumAnnotation] = objectStoreChecksum
+		}
 		deploy.Spec = appsv1.DeploymentSpec{
 			Replicas: &replicas,
 			Selector: &metav1.LabelSelector{MatchLabels: selectorLabels},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: podAnnotations},
 				Spec: corev1.PodSpec{
 					// D8: restricted Pod Security (image runs as non-root gamma).
 					SecurityContext: restrictedPodSecurityContext(nil),
@@ -133,6 +144,13 @@ func (r *GammaInstanceReconciler) reconcileTTSWorkerDeployment(ctx context.Conte
 	// L8: REDIS_URL is mounted from the auth Secret via secretKeyRef.
 	env := buildTTSEnv(instance, false)
 
+	// C36: checksum of the object-store auth Secret, stamped on the pod
+	// template so rotating the Secret rolls the Deployment.
+	objectStoreChecksum, err := r.objectStoreSecretChecksum(ctx, instance)
+	if err != nil {
+		return err
+	}
+
 	deploy := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -142,11 +160,15 @@ func (r *GammaInstanceReconciler) reconcileTTSWorkerDeployment(ctx context.Conte
 
 	return r.createOrUpdate(ctx, instance, deploy, func() error {
 		deploy.Labels = labels
+		podAnnotations := map[string]string{}
+		if objectStoreChecksum != "" {
+			podAnnotations[objectStoreSecretChecksumAnnotation] = objectStoreChecksum
+		}
 		deploy.Spec = appsv1.DeploymentSpec{
 			Replicas: &replicas,
 			Selector: &metav1.LabelSelector{MatchLabels: selectorLabels},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: podAnnotations},
 				Spec: corev1.PodSpec{
 					// D8: restricted Pod Security (image runs as non-root gamma).
 					SecurityContext: restrictedPodSecurityContext(nil),

@@ -108,6 +108,12 @@ export default class WordBuildGame extends BaseGame {
 
   private round: RoundData | null = null;
   private roundResolve: (() => void) | null = null;
+  // CRITICAL fix: the round's own timeout, tracked separately so _handleDone can
+  // clear it when both teams finish. Previously the timeout stayed armed until
+  // teardown and its closure read `this.round` — if a NEW round started before
+  // it fired, it could mark the new round ended and resolve the new round's
+  // promise early (or double-resolve a stale one).
+  private roundTimeout: ReturnType<typeof setTimeout> | null = null;
   private usedWords: Set<string> = new Set();
   private pendingScores: Map<string, number> = new Map();
   private _extraTimers: ReturnType<typeof setTimeout>[] = [];
@@ -218,18 +224,25 @@ export default class WordBuildGame extends BaseGame {
     this.room.state.roundDurationSecs = ROUND_DURATION_SECS;
 
     // ── 5. Wait for both teams done or timeout ────────────────────────────
+    // CRITICAL fix: capture the round in a local `rd` so the timeout closure
+    // can never touch a LATER round's state. The timeout is also cleared when
+    // both teams finish (see _handleDone) so it doesn't linger and fire into a
+    // subsequent round.
+    const rd = this.round;
     await new Promise<void>((resolve) => {
       this.roundResolve = resolve;
 
       const timeout = setTimeout(() => {
-        if (this.round && !this.round.ended) {
-          this.round.ended = true;
+        if (rd && !rd.ended) {
+          rd.ended = true;
           resolve();
         }
       }, roundDurationMs);
 
+      this.roundTimeout = timeout;
       this._extraTimers.push(timeout);
     });
+    this.roundTimeout = null;
 
     // ── 6. Reveal phase ──────────────────────────────────────────────────
     this.broadcast("wb_round_reveal", {
@@ -276,6 +289,10 @@ export default class WordBuildGame extends BaseGame {
     this._extraTimers = [];
     for (const i of this._extraIntervals) clearInterval(i);
     this._extraIntervals = [];
+    if (this.roundTimeout) {
+      clearTimeout(this.roundTimeout);
+      this.roundTimeout = null;
+    }
     this.round = null;
     this.roundResolve = null;
     this.pendingScores.clear();
@@ -408,6 +425,13 @@ export default class WordBuildGame extends BaseGame {
     // Check if both teams are done
     if (rd.teamDone.size >= 2) {
       rd.ended = true;
+      // CRITICAL fix: clear the round timeout so it can't fire later and end a
+      // subsequent round (the closure now reads the captured `rd`, but a stale
+      // resolve would still be a no-op — clearing avoids the wasted timer).
+      if (this.roundTimeout) {
+        clearTimeout(this.roundTimeout);
+        this.roundTimeout = null;
+      }
       if (this.roundResolve) {
         this.roundResolve();
         this.roundResolve = null;

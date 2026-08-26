@@ -139,6 +139,16 @@ html, body, #app {
 .safe-area-bottom { padding-bottom: env(safe-area-inset-bottom); }
 .safe-area-x      { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
 
+/* ── Viewport height utilities ───────────────────────────────────────────────
+ * `100dvh` = the *visible* viewport height (browser chrome excluded). The
+ * Google app's in-app browser miscalculates `100vh` (it reports the full
+ * screen including its overlaid toolbar), which makes fixed chrome and
+ * scroll containers diverge from the visible area. dvh restores the correct
+ * height. The `100vh` line is the fallback for pre-dvh WebKit and is
+ * overridden by the `100dvh` line on supporting browsers.
+ */
+.min-h-viewport { min-height: 100vh; min-height: 100dvh; }
+
 /* ── Mobile zoom prevention ────────────────────────────────────────────────── */
 /* touch-action: manipulation allows taps and scrolls but blocks             */
 /* pinch-to-zoom and double-tap-to-zoom across the entire app.               */

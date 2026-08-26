@@ -59,6 +59,23 @@ export function releaseMicStream(): void {
   }
 }
 
+// ── Secure context ───────────────────────────────────────────────────────────
+
+/**
+ * Whether the current page is a secure context, i.e. the mic + motion sensor
+ * APIs can actually be granted here.
+ *
+ * `http://localhost` IS a secure context; a LAN IP served over plain HTTP is
+ * NOT. On a non-secure origin the sensor/mic APIs are unavailable, and on iOS
+ * Safari calling `DeviceMotionEvent.requestPermission()` from such a page can
+ * hang the native prompt — the page then stops accepting any taps (including
+ * a "Skip" button) until the request settles. Callers must skip the
+ * permission requests entirely when this returns false.
+ */
+export function isSecurePermissionContext(): boolean {
+  return typeof window === "undefined" || window.isSecureContext === true;
+}
+
 // ── Motion permission session tracking ──────────────────────────────────────
 
 // C3: the motion-granted flag was in-memory only, so a page reload or
@@ -101,9 +118,11 @@ export function isMotionPermissionGrantedThisSession(): boolean {
   if (_motionPermissionGrantedThisSession) return true;
 
   // On platforms that don't gate motion behind requestPermission, treat
-  // it as implicitly granted.
-  const motion = DeviceMotionEvent as unknown as {
-    requestPermission?: () => Promise<string>;
-  };
-  return typeof motion.requestPermission !== "function";
+  // it as implicitly granted. Guard the global: in non-DOM environments
+  // (SSR, tests) `DeviceMotionEvent` is undefined and dereferencing it
+  // throws ReferenceError.
+  const motion = (typeof DeviceMotionEvent !== "undefined" ? DeviceMotionEvent : undefined) as
+    | (typeof DeviceMotionEvent & { requestPermission?: () => Promise<string> })
+    | undefined;
+  return typeof motion?.requestPermission !== "function";
 }

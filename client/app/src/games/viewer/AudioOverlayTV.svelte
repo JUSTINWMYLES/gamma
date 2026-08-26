@@ -150,8 +150,12 @@
     });
   }
 
-  function playAudio(base64: string) {
-    playAudioSource(`data:audio/webm;base64,${base64}`);
+  function playAudio(base64: string, mimeType?: string) {
+    // LEAD fix: build the data URL with the container the client actually
+    // recorded (audio/mp4 on iOS WKWebView) instead of hardcoding audio/webm —
+    // a mismatched declared container makes WebKit UAs fail to decode.
+    const type = mimeType && mimeType.startsWith("audio/") ? mimeType : "audio/webm";
+    playAudioSource(`data:${type};base64,${base64}`);
   }
 
   function playAudioClip(path: string) {
@@ -276,6 +280,7 @@
     gifLabel: string;
     audioBase64?: string;
     audioClipPath?: string;
+    audioMimeType?: string;
     audioDurationMs: number;
     introDurationMs: number;
     postDurationMs: number;
@@ -296,7 +301,7 @@
       }
 
       if (data.audioBase64) {
-        playAudio(data.audioBase64);
+        playAudio(data.audioBase64, data.audioMimeType);
       }
     }, data.introDurationMs);
   }

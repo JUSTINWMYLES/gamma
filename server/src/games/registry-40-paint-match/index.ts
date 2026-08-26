@@ -105,6 +105,11 @@ export default class PaintMatchGame extends BaseGame {
   private roundData: RoundData | null = null;
   private previousTargets: RGB[] = [];
   private roundResults: RoundResult[] = [];
+  // Owned timer lists (the pattern used by every other registry game) so
+  // teardown clears them without reaching into BaseGame's private _timers via
+  // an unchecked cast (D48).
+  private _extraTimeouts: ReturnType<typeof setTimeout>[] = [];
+  private _extraIntervals: ReturnType<typeof setInterval>[] = [];
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -198,6 +203,10 @@ export default class PaintMatchGame extends BaseGame {
 
   override teardown(): void {
     super.teardown();
+    for (const t of this._extraTimeouts) clearTimeout(t);
+    this._extraTimeouts = [];
+    for (const i of this._extraIntervals) clearInterval(i);
+    this._extraIntervals = [];
     this.roundData = null;
     this.roundResults = [];
   }
@@ -331,8 +340,12 @@ export default class PaintMatchGame extends BaseGame {
         resolve();
       }, durationMs);
 
-      // Register for cleanup
-      this._registerTimer(timeout);
+      // Register both for cleanup in teardown (D48). The interval must be
+      // registered too: if teardown clears only the timeout, the timeout
+      // callback (which clears the interval) never fires and the interval keeps
+      // ticking until roundData becomes null.
+      this._extraTimeouts.push(timeout);
+      this._extraIntervals.push(check);
     });
   }
 
@@ -388,15 +401,5 @@ export default class PaintMatchGame extends BaseGame {
     const total = this._activePlayers().length;
     const submitted = this.roundData.submissions.size;
     this.broadcast("submit_count", { submitted, total });
-  }
-
-  /**
-   * Register a timeout for cleanup in teardown.
-   * Uses the parent class's delay mechanism indirectly — we push to
-   * the parent's timer array.
-   */
-  private _registerTimer(timer: ReturnType<typeof setTimeout>): void {
-    // Access the parent's private _timers array
-    (this as unknown as { _timers: ReturnType<typeof setTimeout>[] })._timers.push(timer);
   }
 }

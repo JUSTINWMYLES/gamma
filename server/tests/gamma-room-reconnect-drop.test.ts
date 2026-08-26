@@ -26,8 +26,11 @@ function createRoomHarness() {
     pendingReconnects: Map<string, { sessionId: string; name: string }>;
     messageRateMap: Map<string, { count: number; windowStart: number }>;
     customizeLastAt: Map<string, number>;
+    gsaLastFullStateAt: Map<string, number>;
+    roundStateLastAt: Map<string, number>;
     viewScreenSessionId: string | null;
     viewScreenSessionIds: Set<string>;
+    gsaClientIds: Set<string>;
     _slotCleanupTimers: Map<string, ReturnType<typeof setTimeout>>;
     onLeave: GammaRoom["onLeave"];
     _schedulePlayerSlotCleanup: (sessionId: string) => void;
@@ -45,10 +48,13 @@ function createRoomHarness() {
   room.pendingReconnects = new Map();
   room.messageRateMap = new Map();
   room.customizeLastAt = new Map();
+  room.gsaLastFullStateAt = new Map();
+  room.roundStateLastAt = new Map();
   room.viewScreenSessionId = null;
   // Instance fields normally initialised by the constructor (skipped here):
   // view-screen set (S65), tracked slot-cleanup timers (S14).
   room.viewScreenSessionIds = new Set();
+  room.gsaClientIds = new Set();
   room._slotCleanupTimers = new Map();
   room.allowReconnection = vi.fn();
 

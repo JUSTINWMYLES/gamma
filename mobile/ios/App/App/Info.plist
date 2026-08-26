@@ -25,7 +25,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Gamma records a short audio clip (only during Sound Replication / Audio Overlay rounds) and sends it to the game server so the other players can imitate it. Recordings are not stored.</string>
+	<string>Gamma records a short audio clip (only during Sound Replication / Audio Overlay rounds) and sends it to the game server so the other players can imitate it. Clips are kept on the server for up to 24 hours, then automatically deleted.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>Gamma uses motion sensors for tilt and shake controls in some games.</string>
 	<key>UIApplicationSceneManifest</key>

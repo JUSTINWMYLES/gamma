@@ -214,6 +214,12 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # D47: inject the computed release version so the server image reports
+          # the real tag (server/Dockerfile ARG VERSION → SERVER_VERSION env)
+          # instead of the pinned 0.1.0 in server/package.json. Harmless for the
+          # other images, which don't declare the ARG.
+          build-args: |
+            VERSION=${{ needs.version.outputs.new_version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

@@ -46,6 +46,18 @@ type GammaInstanceReconciler struct {
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses,verbs=get;list;watch;create;update;patch;delete
+// C37: these markers must stay in sync with helm/gamma-operator/templates/clusterrole.yaml.
+// The helm chart splits the role (read cluster-wide / write namespaced via a
+// self-provisioned RoleBinding), which controller-gen cannot express, so the
+// marker-derived role is intentionally a superset. The missing permissions
+// below (leader election, namespace discovery, RoleBinding self-provisioning,
+// and the 'bind' verb on the resources ClusterRole) are REQUIRED for the
+// operator to function — without them a marker-generated role cannot elect a
+// leader or provision the per-namespace RoleBinding (M10).
+// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;create;update
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,verbs=bind,resourceNames=gamma-operator-resources
 
 // Reconcile performs a single reconciliation loop for a GammaInstance CR.
 func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {

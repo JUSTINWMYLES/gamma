@@ -10,6 +10,10 @@
 
   $: roundLabel = getRoundLabel(state);
   $: topPlayers = sortedPlayers.slice(0, TV_STANDINGS_LIMIT);
+  // C34: mirror the player screen's isLastRound derivation — after the final
+  // round the server is about to enter game_over, so don't promise another
+  // round at the payoff moment.
+  $: isLastRound = !state.isPracticeRound && state.currentRound >= state.gameConfig.roundCount;
 </script>
 
 <div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" data-testid="round-end-screen">
@@ -27,5 +31,9 @@
   {#if sortedPlayers.length > TV_STANDINGS_LIMIT}
     <p class="text-sm text-app-faint">Top 5 on TV — full standings are available on players' phones.</p>
   {/if}
-  <p class="text-app-muted animate-pulse">Next round starting soon...</p>
+  {#if isLastRound}
+    <p class="text-yellow-400 font-bold text-lg">That's the last round — final scores coming up!</p>
+  {:else}
+    <p class="text-app-muted animate-pulse">Next round starting soon...</p>
+  {/if}
 </div>

@@ -101,14 +101,17 @@ export default class WesternStandoffGame extends BaseGame {
 
   protected override async onLoad(): Promise<void> {
     for (const player of this.room.state.players.values()) {
-      player.score = 0;
+      // MEDIUM fix: do NOT zero scores here — GammaRoom preserves scores
+      // between queued games for cumulative tracking (see registry-28 note).
       player.isReady = false;
       player.isEliminated = false;
       player.currentMatchOpponentId = "";
     }
 
     this.room.state.gameConfig.matchMode = "1v1_bracket";
-    this.bracketSeed = Date.now();
+    // MEDIUM fix: seed the bracket from the room code (deterministic, auditable,
+    // replayable) instead of Date.now() — the repo convention everywhere else.
+    this.bracketSeed = this._stringSeed(`${this.room.state.roomCode}:bracket`);
 
     const playerIds = this._activePlayers().map((player) => player.id);
     this.room.state.bracket = buildBracket(playerIds, this.bracketSeed);

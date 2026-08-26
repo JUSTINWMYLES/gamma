@@ -18,9 +18,11 @@ install: ## Install all workspace dependencies + Playwright browsers
 
 # ── Local development ─────────────────────────────────────────────────────────
 dev: ## Start server + unified client in watch mode
+	@test -f .env || { echo "No .env — creating from .env.example (gitignored)"; cp .env.example .env; }
 	npm run dev
 
 dev-server: ## Start only the Colyseus server in watch mode
+	@test -f .env || { echo "No .env — creating from .env.example (gitignored)"; cp .env.example .env; }
 	npm run dev:server
 
 dev-client: ## Start only the unified client Vite dev server
@@ -136,7 +138,11 @@ ios-build: ## Build a signed iOS .ipa for TestFlight (Mac + Xcode required)
 	npm ci
 	# VITE_MOBILE_BUILD (§8.8): phone build — exclude the viewer-only background
 	# music (~89 MB); only the phone-played SFX (whip_crack.wav) ships.
-	VITE_MOBILE_BUILD=1 npm run build --workspace=client/app
+	# VITE_SERVER_URL: the iOS WebView origin is capacitor://localhost, so
+	# without a baked-in server URL the app would auto-derive ws://localhost/ws
+	# and try to connect to the phone itself (LEAD fix). Android sets the same
+	# value in mobile-release.yml.
+	VITE_MOBILE_BUILD=1 VITE_SERVER_URL=wss://gammagames.xyz npm run build --workspace=client/app
 	cd mobile && npx cap sync ios
 	node mobile/scripts/bump-mobile-version.mjs --build "$$(git rev-list --count HEAD)"
 	cd mobile/ios && xcodebuild -project App.xcodeproj -scheme App \

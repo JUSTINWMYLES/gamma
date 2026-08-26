@@ -9,6 +9,7 @@ import { Capacitor } from "@capacitor/core";
 import { Preferences } from "@capacitor/preferences";
 import type { RoomState, ClientRole } from "../../../shared/types";
 import { joinRoom, createRoom, joinAsViewer } from "../../../shared/colyseusClient";
+import { isGoogleInAppBrowser } from "./browserEnv";
 import {
   DEFAULT_ICON_BG,
   parseIconDesign,
@@ -198,6 +199,80 @@ export function wireRoom(
   r.onStateChange((s) => {
     callbacks.onStateChange(s, s.phase);
   });
+
+  // GSA (Google Search App) on iOS: its WKWebView drops `ROOM_STATE_PATCH`
+  // binary frames after the join snapshot, so onStateChange would fire once and
+  // never again (the host taps setup options but the lobby never advances).
+  // Tell the server to push us the full state on every patch tick instead,
+  // using the `ROOM_STATE`/`setState` path the join snapshot already proved
+  // works on this client. See GammaRoom.broadcastPatch() / mark_inapp_browser.
+  if (isGoogleInAppBrowser()) {
+    try {
+      r.send("mark_inapp_browser", {});
+    } catch { /* non-critical: server falls back to normal patches */ }
+  }
+
+  // DEBUG (GSA patch delivery): hook the raw WebSocket to count incoming
+  // messages by Colyseus protocol code and catch any decode throw. The live
+  // server + colyseus.js probe (scripts/patch-probe.cjs) proved the server
+  // broadcasts patches (code 15) and the SDK decodes them fine in node — so
+  // on iOS GSA, where onStateChange fires once (join snapshot, code 14) then
+  // never again, this counter tells us whether the patch frames reach
+  // onmessage at all (code 15 stays 0 → GSA drops the frames) or arrive but
+  // fail to decode (code 15 increments + err is set). Rendered in App.svelte's
+  // dev overlay. Codes: 14 = ROOM_STATE (join snapshot), 15 = ROOM_STATE_PATCH.
+  if (import.meta.env?.DEV && typeof window !== "undefined") {
+    try {
+      const ws = (r as unknown as {
+        connection?: { transport?: { ws?: WebSocket } };
+      })?.connection?.transport?.ws;
+      if (ws) {
+        const w = window as unknown as {
+          __gammaWsDiag?: {
+            codes: Record<number, number>;
+            err: string;
+            n: number;
+            _hookedWs?: WebSocket;
+            _origOnMessage?: ((ev: MessageEvent) => void) | null;
+          };
+        };
+        if (!w.__gammaWsDiag) {
+          w.__gammaWsDiag = { codes: {}, err: "", n: 0 };
+        }
+        const diag = w.__gammaWsDiag;
+        // Key the hook to the WebSocket instance, not a one-shot flag: on a
+        // reconnect/new room wireRoom hands us a fresh socket, and the old one
+        // is dead — leaving the hook on it would freeze ws14/ws15 at exactly
+        // the moment the overlay exists to observe. Restore the previous
+        // socket's handler, then hook the new one.
+        if (diag._hookedWs && diag._hookedWs !== ws) {
+          try {
+            diag._hookedWs.onmessage = diag._origOnMessage ?? null;
+          } catch { /* non-critical */ }
+          diag._hookedWs = undefined;
+        }
+        if (diag._hookedWs !== ws) {
+          diag._hookedWs = ws;
+          diag._origOnMessage = ws.onmessage as ((ev: MessageEvent) => void) | null;
+          ws.onmessage = (ev: MessageEvent) => {
+            diag.n++;
+            try {
+              const d = ev.data;
+              if (d instanceof ArrayBuffer && d.byteLength > 0) {
+                const code = new Uint8Array(d)[0];
+                diag.codes[code] = (diag.codes[code] ?? 0) + 1;
+              }
+            } catch { /* ignore */ }
+            try {
+              diag._origOnMessage?.call(ws, ev);
+            } catch (e: unknown) {
+              diag.err = String((e as Error)?.message ?? e).slice(0, 50);
+            }
+          };
+        }
+      }
+    } catch { /* non-critical diagnostic */ }
+  }
 
   r.onError((code: number, msg?: string) => {
     const error = `Server error ${code}: ${msg ?? "unknown"}`;

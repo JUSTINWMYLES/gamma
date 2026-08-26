@@ -39,6 +39,20 @@ rules:
     resources: ["rolebindings"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 
+  # M10 (CRITICAL): allow binding the per-namespace resources ClusterRole.
+  # Kubernetes RBAC admission blocks a RoleBinding create/update unless the
+  # caller already holds every permission being granted at that scope OR has
+  # the 'bind' verb on the referenced role. The operator holds no write verbs
+  # cluster-wide (by design — that is the M10 blast-radius reduction), so
+  # without this rule reconcileOperatorRoleBinding is rejected with Forbidden
+  # and every GammaInstance wedges at Step 0 with no resources ever created.
+  # Scoped to exactly this one role via resourceNames so the operator cannot
+  # bind itself (or anything else) to arbitrary cluster roles.
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    verbs: ["bind"]
+    resourceNames: ["{{ include "gamma-operator.fullname" . }}-resources"]
+
   # Read-only (get/list/watch) for the informer cache over owned resources —
   # required cluster-wide by controller-runtime's Owns() watches. No WRITE here.
   - apiGroups: [""]

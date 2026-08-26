@@ -148,6 +148,17 @@ async function streamToBuffer(stream: NodeJS.ReadableStream): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+/**
+ * Normalize a client-reported audio MIME type against the allowlist, falling
+ * back to "audio/webm" for anything unknown/absent. Mirrors the internal
+ * normalization in storeClip so the game can thread the real container into
+ * playback payloads (LEAD fix: iOS records audio/mp4, not audio/webm).
+ */
+export function normalizeAudioContentType(value: string | undefined | null): string {
+  if (value && ALLOWED_AUDIO_CONTENT_TYPES.has(value)) return value;
+  return "audio/webm";
+}
+
 export function sanitizeAudioOverlayClipId(value: string): string | null {
   const trimmed = value.trim();
   return CLIP_ID_PATTERN.test(trimmed) ? trimmed : null;
@@ -406,17 +417,19 @@ export async function deleteAudioOverlayClips(clipIds: string[]): Promise<void> 
 }
 
 /**
- * T14: start the best-effort audio-overlay clip sweep on an interval. Opt-in:
- * only starts when AUDIO_OVERLAY_SWEEP_ENABLED is truthy (default false) and the
- * object store is configured. Runs infrequently (AUDIO_OVERLAY_SWEEP_INTERVAL,
- * default 1h) and caps deletes per run (AUDIO_OVERLAY_SWEEP_MAX_PER_RUN, default
- * 200) to stay within R2 Class A/B list budgets. Returns a handle to stop the
- * sweep, or null if it was not started.
+ * T14: start the best-effort audio-overlay clip sweep on an interval. ON by
+ * default whenever the object store is configured (privacy fix: the iOS mic
+ * permission string promises clips are deleted after 24h, so the app-side
+ * sweep must actually run) — set AUDIO_OVERLAY_SWEEP_ENABLED=0/false to opt
+ * out. Runs infrequently (AUDIO_OVERLAY_SWEEP_INTERVAL, default 1h) and caps
+ * deletes per run (AUDIO_OVERLAY_SWEEP_MAX_PER_RUN, default 200) to stay
+ * within R2 Class A/B list budgets. Returns a handle to stop the sweep, or
+ * null if it was not started.
  */
 export function startAudioOverlaySweep(): { stop: () => void } | null {
   const enabled = parseBoolean(
     readEnvString(process.env, "AUDIO_OVERLAY_SWEEP_ENABLED"),
-    false,
+    true,
   );
   if (!enabled || !audioOverlayObjectStore.isEnabled()) return null;
 

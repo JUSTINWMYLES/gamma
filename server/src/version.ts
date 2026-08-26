@@ -9,4 +9,10 @@
  */
 import pkg from "../package.json";
 
-export const SERVER_VERSION: string = pkg.version;
+// D47: prefer the build-time-injected release version over the pinned
+// package.json version. server/package.json stays at 0.1.0 while release tags
+// are at v0.4.0+, so without this the app↔server version handshake silently
+// reports a stale version. The Dockerfile sets SERVER_VERSION from the VERSION
+// build-arg (release.yml passes the computed release version); local/dev runs
+// fall back to package.json.
+export const SERVER_VERSION: string = process.env.SERVER_VERSION || pkg.version;

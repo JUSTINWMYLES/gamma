@@ -31,6 +31,14 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 		},
 	}
 
+	// C36: checksum of the object-store auth Secret, stamped on the pod
+	// template so rotating the Secret rolls the Deployment (pods otherwise
+	// keep stale in-memory creds and 403 against the store).
+	objectStoreChecksum, err := r.objectStoreSecretChecksum(ctx, instance)
+	if err != nil {
+		return err
+	}
+
 	return r.createOrUpdate(ctx, instance, deploy, func() error {
 		deploy.Labels = labels
 
@@ -43,15 +51,27 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 		for k, v := range instance.Spec.Server.Annotations {
 			annotations[k] = v
 		}
+		if objectStoreChecksum != "" {
+			annotations[objectStoreSecretChecksumAnnotation] = objectStoreChecksum
+		}
 		deploy.Annotations = annotations
 
 		// Build environment variables.
 		env := buildServerEnv(instance)
 
 		// When autoscaling is active, do not set replicas (let HPA manage it).
+		// On the update path, the apiserver's SetDefaults_Deployment stamps a nil
+		// spec.replicas to 1, resetting whatever the HPA scaled to — so preserve
+		// the live object's replica count when autoscaling manages this
+		// Deployment (D46).
+		autoscalingEnabled := instance.Spec.Autoscaling != nil && instance.Spec.Autoscaling.Enabled
 		var replicaPtr *int32
-		if instance.Spec.Autoscaling == nil || !instance.Spec.Autoscaling.Enabled {
+		if !autoscalingEnabled {
 			replicaPtr = &replicas
+		}
+		var existingReplicas *int32
+		if autoscalingEnabled && deploy.ResourceVersion != "" {
+			existingReplicas = deploy.Spec.Replicas
 		}
 
 		maxUnavailable := intstr.FromInt32(0)
@@ -148,6 +168,11 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 					},
 				},
 			},
+		}
+		// Restore the live replica count after the wholesale spec replace
+		// above (see the existingReplicas capture at the top of the mutate).
+		if existingReplicas != nil {
+			deploy.Spec.Replicas = existingReplicas
 		}
 		return nil
 	})

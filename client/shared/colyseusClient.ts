@@ -3,20 +3,19 @@
  *
  * Shared Colyseus connection helpers used by both TV and phone clients.
  *
- * Server URL resolution (mobile-app-design §6.3) — async, in priority order:
- *   Phase A (stored override):  @capacitor/preferences on native, localStorage
- *                              on web — set by the Server settings screen (§6.2)
- *   Phase B (default):         VITE_SERVER_URL build define
- *                              (wss://gammagames.xyz in release builds)
- *   Phase C (web fallbacks):   window.__GAMMA_CONFIG__.serverUrl
- *                              → __SERVER_URL__ build define
- *                              → auto-derive from window.location (web only;
- *                                a WebView origin like capacitor://localhost
- *                                would otherwise resolve to the phone itself)
+ * Server URL resolution — in priority order:
+ *   1. VITE_SERVER_URL build define (wss://gammagames.xyz in release builds)
+ *   2. window.__GAMMA_CONFIG__.serverUrl (runtime config injected by the
+ *      container at deploy time)
+ *   3. auto-derive from window.location — so a phone opened via the host
+ *      machine's LAN IP (e.g. http://192.168.1.5:5174) resolves the server to
+ *      ws://192.168.1.5:2567 with no manual config. In Kubernetes the ingress
+ *      exposes Colyseus under /ws.
  *
- * The auto-derive strategy (Phase C) means that when a phone opens the page
- * via the host machine's LAN IP (e.g. http://192.168.1.5:5174), the server URL
- * is automatically resolved to ws://192.168.1.5:2567 — no manual config needed.
+ * The server address is NOT user-configurable: the app always connects to the
+ * server that served it (or the baked-in default in release builds). This
+ * removes a whole class of "stale stored override points at the wrong
+ * instance" bugs.
  *
  * IMPORTANT: vite.config.ts only injects __SERVER_URL__ when VITE_SERVER_URL
  * is explicitly set, so in dev mode the auto-derive always runs.
@@ -24,13 +23,16 @@
 
 import * as Colyseus from "colyseus.js";
 import { Capacitor } from "@capacitor/core";
-import { Preferences } from "@capacitor/preferences";
 import { ROLE_PLAYER, ROLE_VIEW_SCREEN } from "./types";
 
 const ROOM_CONNECT_TIMEOUT_MS = 8000;
 
-/** Storage key for the user's custom server address (§6.2). */
-const SERVER_URL_STORAGE_KEY = "gamma-server-url";
+// Production default for native (Capacitor) builds. The iOS/Android WebView
+// origin is capacitor://localhost / https://localhost, so auto-deriving from
+// window.location would point the phone at itself (LEAD fix). Release builds
+// bake this in via VITE_SERVER_URL; this constant is the belt-and-braces
+// fallback for any native build that reaches the auto-derive branch.
+const DEFAULT_NATIVE_SERVER_URL = "wss://gammagames.xyz";
 
 // __SERVER_URL__ is replaced at build time by Vite only when VITE_SERVER_URL is set.
 declare const __SERVER_URL__: string | undefined;
@@ -41,84 +43,6 @@ declare global {
       serverUrl?: string;
     };
   }
-}
-
-// ── Native / web feature detection ──────────────────────────────────────────
-
-function isNativePlatform(): boolean {
-  return Capacitor.isNativePlatform();
-}
-
-// ── Persistence (native Preferences / web localStorage) ─────────────────────
-
-async function readStoredServerUrl(): Promise<string | null> {
-  if (isNativePlatform()) {
-    try {
-      const { value } = await Preferences.get({ key: SERVER_URL_STORAGE_KEY });
-      return value ?? null;
-    } catch {
-      return null;
-    }
-  }
-  try {
-    return localStorage.getItem(SERVER_URL_STORAGE_KEY);
-  } catch {
-    return null;
-  }
-}
-
-async function writeStoredServerUrl(url: string): Promise<void> {
-  if (isNativePlatform()) {
-    try {
-      await Preferences.set({ key: SERVER_URL_STORAGE_KEY, value: url });
-      return;
-    } catch {
-      // Ignore — the in-memory value still applies for this session.
-    }
-  }
-  try {
-    localStorage.setItem(SERVER_URL_STORAGE_KEY, url);
-  } catch {
-    // Ignore.
-  }
-}
-
-// ── URL normalization (§6.2) ────────────────────────────────────────────────
-
-/**
- * Normalize a user-typed server address into a ws(s):// URL.
- *   - `192.168.1.5:2567`            → `ws://192.168.1.5:2567` (LAN)
- *   - `ws://…` / `wss://…`          → unchanged (trailing slash stripped)
- *   - `https://games.example.com`   → `wss://games.example.com` (https→wss)
- *   - `roomserver.local:2567`       → `ws://roomserver.local:2567`
- *   - `games.example.com` (no port)  → `wss://games.example.com/ws` (public)
- */
-export function normalizeServerUrl(input: string): string {
-  const trimmed = input.trim();
-  if (!trimmed) return "";
-
-  if (/^wss?:\/\//i.test(trimmed)) {
-    return trimmed.replace(/\/+$/, "");
-  }
-  if (/^https?:\/\//i.test(trimmed)) {
-    const scheme = /^https:\/\//i.test(trimmed) ? "wss://" : "ws://";
-    return scheme + trimmed.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-  }
-
-  const isLocal =
-    /^(localhost|127\.0\.0\.1|::1|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(
-      trimmed,
-    );
-  const hasPort = /:\d+/.test(trimmed);
-  if (hasPort) {
-    return `ws://${trimmed}`;
-  }
-  if (isLocal) {
-    // Bare LAN host without a port → assume the default Colyseus port.
-    return `ws://${trimmed}:2567`;
-  }
-  // Public hostname without a port → Colyseus ingress path.
-  return `wss://${trimmed}/ws`;
 }
 
 // ── Resolution ──────────────────────────────────────────────────────────────
@@ -166,6 +90,13 @@ function resolveServerUrl(): string {
   // Phase C: auto-derive from page origin so LAN/dev and public ingress both
   // work. In Kubernetes, the ingress exposes the Colyseus server under /ws.
   if (typeof window !== "undefined") {
+    // Native WebView guard (LEAD fix): a Capacitor app's origin is
+    // capacitor://localhost (iOS) or https://localhost (Android), so deriving
+    // from window.location.hostname would resolve to the phone itself. Fall
+    // back to the production default instead of ws://localhost/ws.
+    if (Capacitor.isNativePlatform()) {
+      return DEFAULT_NATIVE_SERVER_URL;
+    }
     const protocol = window.location.protocol === "https:" ? "wss" : "ws";
     const isDefaultPort =
       (window.location.protocol === "https:" && window.location.port === "443") ||
@@ -207,22 +138,16 @@ let _resolvePromise: Promise<string> | null = null;
 let _client: Colyseus.Client | null = null;
 
 /**
- * Resolve the server URL once (cached). Reads the stored override first
- * (native Preferences / web localStorage), then falls back to the build-time
- * default and web auto-derive. All connection helpers await this.
+ * Resolve the server URL once (cached). There is no user-configurable
+ * override: the URL comes from the build-time default, runtime config, or
+ * auto-derive from the page origin (see `resolveServerUrl`). All connection
+ * helpers await this.
  */
 export async function ensureResolved(): Promise<string> {
   if (_resolvedUrl) return _resolvedUrl;
   if (_resolvePromise) return _resolvePromise;
 
   _resolvePromise = (async () => {
-    // Phase A: stored override from the Server settings screen.
-    const stored = await readStoredServerUrl();
-    if (stored && isBrowserReachableServerUrl(stored)) {
-      _resolvedUrl = stored;
-      return stored;
-    }
-    // Phase B/C: build-time default + web fallbacks.
     const url = resolveServerUrl();
     _resolvedUrl = url;
     return url;
@@ -233,42 +158,6 @@ export async function ensureResolved(): Promise<string> {
 
 /** The currently resolved server URL (resolves on first call). */
 export async function getServerUrl(): Promise<string> {
-  return ensureResolved();
-}
-
-/**
- * Set a custom server address (Server settings screen, §6.2). Normalizes the
- * input, persists it (Preferences on native, localStorage on web), and
- * updates the in-memory resolution so the next connection uses it.
- */
-export async function setServerUrl(input: string): Promise<string> {
-  const normalized = normalizeServerUrl(input);
-  if (!normalized) return ensureResolved();
-  _resolvedUrl = normalized;
-  _resolvePromise = null;
-  _client = null; // drop any client bound to the old URL
-  await writeStoredServerUrl(normalized);
-  return normalized;
-}
-
-/** Reset to the default server (clears the stored override). */
-export async function resetServerUrl(): Promise<string> {
-  _resolvedUrl = null;
-  _resolvePromise = null;
-  _client = null;
-  if (isNativePlatform()) {
-    try {
-      await Preferences.remove({ key: SERVER_URL_STORAGE_KEY });
-    } catch {
-      // Ignore.
-    }
-  } else {
-    try {
-      localStorage.removeItem(SERVER_URL_STORAGE_KEY);
-    } catch {
-      // Ignore.
-    }
-  }
   return ensureResolved();
 }
 
@@ -287,18 +176,43 @@ export async function getClient(): Promise<Colyseus.Client> {
 
 async function withConnectionTimeout<T>(operation: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
 
   try {
     return await Promise.race([
       operation,
       new Promise<T>((_, reject) => {
         timer = setTimeout(() => {
+          timedOut = true;
           reject(new Error("Timed out connecting to the room. Check server ingress and WebSocket routing."));
         }, ROOM_CONNECT_TIMEOUT_MS);
       }),
     ]);
   } finally {
     if (timer) clearTimeout(timer);
+
+    // HIGH fix: when the timeout wins the race, the underlying join/create is
+    // still in flight. If it later completes, it resolves a fully-connected
+    // Colyseus Room (open WebSocket, server-side player slot) into a promise
+    // nobody owns — a zombie that holds the player's name slot forever and
+    // makes every retry with the same name fail with "name already taken".
+    // Leave it immediately so the slot is freed. (A late rejection needs no
+    // handling: Promise.race already observed the loser.)
+    if (timedOut) {
+      operation
+        .then((room) => {
+          // Cast through `unknown`: T is the generic room type, which TS
+          // narrows to NonNullable<T> after the truthiness check and refuses
+          // to overlap with Colyseus.Room directly.
+          const colyseusRoom = room as unknown as Colyseus.Room;
+          if (room && typeof colyseusRoom.leave === "function") {
+            colyseusRoom.leave();
+          }
+        })
+        .catch(() => {
+          // The operation rejected after the timeout — nothing to clean up.
+        });
+    }
   }
 }
 

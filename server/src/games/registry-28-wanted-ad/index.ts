@@ -87,7 +87,10 @@ export default class WantedAdGame extends BaseGame {
 
   protected override async onLoad(): Promise<void> {
     for (const player of this.room.state.players.values()) {
-      player.score = 0;
+      // MEDIUM fix: do NOT zero scores here — GammaRoom._advanceOrResetToLobby
+      // preserves scores between queued games for cumulative tracking, and
+      // _resetToLobby zeroes them on full lobby reset. Zeroing in onLoad wiped
+      // the cumulative total whenever this game was in a queue.
       player.isReady = false;
       player.isEliminated = false;
     }

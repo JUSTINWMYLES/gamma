@@ -4,6 +4,11 @@ vi.mock("../src/utils/audioOverlayObjectStore", () => ({
   buildAudioOverlayClipProxyPath: vi.fn((clipId: string) => `/api/audio-overlay/clips/${clipId}`),
   deleteAudioOverlayClips: vi.fn(async () => {}),
   isAudioOverlayObjectStoreEnabled: vi.fn(() => false),
+  normalizeAudioContentType: vi.fn((value?: string | null) =>
+    value && ["audio/webm", "audio/ogg", "audio/mp4", "audio/mpeg", "audio/wav", "audio/x-wav", "audio/wave", "audio/aac", "audio/flac"].includes(value)
+      ? value
+      : "audio/webm",
+  ),
   storeAudioOverlayClip: vi.fn(async () => null),
 }));
 

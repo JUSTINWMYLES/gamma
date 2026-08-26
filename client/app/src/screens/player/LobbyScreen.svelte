@@ -1,3 +1,8 @@
+<script context="module" lang="ts">
+  // TEMP DIAG: module-level counter so each LobbyScreen instance gets a unique id.
+  let lobbyInstanceCounter = 0;
+</script>
+
 <script lang="ts">
   import type { Room } from "colyseus.js";
   import type { RoomState, PlayerState, DevicePermissionState } from "../../../../shared/types";
@@ -7,11 +12,31 @@
   import GameDetailView from "../../components/GameDetailView.svelte";
   import PlayerCustomizer from "../../components/PlayerCustomizer.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
-  import { markMotionPermissionGranted, isMotionPermissionGrantedThisSession, cacheMicStream } from "../../lib/permissions";
+  import { markMotionPermissionGranted, isMotionPermissionGrantedThisSession, cacheMicStream, isSecurePermissionContext } from "../../lib/permissions";
+  import { isGoogleInAppBrowser, reportDiag } from "../../lib/browserEnv";
+  import { tap } from "../../lib/tapAction";
 
   export let room: Room;
   export let state: RoomState;
   export let me: PlayerState | undefined;
+
+  // TEMP DIAG: unique per-instance id so we can tell whether the tap action's
+  // closure and the reactive statements run on the SAME LobbyScreen instance.
+  const instanceId = ++lobbyInstanceCounter;
+  reportDiag({ ev: "lobby_mount", instanceId, setupStep: state?.setupStep ?? -1, isHost: me?.id === state?.hostSessionId });
+
+  // The Google app's in-app browser miscalculates `100vh` and mishandles
+  // nested `overflow` scroll containers, so on GSA we drop the nested scroll
+  // container and let the page flow instead. Tap delivery itself is handled
+  // globally by the iOS tap shim in lib/browserEnv.ts (installed in main.ts),
+  // which fixes the iOS 18.2+ WKWebView "click never fires from a tap" bug.
+  const isGoogleApp = isGoogleInAppBrowser();
+  // Scroll only AFTER setup is done (game grid needs it). During the setup
+  // wizard, keep the container non-scrollable: iOS Safari's scroll-gesture
+  // recognizer claims touches inside `overflow:auto` containers and can deliver
+  // `touchcancel` instead of `touchend`, silently swallowing the wizard taps
+  // (observed on a physical iPhone). GSA never scrolled here at all.
+  $: lobbyScrollClass = isGoogleApp || !setupDone ? "" : "overflow-y-auto";
 
   // ── Player customization panel ───────────────────────────────────────────
   let showCustomizer = false;
@@ -99,6 +124,18 @@
     const result: PermissionResult = { mic: "skipped", motion: "not_needed" };
     permissionMessage = "";
 
+    // Insecure origin (e.g. LAN HTTP during local testing): the mic + motion
+    // APIs can't be granted at all, and on iOS Safari calling
+    // DeviceMotionEvent.requestPermission() from a non-secure page hangs the
+    // native prompt — the page then stops accepting ANY taps, including
+    // "Skip for now". Don't touch the APIs; explain instead and leave the
+    // overlay open so the user can still Skip.
+    if (!isSecurePermissionContext()) {
+      permissionMessage =
+        "This device is on a plain HTTP connection, so microphone and motion access can't be granted. Connect over HTTPS for those games, or tap Skip for now.";
+      return;
+    }
+
     // Safari on iPhone requires motion/orientation permission to be requested
     // directly from the original tap. Request it before any awaited mic prompt.
     result.motion = await requestMotionPermissions();
@@ -121,29 +158,38 @@
     }
 
     permResult = result;
+    showConsent = false;
     syncPermissionsToServer(result);
     try {
       localStorage.setItem(CONSENT_KEY, JSON.stringify(result));
     } catch { /* storage unavailable — non-critical */ }
-    showConsent = false;
   }
 
   function skipConsent() {
     permResult = { mic: "skipped", motion: needsMotionPermission() ? "skipped" : "not_needed" };
     permissionMessage = "";
+    // Dismiss first — a later permission-sync or storage failure must never
+    // leave the user trapped on the dialog.
+    showConsent = false;
     syncPermissionsToServer(permResult);
     try {
       localStorage.setItem(CONSENT_KEY, "skipped");
     } catch { /* storage unavailable — non-critical */ }
-    showConsent = false;
   }
 
   function syncPermissionsToServer(result: PermissionResult | null) {
     if (!result) return;
-    room.send("update_permissions", {
-      mic: toPermissionState(result.mic),
-      motion: result.motion === "not_needed" ? "granted" : toPermissionState(result.motion),
-    });
+    try {
+      room.send("update_permissions", {
+        mic: toPermissionState(result.mic),
+        motion: result.motion === "not_needed" ? "granted" : toPermissionState(result.motion),
+      });
+    } catch {
+      // The socket may be mid-reconnect — browser ws.send throws on a closed
+      // connection. Permission state is cosmetic in the lobby; never let a
+      // failed send throw out of a consent handler (it would keep the consent
+      // dialog up and make the buttons appear dead).
+    }
   }
 
   function toPermissionState(
@@ -190,11 +236,71 @@
   type SelectionMode = "single" | "playlist";
   let selectionMode: SelectionMode = "single";
 
+  // ── Optimistic host setup state ───────────────────────────────────────────
+  //
+  // The Google app on iOS (GSA) can drop the server's state-patch frames after
+  // the join snapshot, so the host would tap "together" successfully (the click
+  // fires, `room.send` goes out) but the wizard would never advance because the
+  // server's echo never makes it back. To make the host's setup wizard feel
+  // instant and work regardless of patch delivery, we advance the host's view
+  // locally and immediately on tap. The server still receives the update (the
+  // send direction is reliable) and echoes it to the OTHER clients; the host's
+  // own screen is driven by these optimistic values once set.
+  //
+  // `null` = "no optimistic value yet, follow the server state". A non-null
+  // value (including `""` / `false` for the cleared-after-reset case) takes
+  // precedence over the server state. The host is authoritative for setup, so
+  // overriding the server echo (which always matches the host's last choice) is
+  // safe and never moves the wizard backward.
+  let optimisticSetupStep: number | null = null;
+  let optimisticLocationMode: "" | "same" | "remote" | null = null;
+  let optimisticActivityLevel: "" | "none" | "some" | "full" | null = null;
+  let optimisticHasSecondaryDisplay: boolean | null = null;
+
   // ── Derived state ─────────────────────────────────────────────────────────
 
   $: isHost = me?.id === state.hostSessionId;
-  $: setupStep = state.setupStep ?? 0;
+  // setupStep is a PLAIN variable set directly by the host setup actions below.
+  // The old `$: setupStep = optimisticSetupStep !== null ? ...` reactive was
+  // dropped because the pinned Svelte 4 compiler emits off-by-one reactive
+  // dependency bits for the optimistic variables (the dirty[1] guard checks the
+  // NEXT variable's bit), so the wizard never advanced on-device even though the
+  // tap handler ran and the server echoed the new step. Direct assignment
+  // bypasses the broken reactive chain entirely.
+  let setupStep = 0;
+  // Follow the server state when we have no optimistic value (non-hosts,
+  // remounts, and server-driven resets). The compiled guard bits for
+  // `optimisticSetupStep` are off-by-one, but the host actions set `setupStep`
+  // directly, so this only needs to fire on `state` changes — which it does.
+  $: if (optimisticSetupStep === null) {
+    setupStep = state.setupStep ?? 0;
+  }
   $: setupDone = setupStep >= 4;
+  // TEMP DIAG: log every transition of the derived setupStep (optimistic OR
+  // server echo) with the optimistic value at that moment. If the wizard jumps
+  // forward then snaps back to 1, the log shows setup_step=2 followed by
+  // setup_step=1 with optimisticSetupStep=null (component remount / state reset)
+  // versus optimisticSetupStep=2 persisting (render failure).
+  let lastLoggedSetupStep: number | null = null;
+  $: if (setupStep !== lastLoggedSetupStep) {
+    lastLoggedSetupStep = setupStep;
+    reportDiag({ ev: "setup_step", instanceId, setupStep, optimisticSetupStep, serverSetupStep: state?.setupStep ?? -1, isHost });
+  }
+  // Same direct-assignment treatment as setupStep: the effective* values are set
+  // directly by the host actions and only follow the server state when there is
+  // no optimistic value (non-hosts, remounts).
+  let effectiveLocationMode = "";
+  let effectiveActivityLevel = "";
+  let effectiveHasSecondaryDisplay = false;
+  $: if (optimisticLocationMode === null) {
+    effectiveLocationMode = state.locationMode ?? "";
+  }
+  $: if (optimisticActivityLevel === null) {
+    effectiveActivityLevel = state.activityLevel ?? "";
+  }
+  $: if (optimisticHasSecondaryDisplay === null) {
+    effectiveHasSecondaryDisplay = !!state.hasSecondaryDisplay;
+  }
   $: selectedGameMeta = setupDone
     ? GAME_REGISTRY.find((g) => g.id === state.selectedGame)
     : null;
@@ -233,14 +339,32 @@
   }
 
   function selectLocation(mode: "same" | "remote") {
+    optimisticLocationMode = mode;
+    optimisticSetupStep = 2;
+    effectiveLocationMode = mode;
+    setupStep = 2;
+    // TEMP DIAG: confirm the handler ran and what the optimistic step is AFTER
+    // assignment — discriminates "tap never fired" from "fired but the wizard
+    // didn't advance".
+    reportDiag({ ev: "select_location", instanceId, mode, optimisticSetupStep: optimisticSetupStep, derivedSetupStep: setupStep, serverSetupStep: state?.setupStep ?? -1, isHost });
     sendSetup({ locationMode: mode, setupStep: 2 });
   }
 
   function selectActivity(level: "none" | "some" | "full") {
+    optimisticActivityLevel = level;
+    optimisticSetupStep = 3;
+    effectiveActivityLevel = level;
+    setupStep = 3;
+    reportDiag({ ev: "select_activity", instanceId, level, optimisticSetupStep: optimisticSetupStep, derivedSetupStep: setupStep, serverSetupStep: state?.setupStep ?? -1, isHost });
     sendSetup({ activityLevel: level, setupStep: 3 });
   }
 
   function selectDisplay(has: boolean) {
+    optimisticHasSecondaryDisplay = has;
+    optimisticSetupStep = 4;
+    effectiveHasSecondaryDisplay = has;
+    setupStep = 4;
+    reportDiag({ ev: "select_display", instanceId, has, optimisticSetupStep: optimisticSetupStep, derivedSetupStep: setupStep, serverSetupStep: state?.setupStep ?? -1, isHost });
     sendSetup({ hasSecondaryDisplay: has, setupStep: 4 });
   }
 
@@ -254,8 +378,13 @@
     setupChoiceTimer = setTimeout(() => {
       pendingSetupChoice = null;
       setupChoiceTimer = null;
-      apply();
     }, 150);
+
+    // Fire the action immediately. The 150ms "pending" visual is only
+    // feedback; delaying the actual state change caused buttons to feel
+    // unresponsive on iOS browsers (Google app / Safari) where timers can
+    // be throttled or the synthetic click never arrives after touchend.
+    apply();
   }
 
   function setupOptionClass(choiceId: string): string {
@@ -267,6 +396,14 @@
   }
 
   function resetSetup() {
+    optimisticSetupStep = 1;
+    optimisticLocationMode = "";
+    optimisticActivityLevel = "";
+    optimisticHasSecondaryDisplay = false;
+    setupStep = 1;
+    effectiveLocationMode = "";
+    effectiveActivityLevel = "";
+    effectiveHasSecondaryDisplay = false;
     sendSetup({ locationMode: "", activityLevel: "", hasSecondaryDisplay: false, setupStep: 1 });
   }
 
@@ -312,9 +449,20 @@
     selectionMode = "single";
   }
 
-  // Start setup on first render if host and not yet started
+  let setupWizardInitSent = false;
+
+  // Start setup on first render if host and not yet started. Also guard
+  // reactively: on real phones the initial state can arrive slightly after
+  // mount, so isHost/setupStep may not be ready when onMount fires.
+  $: if (isHost && setupStep === 0 && !setupWizardInitSent) {
+    setupWizardInitSent = true;
+    sendSetup({ setupStep: 1 });
+  }
+
   onMount(() => {
-    if (isHost && setupStep === 0) {
+    reportDiag({ ev: "lobby_mounted", instanceId, setupStep, isHost });
+    if (isHost && setupStep === 0 && !setupWizardInitSent) {
+      setupWizardInitSent = true;
       sendSetup({ setupStep: 1 });
     }
 
@@ -323,38 +471,51 @@
     // (they reset on reload), so we must re-request even if localStorage
     // says "granted" when the actual browser permission wasn't obtained
     // in this session.
-    try {
-      const saved = localStorage.getItem(CONSENT_KEY);
-      if (!saved) {
-        showConsent = true;
-      } else if (saved === "skipped") {
-        permResult = { mic: "skipped", motion: needsMotionPermission() ? "skipped" : "not_needed" };
-        syncPermissionsToServer(permResult);
-      } else {
-        const parsed = JSON.parse(saved) as PermissionResult;
-
-        // If cached result claims motion was granted but we're on a
-        // platform that gates it behind requestPermission (iOS) and
-        // the permission hasn't been obtained this page session, we
-        // must re-prompt so motion events actually fire.
-        const motionNeedsRerequest =
-          parsed.motion === "granted" &&
-          needsMotionPermission() &&
-          !isMotionPermissionGrantedThisSession();
-
-        if (motionNeedsRerequest) {
+    //
+    // On a non-secure origin (LAN HTTP), mic/motion CANNOT be granted at
+    // all, so the dialog is pointless — skip silently. localhost counts as
+    // secure, so the dialog still appears there for permission testing.
+    if (!isSecurePermissionContext()) {
+      permResult = { mic: "skipped", motion: needsMotionPermission() ? "skipped" : "not_needed" };
+      syncPermissionsToServer(permResult);
+      try {
+        localStorage.setItem(CONSENT_KEY, "skipped");
+      } catch { /* storage unavailable — non-critical */ }
+    } else {
+      try {
+        const saved = localStorage.getItem(CONSENT_KEY);
+        if (!saved) {
           showConsent = true;
-        } else {
-          permResult = parsed;
+        } else if (saved === "skipped") {
+          permResult = { mic: "skipped", motion: needsMotionPermission() ? "skipped" : "not_needed" };
           syncPermissionsToServer(permResult);
+        } else {
+          const parsed = JSON.parse(saved) as PermissionResult;
+
+          // If cached result claims motion was granted but we're on a
+          // platform that gates it behind requestPermission (iOS) and
+          // the permission hasn't been obtained this page session, we
+          // must re-prompt so motion events actually fire.
+          const motionNeedsRerequest =
+            parsed.motion === "granted" &&
+            needsMotionPermission() &&
+            !isMotionPermissionGrantedThisSession();
+
+          if (motionNeedsRerequest) {
+            showConsent = true;
+          } else {
+            permResult = parsed;
+            syncPermissionsToServer(permResult);
+          }
         }
+      } catch {
+        showConsent = true;
       }
-    } catch {
-      showConsent = true;
     }
   });
 
   onDestroy(() => {
+    reportDiag({ ev: "lobby_destroyed", instanceId, setupStep, isHost });
     if (setupChoiceTimer) {
       clearTimeout(setupChoiceTimer);
       setupChoiceTimer = null;
@@ -362,30 +523,7 @@
   });
 </script>
 
-<div class="flex-1 flex flex-col items-center gap-6 p-6 pt-10 overflow-y-auto touch-manipulation" data-testid="phone-lobby">
-
-  <!-- ── Device permission consent overlay ─────────────────────── -->
-  {#if showConsent}
-    <div class="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 p-6">
-      <div class="bg-app-surface border border-app rounded-2xl p-6 max-w-xs w-full text-center space-y-4 shadow-2xl">
-        <h3 class="text-lg font-bold text-app-primary">Enable Game Features</h3>
-        <p class="text-sm text-app-muted leading-relaxed">
-          Some games use your microphone plus motion and tilt sensors. Grant access here so games can turn them on only while they are actually in use.
-        </p>
-        {#if permissionMessage}
-          <p class="text-xs text-amber-300 leading-relaxed">{permissionMessage}</p>
-        {/if}
-        <button
-          class="w-full py-3 rounded-xl text-base font-bold bg-indigo-600 text-app-primary active:bg-indigo-500 transition-colors"
-          on:click={requestAllPermissions}
-        >Enable Permissions</button>
-        <button
-          class="w-full py-2 text-sm text-app-faint active:text-gray-300 transition-colors"
-          on:click={skipConsent}
-        >Skip for now</button>
-      </div>
-    </div>
-  {/if}
+<div class={`flex-1 flex flex-col items-center gap-6 p-6 pt-10 ${lobbyScrollClass} touch-manipulation`} data-testid="phone-lobby">
 
   <!-- ── Game detail overlay ──────────────────────────────────── -->
   {#if detailGame}
@@ -418,8 +556,9 @@
           <h2 class="text-xl font-bold text-center mb-4 text-indigo-400">Are you all in the same room?</h2>
           <div class="space-y-3">
             <button
+              type="button"
               class={`setup-option w-full min-h-[104px] flex items-center gap-4 p-6 rounded-2xl border-2 transition-all ${setupOptionClass("location-same")}`}
-              on:click={() => chooseSetupOption("location-same", () => selectLocation("same"))}
+              use:tap={() => chooseSetupOption("location-same", () => selectLocation("same"))}
             >
               <span class="text-4xl">🏠</span>
               <div class="text-left">
@@ -428,8 +567,9 @@
               </div>
             </button>
             <button
+              type="button"
               class={`setup-option w-full min-h-[104px] flex items-center gap-4 p-6 rounded-2xl border-2 transition-all ${setupOptionClass("location-remote")}`}
-              on:click={() => chooseSetupOption("location-remote", () => selectLocation("remote"))}
+              use:tap={() => chooseSetupOption("location-remote", () => selectLocation("remote"))}
             >
               <span class="text-4xl">🌍</span>
               <div class="text-left">
@@ -443,9 +583,10 @@
           <h2 class="text-xl font-bold text-center mb-4 text-indigo-400">How active?</h2>
           <div class="space-y-3">
             <button
+              type="button"
               data-testid="setup-activity-none"
               class={`setup-option w-full min-h-[96px] flex items-center gap-4 p-5 rounded-2xl border-2 transition-all ${setupOptionClass("activity-none")}`}
-              on:click={() => chooseSetupOption("activity-none", () => selectActivity("none"))}
+              use:tap={() => chooseSetupOption("activity-none", () => selectActivity("none"))}
             >
               <span class="text-3xl">🛋️</span>
               <div class="text-left">
@@ -454,8 +595,9 @@
               </div>
             </button>
             <button
+              type="button"
               class={`setup-option w-full min-h-[96px] flex items-center gap-4 p-5 rounded-2xl border-2 transition-all ${setupOptionClass("activity-some")}`}
-              on:click={() => chooseSetupOption("activity-some", () => selectActivity("some"))}
+              use:tap={() => chooseSetupOption("activity-some", () => selectActivity("some"))}
             >
               <span class="text-3xl">🚶</span>
               <div class="text-left">
@@ -464,8 +606,9 @@
               </div>
             </button>
             <button
+              type="button"
               class={`setup-option w-full min-h-[96px] flex items-center gap-4 p-5 rounded-2xl border-2 transition-all ${setupOptionClass("activity-full")}`}
-              on:click={() => chooseSetupOption("activity-full", () => selectActivity("full"))}
+              use:tap={() => chooseSetupOption("activity-full", () => selectActivity("full"))}
             >
               <span class="text-3xl">🏃</span>
               <div class="text-left">
@@ -479,8 +622,9 @@
           <h2 class="text-xl font-bold text-center mb-4 text-indigo-400">Using a shared screen?</h2>
           <div class="space-y-3">
             <button
+              type="button"
               class={`setup-option w-full min-h-[104px] flex items-center gap-4 p-6 rounded-2xl border-2 transition-all ${setupOptionClass("display-yes")}`}
-              on:click={() => chooseSetupOption("display-yes", () => selectDisplay(true))}
+              use:tap={() => chooseSetupOption("display-yes", () => selectDisplay(true))}
             >
               <span class="text-4xl">📺</span>
               <div class="text-left">
@@ -489,8 +633,9 @@
               </div>
             </button>
             <button
+              type="button"
               class={`setup-option w-full min-h-[104px] flex items-center gap-4 p-6 rounded-2xl border-2 transition-all ${setupOptionClass("display-no")}`}
-              on:click={() => chooseSetupOption("display-no", () => selectDisplay(false))}
+              use:tap={() => chooseSetupOption("display-no", () => selectDisplay(false))}
             >
               <span class="text-4xl">📱</span>
               <div class="text-left">
@@ -520,16 +665,16 @@
     <!-- Setup summary -->
     <div class="flex gap-2 flex-wrap justify-center text-xs">
       <span class="px-2 py-1 bg-app-surface-alt rounded-full text-app-muted">
-        {state.locationMode === "same" ? "🏠 Same room" : "🌍 Remote"}
+        {effectiveLocationMode === "same" ? "🏠 Same room" : "🌍 Remote"}
       </span>
       <span class="px-2 py-1 bg-app-surface-alt rounded-full text-app-muted">
-        {state.activityLevel === "none" ? "🛋️ No movement" :
-         state.activityLevel === "some" ? "🚶 Some movement" : "🏃 Full movement"}
+        {effectiveActivityLevel === "none" ? "🛋️ No movement" :
+         effectiveActivityLevel === "some" ? "🚶 Some movement" : "🏃 Full movement"}
       </span>
       {#if isHost}
         <button
           class="px-2 py-1 bg-app-surface-dim rounded-full text-xs text-app-muted active:text-white transition-colors"
-          on:click={resetSetup}
+          use:tap={resetSetup}
         >Change</button>
       {/if}
     </div>
@@ -813,6 +958,33 @@
     {/if}
   {/if}
 </div>
+
+<!-- ── Device permission consent overlay ─────────────────────── -->
+<!-- Rendered OUTSIDE the scrollable lobby container: position:fixed inside
+     an overflow:auto ancestor is unreliable on iOS Safari (hit-testing can
+     diverge from the painted position, making buttons unresponsive to taps).
+     As a sibling it is viewport-fixed and always hit-testable. -->
+{#if showConsent}
+  <div class="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 p-6">
+    <div class="bg-app-surface border border-app rounded-2xl p-6 max-w-xs w-full text-center space-y-4 shadow-2xl">
+      <h3 class="text-lg font-bold text-app-primary">Enable Game Features</h3>
+      <p class="text-sm text-app-muted leading-relaxed">
+        Some games use your microphone plus motion and tilt sensors. Grant access here so games can turn them on only while they are actually in use.
+      </p>
+      {#if permissionMessage}
+        <p class="text-xs text-amber-300 leading-relaxed">{permissionMessage}</p>
+      {/if}
+      <button
+        class="w-full py-3 rounded-xl text-base font-bold bg-indigo-600 text-app-primary active:bg-indigo-500 transition-colors"
+        on:click={requestAllPermissions}
+      >Enable Permissions</button>
+      <button
+        class="w-full py-2 text-sm text-app-faint active:text-gray-300 transition-colors"
+        on:click={skipConsent}
+      >Skip for now</button>
+    </div>
+  </div>
+{/if}
 
 <style>
   .setup-option {

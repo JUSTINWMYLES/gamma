@@ -14,7 +14,7 @@
  * reconnection from a config typo (S66). Number.isInteger rejects NaN and
  * non-integers; the lower bound guards negatives/zero.
  */
-function parsePositiveIntEnv(raw: string | undefined, fallback: number): number {
+export function parsePositiveIntEnv(raw: string | undefined, fallback: number): number {
   const n = Number(raw ?? fallback);
   if (!Number.isInteger(n) || n < 1) return fallback;
   return n;
@@ -55,20 +55,36 @@ export function getAllowedOrigins(): string[] {
  *
  * - Requests with no `Origin` header (non-browser clients: curl, health
  *   probes, server-to-server) are always allowed.
- * - When `ALLOWED_ORIGINS` is set, the origin must appear in the list.
- * - When unset/empty, only same-origin requests pass (Origin host must equal
- *   the request `Host` header). Arbitrary origins are never reflected.
+ * - An origin appearing in `ALLOWED_ORIGINS` is always allowed (cross-origin
+ *   clients like the Capacitor mobile shell `capacitor://localhost`, or any
+ *   explicitly trusted domain).
+ * - Same-hostname requests are allowed, port-agnostic. This covers two real
+ *   topologies that share one property — the client and server are on the same
+ *   host, just different ports:
+ *     • Dev: the Vite dev server (`:5173`) and the Colyseus server (`:2567`)
+ *       run on the same machine. A phone opened via the host's LAN IP opens the
+ *       WebSocket with `Origin http://<lan-ip>:5173` and `Host <lan-ip>:2567`.
+ *       The previous strict same-origin check (host-with-port equality)
+ *       rejected this, forcing every dev machine's LAN IP to be hardcoded in
+ *       `ALLOWED_ORIGINS` — which silently breaks the moment DHCP changes the
+ *       IP (the phone then gets "Could not reach the game server").
+ *     • Production same-origin ingress: `Origin host === Host`.
+ *   Safe because originating from the server's own hostname implies control of
+ *   that DNS name — an attacker cannot forge that origin without already owning
+ *   the host. Arbitrary cross-hostname origins are never allowed.
  */
 export function isOriginAllowed(
   origin: string | undefined,
   host: string | undefined,
 ): boolean {
   if (!origin) return true;
-  const allowed = getAllowedOrigins();
-  if (allowed.length > 0) return allowed.includes(origin);
+  if (getAllowedOrigins().includes(origin)) return true;
   if (!host) return false;
   try {
-    return new URL(origin).host === host;
+    const originHostname = new URL(origin).hostname;
+    // `host` is an authority (host[:port]); give it a scheme so URL parses it.
+    const serverHostname = new URL(`http://${host}`).hostname;
+    return !!originHostname && originHostname === serverHostname;
   } catch {
     return false;
   }

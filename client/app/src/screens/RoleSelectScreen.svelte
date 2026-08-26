@@ -12,7 +12,6 @@
   const dispatch = createEventDispatcher<{
     selectViewer: void;
     selectPlayer: void;
-    server: void;
   }>();
 </script>
 
@@ -77,12 +76,6 @@
   </div>
   <!-- Footer links -->
   <div class="footer-links flex items-center justify-center gap-4 px-6 pb-6">
-    <button
-      class="roadmap-link hover:text-app-primary transition-colors text-xs"
-      on:click={() => dispatch("server")}
-      aria-label="Server settings"
-    >Server</button>
-    <span class="link-sep">·</span>
     <a href="/roadmap.html" class="roadmap-link hover:text-app-primary transition-colors text-xs" aria-label="View roadmap">
       Roadmap
     </a>

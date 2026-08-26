@@ -23,7 +23,6 @@ import { KeepAwake } from "@capacitor-community/keep-awake";
 
 /** State for tracking active listeners so they can be removed. */
 let installed = false;
-let lastSingleTouchY: number | null = null;
 let wakeLockSentinel: ScreenWakeLockSentinelLike | null = null;
 let wakeLockRequestInFlight: Promise<void> | null = null;
 /** True while the native keep-awake plugin is holding the screen on. */
@@ -49,76 +48,19 @@ type NavigatorWakeLockLike = Navigator & {
 // ── Zoom prevention ──────────────────────────────────────────────────────────
 
 /**
- * Track the starting Y position for single-touch gestures so pull-to-refresh
- * can be suppressed when the page is already at its top edge.
- */
-function onTouchStart(e: TouchEvent): void {
-  lastSingleTouchY = e.touches.length === 1
-    ? (e.touches[0]?.clientY ?? null)
-    : null;
-}
-
-/**
- * Prevent multi-touch gestures (pinch-to-zoom) and downward top-edge pulls
- * that would otherwise trigger browser pull-to-refresh.
+ * Prevent multi-touch gestures (pinch-to-zoom) on the whole document.
+ * Single-touch gestures are intentionally left alone: calling preventDefault()
+ * on single-touch touchmove breaks synthetic click generation on iOS/Safari
+ * and the Google app, making buttons appear to highlight but never fire.
+ *
+ * Pull-to-refresh is handled by CSS (html/body { overscroll-behavior-y: none })
+ * instead of JS interception.
  */
 function onTouchMovePreventZoom(e: TouchEvent): void {
   if (e.touches.length > 1) {
-    e.preventDefault();
-    return;
-  }
-
-  if (e.touches.length !== 1) {
-    return;
-  }
-
-  const currentTouchY = e.touches[0]?.clientY;
-  if (typeof currentTouchY !== "number") {
-    return;
-  }
-
-  const previousTouchY = lastSingleTouchY;
-  lastSingleTouchY = currentTouchY;
-
-  if (
-    previousTouchY !== null &&
-    currentTouchY > previousTouchY &&
-    shouldPreventPullToRefresh(e.target)
-  ) {
+    // Pinch-to-zoom: always block.
     e.preventDefault();
   }
-}
-
-function onTouchEnd(): void {
-  lastSingleTouchY = null;
-}
-
-function shouldPreventPullToRefresh(target: EventTarget | null): boolean {
-  const scrollableAncestor = findScrollableAncestor(target);
-  if (scrollableAncestor) {
-    return scrollableAncestor.scrollTop <= 0;
-  }
-
-  const scrollingElement = document.scrollingElement ?? document.documentElement;
-  return scrollingElement.scrollTop <= 0;
-}
-
-function findScrollableAncestor(target: EventTarget | null): HTMLElement | null {
-  let current = target instanceof Element ? target : null;
-
-  while (current) {
-    if (current instanceof HTMLElement && isVerticallyScrollable(current)) {
-      return current;
-    }
-    current = current.parentElement;
-  }
-
-  return null;
-}
-
-function isVerticallyScrollable(element: HTMLElement): boolean {
-  const { overflowY } = window.getComputedStyle(element);
-  return ["auto", "scroll", "overlay"].includes(overflowY) && element.scrollHeight > element.clientHeight;
 }
 
 /**
@@ -280,30 +222,24 @@ function onVisibilityChange(): void {
 /**
  * Install system-wide mobile UX lockdown:
  * - Blocks pinch-to-zoom
- * - Blocks pull-to-refresh at the top edge
  * - Suppresses shake-to-undo / browser shake dialogs
  * - Requests a screen wake lock while the page is visible (native keep-awake
  *   plugin on Capacitor, Screen Wake Lock API in browsers)
+ *
+ * Pull-to-refresh is handled by CSS (overscroll-behavior-y: none) instead of
+ * JS touch interception, because preventDefault on single-touch touchmove
+ * breaks button taps on iOS Safari and the Google app.
  *
  * Safe to call multiple times — only installs once.
  */
 export function installDeviceLockdown(): void {
   if (installed) return;
   installed = true;
-  lastSingleTouchY = null;
 
-  // Zoom prevention
-  document.addEventListener("touchstart", onTouchStart, {
-    passive: true,
-  });
+  // Zoom prevention: only pinch (multi-touch). Single-touch is left alone so
+  // buttons still receive synthetic click events.
   document.addEventListener("touchmove", onTouchMovePreventZoom, {
     passive: false,
-  });
-  document.addEventListener("touchend", onTouchEnd, {
-    passive: true,
-  });
-  document.addEventListener("touchcancel", onTouchEnd, {
-    passive: true,
   });
   document.addEventListener("gesturestart", onGestureStart, {
     passive: false,
@@ -325,12 +261,8 @@ export function installDeviceLockdown(): void {
 export function teardownDeviceLockdown(): void {
   if (!installed) return;
   installed = false;
-  lastSingleTouchY = null;
 
-  document.removeEventListener("touchstart", onTouchStart);
   document.removeEventListener("touchmove", onTouchMovePreventZoom);
-  document.removeEventListener("touchend", onTouchEnd);
-  document.removeEventListener("touchcancel", onTouchEnd);
   document.removeEventListener("gesturestart", onGestureStart);
   document.removeEventListener("visibilitychange", onVisibilityChange);
   window.removeEventListener("devicemotion", onDeviceMotionCapture, {

@@ -7,13 +7,14 @@
  *
  * @vitest-environment jsdom
  */
-import { describe, it, expect, beforeEach, afterAll, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
 import {
   cacheMicStream,
   getCachedMicStream,
   releaseMicStream,
   markMotionPermissionGranted,
   isMotionPermissionGrantedThisSession,
+  isSecurePermissionContext,
 } from "./permissions";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -98,6 +99,25 @@ describe("motion permission session tracking", () => {
   it("markMotionPermissionGranted sets the flag", () => {
     markMotionPermissionGranted();
     expect(isMotionPermissionGrantedThisSession()).toBe(true);
+  });
+});
+
+// ── Secure context ───────────────────────────────────────────────────────────
+
+describe("isSecurePermissionContext", () => {
+  afterEach(() => {
+    // Restore jsdom's default (http://localhost is a secure context).
+    (window as any).isSecureContext = true;
+  });
+
+  it("returns true on a secure context (HTTPS / localhost)", () => {
+    (window as any).isSecureContext = true;
+    expect(isSecurePermissionContext()).toBe(true);
+  });
+
+  it("returns false on a non-secure origin (LAN HTTP)", () => {
+    (window as any).isSecureContext = false;
+    expect(isSecurePermissionContext()).toBe(false);
   });
 });
 

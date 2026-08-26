@@ -3,11 +3,16 @@ package controller
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
+	"sort"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	gammav1alpha1 "github.com/JUSTINWMYLES/gamma/operator/api/v1alpha1"
 )
@@ -15,6 +20,13 @@ import (
 const (
 	objectStoreAccessKey = "accessKey"
 	objectStoreSecretKey = "secretKey"
+	// objectStoreSecretChecksumAnnotation is the pod-template annotation
+	// carrying a sha256 of the object-store auth Secret's data. When the
+	// Secret is rotated (deleted + regenerated) the checksum changes, which
+	// changes the pod template and triggers a Deployment rollout — otherwise
+	// pods keep the old in-memory creds and 403 against the store until a
+	// manual restart (C36).
+	objectStoreSecretChecksumAnnotation = "gamma.io/object-store-secret-checksum"
 )
 
 func objectStoreAuthSecretName(instance *gammav1alpha1.GammaInstance) string {
@@ -81,6 +93,34 @@ func generateRandomSecretValue(n int) (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// objectStoreSecretChecksum returns a sha256 hex digest of the object-store
+// auth Secret's data, or "" when the Secret does not exist yet (e.g. a user
+// SecretRef that hasn't been created). Deterministic across reconciles: keys
+// are hashed in sorted order so a stable Secret yields a stable checksum.
+func (r *GammaInstanceReconciler) objectStoreSecretChecksum(ctx context.Context, instance *gammav1alpha1.GammaInstance) (string, error) {
+	secret := &corev1.Secret{}
+	key := types.NamespacedName{Name: objectStoreSecretName(instance), Namespace: instance.Namespace}
+	if err := r.Get(ctx, key, secret); err != nil {
+		if errors.IsNotFound(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	h := sha256.New()
+	keys := make([]string, 0, len(secret.Data))
+	for k := range secret.Data {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		h.Write([]byte(k))
+		h.Write([]byte{0})
+		h.Write(secret.Data[k])
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // objectStoreCredEnvVars returns the WEED_S3_ACCESS_KEY / WEED_S3_SECRET_KEY

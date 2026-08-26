@@ -126,6 +126,20 @@ export class GammaRoom extends Room<RoomState> {
    */
   private viewScreenSessionIds = new Set<string>();
 
+  /**
+   * Session IDs of clients that self-identified as running inside an in-app
+   * browser whose WebSocket drops `ROOM_STATE_PATCH` (code 15) frames after the
+   * join snapshot — observed on the Google Search App (GSA) on iOS, whose
+   * WKWebView uses Apple's NSURLSession WebSocket backend. The join snapshot
+   * (`ROOM_STATE`, code 14 → `setState`) IS delivered, so for these clients we
+   * re-send the full state on every patch tick via `sendFullState` (the same
+   * `setState` path the join uses) instead of relying on delta patches. Non-GSA
+   * clients keep receiving efficient patches. `sendFullState` does NOT clear the
+   * schema change tree (`encodeAll=true` skips `discard()`), so other clients'
+   * patches are unaffected. See `broadcastPatch()` override below.
+   */
+  private gsaClientIds = new Set<string>();
+
   /** Session ids of currently-connected view-screen (TV/projector) clients.
    * Games use this to target TV-only payloads (e.g. Audio Overlay clips). */
   getViewScreenSessionIds(): Set<string> {
@@ -155,6 +169,18 @@ export class GammaRoom extends Room<RoomState> {
 
   /** Per-session last-accepted timestamp for `customize_player` throttling (S61). */
   private customizeLastAt = new Map<string, number>();
+
+  /** Per-session last full-state send time (ms) for GSA-flagged clients (HIGH
+   * fix: throttles the mark_inapp_browser full-state amplification). */
+  private gsaLastFullStateAt = new Map<string, number>();
+
+  /** Per-session last-accepted timestamp for `request_round_state` (MEDIUM fix:
+   * replaces the full rate-limiter exemption with a generous per-client
+   * minimum interval). */
+  private roundStateLastAt = new Map<string, number>();
+
+  /** Last time the room-code claim TTL was refreshed (ms epoch). */
+  private _lastRoomCodeTtlRefresh = 0;
 
   /**
    * Tracked slot-cleanup timers (S14). Each is a deferred
@@ -204,10 +230,63 @@ export class GammaRoom extends Room<RoomState> {
 
     this._registerMessages();
 
-    GammaRoom.roomsCreated.add(1, { roomCode: this.state.roomCode });
+    // MEDIUM fix: no roomCode label — it is unbounded cardinality that kills
+    // the Prometheus TSDB over many rooms. Room code stays on spans/logs.
+    GammaRoom.roomsCreated.add(1);
     GammaRoom.activeRooms.add(1);
 
     console.log(`[GammaRoom] created — code=${this.state.roomCode} id=${this.roomId}`);
+  }
+
+  /**
+   * Override Colyseus's per-tick patch broadcast to additionally push the full
+   * state to GSA (Google Search App / iOS in-app browser) clients. GSA's
+   * WKWebView drops `ROOM_STATE_PATCH` binary frames after the join snapshot, so
+   * those clients never see state changes via the normal patch path. The full
+   * state is sent as `ROOM_STATE` (code 14), which the client decodes via
+   * `setState` — the same path the join snapshot uses and the one that DOES work
+   * on GSA. `sendFullState` calls `encodeAll(true)`, which does not discard the
+   * change tree, so the `super.broadcastPatch()` call still delivers correct
+   * patches to every non-GSA client. Runs only when there are changes and at
+   * least one GSA client, so non-GSA rooms pay zero overhead.
+   */
+  broadcastPatch(): boolean {
+    const hasChanges = super.broadcastPatch();
+    if (hasChanges && this.gsaClientIds.size > 0) {
+      const now = Date.now();
+      for (const c of this.clients as Iterable<Client>) {
+        if (this.gsaClientIds.has(c.sessionId)) {
+          // HIGH fix: per-client min-interval resend. Without this ceiling, one
+          // unauthenticated `mark_inapp_browser` message turned any client into
+          // a per-tick full-state receiver (~20 Hz of multi-MB serialization +
+          // egress). 2 Hz keeps the GSA workaround responsive while bounding
+          // the amplification.
+          const last = this.gsaLastFullStateAt.get(c.sessionId) ?? 0;
+          if (now - last < GammaRoom.GSA_FULL_STATE_MIN_INTERVAL_MS) continue;
+          this.gsaLastFullStateAt.set(c.sessionId, now);
+          try {
+            this.sendFullState(c);
+          } catch (err) {
+            console.error(`[GammaRoom] sendFullState failed for gsa client ${c.sessionId}:`, err);
+          }
+        }
+      }
+    }
+    // Refresh the room-code claim TTL so a long-lived room never loses its
+    // claim (and so onDispose never deletes a re-claimed code). Throttled to
+    // once per hour — one presence call per room per hour is negligible.
+    const now = Date.now();
+    if (now - this._lastRoomCodeTtlRefresh > 60 * 60 * 1000) {
+      this._lastRoomCodeTtlRefresh = now;
+      try {
+        this.presence.setex(
+          `roomCode:${this.state.roomCode}`,
+          this.roomId,
+          GammaRoom.ROOM_CODE_TTL_SECONDS,
+        );
+      } catch { /* non-critical: claim still has its original TTL */ }
+    }
+    return hasChanges;
   }
 
   /**
@@ -215,26 +294,57 @@ export class GammaRoom extends Room<RoomState> {
    * `generateRoomCode` draws from a ~332k space, so birthday collisions become
    * likely with a few hundred live rooms; clients join the *first*
    * metadata match, so a duplicate code would silently route players into the
-   * wrong room. We claim the code via `presence` (in-memory locally, shared
-   * Redis in production) and retry a bounded number of times. `exists` is used
-   * (and awaited) because RedisPresence returns a Promise while LocalPresence
-   * is synchronous.
+   * wrong room. We claim the code atomically via `presence` (in-memory locally,
+   * shared Redis in production) and retry a bounded number of times.
    */
   private async _generateUniqueRoomCode(): Promise<string> {
     const MAX_ATTEMPTS = 12;
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       const code = generateRoomCode();
-      const taken = await this.presence.exists(`roomCode:${code}`);
-      if (!taken) {
-        this.presence.set(`roomCode:${code}`, this.roomId);
+      if (await this._claimRoomCode(code)) {
         return code;
       }
     }
-    // Extremely unlikely after 12 attempts; fall back to a code suffixed with
-    // the (unambiguous) tail of the roomId to guarantee uniqueness.
-    const fallback = generateRoomCode() + this.roomId.slice(-2).toUpperCase();
-    this.presence.set(`roomCode:${fallback}`, this.roomId);
-    return fallback;
+    // 12 consecutive collisions over a ~332k space is effectively impossible
+    // unless the space is exhausted. Never mint an unjoinable 6-char code (the
+    // client join UI hard-rejects anything that isn't exactly 4 chars) — fail
+    // room creation with a clear server error instead (MEDIUM fix).
+    throw new ServerError(
+      5000,
+      "Could not allocate a unique room code. Please try again.",
+    );
+  }
+
+  /**
+   * Atomically claim a room code in the presence scope (MEDIUM fix). Returns
+   * true if THIS room won the claim. RedisPresence uses the raw ioredis client
+   * with SET NX EX — atomic across processes, so two concurrent room creates
+   * can never both claim the same code. LocalPresence has no atomic primitive,
+   * so claims serialize through a module-level promise chain. The claim carries
+   * a TTL so a hard-killed process's stale key self-expires instead of blocking
+   * the code forever.
+   */
+  private async _claimRoomCode(code: string): Promise<boolean> {
+    const key = `roomCode:${code}`;
+    const ttl = GammaRoom.ROOM_CODE_TTL_SECONDS;
+    const redis = (this.presence as unknown as {
+      pub?: { set: (k: string, v: string, ...args: string[]) => Promise<unknown> };
+    }).pub;
+    if (redis) {
+      const res = await redis.set(key, this.roomId, "EX", String(ttl), "NX");
+      return res === "OK";
+    }
+    // LocalPresence: serialize claims so exists-then-set cannot interleave.
+    const prev = GammaRoom._localClaimQueue;
+    const claim = prev.then(async (): Promise<boolean> => {
+      const taken = await this.presence.exists(key);
+      if (taken) return false;
+      this.presence.setex(key, this.roomId, ttl);
+      return true;
+    });
+    // Keep the chain alive regardless of this claim's outcome.
+    GammaRoom._localClaimQueue = claim.catch(() => false);
+    return claim;
   }
 
   onJoin(client: Client, options: JoinOptions): void {
@@ -257,6 +367,7 @@ export class GammaRoom extends Room<RoomState> {
     const origin = request?.headers?.origin as string | undefined;
     const host = request?.headers?.host as string | undefined;
     if (!isOriginAllowed(origin, host)) {
+      console.warn(`[GammaRoom] join rejected — origin not allowed: origin=${origin ?? "<none>"} host=${host ?? "<none>"} code=${this.state.roomCode}`);
       throw new ServerError(4001, "Origin not allowed");
     }
 
@@ -266,11 +377,26 @@ export class GammaRoom extends Room<RoomState> {
     const role = options.role ?? ROLE_PLAYER;
     const isViewScreen = VIEW_SCREEN_ROLES.has(role);
     if (role !== ROLE_PLAYER && !isViewScreen) {
+      console.warn(`[GammaRoom] join rejected — unknown role: role=${role} code=${this.state.roomCode}`);
       throw new ServerError(4006, `Unknown join role "${role}".`);
     }
 
     // View screens never need a name and never collide with players.
-    if (isViewScreen) return true;
+    if (isViewScreen) {
+      // MEDIUM fix: cap view screens so a raw client can't open thousands of
+      // live sockets (each consuming patch bandwidth on every broadcast).
+      if (this.viewScreenSessionIds.size >= GammaRoom.MAX_VIEW_SCREENS) {
+        console.warn(
+          `[GammaRoom] view screen join rejected — cap reached (${GammaRoom.MAX_VIEW_SCREENS}) code=${this.state.roomCode}`,
+        );
+        throw new ServerError(
+          4010,
+          `This room already has the maximum number of view screens (${GammaRoom.MAX_VIEW_SCREENS}).`,
+        );
+      }
+      console.log(`[GammaRoom] view screen authed — role=${role} code=${this.state.roomCode}`);
+      return true;
+    }
 
     const incomingName = sanitizePlayerName(options.name);
 
@@ -289,6 +415,7 @@ export class GammaRoom extends Room<RoomState> {
     }
 
     if (this._findConnectedPlayerByName(incomingName)) {
+      console.warn(`[GammaRoom] join rejected — name taken: name="${incomingName}" code=${this.state.roomCode}`);
       throw new ServerError(4002, `The name "${incomingName}" is already taken in this lobby.`);
     }
 
@@ -297,20 +424,22 @@ export class GammaRoom extends Room<RoomState> {
     // joins are rejected. The cap is the largest per-game maxPlayers (16).
     const connectedCount = this._connectedPlayerCount();
     if (connectedCount >= GammaRoom.MAX_LOBBY_PLAYERS) {
+      console.warn(`[GammaRoom] join rejected — room full: name="${incomingName}" connected=${connectedCount}/${GammaRoom.MAX_LOBBY_PLAYERS} code=${this.state.roomCode}`);
       throw new ServerError(
         4009,
         `This room is full (max ${GammaRoom.MAX_LOBBY_PLAYERS} players).`,
       );
     }
 
+    console.log(`[GammaRoom] player authed — name="${incomingName}" code=${this.state.roomCode}`);
     return true;
   }
 
   async onLeave(client: Client, consented: boolean): Promise<void> {
+    this.gsaClientIds.delete(client.sessionId);
     const player = this.state.players.get(client.sessionId);
     if (player) {
       GammaRoom.playerDisconnects.add(1, {
-        roomCode: this.state.roomCode,
         consented: String(consented),
       });
       console.log(`[GammaRoom] player disconnected — id=${client.sessionId} consented=${consented}`);
@@ -339,9 +468,24 @@ export class GammaRoom extends Room<RoomState> {
         });
         try {
           await this.allowReconnection(client, RECONNECT_GRACE_SECONDS);
+          // HIGH fix: the reconnect succeeded — clear the pending entry.
+          // Previously it persisted (Colyseus resolves the deferred WITHOUT
+          // re-invoking onJoin, so the 'existing' branch that clears it never
+          // runs), and the stale entry's `client` ref then owned the LIVE
+          // socket — a later same-name join would force-close the active
+          // player.
+          this.pendingReconnects.delete(client.sessionId);
+          // Belt-and-braces (HIGH fix): if the player's slot was removed while
+          // we were waiting (e.g. the host kicked them mid-grace), do not
+          // revive the orphaned PlayerState — close the client instead.
+          if (!this.state.players.has(client.sessionId)) {
+            console.log(`[GammaRoom] reconnect resolved but slot was removed — closing id=${client.sessionId}`);
+            try { client.leave(4001); } catch { /* already gone */ }
+            return;
+          }
           player.isConnected = true;
           player.disconnectedAt = 0;
-          GammaRoom.playerReconnects.add(1, { roomCode: this.state.roomCode });
+          GammaRoom.playerReconnects.add(1);
           console.log(`[GammaRoom] player reconnected — id=${client.sessionId}`);
         } catch {
           console.log(`[GammaRoom] player reconnect timed out — id=${client.sessionId}`);
@@ -374,11 +518,13 @@ export class GammaRoom extends Room<RoomState> {
     // Clean up rate limiting state
     this.messageRateMap.delete(client.sessionId);
     this.customizeLastAt.delete(client.sessionId);
+    this.gsaLastFullStateAt.delete(client.sessionId);
+    this.roundStateLastAt.delete(client.sessionId);
   }
 
-  onDispose(): void {
+  async onDispose(): Promise<void> {
     if (this.game) {
-      this.game.teardown();
+      try { this.game.teardown(); } catch { /* best-effort */ }
       this.game = null;
     }
     // End any active game session span
@@ -391,10 +537,19 @@ export class GammaRoom extends Room<RoomState> {
     // torn-down room (S14).
     for (const t of this._slotCleanupTimers.values()) clearTimeout(t);
     this._slotCleanupTimers.clear();
+    // HIGH fix: drop any pending reconnects so a stale entry can never reach a
+    // live socket after the room is gone.
+    this.pendingReconnects.clear();
     this._startInProgress = false;
-    // Release the room-code claim so the code can be reused (S64).
+    // Release the room-code claim so the code can be reused (S64). Only delete
+    // the key if we still own it — a re-claimed code (after TTL expiry) must
+    // not be deleted by the old room's dispose.
     if (this.state.roomCode) {
-      this.presence.del(`roomCode:${this.state.roomCode}`);
+      const key = `roomCode:${this.state.roomCode}`;
+      try {
+        const v = await this.presence.get(key);
+        if (v === this.roomId) this.presence.del(key);
+      } catch { /* presence may be gone during shutdown */ }
     }
     GammaRoom.activeRooms.add(-1);
     console.log(`[GammaRoom] disposed — code=${this.state.roomCode}`);
@@ -411,7 +566,7 @@ export class GammaRoom extends Room<RoomState> {
     this.viewScreenSessionId = client.sessionId;
     // TV/view screens are display-only — they never become the host.
     // The room creator (phone player) retains all navigation privileges.
-    GammaRoom.viewScreensJoined.add(1, { roomCode: this.state.roomCode });
+    GammaRoom.viewScreensJoined.add(1);
     console.log(`[GammaRoom] view screen joined — sessionId=${client.sessionId} total=${this.viewScreenSessionIds.size}`);
   }
 
@@ -483,7 +638,7 @@ export class GammaRoom extends Room<RoomState> {
         this.game.onPlayerReconnected?.(oldId, client.sessionId, client);
       }
 
-      GammaRoom.playerReconnects.add(1, { roomCode: this.state.roomCode });
+      GammaRoom.playerReconnects.add(1);
       console.log(
         `[GammaRoom] player reconnected by name — oldId=${oldId} newId=${client.sessionId} name=${incomingName}`,
       );
@@ -506,15 +661,18 @@ export class GammaRoom extends Room<RoomState> {
     player.disconnectedAt = 0;
     this.state.players.set(client.sessionId, player);
 
-    // First player becomes host if no TV
+    // First player becomes host if no TV. Seed the setup wizard at step 1
+    // immediately so the host phone always renders the location/activity/display
+    // options. Relying only on the client's onMount left a race where the host
+    // UI could render with setupStep === 0 and show only the room code.
     if (!this.state.hostSessionId) {
       this.state.hostSessionId = client.sessionId;
+      if (this.state.setupStep === 0) {
+        this.state.setupStep = 1;
+      }
     }
 
-    GammaRoom.playersJoined.add(1, {
-      roomCode: this.state.roomCode,
-      playerName: player.name,
-    });
+    GammaRoom.playersJoined.add(1);
     console.log(`[GammaRoom] player joined — id=${client.sessionId} name=${player.name}`);
   }
 
@@ -535,6 +693,11 @@ export class GammaRoom extends Room<RoomState> {
    * Used to prevent duplicate-player claims (C1). */
   private _findPendingReconnectByName(name: string): PendingReconnect | null {
     for (const pending of this.pendingReconnects.values()) {
+      // HIGH fix: only match entries whose player slot is still disconnected.
+      // A stale entry (reconnect already succeeded) holds the LIVE socket via
+      // its `client` ref; matching it would force-close the active player.
+      const p = this.state.players.get(pending.sessionId);
+      if (p && p.isConnected) continue;
       if (playerNamesMatch(pending.name, name)) {
         return pending;
       }
@@ -642,17 +805,40 @@ export class GammaRoom extends Room<RoomState> {
   // ── Message registration ──────────────────────────────────────────────────
 
   private _registerMessages(): void {
+    /**
+     * Client self-identifies as running inside an in-app browser (GSA on iOS)
+     * whose WebSocket drops `ROOM_STATE_PATCH` frames. The server then pushes
+     * the full state to this client on every patch tick (see `broadcastPatch`),
+     * using the `ROOM_STATE`/`setState` path that the join snapshot already
+     * proved works on that client. Sent once by the client right after join.
+     * No auth/role gate: any client may opt into full-state delivery; it only
+     * costs that client extra (small) bandwidth, and a malicious opt-in gains
+     * nothing.
+     */
+    this.onMessage("mark_inapp_browser", (client, _data) => {
+      if (!this.gsaClientIds.has(client.sessionId)) {
+        this.gsaClientIds.add(client.sessionId);
+        console.log(`[GammaRoom] in-app-browser client flagged for full-state sync — id=${client.sessionId} code=${this.state.roomCode}`);
+      }
+    });
+
     /** Player taps "Ready" in lobby or instructions phase. */
     this.onMessage("player_ready", (client, _data) => {
       if (!this._requirePhase(client, ["lobby", "instructions"])) return;
       const p = this.state.players.get(client.sessionId);
-      if (p) p.isReady = true;
+      if (p) {
+        p.isReady = true;
+        console.log(`[GammaRoom] player ready — name="${p.name}" phase=${this.state.phase} code=${this.state.roomCode}`);
+      }
     });
 
     /** Player cancels their ready state while still in lobby. */
     this.onMessage("player_unready", (client, _data) => {
       const p = this.state.players.get(client.sessionId);
-      if (p && this.state.phase === "lobby") p.isReady = false;
+      if (p && this.state.phase === "lobby") {
+        p.isReady = false;
+        console.log(`[GammaRoom] player unready — name="${p.name}" code=${this.state.roomCode}`);
+      }
     });
 
     /** Player customizes their icon/avatar. */
@@ -742,6 +928,23 @@ export class GammaRoom extends Room<RoomState> {
       // Remove from state
       this.state.players.delete(targetId);
 
+      // HIGH fix: cancel any pending reconnection for the target. A mid-grace
+      // player is NOT in this.clients (Colyseus removes disconnected clients),
+      // so the lookup below would find nothing and the pending
+      // allowReconnection would resolve on reconnect, reviving the deleted
+      // slot as a ghost. Closing the stored client rejects its
+      // allowReconnection await; deleting the map entry blocks the name-based
+      // reclaim path.
+      const pending = this.pendingReconnects.get(targetId);
+      if (pending) {
+        this.pendingReconnects.delete(targetId);
+        try {
+          pending.client.leave(4001);
+        } catch {
+          /* client may already be gone */
+        }
+      }
+
       // Disconnect the client
       const targetClient = [...(this.clients as Iterable<Client>)].find(
         (c) => c.sessionId === targetId,
@@ -758,9 +961,11 @@ export class GammaRoom extends Room<RoomState> {
     this.onMessage("select_game", async (client, data: { gameId: string }) => {
       if (!this._isHost(client)) return;
       if (!this._requirePhase(client, ["lobby"])) return;
+      console.log(`[GammaRoom] select_game — gameId=${data.gameId} host=${client.sessionId} code=${this.state.roomCode}`);
 
       const available = getAvailableGames();
       if (!available.includes(data.gameId)) {
+        console.warn(`[GammaRoom] select_game rejected — game not available: gameId=${data.gameId} code=${this.state.roomCode}`);
         client.send("error", { code: 4005, message: `Game "${data.gameId}" is not available.` });
         return;
       }
@@ -801,6 +1006,9 @@ export class GammaRoom extends Room<RoomState> {
       ) => {
         if (!this._isHost(client)) return;
         if (!this._requirePhase(client, ["lobby"])) return;
+        console.log(
+          `[GammaRoom] update_config — host=${client.sessionId} roundCount=${data.roundCount ?? "-"} timeLimitSecs=${data.timeLimitSecs ?? "-"} matchMode=${data.matchMode ?? "-"} gameMode=${data.gameMode ?? "-"} practice=${data.practiceRoundEnabled ?? "-"} code=${this.state.roomCode}`,
+        );
         // S62: clamp numerics with a finite-integer guard. msgpack carries
         // NaN/strings directly; Math.max/min on a non-number yields NaN, which
         // writes NaN into replicated Schema and breaks every `round <= n`
@@ -843,6 +1051,9 @@ export class GammaRoom extends Room<RoomState> {
       }>) => {
         if (!this._isHost(client)) return;
         if (!this._requirePhase(client, ["lobby"])) return;
+        console.log(
+          `[GammaRoom] update_setup — host=${client.sessionId} location=${data.locationMode ?? "-"} activity=${data.activityLevel ?? "-"} secondaryDisplay=${data.hasSecondaryDisplay ?? "-"} setupStep=${data.setupStep ?? "-"} code=${this.state.roomCode}`,
+        );
         if (data.locationMode === "same" || data.locationMode === "remote") {
           this.state.locationMode = data.locationMode;
         }
@@ -879,10 +1090,19 @@ export class GammaRoom extends Room<RoomState> {
       // Mid-round reconnect convention (theme #1): a client that remounted its
       // game component after a refresh asks for the current round's state. The
       // game's `sendRoundStateSync` re-sends the one-shot broadcast it missed.
-      // Handled before the rate limiter so reconnects are never throttled.
+      // MEDIUM fix: a reconnecting client needs ONE resend; the old code
+      // exempted this action from the rate limiter entirely, letting a client
+      // spam full round-state resends at websocket speed. Apply a generous
+      // per-client minimum interval instead — reconnects still always succeed
+      // within a second.
       const input = data as { action?: string } | null;
       if (input?.action === "request_round_state") {
-        if (this.game?.sendRoundStateSync) this.game.sendRoundStateSync(client);
+        const now = Date.now();
+        const last = this.roundStateLastAt.get(client.sessionId) ?? 0;
+        if (now - last >= GammaRoom.ROUND_STATE_MIN_INTERVAL_MS) {
+          this.roundStateLastAt.set(client.sessionId, now);
+          if (this.game?.sendRoundStateSync) this.game.sendRoundStateSync(client);
+        }
         return;
       }
 
@@ -894,6 +1114,7 @@ export class GammaRoom extends Room<RoomState> {
     this.onMessage("play_again", (client, _data) => {
       if (!this._isHost(client)) return;
       if (this.state.phase !== "game_over") return;
+      console.log(`[GammaRoom] play_again — host=${client.sessionId} code=${this.state.roomCode}`);
       this._advanceOrResetToLobby();
     });
 
@@ -901,6 +1122,7 @@ export class GammaRoom extends Room<RoomState> {
     this.onMessage("end_game_to_lobby", (client, _data) => {
       if (!this._isHost(client)) return;
       if (this.state.phase === "lobby") return;
+      console.log(`[GammaRoom] end_game_to_lobby — host=${client.sessionId} phase=${this.state.phase} code=${this.state.roomCode}`);
       this._resetToLobby();
     });
 
@@ -1050,7 +1272,6 @@ export class GammaRoom extends Room<RoomState> {
     // ── OTEL: start game session span + counter ────────────────────
     const playerCount = this.state.players.size;
     GammaRoom.gamesStarted.add(1, {
-      roomCode: this.state.roomCode,
       gameId: this.state.selectedGame,
       playerCount: playerCount,
     });
@@ -1073,7 +1294,6 @@ export class GammaRoom extends Room<RoomState> {
         if (runId !== this.activeGameRunId) return;
         // Game completed successfully
         GammaRoom.gamesCompleted.add(1, {
-          roomCode: this.state.roomCode,
           gameId: this.state.selectedGame,
         });
         if (this.gameSessionSpan) {
@@ -1093,6 +1313,15 @@ export class GammaRoom extends Room<RoomState> {
           this.gameSessionSpan.end();
           this.gameSessionSpan = null;
         }
+        // HIGH fix: an unhandled game exception used to leave the room wedged
+        // in its current phase — no game_over broadcast, play_again unreachable,
+        // TVs/phones frozen on a dead game screen. Reset to lobby so the party
+        // can recover. _resetToLobby tears down the game instance (clearing its
+        // pending timers) and bumps activeGameRunId.
+        this.broadcast("error", {
+          message: "The game hit an unexpected error and was stopped.",
+        });
+        this._resetToLobby();
       });
   }
 
@@ -1136,7 +1365,7 @@ export class GammaRoom extends Room<RoomState> {
 
       // Tear down old game
       if (this.game) {
-        this.game.teardown();
+        try { this.game.teardown(); } catch { /* best-effort */ }
         this.game = null;
         this.activeGameRunId++;
       }
@@ -1161,7 +1390,7 @@ export class GammaRoom extends Room<RoomState> {
   private _resetToLobby(): void {
     // Tear down active game
     if (this.game) {
-      this.game.teardown();
+      try { this.game.teardown(); } catch { /* best-effort */ }
       this.game = null;
       this.activeGameRunId++;
     }
@@ -1268,6 +1497,45 @@ export class GammaRoom extends Room<RoomState> {
    * iconDesign payload that the unratelimited path allowed.
    */
   private static readonly CUSTOMIZE_MIN_INTERVAL_MS = 500;
+
+  /**
+   * Minimum interval (ms) between full-state resends to a GSA-flagged client
+   * (HIGH fix). Without a ceiling, one unauthenticated `mark_inapp_browser`
+   * message turned any client into a per-tick full-state receiver (~20 Hz of
+   * multi-MB serialization + egress). 2 Hz keeps the GSA workaround responsive
+   * while bounding the amplification.
+   */
+  private static readonly GSA_FULL_STATE_MIN_INTERVAL_MS = 500;
+
+  /**
+   * Minimum interval (ms) between `request_round_state` resends per client
+   * (MEDIUM fix). A reconnecting client needs ONE resend; the old code
+   * exempted this action from the rate limiter entirely.
+   */
+  private static readonly ROUND_STATE_MIN_INTERVAL_MS = 1000;
+
+  /**
+   * Maximum number of connected view screens (TV/projector) per room (MEDIUM
+   * fix). View-screen joins were previously uncapped, so a raw client could
+   * open thousands of live sockets each consuming patch bandwidth on every
+   * broadcast.
+   */
+  private static readonly MAX_VIEW_SCREENS = 4;
+
+  /**
+   * Room-code claim TTL (seconds). Long enough that a hard-killed process's
+   * stale claim self-expires (bounded, self-healing) while a live room's claim
+   * is refreshed periodically (see broadcastPatch) and deleted in onDispose.
+   */
+  private static readonly ROOM_CODE_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+  /**
+   * Serializes LocalPresence room-code claims (MEDIUM fix). LocalPresence has
+   * no atomic SET NX EX primitive, so concurrent room creates in one process
+   * serialize through this promise chain; RedisPresence uses the raw ioredis
+   * client for a true cross-process atomic claim.
+   */
+  private static _localClaimQueue: Promise<boolean> = Promise.resolve(false);
 
   /** Rate-limit check. Returns true if the client has exceeded the limit. */
   private _isRateLimited(sessionId: string): boolean {

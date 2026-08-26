@@ -12,8 +12,15 @@
  * Override with the PORT environment variable.
  */
 
-// Load .env file before anything else reads process.env
-import "dotenv/config";
+// Load the repo-root `.env` (documented: `cp .env.example .env` then `make dev`).
+// The npm-workspace script runs with cwd=server/, so the default dotenv/config
+// path would look for server/.env — a file the docs never create. Resolving
+// from __dirname keeps the same file in dev (ts-node, src/) and compiled
+// (dist/) runs. dotenv never overrides an already-set env var, so real
+// cloud/k8s environment injection still wins.
+import dotenv from "dotenv";
+import { resolve } from "path";
+dotenv.config({ path: resolve(__dirname, "../../.env") });
 
 import { initTelemetry, shutdownTelemetry } from "./telemetry";
 import express from "express";
@@ -23,8 +30,16 @@ import { Server, matchMaker } from "@colyseus/core";
 import { WebSocketTransport } from "@colyseus/ws-transport";
 import { RedisPresence } from "@colyseus/redis-presence";
 import { RedisDriver } from "@colyseus/redis-driver";
+import { appendFile } from "fs";
 import { GammaRoom } from "./rooms/GammaRoom";
-import { isOriginAllowed } from "./config";
+import { isOriginAllowed, getAllowedOrigins } from "./config";
+
+// TEMPORARY: on-device tap diagnostic log. The iOS/Google-app client POSTs raw
+// touch/tap events here via navigator.sendBeacon (a fresh HTTP request, NOT the
+// Colyseus WebSocket that GSA drops), so we can see the exact point a tap breaks
+// on a physical device without the user reading on-screen counters. Stripped
+// once the issue is confirmed fixed. See client/app/src/lib/browserEnv.ts.
+const diagLogPath = resolve(__dirname, "../../diag-tap.log");
 import { fetchTTSArtifact, isTTSEnabled } from "./games/registry-45-news-broadcast/ttsApiClient";
 import {
   fetchAudioOverlayClip,
@@ -68,6 +83,59 @@ async function main() {
   app.get("/health", (_req, res) => {
     res.json({ status: "ok", ts: Date.now() });
   });
+
+  // TEMPORARY on-device tap diagnostic sink (see diagLogPath above). The iOS
+  // client POSTs raw touch/tap events here via navigator.sendBeacon so we can
+  // see the exact point a tap breaks on a physical device. If this log stays
+  // empty after the user reloads their phone, the fresh code never loaded
+  // (stale client cache) — the single most useful signal. Stripped once fixed.
+  //
+  // HIGH fix: the endpoint is now gated behind ENABLE_DIAG (default off) so it
+  // never runs in production, caps the body at 4 KB (abort + destroy the socket
+  // past that so an uncapped multi-GB body can't exhaust the heap), and appends
+  // asynchronously so a flood cannot stall the event loop.
+  const diagEnabled =
+    process.env.ENABLE_DIAG === "1" || process.env.ENABLE_DIAG === "true";
+  if (diagEnabled) {
+    const DIAG_MAX_BODY_BYTES = 4 * 1024;
+    app.post("/__diag", (req, res) => {
+      // Read the raw body ourselves: the client beacons the JSON as `text/plain`
+      // (a CORS-simple request — sendBeacon with application/json triggers a
+      // preflight that iOS Safari silently drops cross-origin), so the global
+      // express.json() middleware doesn't parse it and req.body is empty. This
+      // async reader handles text/plain AND application/json identically.
+      void (async () => {
+        try {
+          let raw = "";
+          for await (const chunk of req) {
+            raw += chunk;
+            if (raw.length > DIAG_MAX_BODY_BYTES) {
+              res.destroy();
+              return;
+            }
+          }
+          let parsed: Record<string, unknown> = {};
+          if (raw) {
+            try { parsed = JSON.parse(raw) as Record<string, unknown>; } catch { /* keep {} */ }
+          } else if (req.body && typeof req.body === "object") {
+            // Application/json was already consumed+parsed by express.json().
+            parsed = req.body as Record<string, unknown>;
+          }
+          // Async append so a flood cannot block the event loop.
+          await new Promise<void>((resolve) => {
+            appendFile(diagLogPath, JSON.stringify({ t: Date.now(), ...parsed }) + "\n", () => resolve());
+          });
+        } catch {
+          /* diagnostic only — never fail the request */
+        }
+      })().finally(() => {
+        if (!res.destroyed && !res.writableEnded) res.status(204).end();
+      });
+    });
+    app.get("/__diag", (_req, res) => {
+      res.type("text/plain").send("diag sink ready\n");
+    });
+  }
 
   const handleAudioOverlayClipProxy: express.RequestHandler = async (req, res) => {
     const clipId = sanitizeAudioOverlayClipId(req.params.clipId ?? "");
@@ -187,10 +255,16 @@ async function main() {
   httpServer.listen(PORT, () => {
     console.log(`[gamma] server listening on http://localhost:${PORT}`);
     console.log(`[gamma] WebSocket endpoint  ws://localhost:${PORT}`);
+    const allowedOrigins = getAllowedOrigins();
+    console.log(
+      `[gamma] CORS origin policy: ${allowedOrigins.length > 0 ? `allowlist (${allowedOrigins.length}) ${allowedOrigins.join(", ")}` : "fail-closed same-origin (ALLOWED_ORIGINS unset)"}`,
+    );
+    console.log(`[gamma] state backend: ${stateBackend}${stateBackend === "redis" && redisURL ? ` → ${redisURL}` : ""}`);
     console.log(`[gamma] KLIPY_API_KEY: ${process.env.KLIPY_API_KEY ? "configured" : "NOT SET — GIF search will not work"}`);
-    // T14: opt-in scheduled sweep for crash-orphaned audio-overlay clips. Only
-    // starts when AUDIO_OVERLAY_SWEEP_ENABLED is set; the R2 lifecycle rule is
-    // the authoritative backstop.
+    // T14: scheduled sweep for crash-orphaned audio-overlay clips. Runs by
+    // default whenever the object store is configured (the iOS mic permission
+    // string promises 24h retention); set AUDIO_OVERLAY_SWEEP_ENABLED=0 to opt
+    // out. The R2 lifecycle rule remains the authoritative backstop.
     sweep = startAudioOverlaySweep();
     if (sweep) {
       console.log("[gamma] audio-overlay clip sweep enabled");

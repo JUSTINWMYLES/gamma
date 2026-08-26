@@ -1,5 +1,6 @@
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
+import { stringSeed } from "../../utils/rng";
 import { fetchKlipyMedia } from "./klipyMedia";
 import {
   BUFFERING_MAX_WAIT_MS,
@@ -141,7 +142,8 @@ export default class NewsBroadcastGame extends BaseGame {
 
   protected override async onLoad(): Promise<void> {
     for (const player of this.room.state.players.values()) {
-      player.score = 0;
+      // MEDIUM fix: do NOT zero scores here — GammaRoom preserves scores
+      // between queued games for cumulative tracking (see registry-28 note).
       player.isReady = false;
       player.isEliminated = false;
     }
@@ -154,7 +156,9 @@ export default class NewsBroadcastGame extends BaseGame {
       return;
     }
 
-    const roundSeed = Date.now();
+    // LOW fix: derive the round seed from the room code + round number so the
+    // draw is deterministic and replayable, instead of Date.now().
+    const roundSeed = stringSeed(`${this.room.state.roomCode}:${round}:news`);
     const voices = await this._resolveVoices();
     const roundId = `round-${round}`;
     const playerIds = players.map((player) => player.id);

@@ -28,11 +28,20 @@
   $: hasComponent = hasPlayerGameComponent(state.selectedGame);
 
   let ActiveComponent: GameComponent | null = null;
+  // C33: App.svelte reassigns `state` on every server patch (~20 Hz), and
+  // Svelte's dependency analysis registers the whole `state` object here, so
+  // this reactive statement fires every patch even when selectedGame is
+  // unchanged. Skip when the game id is the same — otherwise each patch
+  // re-invokes the (cached) dynamic import and reassigns ActiveComponent,
+  // churning <svelte:component> for no reason.
+  let lastLoadedGameId: string | undefined;
   $: void loadGameComponent(state.selectedGame);
 
   /** Dynamically load the active game's component; guard against the game
    * changing while an older import is still in flight. */
   async function loadGameComponent(gameId: string) {
+    if (gameId === lastLoadedGameId) return;
+    lastLoadedGameId = gameId;
     const loader = getPlayerGameLoader(gameId);
     if (!loader) {
       ActiveComponent = null;
@@ -186,6 +195,17 @@
 
     tiltDx = Math.abs(gamma) > DEAD ? gn : 0;
     tiltDy = Math.abs(beta - 45) > DEAD ? bn : 0;
+  }
+
+  // C35: stop tilt input once eliminated. The 50ms send loop self-suppresses
+  // for the joystick (its UI unmounts on elimination, so joystickActive stays
+  // false), but tilt's deviceorientation listener kept broadcasting
+  // game_input for an eliminated player for the rest of the round — wasted
+  // 20 Hz traffic per eliminated phone. Fall back to joystick so the
+  // control-mode toggle stays coherent.
+  $: if (me?.isEliminated && tiltEnabled) {
+    stopTilt();
+    controlMode = "joystick";
   }
 
   // ── Send loop ─────────────────────────────────────────────────────

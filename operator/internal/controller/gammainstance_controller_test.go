@@ -636,6 +636,70 @@ func TestReconcile_ObjectStoreAuthGenerated(t *testing.T) {
 	assert.NotEqual(t, "gammalocal", secretKey, "must not use the baked-in default secret key")
 }
 
+func TestReconcile_ObjectStoreSecretChecksumRollsDeployments(t *testing.T) {
+	s := newScheme()
+	instance := newTestInstance("my-gamma", "default")
+	instance.Spec.TTS.Enabled = true
+
+	client := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(instance).
+		WithStatusSubresource(instance).
+		Build()
+
+	r := &GammaInstanceReconciler{Client: client, Scheme: s}
+
+	_, err := r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.NoError(t, err)
+
+	// C36: every deployment that consumes the object-store creds carries a
+	// sha256-of-secret-data annotation on its pod template.
+	serverDeploy := &appsv1.Deployment{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-server", Namespace: "default"}, serverDeploy))
+	firstChecksum := serverDeploy.Spec.Template.Annotations[objectStoreSecretChecksumAnnotation]
+	assert.NotEmpty(t, firstChecksum, "server pod template must carry the object-store secret checksum")
+
+	storeDeploy := &appsv1.Deployment{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-object-store", Namespace: "default"}, storeDeploy))
+	assert.Equal(t, firstChecksum, storeDeploy.Spec.Template.Annotations[objectStoreSecretChecksumAnnotation])
+
+	// API/worker deployments are gated on object-store readiness; simulate it.
+	storeDeploy.Status.ReadyReplicas = 1
+	require.NoError(t, client.Status().Update(context.Background(), storeDeploy))
+	_, err = r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.NoError(t, err)
+
+	apiDeploy := &appsv1.Deployment{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-api", Namespace: "default"}, apiDeploy))
+	assert.Equal(t, firstChecksum, apiDeploy.Spec.Template.Annotations[objectStoreSecretChecksumAnnotation])
+
+	workerDeploy := &appsv1.Deployment{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-worker", Namespace: "default"}, workerDeploy))
+	assert.Equal(t, firstChecksum, workerDeploy.Spec.Template.Annotations[objectStoreSecretChecksumAnnotation])
+
+	// Rotate the Secret (delete + regenerate) and reconcile again: the
+	// checksum must change so the Deployment rolls instead of keeping stale
+	// in-memory creds.
+	secret := &corev1.Secret{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-object-store-auth", Namespace: "default"}, secret))
+	secret.Data[objectStoreSecretKey] = []byte("rotated-secret-key-value")
+	require.NoError(t, client.Update(context.Background(), secret))
+
+	_, err = r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.NoError(t, err)
+
+	serverDeploy2 := &appsv1.Deployment{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-server", Namespace: "default"}, serverDeploy2))
+	secondChecksum := serverDeploy2.Spec.Template.Annotations[objectStoreSecretChecksumAnnotation]
+	assert.NotEmpty(t, secondChecksum)
+	assert.NotEqual(t, firstChecksum, secondChecksum, "rotating the Secret must change the pod-template checksum")
+}
+
 func TestReconcile_InjectsMemoryBackendWhenRedisDisabled(t *testing.T) {
 	s := newScheme()
 	instance := newTestInstance("my-gamma", "default")
@@ -746,6 +810,50 @@ func TestReconcile_DoesNotSetReplicasWhenAutoscalingEnabled(t *testing.T) {
 
 	// When autoscaling is enabled, replicas should NOT be set (let HPA manage).
 	assert.Nil(t, deploy.Spec.Replicas, "Server deployment should not set replicas when HPA is active")
+}
+
+func TestReconcile_PreservesHPAReplicasOnUpdate(t *testing.T) {
+	s := newScheme()
+	instance := newTestInstance("my-gamma", "default")
+	instance.Spec.Autoscaling = &gammav1alpha1.AutoscalingSpec{
+		Enabled:     true,
+		MinReplicas: 1,
+		MaxReplicas: 5,
+	}
+
+	client := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(instance).
+		WithStatusSubresource(instance).
+		Build()
+
+	r := &GammaInstanceReconciler{Client: client, Scheme: s}
+
+	// First reconcile creates the Deployment with replicas unset (HPA-managed).
+	_, err := r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.NoError(t, err)
+
+	deploy := &appsv1.Deployment{}
+	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-server", Namespace: "default"}, deploy)
+	require.NoError(t, err)
+	assert.Nil(t, deploy.Spec.Replicas)
+
+	// Simulate the HPA scaling the Deployment up to 3 replicas.
+	three := int32(3)
+	deploy.Spec.Replicas = &three
+	require.NoError(t, client.Update(context.Background(), deploy))
+
+	// A subsequent reconcile must NOT reset the HPA-managed replica count.
+	_, err = r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.NoError(t, err)
+
+	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-server", Namespace: "default"}, deploy)
+	require.NoError(t, err)
+	require.NotNil(t, deploy.Spec.Replicas, "reconcile must preserve the HPA-managed replica count")
+	assert.Equal(t, int32(3), *deploy.Spec.Replicas, "reconcile must not fight the HPA by resetting replicas")
 }
 
 func TestReconcile_CreatesIngressWhenEnabled(t *testing.T) {

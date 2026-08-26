@@ -36,8 +36,12 @@ import { BaseGame } from "../BaseGame";
 import { buildFixedBracket, resolveHeatFixed, advanceWave, isWaveComplete, getMatchPlayers, type Finisher } from "../../utils/bracket";
 import { BracketState, Heat } from "../../schema/BracketState";
 import { seededRng, stringSeed } from "../../utils/rng";
+import { parsePositiveIntEnv } from "../../config";
 
-const RECONNECT_GRACE_SECONDS = Number(process.env.RECONNECT_GRACE_SECONDS ?? 60);
+// Hardening: use the shared NaN-guard so a malformed RECONNECT_GRACE_SECONDS
+// env value (e.g. `=abc`) falls back to 60 instead of yielding NaN and silently
+// breaking forfeit detection. Tap-speed's own default is 60s (config.ts's is 30s).
+const RECONNECT_GRACE_SECONDS = parsePositiveIntEnv(process.env.RECONNECT_GRACE_SECONDS, 60);
 const RECONNECT_GRACE_MS = RECONNECT_GRACE_SECONDS * 1000;
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -372,7 +376,12 @@ export default class TapSpeedGame extends BaseGame {
 
     await this._runMatch(heat.id, heatP1, heatP2);
 
-    const cm = this.currentMatch!;
+    // MEDIUM fix: teardown() nulls currentMatch after resolving matchResolve,
+    // so a match aborted mid-heat (host end_game_to_lobby / room disposal)
+    // resumes here with currentMatch === null. Match the practice-loop guard
+    // (lines 828-829) instead of asserting non-null and throwing a TypeError.
+    const cm = this.currentMatch;
+    if (!cm) return;
     const outcome = this._resolveMatchOutcome(cm);
     const { winnerId, loserId, winnerTaps, loserTaps } = outcome;
 
@@ -433,7 +442,10 @@ export default class TapSpeedGame extends BaseGame {
 
     await this._runMultiMatch(heat.id, heatPlayers);
 
-    const mm = this.currentMultiMatch!;
+    // MEDIUM fix: same teardown-null race as _run1v1Heat — bail out instead of
+    // asserting non-null on a match that was aborted mid-heat.
+    const mm = this.currentMultiMatch;
+    if (!mm) return;
     const finishers: Finisher[] = mm.players.map((pl) => ({
       playerId: pl.id,
       score: pl.taps,
@@ -503,7 +515,14 @@ export default class TapSpeedGame extends BaseGame {
 
     await new Promise<void>((resolve) => {
       this.matchResolve = resolve;
-      const timeout = setTimeout(() => this._endMultiMatch(), durationMs);
+      // MEDIUM fix: same stale-timer guard as _runMatch — only end the match
+      // this timer belongs to, never a later one.
+      const mm = this.currentMultiMatch;
+      const timeout = setTimeout(() => {
+        if (this.currentMultiMatch === mm) {
+          this._endMultiMatch();
+        }
+      }, durationMs);
       this._extraTimers.push(timeout);
     });
   }
@@ -713,9 +732,15 @@ export default class TapSpeedGame extends BaseGame {
     await new Promise<void>((resolve) => {
       this.matchResolve = resolve;
 
-      // Set the main timeout
+      // Set the main timeout. MEDIUM fix: capture the match in the closure and
+      // no-op unless it is still the live match — a match that ended early via
+      // disconnect forfeit leaves this timer armed, and firing it against the
+      // NEXT match would cut that match short and skip its tap window.
+      const cm = this.currentMatch;
       const timeout = setTimeout(() => {
-        this._endMatch();
+        if (this.currentMatch === cm) {
+          this._endMatch();
+        }
       }, durationMs);
       this._extraTimers.push(timeout);
     });

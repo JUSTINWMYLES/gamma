@@ -25,7 +25,8 @@ export interface BracketConfig {
  * Build the first round of a bracket.
  *
  * @param playerIds  Array of session IDs participating.
- * @param seed       Seed for the random draw (use Date.now() at game start).
+ * @param seed       Seed for the random draw (derive from the room code via
+ *                   stringSeed(`${roomCode}:bracket`) — see registry-44).
  * @param config     Optional bracket configuration for heat sizes.
  */
 export function buildBracket(
