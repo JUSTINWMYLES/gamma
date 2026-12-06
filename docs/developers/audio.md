@@ -11,7 +11,7 @@ All audio used in Gamma must be usable without royalties in a commercial product
 | Licence | Notes |
 |---------|-------|
 | CC0 / Public Domain | No attribution required — preferred |
-| CC BY 4.0 | Attribution required in `CREDITS.md` |
+| CC BY 4.0 | Attribution required in `ATTRIBUTIONS.md` (+ `audio/ATTRIBUTION.txt`) |
 | CC BY-SA 4.0 | Attribution + derivatives must share-alike |
 
 **Not acceptable:** CC NC (non-commercial), CC ND (no derivatives), standard Copyright without explicit grant.
@@ -94,26 +94,33 @@ For quickly generating non-retro sound effects from a text prompt. Free tier ava
 | Ambient loops | OGG | 96–128 kbps |
 | Music | OGG + MP3 | 128 kbps |
 
-### Directory structure
+### Where audio lives and how it ships
 
-```
-client/
-  shared/
-    audio/
-      sfx/
-        caught.ogg
-        detection-ping.ogg
-        round-start.ogg
-        round-end.ogg
-        menu-select.ogg
-      music/
-        lobby-loop.ogg
-        lobby-loop.mp3
-        tension-loop.ogg
-        tension-loop.mp3
+DOC-05: there is no `client/shared/audio/` tree. Game audio is a single flat
+directory at the **repo root**, `audio/` (e.g. `audio/whip_crack.wav`). The
+`extraStaticDir` plugin in `client/app/vite.config.ts` serves it at the site
+root in dev and copies it into `client/app/dist/` on build, so a file is
+referenced by its bare name from the root:
+
+```ts
+const sfx = new Audio("/whip_crack.wav");   // audio/whip_crack.wav
 ```
 
-Both TV and phone clients can import from `../../shared/audio/` using the Vite asset pipeline (`import url from './path/to/file.ogg'` or direct `<audio src="...">` with a Vite `?url` import).
+(not `/audio/whip_crack.wav`, and not a Vite `import` — the files are not in
+the module graph).
+
+**Builds only copy allowlisted files.** Adding a file to `audio/` is not
+enough — it plays in `npm run dev` but 404s in every production build until
+you also:
+
+1. add the filename to `REFERENCED_AUDIO` in `client/app/vite.config.ts`
+   (web/TV build), and
+2. if it plays on a **phone** (player-side component), also add it to
+   `MOBILE_ONLY_AUDIO` — the native app build (`VITE_MOBILE_BUILD=1`) ships
+   only that set to keep the binary small. Viewer-only music/SFX stay out of it.
+
+Background music tracks additionally need an entry in `TRACK_CONFIG` in
+`client/app/src/lib/musicManager.ts`.
 
 ---
 

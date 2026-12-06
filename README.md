@@ -8,7 +8,7 @@
   <a href="https://github.com/JUSTINWMYLES/gamma/actions/workflows/ci.yml"><img src="https://github.com/JUSTINWMYLES/gamma/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
   <a href="https://github.com/JUSTINWMYLES/gamma/actions/workflows/release.yml"><img src="https://github.com/JUSTINWMYLES/gamma/actions/workflows/release.yml/badge.svg" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License" /></a>
-  <img src="https://img.shields.io/badge/node-%3E%3D20-brightgreen" alt="Node" />
+  <img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node" />
 </p>
 
 ---
@@ -28,7 +28,8 @@ A networked multiplayer party game framework where phones are controllers and a 
 # 1. Install all dependencies (server + client)
 make install
 
-# 2. Copy environment file
+# 2. Copy environment file (sets ALLOWED_ORIGINS=http://localhost:5173 —
+#    the server rejects browser joins from origins not listed there)
 cp .env.example .env
 
 # 3. Start everything (server + client in parallel)
@@ -38,9 +39,11 @@ make dev
 `make dev` starts only the Node server and unified Svelte client. News Broadcast TTS stays disabled unless `TTS_API_URL` points at a running TTS stack. For the full local News Broadcast flow with Redis, SeaweedFS, `tts-api`, and `tts-worker`, use Docker Compose below.
 
 Open in your browser:
-- **View screen / TV display**: http://localhost:5173 (select "Host a Room")
-- **Phone controller**: http://localhost:5173 on a phone or second tab (select "Join")
+- **Phone controller**: http://localhost:5173 on a phone or second tab — choose **Player**, then **Create a room** (the first phone hosts) or **Join a room** with the room code
+- **View screen / TV display**: http://localhost:5173 — choose **Display** and enter the room code shown on the host's phone
 - **Server health**: http://localhost:2567/health
+
+Phones on your Wi-Fi load `http://<this machine's LAN IP>:5173` (the client then connects to `ws://<that IP>:2567` automatically); add that origin to `ALLOWED_ORIGINS` in `.env` first.
 
 ---
 
@@ -60,7 +63,7 @@ Compose brings up the full local News Broadcast + shared object-store stack:
 - `tts-api` — Go job / voice / artifact API
 - `tts-worker` — Python ONNX worker for real speech generation
 
-Useful local ports and endpoints:
+Useful local ports and endpoints (the client and game server listen on all interfaces so LAN phones can play; everything below them is published on `127.0.0.1` only — the dev Redis has no password and the S3 credentials are public):
 
 - **Client**: http://localhost:5173
 - **Server health**: http://localhost:2567/health
@@ -74,6 +77,8 @@ Useful local ports and endpoints:
 Default local object-storage credentials are `gamma` / `gammalocal`, and the default TTS artifact bucket is `gamma-tts-artifacts`.
 
 > [!TIP]
+> The game server starts as soon as the TTS API is up — it does not wait for the worker's first-run model download, so every game except News Broadcast audio is playable immediately.
+>
 > The worker stores model assets in the named `tts-model-cache` Docker volume. With the default local config, worker warmup is disabled so Compose starts quickly; the first real synthesis may take longer while model assets are fetched. Set `TTS_WARMUP_ENABLED=true` if you want eager startup warmup instead.
 
 ---
@@ -175,6 +180,7 @@ gamma/
 | `make test-coverage` | Server unit tests with coverage report |
 | `make tts-api-test` | Build and test the Go TTS API |
 | `make tts-worker-check` | Syntax-check the Python TTS worker |
+| `make tts-worker-test` | Run the TTS worker unit tests |
 | `make tts-health` | Query local TTS API health + voice list |
 | `make docker-build` | Build all Docker images |
 | `make docker-push` | Tag and push Docker images |
@@ -182,7 +188,7 @@ gamma/
 | `make helm-template` | Dry-run render the Helm chart |
 | `make helm-install-operator` | Deploy operator Helm chart |
 | `make helm-uninstall-operator` | Uninstall operator Helm chart |
-| `make operator-manifests` | Generate CRD manifests |
+| `make operator-manifests` / `make generate` | Regenerate CRD manifests + deepcopy (operator) |
 | `make operator-build` | Build operator binary |
 | `make operator-test` | Run operator unit tests |
 | `make smoke` | Run acceptance-criteria smoke tests |
@@ -200,10 +206,10 @@ See `.env.example` for full documentation.
 |---|---|---|
 | `PORT` | `2567` | Colyseus server port |
 | `LOG_LEVEL` | `info` | Server log verbosity |
-| `VITE_SERVER_URL` | `ws://localhost:2567` | Local-development override for browser clients |
-| `GAMMA_SERVER_URL` | `ws://localhost:2567` | Runtime Colyseus URL injected into the deployed client container |
+| `ALLOWED_ORIGINS` | `http://localhost:5173` (in `.env.example`) | Comma-separated browser origins allowed to connect; fail-closed when empty |
+| `VITE_SERVER_URL` | _(empty)_ | Build-time server URL override. Localhost URLs are ignored; empty = auto-derive (`ws://<page host>:2567` on port 5173, `/ws` on the page origin otherwise) |
+| `GAMMA_SERVER_URL` | _(empty)_ | Runtime server URL written into the client container's `/config.js` (same rules) |
 | `TTS_API_URL` | _(empty)_ | Internal News Broadcast TTS API base URL; set it when running the TTS stack outside Compose |
-| `CLIENT_PORT` | `5173` | Vite dev server port for the unified client |
 | `RECONNECT_GRACE_SECONDS` | `30` | How long to hold disconnected player slots |
 | `REDIS_URL` | `redis://localhost:6379/0` | Redis connection string for queued TTS jobs |
 | `TTS_REDIS_KEY_PREFIX` | `gamma:tts` | Redis key prefix for TTS metadata |
@@ -243,8 +249,8 @@ The Kubernetes operator image remains on the separate `make operator-docker-buil
 
 | Tool | Minimum version |
 |------|----------------|
-| Node.js | 20.x |
-| npm | 9.x |
+| Node.js | 22.x (Node 20 is end-of-life) |
+| npm | 10.x |
 | Docker + Docker Compose | 24.x / 2.x (for container workflows) |
 | Go | 1.25+ (for operator development only) |
 | Helm | 3.x (for Kubernetes deployment only) |
@@ -294,7 +300,7 @@ No registration step — the loader finds games automatically by directory name.
 ## Security Notes
 
 - All authoritative game logic runs on the server; clients cannot modify state
-- Rate limiting: max 30 room creates/minute (configurable via GammaOperatorPolicy)
+- Browser origins are fail-closed: only origins listed in `ALLOWED_ORIGINS` may connect
 - Anti-cheat: player positions validated server-side on every move input
 - Seeded RNG for all random game outcomes (bracket draws, patrol generation)
 - Reconnect tokens prevent session hijacking

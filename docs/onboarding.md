@@ -8,8 +8,8 @@ This document walks a new developer through setting up the project locally, runn
 
 | Tool | Minimum version |
 |------|----------------|
-| Node.js | 20.x |
-| npm | 9.x |
+| Node.js | 22.x (LTS — Node 20 is end-of-life; `@capacitor/cli` 8 requires ≥ 22) |
+| npm | 10.x |
 | Docker + Docker Compose | 24.x / 2.x |
 | Git | any recent |
 
@@ -35,7 +35,17 @@ cp .env.example .env
 # Edit .env if you need non-default ports or keys
 ```
 
-`.env.example` documents every variable. The main one you normally change for local development is `VITE_SERVER_URL`, which defaults to `ws://localhost:2567`.
+`.env.example` documents every variable. Two things matter for local development:
+
+- **`ALLOWED_ORIGINS`** — the server fails closed on browser origins: with it
+  unset, every browser join is rejected. The template sets
+  `http://localhost:5173`; to play from phones on your LAN, append the origin
+  they load (e.g. `http://192.168.1.20:5173`).
+- **`VITE_SERVER_URL` / `GAMMA_SERVER_URL`** — leave them empty. The client
+  discards `localhost`/`127.0.0.1` server URLs (unreachable from a phone) and,
+  on port 5173, auto-derives `ws://<page host>:2567`, which works both on this
+  machine and from LAN phones. Set one only to point at a different,
+  browser-reachable server.
 
 ---
 
@@ -150,8 +160,8 @@ gamma/
 ├── client/
 │   └── app/          Unified Svelte SPA (view screen + phone controller)
 ├── e2e/              Playwright end-to-end tests
-├── k8s/              Kubernetes CRDs, RBAC, example manifests
-├── helm/             Helm chart for the Gamma operator
+├── k8s/              Kubernetes CRDs + example GammaInstance manifests
+├── helm/             Helm chart for the Gamma operator (incl. its RBAC)
 ├── design/           HTML prototypes and design assets
 └── docs/             Design and onboarding documentation
 ```
@@ -247,13 +257,10 @@ DEBUG=colyseus:* npm run dev:server
 ```
 
 ### Schema inspection
-Colyseus ships a monitor dashboard. After starting the server, visit:
-
-```
-http://localhost:2567/colyseus
-```
-
-You can inspect live rooms, connected clients, and the current state tree.
+There is no Colyseus monitor dashboard mounted (`@colyseus/monitor` is not
+installed, so `/colyseus` returns 404). Inspect live state with the verbose
+`DEBUG=colyseus:*` logs above, the server's `/health` endpoint, or the
+Colyseus Schema state in the browser devtools of a connected client.
 
 ### Vite HMR
 The client package supports Vite hot module replacement. Component edits in `client/app/src/` update in the browser without a full reload.
@@ -273,6 +280,7 @@ npx playwright test --headed --debug
 |---------|-------------|-----|
 | `Cannot find module 'colyseus.js'` | Dependencies not installed | `npm install` |
 | Tailwind classes not applied | PostCSS config missing | `client/app/` includes its own `postcss.config.cjs` and `tailwind.config.cjs` |
-| Client connects to the wrong local server | Wrong local override | Set `VITE_SERVER_URL` before running `vite build` or use the default `ws://localhost:2567` |
+| Client connects to the wrong local server | Wrong local override | Clear `VITE_SERVER_URL`/`GAMMA_SERVER_URL` (localhost values are ignored anyway) so the client auto-derives `ws://<page host>:2567`, or set a browser-reachable URL |
+| Join fails / socket closes right away | Page origin not in `ALLOWED_ORIGINS` | Add the exact origin the browser shows (scheme + host + port) to `ALLOWED_ORIGINS` and restart the server |
 | Room join fails with 404 | Server not running | Start the server first (`npm run dev:server`) |
 | E2E tests time out | Ports already in use | Kill any existing dev servers before running Playwright |

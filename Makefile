@@ -1,13 +1,13 @@
 .DEFAULT_GOAL := help
 
-.PHONY: install dev dev-server dev-client compose-up compose-down compose-logs build docker-build docker-push tts-api-test tts-worker-check tts-health test test-unit test-e2e test-e2e-headed test-coverage smoke lint helm-lint helm-template helm-install-operator helm-uninstall-operator operator-manifests generate operator-build operator-test operator-docker-build operator-docker-push ios-build clean clean-deps help
+.PHONY: install dev dev-server dev-client compose-up compose-down compose-logs build docker-build docker-push tts-api-test tts-worker-check tts-worker-test tts-health test test-unit test-e2e test-e2e-headed test-coverage smoke lint helm-lint helm-template helm-install-operator helm-uninstall-operator operator-manifests generate operator-build operator-test operator-docker-build operator-docker-push ios-build clean clean-deps help
 
 # ── Variables ────────────────────────────────────────────────────────────────
-# D52/L3: the release workflow pushes to ghcr.io/<owner> (the GitHub
-# repository owner). This placeholder default is only for local testing —
-# override it (e.g. `make docker-push REGISTRY=ghcr.io/your-org`) to match
-# where releases actually publish.
-REGISTRY   ?= ghcr.io/gamma
+# D52/L3/INF-08: the release workflow pushes to ghcr.io/<repository owner>,
+# i.e. ghcr.io/justinwmyles for this repo — the same registry the operator's
+# default images and the example CRs use. Override for a fork
+# (e.g. `make docker-push REGISTRY=ghcr.io/your-org`).
+REGISTRY   ?= ghcr.io/justinwmyles
 TAG        ?= latest
 NAMESPACE  ?= gamma-system
 
@@ -57,6 +57,9 @@ tts-api-test: ## Build and test the Go TTS API
 
 tts-worker-check: ## Syntax-check the Python TTS worker
 	python3 -c "from pathlib import Path; [compile(path.read_text(encoding='utf-8'), str(path), 'exec') for path in Path('tts/worker').rglob('*.py')]"
+
+tts-worker-test: ## Run the TTS worker unit tests (stdlib only — no numpy/onnx needed)
+	cd tts/worker && python3 -m unittest -v test_hardening
 
 tts-health: ## Check local TTS API health and voice list
 	curl -fsS http://localhost:8090/healthz
@@ -128,7 +131,8 @@ operator-docker-push: ## Push the operator Docker image
 #
 #   VERSION=v1.2.3 make ios-build
 #
-# The .ipa + checksum land in mobile/build/ipa/; upload them to the private
+# The .ipa + checksum land in mobile/ios/build/ipa/ (gitignored, INF-38);
+# upload them to the private
 # deploy repo's GitHub Release for TestFlight (§14.3), or use the documented
 # `xcrun altool` escape hatch to upload directly.
 ios-build: ## Build a signed iOS .ipa for TestFlight (Mac + Xcode required)
@@ -138,8 +142,11 @@ ios-build: ## Build a signed iOS .ipa for TestFlight (Mac + Xcode required)
 	# music (~89 MB); only the phone-played SFX (whip_crack.wav) ships.
 	VITE_MOBILE_BUILD=1 npm run build --workspace=client/app
 	cd mobile && npx cap sync ios
-	node mobile/scripts/bump-mobile-version.mjs --build "$$(git rev-list --count HEAD)"
-	cd mobile/ios && xcodebuild -project App.xcodeproj -scheme App \
+	# INF-37: marketing version follows the release tag (v1.2.3 -> 1.2.3)
+	# instead of the script's 1.0.0 default; build number = commit count.
+	node mobile/scripts/bump-mobile-version.mjs --version "$${VERSION#v}" --build "$$(git rev-list --count HEAD)"
+	# INF-37: the Xcode project lives at mobile/ios/App/App.xcodeproj.
+	cd mobile/ios && xcodebuild -project App/App.xcodeproj -scheme App \
 		-configuration Release -archivePath build/App.xcarchive archive
 	cd mobile/ios && xcodebuild -exportArchive -archivePath build/App.xcarchive \
 		-exportOptionsPlist ExportOptions.plist -exportPath build/ipa
