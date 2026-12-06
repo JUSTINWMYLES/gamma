@@ -24,13 +24,17 @@
     clearSession,
     describeError,
     wireRoom,
+    waitForFirstState,
+    isFatalJoinError,
     viewerJoinRoom as doViewerJoin,
     onJoin as doJoin,
     onHost as doHost,
+    onReconnect as doReconnect,
     saveSavedPlayerName,
     saveSavedPlayerDrawing,
     loadSavedPlayerProfile,
     applySavedPlayerDrawingToRoom,
+    type LeaveReason,
   } from "./lib/roomConnector";
   import { MusicManager, type TrackId } from "./lib/musicManager";
   import { vibrate } from "./lib/haptics";
@@ -39,13 +43,18 @@
   // ── Shared components ─────────────────────────────────────────────
   import FloatingBackground from "./components/FloatingBackground.svelte";
   import ThemeToggle from "./components/ThemeToggle.svelte";
+  import Modal from "./components/Modal.svelte";
+  import ToastHost from "./components/ToastHost.svelte";
+  import StatusPanel from "./components/StatusPanel.svelte";
   import { isDark } from "./stores/theme";
+  import { showToast } from "./stores/toast";
 
   // ── Role selection ────────────────────────────────────────────────
   import RoleSelectScreen from "./screens/RoleSelectScreen.svelte";
   import ServerSettingsScreen from "./screens/ServerSettingsScreen.svelte";
 
   // ── Viewer screens ────────────────────────────────────────────────
+  import ViewerJoinCode from "./screens/viewer/JoinCodeScreen.svelte";
   import ViewerLobby from "./screens/viewer/LobbyScreen.svelte";
   import ViewerInstructions from "./screens/viewer/InstructionsScreen.svelte";
   import ViewerCountdown from "./screens/viewer/CountdownScreen.svelte";
@@ -73,6 +82,12 @@
   type PlayerView = "landing" | "join" | "host" | "room";
   type ViewerView = "join_code" | "room";
 
+  /** How long to keep trying to get back into a room after a drop. Kept
+   *  under the server's 30 s reconnect grace (RECONNECT_GRACE_SECONDS). */
+  const RECONNECT_WINDOW_MS = 25_000;
+  /** Fatal errors return to the start screen after this long (C14). */
+  const ERROR_AUTO_RETURN_MS = 6_000;
+
   let role: Role = "none";
   let playerView: PlayerView = "landing";
   let viewerView: ViewerView = "join_code";
@@ -81,21 +96,22 @@
   let state: RoomState | null = null;
   let phase: Phase = "lobby";
   let myId: string = "";
+  /** Fatal error (overlay). Recoverable problems use inline errors/toasts. */
   let error: string = "";
   let joinError: string = "";
+  let hostError: string = "";
+  let viewerJoinError: string = "";
   // §14.7: set when the connected server is older than MIN_SERVER_VERSION.
   let serverVersionError: string = "";
   let connecting = false;
+  let joinBusy = false;
+  let hostBusy = false;
   let leavingVoluntarily = false;
   let showLeaveConfirm = false;
-  // 2.5: one automatic name-reclaim rejoin per drop before the error overlay.
   let reconnecting = false;
-  let reconnectAttempted = false;
+  let reconnectAttempt = 0;
+  let reconnectionToken = "";
   let viewerRoomCode = "";
-  // C14: timer for the centralized error-overlay auto-return (see reactive
-  // block below). The error overlay says "Returning to start…"; the join/host
-  // catch blocks set `error` directly with no timeout, so without this nothing
-  // auto-returned and the text was misleading.
   let errorReturnTimer: ReturnType<typeof setTimeout> | undefined;
   let viewerTrackOverride: TrackId | null | undefined = undefined;
   let activeTrackAttribution = "";
@@ -105,6 +121,9 @@
   let joinRoomCodePrefill = "";
   // §6.2: advanced server-address settings (native + web dev).
   let showServerSettings = false;
+  let cleanupRoomListeners: (() => void) | null = null;
+  /** CLI-04: the in-flight join/host/reconnect, cancellable from Back/Leave. */
+  let connectionController: AbortController | null = null;
 
   // ── Music manager ─────────────────────────────────────────────────
   const music = new MusicManager();
@@ -117,7 +136,7 @@
 
   /** §12.3: distinguish "can't reach the server" from room-level errors. */
   function isConnectionError(message: string): boolean {
-    return /could not reach|timed out connecting|failed to fetch|networkerror|websocket.*(closed|error)/i.test(
+    return /could not reach|timed out|failed to fetch|networkerror|lost connection|websocket.*(closed|error)/i.test(
       message,
     );
   }
@@ -140,29 +159,113 @@
     refreshSavedPlayerProfile();
     cachedPlayerRoomCode = normalizedRoomCode;
     joinRoomCodePrefill = normalizedRoomCode;
-    void saveSession({ roomCode: normalizedRoomCode, name: name.trim(), role: "player" });
+    void saveSession({
+      roomCode: normalizedRoomCode,
+      name: name.trim(),
+      role: "player",
+      reconnectionToken: reconnectionToken || undefined,
+    });
+  }
+
+  function rememberViewerSession(roomCode: string) {
+    viewerRoomCode = roomCode.toUpperCase();
+    void saveSession({
+      roomCode: viewerRoomCode,
+      name: "",
+      role: "viewer",
+      reconnectionToken: reconnectionToken || undefined,
+    });
   }
 
   function maybeApplySavedDrawing(roomToCustomize: Room<RoomState>) {
     if (roomToCustomize.state?.phase !== "lobby") return;
+    // A reclaimed slot keeps its icon on the server — don't overwrite it.
+    const mine = roomToCustomize.state.players?.get(roomToCustomize.sessionId);
+    if (mine?.iconDesign) return;
     applySavedPlayerDrawingToRoom(roomToCustomize);
+  }
+
+  // ── Connection lifecycle ──────────────────────────────────────────
+
+  /** Start a new connection attempt, cancelling any previous one. */
+  function beginConnection(): AbortSignal {
+    connectionController?.abort();
+    connectionController = new AbortController();
+    return connectionController.signal;
+  }
+
+  /** CLI-04: Back / Leave during connect or reconnect really cancels it. */
+  function cancelPendingConnection() {
+    connectionController?.abort();
+    connectionController = null;
+    connecting = false;
+    reconnecting = false;
+    joinBusy = false;
+    hostBusy = false;
+  }
+
+  function wait(ms: number, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      const t = setTimeout(resolve, ms);
+      signal.addEventListener("abort", () => { clearTimeout(t); resolve(); }, { once: true });
+    });
+  }
+
+  /**
+   * Wire a freshly joined room and wait for its first real state (CLI-01).
+   * Returns false (and leaves the room) when the attempt was cancelled.
+   */
+  async function attachRoom(r: Room<RoomState>, signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) {
+      void r.leave(true);
+      return false;
+    }
+    const cleanup = wireRoom(r, {
+      onStateChange: (s, p) => { if (room === r) handleRoomState(s, p); },
+      onServerMessage: (message) => { if (room === r) showToast(message, "error"); },
+      onLeave: (message, reason) => { if (room === r) void handleRoomLeave(message, reason); },
+    });
+    let first: RoomState;
+    try {
+      first = await waitForFirstState(r);
+    } catch (e) {
+      cleanup();
+      void r.leave(true);
+      throw e;
+    }
+    if (signal.aborted) {
+      cleanup();
+      void r.leave(true);
+      return false;
+    }
+    cleanupRoomListeners?.();
+    cleanupRoomListeners = cleanup;
+    leavingVoluntarily = false;
+    room = r;
+    myId = r.sessionId;
+    reconnectionToken = r.reconnectionToken ?? "";
+    error = "";
+    handleRoomState(first, first.phase);
+    return true;
   }
 
   function cleanupConnectedRoom() {
     leavingVoluntarily = true;
+    cancelPendingConnection();
     cleanupRoomListeners?.();
     cleanupRoomListeners = null;
-    room?.leave();
+    void room?.leave();
     room = null;
     state = null;
     phase = "lobby";
     myId = "";
     error = "";
     serverVersionError = "";
-    connecting = false;
     showLeaveConfirm = false;
     joinError = "";
-    music.pause();
+    hostError = "";
+    viewerJoinError = "";
+    reconnectionToken = "";
     music.cleanup();
     viewerTrackOverride = null;
   }
@@ -192,6 +295,13 @@
   function selectViewer() {
     role = "viewer";
     viewerView = "join_code";
+    viewerJoinError = "";
+  }
+
+  function selectPlayer() {
+    refreshSavedPlayerProfile();
+    role = "player";
+    playerView = "landing";
   }
 
   /**
@@ -212,181 +322,198 @@
     }
   }
 
+  // ── Viewer flow ───────────────────────────────────────────────────
+
   async function viewerJoinRoom(roomCode: string) {
-    leavingVoluntarily = false;
+    const signal = beginConnection();
+    const code = roomCode.trim().toUpperCase();
     connecting = true;
     error = "";
+    viewerJoinError = "";
     try {
-      const r = await doViewerJoin(roomCode);
-      viewerRoomCode = roomCode.toUpperCase();
-      reconnectAttempted = false;
-      cleanupRoomListeners = wireRoom(r, {
-        onStateChange: (s, p) => handleRoomState(s, p),
-        onError: (err) => void handleUnexpectedDisconnect(err),
-        onLeave: (err, kicked) => void handleUnexpectedDisconnect(err, kicked),
-      });
-      room = r;
-      myId = r.sessionId;
-      state = r.state;
-      phase = state.phase;
+      const r = await doViewerJoin(code, signal);
+      if (!(await attachRoom(r, signal))) return;
       viewerView = "room";
-      connecting = false;
-      void saveSession({ roomCode: roomCode.toUpperCase(), name: "", role: "viewer" });
+      rememberViewerSession(code);
     } catch (e) {
-      error = `Could not join room: ${describeError(e)}`;
-      connecting = false;
+      if (signal.aborted) return;
+      viewerJoinError = describeError(e);
+      viewerView = "join_code";
+      void clearSession();
+    } finally {
+      if (!signal.aborted) connecting = false;
     }
   }
 
-  function selectPlayer() {
-    refreshSavedPlayerProfile();
-    role = "player";
-    playerView = "landing";
-  }
+  // ── Player flow ───────────────────────────────────────────────────
 
-  // ── Player flow handlers ──────────────────────────────────────────
-
-  async function onJoin(roomCode: string, name: string) {
-    leavingVoluntarily = false;
+  async function onJoin(roomCode: string, name: string): Promise<boolean> {
+    const signal = beginConnection();
     joinError = "";
     error = "";
+    joinBusy = true;
     const trimmedName = name.trim();
-    const normalizedRoomCode = roomCode.toUpperCase();
+    const code = roomCode.toUpperCase();
     try {
-      const r = await doJoin(normalizedRoomCode, trimmedName);
-      reconnectAttempted = false;
-      cleanupRoomListeners = wireRoom(r, {
-        onStateChange: (s, p) => handleRoomState(s, p),
-        onError: (err) => void handleUnexpectedDisconnect(err),
-        onLeave: (err, kicked) => void handleUnexpectedDisconnect(err, kicked),
-      });
-      room = r;
-      myId = r.sessionId;
-      state = r.state;
-      phase = state.phase;
+      const r = await doJoin(code, trimmedName, signal);
+      if (!(await attachRoom(r, signal))) return false;
       playerView = "room";
-      rememberActivePlayerSession(normalizedRoomCode, trimmedName);
+      rememberActivePlayerSession(code, trimmedName);
       maybeApplySavedDrawing(r);
+      return true;
     } catch (e) {
-      const message = describeError(e);
-      if (playerView === "join") {
-        joinError = message;
-        return;
-      }
-      error = message;
-      throw e;
+      if (!signal.aborted) joinError = describeError(e);
+      return false;
+    } finally {
+      if (!signal.aborted) joinBusy = false;
     }
   }
 
   async function onHost(name: string) {
-    leavingVoluntarily = false;
+    const signal = beginConnection();
     error = "";
+    hostError = "";
+    hostBusy = true;
     const trimmedName = name.trim();
     try {
-      const r = await doHost(trimmedName);
-      reconnectAttempted = false;
-      cleanupRoomListeners = wireRoom(r, {
-        onStateChange: (s, p) => handleRoomState(s, p),
-        onError: (err) => void handleUnexpectedDisconnect(err),
-        onLeave: (err, kicked) => void handleUnexpectedDisconnect(err, kicked),
-      });
-      room = r;
-      myId = r.sessionId;
-      state = r.state;
-      phase = state.phase;
+      const r = await doHost(trimmedName, signal);
+      if (!(await attachRoom(r, signal))) return;
       playerView = "room";
       joinError = "";
-      const roomCode = r.state?.roomCode ?? "";
       rememberSavedPlayerProfile(trimmedName);
-      if (roomCode) {
-        rememberActivePlayerSession(roomCode, trimmedName);
-      }
+      // CLI-01: state is real now, so the host's session is actually saved.
+      rememberActivePlayerSession(r.state.roomCode, trimmedName);
       maybeApplySavedDrawing(r);
     } catch (e) {
-      error = describeError(e);
-      playerView = "landing";
+      // CLI-24: stay on the host screen with the reason, instead of bouncing.
+      if (!signal.aborted) hostError = describeError(e);
+    } finally {
+      if (!signal.aborted) hostBusy = false;
     }
   }
 
-  async function rejoinSavedPlayerSession() {
-    if (!cachedPlayerRoomCode || !savedPlayerName) {
+  /** Reconnection token first (same session, CLI-03), then name + device key. */
+  async function connectPlayer(code: string, name: string, token: string, signal: AbortSignal) {
+    if (token) {
+      try {
+        return await doReconnect(token, signal);
+      } catch (e) {
+        if (signal.aborted) throw e;
+      }
+    }
+    return doJoin(code, name, signal);
+  }
+
+  async function rejoinSavedPlayerSession(token = "") {
+    const code = cachedPlayerRoomCode;
+    const name = savedPlayerName;
+    if (!code || !name) {
       playerView = "join";
       return;
     }
-
+    const signal = beginConnection();
+    role = "player";
     connecting = true;
     playerView = "landing";
-    const failedRoomCode = cachedPlayerRoomCode;
+    joinError = "";
     try {
-      await onJoin(cachedPlayerRoomCode, savedPlayerName);
-    } catch {
+      const r = await connectPlayer(code, name, token, signal);
+      if (!(await attachRoom(r, signal))) return;
+      playerView = "room";
+      rememberActivePlayerSession(code, name);
+    } catch (e) {
+      if (signal.aborted) return;
+      // CLI-24: say why, on the join screen, with the code ready to retry.
       void clearSession();
-      resetToPlayerLanding({ clearSession: false, clearCachedRoomCode: true });
-      joinRoomCodePrefill = failedRoomCode;
+      cachedPlayerRoomCode = "";
+      joinRoomCodePrefill = code;
+      joinError = `Couldn't rejoin ${code}: ${describeError(e)}`;
       playerView = "join";
     } finally {
-      connecting = false;
+      if (!signal.aborted) connecting = false;
     }
   }
-
-  let cleanupRoomListeners: (() => void) | null = null;
 
   function resetToRoleSelect() {
     cleanupConnectedRoom();
     role = "none";
     playerView = "landing";
     viewerView = "join_code";
-    clearSession();
+    void clearSession();
     cachedPlayerRoomCode = "";
     joinRoomCodePrefill = "";
     viewerRoomCode = "";
-    reconnectAttempted = false;
-    reconnecting = false;
     refreshSavedPlayerProfile();
   }
 
-  /**
-   * 2.5: a mid-game network drop used to kick straight to role-select. The
-   * server holds the slot for `RECONNECT_GRACE_SECONDS` and the name-reclaim
-   * path accepts an immediate same-name rejoin, so attempt ONE automatic
-   * rejoin (player or viewer) before falling back to the error overlay.
-   * Deliberate kicks and voluntary leaves are excluded.
-   */
-  async function handleUnexpectedDisconnect(message: string, wasKicked = false) {
-    if (leavingVoluntarily || reconnecting) return;
-    if (wasKicked || reconnectAttempted) {
-      // Fall through to the error overlay — a host kick is deliberate, and a
-      // second drop in one session gets no further auto-retry.
-      error = message;
-      return;
-    }
-    reconnectAttempted = true;
-
-    const canRejoin = role === "player"
-      ? Boolean(cachedPlayerRoomCode && savedPlayerName)
-      : role === "viewer" && Boolean(viewerRoomCode);
-    if (!canRejoin) {
-      error = message;
-      return;
-    }
-
-    // Detach the old (dead) room's listeners before re-wiring a fresh join.
+  function showFatalError(message: string) {
+    cancelPendingConnection();
     cleanupRoomListeners?.();
     cleanupRoomListeners = null;
+    room = null;
+    error = message;
+  }
+
+  /**
+   * The room connection ended without us asking. Kicks and "opened
+   * elsewhere" are final; anything else is a network drop, so keep trying
+   * to get back in (CLI-03) — first with the reconnection token, then by
+   * name + device key, with backoff — for most of the server's grace window.
+   */
+  async function handleRoomLeave(message: string, reason: LeaveReason) {
+    if (leavingVoluntarily) return;
+    cleanupRoomListeners?.();
+    cleanupRoomListeners = null;
+    room = null;
+
+    if (reason !== "dropped") {
+      // CLI-24: clear the session right away so a refresh doesn't rejoin.
+      void clearSession();
+      cachedPlayerRoomCode = "";
+      joinRoomCodePrefill = "";
+      viewerRoomCode = "";
+      showFatalError(message);
+      return;
+    }
+
+    const recovered = await runReconnectLoop();
+    if (!recovered && !leavingVoluntarily && !error) {
+      showFatalError(`${message} We couldn't get you back into the room.`);
+    }
+  }
+
+  async function runReconnectLoop(): Promise<boolean> {
+    const isPlayer = role === "player";
+    const canRejoin = isPlayer
+      ? Boolean(cachedPlayerRoomCode && savedPlayerName)
+      : role === "viewer" && Boolean(viewerRoomCode);
+    if (!canRejoin) return false;
+
+    const signal = beginConnection();
+    const token = reconnectionToken;
+    const deadline = Date.now() + RECONNECT_WINDOW_MS;
     reconnecting = true;
+    reconnectAttempt = 0;
     try {
-      if (role === "player") {
-        await onJoin(cachedPlayerRoomCode, savedPlayerName);
-      } else if (role === "viewer") {
-        await viewerJoinRoom(viewerRoomCode);
+      while (!signal.aborted && Date.now() < deadline) {
+        reconnectAttempt += 1;
+        try {
+          const r = isPlayer
+            ? await connectPlayer(cachedPlayerRoomCode, savedPlayerName, reconnectAttempt <= 2 ? token : "", signal)
+            : await doViewerJoin(viewerRoomCode, signal);
+          if (!(await attachRoom(r, signal))) return false;
+          if (isPlayer) rememberActivePlayerSession(cachedPlayerRoomCode, savedPlayerName);
+          else rememberViewerSession(viewerRoomCode);
+          showToast("Reconnected", "success", 2500);
+          return true;
+        } catch (e) {
+          if (signal.aborted || isFatalJoinError(e)) return false;
+          await wait(Math.min(1000 * reconnectAttempt, 4000), signal);
+        }
       }
-      // Success — onJoin/viewerJoinRoom re-wired a fresh room.
-      reconnectAttempted = false;
+      return false;
+    } finally {
       reconnecting = false;
-    } catch {
-      // The room may be gone (host ended it) or the server unreachable.
-      reconnecting = false;
-      error = message;
     }
   }
 
@@ -394,6 +521,22 @@
     if (!room) return;
     room.send("end_game_to_lobby", {});
     showLeaveConfirm = false;
+  }
+
+  /** `?join=CODE` deep link (TV lobby QR code) → player join, code filled in. */
+  function readJoinDeepLink(): string {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const raw = (params.get("join") ?? "").replace(/[^a-z0-9]/gi, "").toUpperCase();
+      if (params.has("join")) {
+        params.delete("join");
+        const query = params.toString();
+        history.replaceState(history.state, "", `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`);
+      }
+      return raw.length >= 4 && raw.length <= 8 ? raw : "";
+    } catch {
+      return "";
+    }
   }
 
   onMount(async () => {
@@ -405,31 +548,23 @@
 
     refreshSavedPlayerProfile();
 
+    const deepLinkCode = readJoinDeepLink();
     const saved = await loadSession();
-    if (saved) {
-      if (saved.role === "player" && saved.roomCode && saved.name) {
-        const reconnectRoomCode = saved.roomCode.toUpperCase();
-        cachedPlayerRoomCode = saved.roomCode.toUpperCase();
-        joinRoomCodePrefill = cachedPlayerRoomCode;
-        rememberSavedPlayerProfile(saved.name);
-        role = "player";
-        connecting = true;
-        onJoin(saved.roomCode, saved.name)
-          .then(() => { connecting = false; })
-          .catch(() => {
-            clearSession();
-            resetToPlayerLanding({ clearSession: false, clearCachedRoomCode: true });
-            joinRoomCodePrefill = reconnectRoomCode;
-            playerView = "join";
-          });
-      } else if (saved.role === "viewer" && saved.roomCode) {
-        role = "viewer";
-        // C17: set connecting before the (async) join so the first viewer render
-        // shows "Connecting…" instead of flashing the manual "Join a Room as
-        // Display" form for a frame.
-        connecting = true;
-        viewerJoinRoom(saved.roomCode);
-      }
+    if (saved?.role === "player" && saved.roomCode && saved.name && (!deepLinkCode || deepLinkCode === saved.roomCode.toUpperCase())) {
+      cachedPlayerRoomCode = saved.roomCode.toUpperCase();
+      joinRoomCodePrefill = cachedPlayerRoomCode;
+      rememberSavedPlayerProfile(saved.name);
+      void rejoinSavedPlayerSession(saved.reconnectionToken ?? "");
+    } else if (deepLinkCode) {
+      role = "player";
+      playerView = "join";
+      joinRoomCodePrefill = deepLinkCode;
+    } else if (saved?.role === "viewer" && saved.roomCode) {
+      role = "viewer";
+      // C17: set connecting before the (async) join so the first viewer render
+      // shows "Connecting…" instead of flashing the manual join form.
+      connecting = true;
+      void viewerJoinRoom(saved.roomCode);
     }
   });
 
@@ -437,10 +572,12 @@
     window.removeEventListener("pointerdown", handleMusicInteraction);
     window.removeEventListener("keydown", handleMusicInteraction);
     window.removeEventListener("touchstart", handleMusicInteraction);
+    clearTimeout(errorReturnTimer);
     music.cleanup();
     leavingVoluntarily = true;
+    connectionController?.abort();
     cleanupRoomListeners?.();
-    room?.leave();
+    void room?.leave();
   });
 
   // ── Derived state ─────────────────────────────────────────────────
@@ -453,56 +590,56 @@
     : [];
   $: isPlayerHost = role === "player" && !!me && me.id === state?.hostSessionId;
   $: showHostEndToLobby = isPlayerHost && phase !== "lobby";
-  $: themeTogglePositionClass = room && role === "viewer" && viewerView === "room" ? "right-14" : "right-3";
-  $: leaveButtonPositionClass = role === "viewer" ? "right-3" : "left-3";
-  // Reserve a top strip so no TV screen content (lobby, HUDs, bracket panel,
-  // scoreboards) ever sits under the fixed leave/theme/room-code buttons.
-  $: viewerChromeInsetClass = role === "viewer" && viewerView === "room" ? "pt-16" : "";
+  $: inRoom = !!room && !!state && !error && !reconnecting;
+  $: inViewerRoom = role === "viewer" && viewerView === "room" && inRoom;
 
   $: if (viewerTrackOverride !== undefined && !gamesWithViewerMusicOverrides.has(state?.selectedGame ?? "")) {
     viewerTrackOverride = undefined;
   }
 
-  // C14: every `error` path auto-returns to the start screen after 4s, so the
-  // overlay's "Returning to start…" text is accurate for join/host failures
-  // too (not only the onError/onLeave paths, which already had their own
-  // setTimeout). resetToRoleSelect clears `error`, which cancels future fires.
-  $: if (error) {
+  // C14: fatal errors return to the start screen automatically. Clearing
+  // `error` (Back to Start) cancels the pending return.
+  $: {
     clearTimeout(errorReturnTimer);
-    errorReturnTimer = setTimeout(() => { if (error) resetToRoleSelect(); }, 4000);
+    if (error) {
+      errorReturnTimer = setTimeout(() => { if (error) resetToRoleSelect(); }, ERROR_AUTO_RETURN_MS);
+    }
   }
 
-  // Keep viewer music in sync with room phase + selected game.
-  $: if (role === "viewer" && !connecting && !error && state) {
+  // Keep viewer music in sync with room phase + selected game. CLI-21: on an
+  // error / non-viewer screen the track is dropped entirely (not just
+  // paused), so a later tap can't resume stale music.
+  let musicStopped = true;
+  $: if (role === "viewer" && state && !connecting && !reconnecting && !error) {
     phase;
     viewerTrackOverride;
+    musicStopped = false;
     void music.sync(role, phase, state.selectedGame, viewerTrackOverride, connecting, error, !!state);
-  } else {
+  } else if (reconnecting) {
     music.pause();
+  } else if (!musicStopped) {
+    musicStopped = true;
+    music.cleanup();
   }
 
   $: activeTrackAttribution = role === "viewer" && state
     ? music.getAttribution(role, phase, state.selectedGame, viewerTrackOverride)
     : "";
 
-  $: showViewerAttributionBanner = role === "viewer"
-    && viewerView === "room"
-    && !!state
-    && !error
-    && !!activeTrackAttribution;
+  $: showViewerAttributionBanner = inViewerRoom && !!activeTrackAttribution;
 
   // Viewer room mode: lock to viewport height to prevent TV scrolling.
-  // Players in a room get the same top strip so the fixed leave/theme buttons
-  // don't sit over phone HUDs (detection meter, timers, game controls).
-  $: appRootClass = role === "viewer" && viewerView === "room" && state && !error
-    ? "h-screen overflow-hidden flex flex-col bg-app-base text-app-primary safe-area-top safe-area-x"
-    : `min-h-screen flex flex-col bg-app-base text-app-primary safe-area-top safe-area-x ${
-        role === "player" && room && state && !error ? "pt-16" : ""
+  // Players in a room get a top strip so the fixed chrome buttons never sit
+  // over phone HUDs (detection meter, timers, game controls).
+  $: appRootClass = inViewerRoom
+    ? "h-[100dvh] overflow-hidden flex flex-col bg-app-base text-app-primary safe-area-x"
+    : `min-h-[100dvh] flex flex-col bg-app-base text-app-primary safe-area-x ${
+        role === "player" && inRoom ? "pt-[calc(env(safe-area-inset-top)+4rem)]" : ""
       }`;
 
   // Show floating background on pre-game screens only (not during active games)
   const gamePhases: Phase[] = ["instructions", "countdown", "in_round", "round_end", "scoreboard", "game_over", "game_loading"];
-  $: showBackground = !gamePhases.includes(phase);
+  $: showBackground = !inRoom || !gamePhases.includes(phase);
 
   // §12.6: subtle haptics on round start/end (native + web vibrate). A single
   // tap when a round begins, a triple tap when it ends. Fires only on phase
@@ -530,127 +667,100 @@
     <FloatingBackground dark={$isDark} />
   {/if}
 
-  <!-- Theme toggle — ALWAYS visible, including in-game, so a player stuck in a
-       light-broken game can switch back to dark without leaving the room. -->
-  <div class={`fixed top-[calc(env(safe-area-inset-top)+0.75rem)] ${themeTogglePositionClass} z-50`}>
-    <ThemeToggle />
+  <!-- ── App chrome (UI-09) ─────────────────────────────────────────
+       44px controls, safe-area aware. The theme toggle is ALWAYS visible,
+       including in-game, so nobody is stuck in a theme that doesn't suit
+       the room's lighting. -->
+  <div class="app-chrome app-chrome-left">
+    {#if inRoom && role === "player"}
+      <button type="button" class="icon-btn icon-btn-danger" aria-label="Leave room" title="Leave room" on:click={() => (showLeaveConfirm = true)} data-testid="leave-room-btn">
+        <svg viewBox="0 0 20 20" fill="currentColor" class="h-5 w-5" aria-hidden="true"><path fill-rule="evenodd" d="M3 4.25A2.25 2.25 0 0 1 5.25 2h5.5A2.25 2.25 0 0 1 13 4.25v2a.75.75 0 0 1-1.5 0v-2a.75.75 0 0 0-.75-.75h-5.5a.75.75 0 0 0-.75.75v11.5c0 .414.336.75.75.75h5.5a.75.75 0 0 0 .75-.75v-2a.75.75 0 0 1 1.5 0v2A2.25 2.25 0 0 1 10.75 18h-5.5A2.25 2.25 0 0 1 3 15.75V4.25Z" clip-rule="evenodd"/><path fill-rule="evenodd" d="M6 10a.75.75 0 0 1 .75-.75h9.546l-1.048-.943a.75.75 0 1 1 1.004-1.114l2.5 2.25a.75.75 0 0 1 0 1.114l-2.5 2.25a.75.75 0 1 1-1.004-1.114l1.048-.943H6.75A.75.75 0 0 1 6 10Z" clip-rule="evenodd"/></svg>
+      </button>
+      {#if state?.roomCode}
+        <span class="chip chip-room" aria-label={`Room code ${state.roomCode}`}><span class="eyebrow !text-[10px]">Room</span><span class="wordmark text-lg tracking-[0.18em] text-app-primary" data-testid="player-room-code-chip">{state.roomCode}</span></span>
+      {/if}
+    {:else if inViewerRoom && state}
+      <div class="room-badge panel" data-testid="viewer-room-badge">
+        <span class="eyebrow">Room</span>
+        <span class="wordmark room-badge-code" data-testid="persistent-room-code">{state.roomCode}</span>
+      </div>
+    {:else if role === "player" && playerView === "landing" && !connecting && !error}
+      <button type="button" class="icon-btn" aria-label="Change role" title="Change role" on:click={resetToRoleSelect} data-testid="change-role-btn">
+        <svg viewBox="0 0 20 20" fill="currentColor" class="h-5 w-5" aria-hidden="true"><path fill-rule="evenodd" d="M12.79 5.23a.75.75 0 0 1-.02 1.06L8.83 10l3.94 3.71a.75.75 0 1 1-1.04 1.08l-4.5-4.25a.75.75 0 0 1 0-1.08l4.5-4.25a.75.75 0 0 1 1.06.02Z" clip-rule="evenodd"/></svg>
+      </button>
+    {/if}
   </div>
 
-  <!-- ── Leave Room button (visible when connected to a room) ──── -->
-  {#if room && state && !error}
-    <button
-      class={`fixed top-[calc(env(safe-area-inset-top)+0.75rem)] ${leaveButtonPositionClass} z-50 w-9 h-9 flex items-center justify-center rounded-lg bg-app-overlay border border-app text-app-muted hover:text-app-primary hover:bg-app-dim active:bg-red-900 transition-colors`}
-      title="Leave room"
-      aria-label="Leave room"
-      on:click={() => (showLeaveConfirm = true)}
-    >
-      <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 20 20" fill="currentColor">
-        <path fill-rule="evenodd" d="M3 3a1 1 0 00-1 1v12a1 1 0 001 1h5a1 1 0 100-2H4V5h4a1 1 0 100-2H3z" clip-rule="evenodd"/>
-        <path fill-rule="evenodd" d="M13.293 9.293a1 1 0 011.414 0l3 3a1 1 0 010 1.414l-3 3a1 1 0 01-1.414-1.414L14.586 14H7a1 1 0 110-2h7.586l-1.293-1.293a1 1 0 010-1.414z" clip-rule="evenodd"/>
-      </svg>
-    </button>
-  {/if}
+  <div class="app-chrome app-chrome-right">
+    <ThemeToggle />
+    {#if inViewerRoom}
+      <button type="button" class="icon-btn icon-btn-danger" aria-label="Disconnect this display" title="Disconnect display" on:click={() => (showLeaveConfirm = true)} data-testid="leave-room-btn">
+        <svg viewBox="0 0 20 20" fill="currentColor" class="h-5 w-5" aria-hidden="true"><path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" /></svg>
+      </button>
+    {/if}
+  </div>
 
-  {#if role === "viewer" && state && !error && viewerView === "room"}
-    <div class="fixed top-[calc(env(safe-area-inset-top)+0.75rem)] left-3 z-50 rounded-lg bg-black/60 border border-indigo-400/80 px-3 py-1.5 text-left backdrop-blur-sm">
-      <p class="text-[10px] uppercase tracking-[0.2em] text-indigo-300">Room</p>
-      <p class="font-mono text-base font-black tracking-[0.25em] text-yellow-300" data-testid="persistent-room-code">{state.roomCode}</p>
-    </div>
-  {/if}
-
-  <!-- ── Leave confirmation dialog ─────────────────────────────── -->
+  <!-- ── Leave confirmation (CLI-11: accessible dialog) ─────────── -->
   {#if showLeaveConfirm}
-    <div class="fixed inset-0 z-[100] flex items-center justify-center bg-black/60"
-         role="button"
-         tabindex="0"
-         on:keydown={(e) => { if (e.key === "Enter" || e.key === " ") showLeaveConfirm = false; }}
-         on:click|self={() => (showLeaveConfirm = false)}>
-      <div class="bg-app-surface border border-app rounded-2xl p-6 mx-6 max-w-xs w-full text-center space-y-4 shadow-2xl">
-        <h3 class="text-lg font-bold text-app-primary">Leave room?</h3>
-        <p class="text-sm text-app-muted">
-          {#if showHostEndToLobby}
-            You can leave by yourself, or end the current game and send everyone in this room back to the lobby.
-          {:else}
-            You'll be disconnected and sent back to the start screen.
-          {/if}
-        </p>
-        <div class={`grid gap-3 ${showHostEndToLobby ? 'grid-cols-1' : 'grid-cols-2'}`}>
-          <button
-            class="py-3 rounded-xl text-sm font-semibold bg-app-surface-dim text-app-secondary active:bg-app-dim transition-colors"
-            on:click={() => (showLeaveConfirm = false)}
-          >Cancel</button>
-          {#if showHostEndToLobby}
-            <button
-              class="py-3 rounded-xl text-sm font-semibold bg-amber-600 text-app-primary active:bg-amber-500 transition-colors"
-              on:click={endGameToLobby}
-            >End Game for Everyone</button>
-          {/if}
-          <button
-            class="py-3 rounded-xl text-sm font-semibold bg-red-600 text-app-primary active:bg-red-500 transition-colors"
-            on:click={() => { showLeaveConfirm = false; resetToRoleSelect(); }}
-          >Leave</button>
-        </div>
-      </div>
-    </div>
+    <Modal
+      title={role === "viewer" ? "Disconnect this display?" : "Leave room?"}
+      description={showHostEndToLobby
+        ? "You can leave on your own, or end the current game and send everyone back to the lobby."
+        : role === "viewer"
+          ? "Players stay in the room. You can reconnect this screen with the same code."
+          : "You'll be disconnected and sent back to the start screen."}
+      testId="leave-dialog"
+      on:close={() => (showLeaveConfirm = false)}
+    >
+      <svelte:fragment slot="actions">
+        <button type="button" class="btn btn-secondary" data-autofocus on:click={() => (showLeaveConfirm = false)}>Stay</button>
+        {#if showHostEndToLobby}
+          <button type="button" class="btn btn-warning" on:click={endGameToLobby} data-testid="end-game-btn">End game for everyone</button>
+        {/if}
+        <button type="button" class="btn btn-danger" on:click={() => { showLeaveConfirm = false; resetToRoleSelect(); }} data-testid="confirm-leave-btn">
+          {role === "viewer" ? "Disconnect" : "Leave"}
+        </button>
+      </svelte:fragment>
+    </Modal>
   {/if}
 
   <!-- ── Server version mismatch (14.7) ────────────────────────────── -->
   {#if serverVersionError}
-    <div class="flex-1 flex items-center justify-center p-6">
-      <div class="text-center space-y-4 max-w-sm">
-        <p class="text-3xl">🔄</p>
-        <p class="text-amber-400 text-xl font-bold">Server out of date</p>
-        <p class="text-app-muted text-sm">{serverVersionError}</p>
-        <div class="flex justify-center gap-3">
-          <button
-            class="px-6 py-2 bg-indigo-600 rounded-lg hover:bg-indigo-500"
-            on:click={() => { showServerSettings = true; }}
-          >Change Server</button>
-          <button
-            class="px-6 py-2 bg-app-surface-alt border border-app rounded-lg hover:bg-app-dim"
-            on:click={resetToRoleSelect}
-          >Back to Start</button>
-        </div>
-      </div>
-    </div>
+    <StatusPanel tone="error" title="Server out of date" message={serverVersionError}>
+      <svelte:fragment slot="actions">
+        <button type="button" class="btn btn-primary" on:click={() => (showServerSettings = true)}>Change server</button>
+        <button type="button" class="btn btn-secondary" on:click={resetToRoleSelect}>Back to start</button>
+      </svelte:fragment>
+    </StatusPanel>
 
-  <!-- ── Reconnecting overlay (2.5) ────────────────────────────────── -->
+  <!-- ── Reconnecting (CLI-03) ─────────────────────────────────────── -->
   {:else if reconnecting}
-    <div class="flex-1 flex items-center justify-center p-6">
-      <div class="text-center space-y-4">
-        <p class="text-2xl animate-pulse text-indigo-400">Reconnecting...</p>
-        <p class="text-app-faint text-sm">Connection lost — reclaiming your spot.</p>
-      </div>
-    </div>
+    <StatusPanel
+      tone="loading"
+      title="Reconnecting…"
+      message={role === "viewer" ? "Connection lost — reconnecting this display." : "Connection lost — getting your spot back."}
+      testId="reconnecting-panel"
+    >
+      {#if reconnectAttempt > 1}<p class="mt-3 text-xs font-semibold text-app-faint">Attempt {reconnectAttempt}</p>{/if}
+      <svelte:fragment slot="actions">
+        <button type="button" class="btn btn-ghost btn-sm" on:click={resetToRoleSelect}>Give up and leave</button>
+      </svelte:fragment>
+    </StatusPanel>
 
-  <!-- ── Error overlay ─────────────────────────────────────────────── -->
+  <!-- ── Fatal error ───────────────────────────────────────────────── -->
   {:else if error}
-    <div class="flex-1 flex items-center justify-center p-6">
-      <div class="text-center space-y-4">
-        <p class="text-red-400 text-xl">{error}</p>
-        <p class="text-app-faint text-sm">Returning to start...</p>
+    <StatusPanel tone="error" title={isConnectionError(error) ? "Can't reach the game" : "You're out of the room"} message={error} testId="error-panel">
+      {#if isConnectionError(error)}
+        <p class="mt-2 text-sm text-app-muted">Check your connection, or point this device at a different server.</p>
+      {/if}
+      <p class="mt-3 text-xs font-semibold text-app-faint">Returning to the start screen shortly…</p>
+      <svelte:fragment slot="actions">
         {#if isConnectionError(error)}
-          <p class="text-app-muted text-sm max-w-sm mx-auto">
-            Can't reach the game server. Check your connection, or point this device at a different server.
-          </p>
-          <div class="flex justify-center gap-3">
-            <button
-              class="px-6 py-2 bg-indigo-600 rounded-lg hover:bg-indigo-500"
-              on:click={() => { showServerSettings = true; }}
-            >Change Server</button>
-            <button
-              class="px-6 py-2 bg-app-surface-alt border border-app rounded-lg hover:bg-app-dim"
-              on:click={resetToRoleSelect}
-            >Back to Start</button>
-          </div>
-        {:else}
-          <button
-            class="px-6 py-2 bg-indigo-600 rounded-lg hover:bg-indigo-500"
-            on:click={resetToRoleSelect}
-          >Back to Start</button>
+          <button type="button" class="btn btn-secondary" on:click={() => (showServerSettings = true)}>Change server</button>
         {/if}
-      </div>
-    </div>
+        <button type="button" class="btn btn-primary" on:click={resetToRoleSelect}>Back to start</button>
+      </svelte:fragment>
+    </StatusPanel>
 
   <!-- ── Role selection ────────────────────────────────────────────── -->
   {:else if role === "none"}
@@ -665,52 +775,31 @@
   <!-- ═══════════════════════════════════════════════════════════════ -->
   {:else if role === "viewer"}
     {#if viewerView === "join_code" && !state}
-      <div class="flex-1 flex flex-col items-center justify-center gap-6 p-8">
-        <h2 class="text-2xl font-bold text-app-secondary">Join a Room as Display</h2>
-        <p class="text-app-muted text-sm text-center max-w-md">Enter the room code shown on the host's device. A player must create the room first.</p>
-        {#if connecting}
-          <p class="text-xl animate-pulse text-indigo-400">Connecting...</p>
-        {:else}
-          <form
-            class="flex flex-col items-center gap-4"
-            on:submit|preventDefault={(e) => {
-              const form = e.currentTarget;
-              const input = form.querySelector('input');
-              if (input && input.value.trim()) viewerJoinRoom(input.value.trim());
-            }}
-          >
-            <input
-              type="text"
-              placeholder="ROOM CODE"
-              maxlength="4"
-              class="text-center text-4xl font-mono tracking-[0.3em] w-56 bg-app-surface-alt border-2 border-app rounded-xl px-4 py-3 text-app-primary uppercase focus:border-indigo-500 focus:outline-none"
-            />
-            <button
-              type="submit"
-              class="px-8 py-3 bg-indigo-600 hover:bg-indigo-500 rounded-xl text-lg font-bold transition-colors"
-            >Join as Display</button>
-          </form>
-        {/if}
-        <button
-          class="text-sm text-app-faint hover:text-app-primary underline mt-4"
-          on:click={resetToRoleSelect}
-        >Back</button>
-      </div>
+      {#if connecting && !viewerJoinError && !viewerRoomCode}
+        <StatusPanel tone="loading" title="Connecting…" message="Reconnecting this display to its room.">
+          <svelte:fragment slot="actions">
+            <button type="button" class="btn btn-ghost btn-sm" on:click={resetToRoleSelect}>Cancel</button>
+          </svelte:fragment>
+        </StatusPanel>
+      {:else}
+        <ViewerJoinCode
+          error={viewerJoinError}
+          busy={connecting}
+          on:join={(e) => viewerJoinRoom(e.detail.roomCode)}
+          on:back={resetToRoleSelect}
+        />
+      {/if}
     {:else if connecting}
-      <div class="flex-1 flex items-center justify-center">
-        <p class="text-2xl animate-pulse">Connecting to server...</p>
-      </div>
+      <StatusPanel tone="loading" title="Connecting…" />
     {:else if state}
-      <div class={`flex-1 min-h-0 flex flex-col ${viewerChromeInsetClass}`}>
+      <div class="flex-1 min-h-0 flex flex-col">
         <div class="flex-1 min-h-0 flex flex-col">
           {#if phase === "lobby"}
-            <ViewerLobby room={typedRoom} state={typedState} />
+            <ViewerLobby state={typedState} />
           {:else if phase === "game_loading"}
-            <div class="flex-1 flex items-center justify-center">
-              <p class="text-3xl animate-pulse">Loading game...</p>
-            </div>
+            <StatusPanel tone="loading" title="Loading game…" />
           {:else if phase === "instructions"}
-            <ViewerInstructions room={typedRoom} state={typedState} />
+            <ViewerInstructions state={typedState} />
           {:else if phase === "countdown"}
             <ViewerCountdown state={typedState} />
           {:else if phase === "in_round"}
@@ -718,14 +807,14 @@
           {:else if phase === "round_end"}
             <ViewerRoundEnd state={typedState} {sortedPlayers} />
           {:else if phase === "scoreboard"}
-            <ViewerScoreboard state={typedState} {sortedPlayers} />
+            <ViewerScoreboard {sortedPlayers} />
           {:else if phase === "game_over"}
-            <ViewerGameOver room={typedRoom} state={typedState} {sortedPlayers} />
+            <ViewerGameOver {sortedPlayers} />
           {/if}
         </div>
 
         {#if showViewerAttributionBanner}
-          <div class="flex-shrink-0 px-3 py-2 text-[11px] text-app-secondary bg-black/30 border-t border-white/10 text-center">
+          <div class="flex-shrink-0 px-3 py-2 text-[11px] text-app-muted bg-app-overlay border-t border-app text-center">
             {activeTrackAttribution} • https://creativecommons.org/licenses/by/4.0/ • Full credit: ATTRIBUTIONS.md
           </div>
         {/if}
@@ -737,11 +826,16 @@
   <!-- ═══════════════════════════════════════════════════════════════ -->
   {:else if role === "player"}
     {#if connecting && playerView === "landing"}
-      <div class="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center">
-        <p class="text-xs uppercase tracking-[0.3em] text-app-faint">Player</p>
-        <p class="text-2xl font-black text-indigo-400 animate-pulse">Rejoining room…</p>
-        <p class="max-w-xs text-sm text-app-muted">Trying {savedPlayerName || "your saved profile"}{cachedPlayerRoomCode ? ` in ${cachedPlayerRoomCode}` : ""}.</p>
-      </div>
+      <StatusPanel
+        tone="loading"
+        title="Rejoining room…"
+        message={`Getting ${savedPlayerName || "you"} back${cachedPlayerRoomCode ? ` into ${cachedPlayerRoomCode}` : ""}.`}
+        testId="rejoining-panel"
+      >
+        <svelte:fragment slot="actions">
+          <button type="button" class="btn btn-ghost btn-sm" on:click={() => resetToPlayerLanding()}>Cancel</button>
+        </svelte:fragment>
+      </StatusPanel>
 
     {:else if playerView === "landing"}
       <LandingScreen
@@ -749,46 +843,36 @@
         savedDrawing={savedPlayerDrawing}
         cachedRoomCode={cachedPlayerRoomCode}
         on:join={() => { playerView = "join"; error = ""; joinError = ""; }}
-        on:host={() => { playerView = "host"; error = ""; joinError = ""; }}
-        on:rejoin={rejoinSavedPlayerSession}
+        on:host={() => { playerView = "host"; error = ""; hostError = ""; }}
+        on:rejoin={() => rejoinSavedPlayerSession()}
         on:saveProfile={(event) => rememberSavedPlayerProfile(event.detail.name, event.detail.drawing)}
         on:server={() => (showServerSettings = true)}
       />
-      <div class="absolute top-4 left-4 z-50">
-        <button
-          class="text-sm text-app-faint hover:text-app-primary underline"
-          on:click={resetToRoleSelect}
-        >Change role</button>
-      </div>
 
     {:else if playerView === "join"}
-      <div class="flex flex-col flex-1">
-        <JoinScreen
-          error={joinError}
-          initialRoomCode={joinRoomCodePrefill}
-          initialName={savedPlayerName}
-          on:join={(e) => onJoin(e.detail.roomCode, e.detail.name)}
-        />
-        <button
-          class="text-app-faint text-sm text-center py-4 underline"
-          on:click={() => { playerView = "landing"; error = ""; joinError = ""; }}
-        >Back</button>
-      </div>
+      <JoinScreen
+        error={joinError}
+        busy={joinBusy}
+        initialRoomCode={joinRoomCodePrefill}
+        initialName={savedPlayerName}
+        on:join={(e) => onJoin(e.detail.roomCode, e.detail.name)}
+        on:back={() => { cancelPendingConnection(); playerView = "landing"; error = ""; joinError = ""; }}
+      />
 
     {:else if playerView === "host"}
       <HostScreen
+        error={hostError}
+        busy={hostBusy}
         initialName={savedPlayerName}
         on:host={(e) => onHost(e.detail.name)}
-        on:back={() => { playerView = "landing"; }}
+        on:back={() => { cancelPendingConnection(); playerView = "landing"; hostError = ""; }}
       />
 
     {:else if playerView === "room" && state && me}
       {#if phase === "lobby"}
         <PlayerLobby room={typedRoom} state={typedState} {me} />
       {:else if phase === "game_loading"}
-        <div class="flex-1 flex items-center justify-center">
-          <p class="text-xl animate-pulse">Loading...</p>
-        </div>
+        <StatusPanel tone="loading" title="Loading game…" />
       {:else if phase === "instructions"}
         <PlayerInstructions room={typedRoom} state={typedState} {me} />
       {:else if phase === "countdown"}
@@ -802,12 +886,55 @@
       {:else if phase === "game_over"}
         <PlayerGameOver room={typedRoom} state={typedState} {me} />
       {/if}
+    {:else if playerView === "room"}
+      <StatusPanel tone="loading" title="Joining…" />
     {/if}
   {/if}
 
-  <!-- ── Server settings overlay (§6.2) ─────────────────────────────── -->
+  <!-- ── Server settings (§6.2). CLI-02: `onClose` is a prop, not an event. -->
   {#if showServerSettings}
-    <ServerSettingsScreen on:onClose={() => (showServerSettings = false)} />
+    <ServerSettingsScreen onClose={() => (showServerSettings = false)} />
   {/if}
 
+  <ToastHost />
 </div>
+
+<style>
+  .app-chrome {
+    position: fixed;
+    top: calc(env(safe-area-inset-top) + 0.75rem);
+    z-index: 50;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .app-chrome-left { left: calc(env(safe-area-inset-left) + 0.75rem); }
+  .app-chrome-right { right: calc(env(safe-area-inset-right) + 0.75rem); }
+  .app-chrome:empty { display: none; }
+
+  .chip-room {
+    height: 2.75rem;
+    padding: 0 0.875rem;
+    gap: 0.5rem;
+    background-color: var(--bg-overlay);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+  }
+
+  .room-badge {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.1rem;
+    padding: 0.45rem 0.9rem 0.35rem;
+    border-radius: var(--radius-md);
+  }
+  .room-badge-code {
+    font-size: 1.75rem;
+    letter-spacing: 0.2em;
+    background-image: var(--brand-gradient);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+</style>

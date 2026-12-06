@@ -1,17 +1,27 @@
 <script lang="ts">
-  import { createEventDispatcher } from "svelte";
-  import GammaLogo from "../../components/GammaLogo.svelte";
+  /**
+   * client/app/src/screens/player/JoinScreen.svelte
+   *
+   * Join a room with its code. Errors (bad code, name taken, rejoin failure)
+   * render inline with the code kept so the player can just retry.
+   */
+  import { createEventDispatcher, onMount } from "svelte";
+  import GammaTitle from "../../components/GammaTitle.svelte";
+
   export let error: string = "";
+  export let busy = false;
   export let initialRoomCode: string = "";
   export let initialName: string = "";
-  const dispatch = createEventDispatcher<{ join: { roomCode: string; name: string } }>();
+
+  const dispatch = createEventDispatcher<{ join: { roomCode: string; name: string }; back: void }>();
 
   let roomCode = initialRoomCode;
   let name = initialName;
-  let submitting = false;
   let localError = "";
   let lastInitialRoomCode = initialRoomCode;
   let lastInitialName = initialName;
+  let codeInput: HTMLInputElement;
+  let nameInput: HTMLInputElement;
 
   $: if (initialRoomCode !== lastInitialRoomCode) {
     lastInitialRoomCode = initialRoomCode;
@@ -23,28 +33,75 @@
     name = initialName;
   }
 
-  async function handleJoin() {
-    localError = "";
-    if (!roomCode.trim() || roomCode.length !== 4) { localError = "Enter the 4-character room code from the TV."; return; }
-    if (!name.trim()) { localError = "Enter your name."; return; }
-    submitting = true;
-    dispatch("join", { roomCode: roomCode.toUpperCase(), name: name.trim() });
-  }
+  $: normalizedCode = roomCode.replace(/[^a-z0-9]/gi, "").toUpperCase();
 
-  $: if (error || localError) {
-    submitting = false;
+  onMount(() => {
+    // Focus whatever is still missing (code from a QR link → go to the name).
+    (normalizedCode.length >= 4 ? nameInput : codeInput)?.focus();
+  });
+
+  function handleJoin() {
+    localError = "";
+    if (normalizedCode.length < 4 || normalizedCode.length > 6) {
+      localError = "Enter the 4-character room code from the TV.";
+      return;
+    }
+    if (!name.trim()) {
+      localError = "Enter your name.";
+      return;
+    }
+    dispatch("join", { roomCode: normalizedCode, name: name.trim() });
   }
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-6 p-6" data-testid="join-screen">
-  <div class="flex flex-col items-center gap-2">
-    <GammaLogo size="64px" />
-    <h1 class="text-3xl font-black tracking-tight text-indigo-400">GAMMA</h1>
-  </div>
-  <div class="w-full max-w-xs space-y-4">
-    <input type="text" placeholder="Room Code" maxlength="4" autocomplete="off" autocapitalize="characters" bind:value={roomCode} class="w-full bg-app-surface-alt border border-app rounded-xl px-4 py-3 text-center text-2xl font-mono tracking-widest uppercase focus:outline-none focus:border-indigo-500" data-testid="room-code-input" />
-    <input type="text" placeholder="Your Name" maxlength="20" autocomplete="name" bind:value={name} class="w-full bg-app-surface-alt border border-app rounded-xl px-4 py-3 text-lg focus:outline-none focus:border-indigo-500" data-testid="name-input" />
-    {#if localError || error}<p class="text-red-400 text-sm text-center">{localError || error}</p>{/if}
-    <button class="w-full py-4 rounded-xl text-lg font-bold bg-indigo-600 hover:bg-indigo-500 active:scale-95 transition-all {submitting ? 'opacity-50 pointer-events-none' : ''}" on:click={handleJoin} data-testid="join-btn">{submitting ? "Joining..." : "Join Game"}</button>
-  </div>
+<div class="relative z-10 flex flex-1 flex-col items-center justify-center gap-8 px-6 pb-10 pt-20" data-testid="join-screen">
+  <GammaTitle subtitle="" size="sm" />
+
+  <form class="panel w-full max-w-sm p-6 animate-rise-in" on:submit|preventDefault={handleJoin} novalidate>
+    <h1 class="text-2xl font-extrabold tracking-tight text-app-primary">Join a room</h1>
+    <p class="mt-1 text-sm text-app-muted">The code is on the TV or the host's phone.</p>
+
+    <label class="field-label mt-5" for="join-room-code">Room code</label>
+    <input
+      id="join-room-code"
+      bind:this={codeInput}
+      type="text"
+      placeholder="ABCD"
+      maxlength="6"
+      autocomplete="off"
+      autocapitalize="characters"
+      spellcheck="false"
+      bind:value={roomCode}
+      disabled={busy}
+      class="field field-code"
+      data-testid="room-code-input"
+    />
+
+    <label class="field-label mt-4" for="join-name">Your name</label>
+    <input
+      id="join-name"
+      bind:this={nameInput}
+      type="text"
+      placeholder="What should we call you?"
+      maxlength="20"
+      autocomplete="nickname"
+      enterkeyhint="go"
+      bind:value={name}
+      disabled={busy}
+      class="field"
+      data-testid="name-input"
+    />
+
+    {#if localError || error}
+      <p class="form-error mt-4" role="alert" data-testid="join-error">{localError || error}</p>
+    {/if}
+
+    <button type="submit" class="btn btn-primary btn-lg btn-block mt-5" disabled={busy} data-testid="join-btn">
+      {#if busy}<span class="spinner !h-5 !w-5 !border-2" aria-hidden="true"></span> Joining…{:else}Join game{/if}
+    </button>
+  </form>
+
+  <button type="button" class="btn btn-ghost btn-sm" on:click={() => dispatch("back")} data-testid="join-back-btn">
+    {busy ? "Cancel" : "Back"}
+  </button>
 </div>

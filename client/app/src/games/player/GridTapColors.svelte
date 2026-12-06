@@ -45,7 +45,6 @@
   let litColor = "";
   let myTapCount = 0;
   let lastTapTimeMs = 0;
-  let activePlayerIds: string[] = [];
   let isMyTurn = false;
   let announcePlayerNames: string[] = [];
   let announceCountdown = 10;
@@ -119,7 +118,6 @@
   }
 
   function onGroupStart(data: { playerIds: string[] }) {
-    activePlayerIds = data.playerIds;
     isMyTurn = data.playerIds.includes(me?.id ?? "");
     myTapCount = 0;
     lastTapTimeMs = 0;
