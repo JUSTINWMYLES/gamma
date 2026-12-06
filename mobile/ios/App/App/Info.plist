@@ -24,6 +24,13 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Gamma connects to game servers hosted on your local network when you enter one in Server settings.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Gamma records a short audio clip (only during Sound Replication / Audio Overlay rounds) and sends it to the game server so the other players can imitate it. Recordings are not stored.</string>
 	<key>NSMotionUsageDescription</key>

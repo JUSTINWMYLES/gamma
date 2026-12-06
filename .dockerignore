@@ -6,14 +6,21 @@
 # This file applies to every build that uses `context: .` (server, client,
 # tts-api, tts-worker, and CI build-scan-images). Only paths the Dockerfiles
 # actually COPY may stay in the context.
+#
+# INF-39: patterns here are matched from the context root, so `dist/` and
+# `coverage/` only ever excluded the (nonexistent) ROOT dirs — the ~90 MB
+# client/app/dist and every workspace's coverage/ were still sent. Use `**/`
+# for anything that can appear in a subdirectory.
 node_modules/
+**/node_modules/
 .git/
-dist/
-coverage/
-e2e-server.log
+**/dist/
+**/coverage/
+**/*.log
 test-results/
 playwright-report/
 docs/
+design/
 .claude/
 .github/
 operator/
@@ -21,6 +28,16 @@ helm/
 k8s/
 e2e/
 scripts/
+# Capacitor native projects (Gradle/Xcode build outputs, signing material) —
+# no image COPYs from mobile/.
+mobile/
+# INF-39: local secrets must never reach a build context or image layer.
+**/.env
+**/.env.*
+# The worker's default local TTS_MODEL_DIR (hundreds of MB of ONNX weights
+# downloaded by a local run) sits inside the copied tts/worker/ tree.
+tts/worker/models/
+**/__pycache__/
+**/*.pyc
 *.tgz
 *.tar.gz
-**/node_modules/

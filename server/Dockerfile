@@ -1,7 +1,9 @@
 # ── Build stage ────────────────────────────────────────────────────────────────
 # D5: base images are pinned to a registry digest for reproducible builds.
 # When bumping the tag, refresh the digest too (docker buildx imagetools inspect).
-FROM node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS builder
+# INF-33: Node 20 reached end-of-life (2026-04-30) — moved to the Node 22 LTS
+# line (digest = multi-arch index of node:22-alpine as of 2026-12-04).
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS builder
 
 WORKDIR /app
 
@@ -27,7 +29,7 @@ COPY tsconfig.json ./
 RUN npm run build --workspace=server
 
 # ── Runtime stage ──────────────────────────────────────────────────────────────
-FROM node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS runtime
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS runtime
 
 WORKDIR /app
 

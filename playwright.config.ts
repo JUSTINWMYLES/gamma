@@ -5,6 +5,9 @@ export default defineConfig({
   timeout: 60_000,
   expect: { timeout: 10_000 },
   fullyParallel: false, // e2e tests share a live server — run serially
+  // INF-43: fullyParallel:false only serializes tests WITHIN a file; spec
+  // files still ran in parallel workers against the one shared server.
+  workers: 1,
   // No retries: specs must be deterministic on their own (state-based waits,
   // no fixed sleeps). Retries mask intermittency instead of surfacing it (Q5).
   retries: 0,
@@ -15,7 +18,8 @@ export default defineConfig({
 
   use: {
     baseURL: "http://localhost:5173",
-    trace: "on-first-retry",
+    // INF-43: with retries: 0 "on-first-retry" never recorded a trace.
+    trace: "retain-on-failure",
     video: "retain-on-failure",
   },
 

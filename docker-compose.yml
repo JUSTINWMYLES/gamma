@@ -1,4 +1,5 @@
-version: "3.9"
+# (The top-level `version:` key is obsolete in Compose v2 and only produced
+# a warning; it was removed.)
 
 # ══════════════════════════════════════════════════════════════════════════
 # ⚠️  LOCAL DEVELOPMENT ONLY — DO NOT DEPLOY THIS FILE AS-IS.
@@ -8,6 +9,11 @@ version: "3.9"
 # production deployment must use the k8s operator (which auto-generates
 # per-instance object-store and Redis credentials) or inject unique
 # credentials + TTS_API_TOKEN via the environment.
+#
+# INF-42: the backing services (Redis, the S3 API, the TTS API) are published
+# on 127.0.0.1 only, so the passwordless Redis and the dev S3 credentials are
+# not reachable from the LAN. Only the game server (2567) and client (5173)
+# listen on all interfaces — phones on your Wi-Fi need those two.
 # ══════════════════════════════════════════════════════════════════════════
 
 x-tts-common-env: &tts-common-env
@@ -35,7 +41,7 @@ services:
     # durable across `docker compose down && up`.
     command: ["redis-server", "--appendonly", "yes", "--dir", "/data"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379" # INF-42: host-only (no password)
     volumes:
       - redis-data:/data
     restart: unless-stopped
@@ -50,12 +56,16 @@ services:
     image: chrislusf/seaweedfs:4.21@sha256:e0b528145ea514040ab00d03ff0833f56acb1f0e07aeab232e20485af9278fd8
     command: ["weed", "server", "-dir=/data", "-s3", "-s3.port=8333", "-filer.port=9333"]
     environment:
-      WEED_S3_ACCESS_KEY: ${MINIO_ACCESS_KEY:-gamma}
-      WEED_S3_SECRET_KEY: ${MINIO_SECRET_KEY:-gammalocal}
+      # INF-05: SeaweedFS 4.x enables S3 auth from AWS_ACCESS_KEY_ID /
+      # AWS_SECRET_ACCESS_KEY only (weed/s3api/auth_credentials.go). The old
+      # WEED_S3_ACCESS_KEY/SECRET_KEY names were ignored, so the S3 API ran
+      # with authentication DISABLED.
+      AWS_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY:-gamma}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY:-gammalocal}
     ports:
       # D7: only the S3 API port is published; the filer/console port (9333)
-      # stays internal to the compose network.
-      - "8333:8333"
+      # stays internal to the compose network. INF-42: host-only.
+      - "127.0.0.1:8333:8333"
     volumes:
       - object-store-data:/data
     restart: unless-stopped
@@ -75,7 +85,7 @@ services:
       context: .
       dockerfile: tts/api-go/Dockerfile
     ports:
-      - "8090:8090"
+      - "127.0.0.1:8090:8090" # INF-42: host-only (`make tts-health`)
     environment:
       <<: *tts-common-env
       PORT: 8090
@@ -151,7 +161,8 @@ services:
       # D3: must match the token on the tts-api service (empty = open, dev only).
       TTS_API_TOKEN: ${TTS_API_TOKEN:-}
       # D19: browser origins allowed to connect. Compose serves the client on
-      # host port 5173.
+      # host port 5173. To play from phones on your LAN, add the LAN origin
+      # the phones load, e.g. ALLOWED_ORIGINS=http://192.168.1.20:5173,...
       # §7.2: include the Capacitor WebView origins so native app builds can
       # join a locally-hosted server for testing (iOS: capacitor://localhost,
       # Android: https://localhost). Override with ALLOWED_ORIGINS for prod.
@@ -169,9 +180,14 @@ services:
       # D51: without this the server logs "KLIPY_API_KEY: NOT SET" and GIF
       # search silently degrades in the full compose stack.
       KLIPY_API_KEY: ${KLIPY_API_KEY:-}
+    # INF-36: start once the TTS API is up, not once it is READY — readiness
+    # waits for a worker heartbeat, i.e. the first-run Hugging Face model
+    # download + warmup (minutes). Gating on it blocked ALL gameplay until
+    # then; only News Broadcast needs TTS, and it already handles the API
+    # being unavailable.
     depends_on:
       tts-api:
-        condition: service_healthy
+        condition: service_started
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:2567/health || exit 1"]
@@ -185,10 +201,14 @@ services:
     build:
       context: .
       dockerfile: client/app/Dockerfile
-      args:
-        VITE_SERVER_URL: ws://localhost:2567
+    # INF-42: no server URL is baked in or injected by default. The client
+    # DISCARDS localhost URLs (unreachable from a phone), so the old
+    # ws://localhost:2567 settings silently did nothing; on host port 5173
+    # it auto-derives ws://<page host>:2567, which works from the host AND
+    # from LAN phones. Set GAMMA_SERVER_URL only to point at a different,
+    # browser-reachable server (e.g. ws://192.168.1.20:2567).
     environment:
-      GAMMA_SERVER_URL: ws://localhost:2567
+      GAMMA_SERVER_URL: ${GAMMA_SERVER_URL:-}
     ports:
       # Client image runs nginx-unprivileged on container port 8080 (D4).
       - "5173:8080"

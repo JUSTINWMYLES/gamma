@@ -53,9 +53,12 @@ captures/
 .idea/navEditor.xml
 
 # Keystore files
-# Uncomment the following lines if you do not want to check your keystore files in.
-#*.jks
-#*.keystore
+# INF-38: signing material must never be committed to this PUBLIC repo —
+# release signing happens only in the private gamma-deploy repo (§14.5).
+*.jks
+*.keystore
+keystore.properties
+*.p12
 
 # External native build folder generated in Android Studio 2.2 and later
 .externalNativeBuild
