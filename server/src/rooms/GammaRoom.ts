@@ -571,8 +571,8 @@ export class GammaRoom extends Room<RoomState> {
       for (const delayMs of GammaRoom.VIEW_SCREEN_SYNC_DELAYS_MS) {
         this.clock.setTimeout(() => {
           const tv = this._findClient(client.sessionId);
-          if (tv && this.game?.sendRoundStateSync && this.state.phase === "in_round") {
-            this.game.sendRoundStateSync(tv);
+          if (tv && this.game && this.state.phase === "in_round") {
+            this.game.requestRoundStateSync(tv);
           }
         }, delayMs);
       }
@@ -1065,7 +1065,7 @@ export class GammaRoom extends Room<RoomState> {
       // Kept out of the gameplay rate limiter, but bounded on its own (SRV-16).
       if (data.action === "request_round_state") {
         if (this._isRoundStateRequestLimited(client.sessionId)) return;
-        if (this.game?.sendRoundStateSync) this.game.sendRoundStateSync(client);
+        this.game?.requestRoundStateSync(client);
         return;
       }
 
