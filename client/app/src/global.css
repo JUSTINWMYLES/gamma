@@ -1,56 +1,80 @@
+/* Self-hosted fonts — must precede every other rule (CSS @import ordering). */
+@import "@fontsource-variable/plus-jakarta-sans";
+@import "@fontsource/bebas-neue";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 /*
- * ── Theme CSS Variables ───────────────────────────────────────────────────────
- * Semantic color tokens for light/dark mode.
- * Dark mode is the default. Adding class="light" on <html> switches to light.
+ * ── Gamma design system (2026 refresh) ────────────────────────────────────────
+ * Fonts are self-hosted (no runtime Google Fonts request — works offline in the
+ * Capacitor app and under a strict CSP):
+ *   • Plus Jakarta Sans Variable — all UI text (`font-sans`, the default)
+ *   • Bebas Neue — the GAMMA wordmark, room codes and big numerals (`font-display`)
+ *
+ * Semantic color tokens for light/dark mode. Dark mode is the default; adding
+ * class="light" on <html> switches to light.
  *
  * Naming convention:
  *   --bg-*     backgrounds
  *   --text-*   text colors
  *   --border-* borders
- *   --accent-* brand/accent colors (indigo family)
+ *   --accent-* brand/accent colors (Gamma "iris" violet — see tailwind.config.cjs)
  */
-
 :root {
+  color-scheme: dark;
+
   /* ── Backgrounds ──────────────────────────────────────────────── */
-  --bg-base:        #030712;   /* gray-950 — page background */
-  --bg-surface:     #111827;   /* gray-900 — cards, panels */
-  --bg-surface-alt: #1f2937;   /* gray-800 — elevated surfaces */
-  --bg-surface-dim: #374151;   /* gray-700 — subtle raised areas */
-  --bg-overlay:     rgba(17, 24, 39, 0.8);  /* gray-900/80 — semi-transparent overlays */
+  --bg-base:        #0c0b14;   /* page background — violet-tinted near-black */
+  --bg-surface:     #15141f;   /* cards, panels */
+  --bg-surface-alt: #1e1c2b;   /* elevated surfaces, inputs */
+  --bg-surface-dim: #2a2740;   /* subtle raised / pressed areas */
+  --bg-overlay:     rgba(21, 20, 31, 0.78);  /* translucent glass panels */
 
   /* ── Text ─────────────────────────────────────────────────────── */
-  --text-primary:   #ffffff;   /* white */
-  --text-secondary: #d1d5db;   /* gray-300 */
-  --text-muted:     #9ca3af;   /* gray-400 */
-  --text-faint:     #6b7280;   /* gray-500 */
-  --text-dim:       #4b5563;   /* gray-600 */
+  --text-primary:   #f7f5ff;
+  --text-secondary: #d6d2ea;
+  --text-muted:     #a49fbf;
+  --text-faint:     #827d9f;
+  --text-dim:       #625d7d;
 
   /* ── Borders ──────────────────────────────────────────────────── */
-  --border-default: #374151;   /* gray-700 */
-  --border-strong:  #1f2937;   /* gray-800 */
-  --border-accent:  #6366f1;   /* indigo-500 */
+  --border-default: #2c2942;
+  --border-strong:  #232135;
+  --border-accent:  #7c5cff;
 
-  /* ── Accent (indigo family) ───────────────────────────────────── */
-  --accent:         #6366f1;   /* indigo-500 */
-  --accent-strong:  #4f46e5;   /* indigo-600 */
-  --accent-dim:     #312e81;   /* indigo-900 */
-  --accent-hover:   #6366f1;   /* indigo-500 (hover state) */
-  --accent-active:  #818cf8;   /* indigo-400 (active/pressed) */
-  --accent-glow:    rgba(99, 102, 241, 0.15); /* indigo glow for shadows */
+  /* ── Accent (Gamma iris) ──────────────────────────────────────── */
+  --accent:         #7c5cff;   /* brand-500 */
+  --accent-strong:  #6a45f5;   /* brand-600 */
+  --accent-dim:     #2a1f66;
+  --accent-hover:   #8c70ff;
+  --accent-active:  #a08bff;
+  --accent-glow:    rgba(124, 92, 255, 0.16);
+  --accent-glow-strong: rgba(124, 92, 255, 0.55);
+  --accent-text:    #b8a5ff;   /* accent-colored text that passes AA on surfaces */
+
+  /* Secondary brand hues from the wordmark glitch (magenta + teal) */
+  --brand-magenta:  #e45cc0;
+  --brand-teal:     #3cc8b8;
+  --brand-gradient: linear-gradient(135deg, #7c5cff 0%, #b05cff 52%, #e45cc0 100%);
 
   /* ── Status colors (same in both modes) ───────────────────────── */
-  --success:        #22c55e;   /* green-500 */
+  --success:        #22c55e;
   --success-dim:    rgba(34, 197, 94, 0.3);
-  --danger:         #ef4444;   /* red-500 */
+  --danger:         #ef4444;
   --danger-dim:     rgba(239, 68, 68, 0.3);
-  --warning:        #f59e0b;   /* amber-500 */
+  --warning:        #f59e0b;
 
   /* ── Inverse (indicator dots etc. that flip with the theme) ────── */
   --bg-inverse:     #ffffff;
+
+  /* ── Shape + depth ────────────────────────────────────────────── */
+  --radius-sm: 12px;
+  --radius-md: 16px;
+  --radius-lg: 24px;
+  --shadow-panel: 0 1px 0 0 rgba(255, 255, 255, 0.04) inset, 0 20px 40px -24px rgba(0, 0, 0, 0.7);
+  --ring-focus: 0 0 0 3px var(--bg-base), 0 0 0 5px var(--accent);
 
   /* ── Per-game accent (each game root may override) ────────────── */
   --game-accent:        var(--accent);
@@ -59,38 +83,43 @@
 }
 
 :root.light {
+  color-scheme: light;
+
   /* ── Backgrounds ──────────────────────────────────────────────── */
-  --bg-base:        #f9fafb;   /* gray-50 */
-  --bg-surface:     #ffffff;   /* white */
-  --bg-surface-alt: #f3f4f6;   /* gray-100 */
-  --bg-surface-dim: #e5e7eb;   /* gray-200 */
-  --bg-overlay:     rgba(255, 255, 255, 0.85);
+  --bg-base:        #f6f5fb;
+  --bg-surface:     #ffffff;
+  --bg-surface-alt: #f0eef8;
+  --bg-surface-dim: #e4e1f0;
+  --bg-overlay:     rgba(255, 255, 255, 0.82);
 
   /* ── Text ─────────────────────────────────────────────────────── */
-  --text-primary:   #111827;   /* gray-900 */
-  --text-secondary: #374151;   /* gray-700 */
-  --text-muted:     #6b7280;   /* gray-500 */
-  --text-faint:     #9ca3af;   /* gray-400 */
-  /* 2.6: was #d1d5db (gray-300) — near-white on light surfaces, making every
-   * disabled button (bg-app-surface-alt + text-app-dim) invisible. Mid-gray
-   * keeps it the lowest-contrast token while staying legible. */
-  --text-dim:       #6b7280;   /* gray-500 */
+  --text-primary:   #16141f;
+  --text-secondary: #3a3650;
+  --text-muted:     #5f5a78;
+  --text-faint:     #7d7896;
+  /* 2.6: the dimmest token must still be legible on light surfaces (it is
+   * used for disabled-button labels). */
+  --text-dim:       #6b6782;
 
   /* ── Borders ──────────────────────────────────────────────────── */
-  --border-default: #e5e7eb;   /* gray-200 */
-  --border-strong:  #d1d5db;   /* gray-300 */
-  --border-accent:  #6366f1;   /* indigo-500 (same) */
+  --border-default: #e3e0ef;
+  --border-strong:  #d3cfe3;
+  --border-accent:  #6a45f5;
 
-  /* ── Accent (stays indigo, slightly adjusted for contrast) ────── */
-  --accent:         #6366f1;
-  --accent-strong:  #4f46e5;
-  --accent-dim:     #e0e7ff;   /* indigo-100 */
-  --accent-hover:   #4f46e5;   /* indigo-600 */
-  --accent-active:  #4338ca;   /* indigo-700 */
-  --accent-glow:    rgba(99, 102, 241, 0.1);
+  /* ── Accent ───────────────────────────────────────────────────── */
+  --accent:         #6a45f5;
+  --accent-strong:  #5934d9;
+  --accent-dim:     #ece7ff;
+  --accent-hover:   #5934d9;
+  --accent-active:  #482bb0;
+  --accent-glow:    rgba(106, 69, 245, 0.1);
+  --accent-glow-strong: rgba(106, 69, 245, 0.35);
+  --accent-text:    #5934d9;
+
+  --shadow-panel: 0 1px 2px rgba(22, 20, 31, 0.04), 0 16px 36px -20px rgba(54, 40, 120, 0.22);
 
   /* ── Inverse ────────────────────────────────────────────────────── */
-  --bg-inverse:     #111827;   /* gray-900 */
+  --bg-inverse:     #16141f;
 }
 
 /* ── Force-dark scope ─────────────────────────────────────────────────
@@ -101,25 +130,28 @@
  * :root.light regardless of selector specificity.
  */
 .theme-dark {
-  --bg-base:        #030712;
-  --bg-surface:     #111827;
-  --bg-surface-alt: #1f2937;
-  --bg-surface-dim: #374151;
-  --bg-overlay:     rgba(17, 24, 39, 0.8);
-  --text-primary:   #ffffff;
-  --text-secondary: #d1d5db;
-  --text-muted:     #9ca3af;
-  --text-faint:     #6b7280;
-  --text-dim:       #4b5563;
-  --border-default: #374151;
-  --border-strong:  #1f2937;
-  --border-accent:  #6366f1;
-  --accent:         #6366f1;
-  --accent-strong:  #4f46e5;
-  --accent-dim:     #312e81;
-  --accent-hover:   #6366f1;
-  --accent-active:  #818cf8;
-  --accent-glow:    rgba(99, 102, 241, 0.15);
+  color-scheme: dark;
+  --bg-base:        #0c0b14;
+  --bg-surface:     #15141f;
+  --bg-surface-alt: #1e1c2b;
+  --bg-surface-dim: #2a2740;
+  --bg-overlay:     rgba(21, 20, 31, 0.78);
+  --text-primary:   #f7f5ff;
+  --text-secondary: #d6d2ea;
+  --text-muted:     #a49fbf;
+  --text-faint:     #827d9f;
+  --text-dim:       #625d7d;
+  --border-default: #2c2942;
+  --border-strong:  #232135;
+  --border-accent:  #7c5cff;
+  --accent:         #7c5cff;
+  --accent-strong:  #6a45f5;
+  --accent-dim:     #2a1f66;
+  --accent-hover:   #8c70ff;
+  --accent-active:  #a08bff;
+  --accent-glow:    rgba(124, 92, 255, 0.16);
+  --accent-glow-strong: rgba(124, 92, 255, 0.55);
+  --accent-text:    #b8a5ff;
   --bg-inverse:     #ffffff;
   color: var(--text-primary);
 }
@@ -145,13 +177,78 @@ html, body, #app {
 html {
   touch-action: manipulation;
   overscroll-behavior-y: none;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 body {
   background: var(--bg-base);
   color: var(--text-primary);
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial;
+  font-family: theme('fontFamily.sans');
+  word-spacing: 0.06em; /* Plus Jakarta's space glyph is tight at UI sizes */
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
   overscroll-behavior-y: none;
+}
+
+::selection { background: var(--accent-glow-strong); color: var(--text-primary); }
+
+/* Keyboard focus is always visible; mouse/touch focus stays clean. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ── Reduced motion ───────────────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ── Ambient app backdrop ─────────────────────────────────────────────────── *
+ * Soft brand-colored light behind the pre-game screens (paired with the
+ * FloatingBackground shapes). Pure CSS, fixed, non-interactive.
+ */
+.app-aurora {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.app-aurora::before,
+.app-aurora::after {
+  content: "";
+  position: absolute;
+  width: 70vmax;
+  height: 70vmax;
+  border-radius: 9999px;
+  filter: blur(80px);
+  opacity: 0.32;
+  animation: aurora-drift 26s ease-in-out infinite alternate;
+}
+.app-aurora::before {
+  top: -35vmax;
+  left: -20vmax;
+  background: radial-gradient(circle at center, #7c5cff 0%, transparent 62%);
+}
+.app-aurora::after {
+  bottom: -40vmax;
+  right: -25vmax;
+  background: radial-gradient(circle at center, #e45cc0 0%, transparent 60%);
+  animation-delay: -13s;
+  opacity: 0.2;
+}
+:root.light .app-aurora::before { opacity: 0.22; }
+:root.light .app-aurora::after  { opacity: 0.14; }
+@keyframes aurora-drift {
+  0%   { transform: translate3d(0, 0, 0) scale(1); }
+  100% { transform: translate3d(6vmax, 4vmax, 0) scale(1.12); }
 }
 
 /* ── Semantic theme utilities (C12) ──────────────────────────────────────────
@@ -173,6 +270,7 @@ body {
 .text-app-muted     { color: var(--text-muted); }
 .text-app-faint     { color: var(--text-faint); }
 .text-app-dim       { color: var(--text-dim); }
+.text-app-accent    { color: var(--accent-text); }
 .border-app         { border-color: var(--border-default); }
 .border-app-strong  { border-color: var(--border-strong); }
 .divide-app > :not([hidden]) ~ :not([hidden]) { border-color: var(--border-default); }
@@ -189,6 +287,227 @@ body {
 .border-game-accent { border-color: var(--game-accent); }
 .ring-game-accent   { --tw-ring-color: var(--game-accent); }
 .hover\:bg-game-accent-strong:hover { background-color: var(--game-accent-strong); color: var(--game-accent-contrast); }
+
+/* ── Components ───────────────────────────────────────────────────────────────
+ * The shared building blocks for app chrome (role select, landing, join/host,
+ * lobby, results, dialogs). Games keep their own art direction but should use
+ * these for generic controls so the app reads as one product.
+ *
+ *   .btn + .btn-primary | .btn-secondary | .btn-ghost | .btn-danger | .btn-warning
+ *        + .btn-lg | .btn-sm | .btn-block
+ *   .icon-btn       44×44 square chrome button
+ *   .panel          glass surface card       (.panel-solid for opaque)
+ *   .field          text input
+ *   .chip           compact pill label        (.chip-accent, .chip-success)
+ *   .eyebrow        small uppercase section label
+ *   .wordmark       Bebas display face
+ *   .text-gradient-brand
+ */
+@layer components {
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 3rem;
+    padding: 0.75rem 1.25rem;
+    border-radius: var(--radius-md);
+    border: 1px solid transparent;
+    font-weight: 700;
+    font-size: 1rem;
+    line-height: 1.2;
+    letter-spacing: -0.005em;
+    text-align: center;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: pointer;
+    transition: transform 120ms ease, background-color 160ms ease, box-shadow 160ms ease, border-color 160ms ease, color 160ms ease, opacity 160ms ease;
+  }
+  .btn:active:not(:disabled):not([aria-disabled="true"]) { transform: scale(0.97); }
+  .btn:focus-visible { outline: none; box-shadow: var(--ring-focus); }
+  .btn:disabled,
+  .btn[aria-disabled="true"] {
+    cursor: not-allowed;
+    opacity: 0.55;
+    box-shadow: none;
+  }
+
+  .btn-primary {
+    color: #ffffff;
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0) 55%), linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%);
+    background-color: var(--accent-strong);
+    box-shadow: 0 1px 0 0 rgba(255, 255, 255, 0.18) inset, 0 12px 28px -12px var(--accent-glow-strong);
+  }
+  .btn-primary:hover:not(:disabled) { filter: brightness(1.06); }
+
+  .btn-secondary {
+    color: var(--text-primary);
+    background-color: var(--bg-surface-alt);
+    border-color: var(--border-default);
+  }
+  .btn-secondary:hover:not(:disabled) { background-color: var(--bg-surface-dim); }
+
+  .btn-ghost {
+    color: var(--text-muted);
+    background-color: transparent;
+  }
+  .btn-ghost:hover:not(:disabled) { color: var(--text-primary); background-color: var(--bg-surface-alt); }
+
+  .btn-danger {
+    color: #ffffff;
+    background-color: #dc2626;
+    box-shadow: 0 12px 28px -14px rgba(220, 38, 38, 0.7);
+  }
+  .btn-danger:hover:not(:disabled) { background-color: #ef4444; }
+
+  .btn-warning {
+    color: #1c1305;
+    background-color: #f59e0b;
+    box-shadow: 0 12px 28px -14px rgba(245, 158, 11, 0.7);
+  }
+  .btn-warning:hover:not(:disabled) { background-color: #fbbf24; }
+
+  .btn-success {
+    color: #04170c;
+    background-color: #22c55e;
+    box-shadow: 0 12px 28px -14px rgba(34, 197, 94, 0.7);
+  }
+  .btn-success:hover:not(:disabled) { background-color: #34d399; }
+
+  .btn-lg { min-height: 3.75rem; padding: 1rem 1.5rem; font-size: 1.125rem; border-radius: 1.125rem; }
+  .btn-sm { min-height: 2.5rem; padding: 0.5rem 0.875rem; font-size: 0.875rem; border-radius: var(--radius-sm); }
+  .btn-block { display: flex; width: 100%; }
+
+  .icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    border-radius: 0.875rem;
+    color: var(--text-muted);
+    background-color: var(--bg-overlay);
+    border: 1px solid var(--border-default);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    transition: color 160ms ease, background-color 160ms ease, transform 120ms ease;
+  }
+  .icon-btn:hover { color: var(--text-primary); background-color: var(--bg-surface-alt); }
+  .icon-btn:active { transform: scale(0.94); }
+  .icon-btn:focus-visible { outline: none; box-shadow: var(--ring-focus); }
+
+  .panel {
+    position: relative;
+    background-color: var(--bg-overlay);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-panel);
+    backdrop-filter: blur(18px) saturate(1.2);
+    -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  }
+  .panel-solid {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-panel);
+  }
+
+  .field {
+    display: block;
+    width: 100%;
+    min-height: 3.25rem;
+    padding: 0.75rem 1rem;
+    border-radius: var(--radius-md);
+    color: var(--text-primary);
+    background-color: var(--bg-surface-alt);
+    border: 1.5px solid var(--border-default);
+    font-size: 1.0625rem;
+    font-weight: 600;
+    transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+  }
+  .field::placeholder { color: var(--text-faint); font-weight: 500; }
+  .field:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-glow); }
+  .field-code {
+    font-family: theme('fontFamily.display');
+    font-size: 2.5rem;
+    line-height: 1;
+    letter-spacing: 0.32em;
+    text-indent: 0.32em; /* re-center: trailing tracking would push glyphs left */
+    text-align: center;
+    text-transform: uppercase;
+    padding-top: 0.85rem;
+    padding-bottom: 0.6rem;
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.3rem 0.7rem;
+    border-radius: 9999px;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--text-secondary);
+    background-color: var(--bg-surface-alt);
+    border: 1px solid var(--border-default);
+    white-space: nowrap;
+  }
+  .chip-accent { color: var(--accent-text); background-color: var(--accent-glow); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+  .chip-success { color: #4ade80; background-color: rgba(34, 197, 94, 0.12); border-color: rgba(34, 197, 94, 0.35); }
+  :root.light .chip-success { color: #15803d; }
+
+  .eyebrow {
+    font-size: 0.6875rem;
+    font-weight: 700;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--text-faint);
+  }
+
+  .wordmark {
+    font-family: theme('fontFamily.display');
+    font-weight: 400;
+    letter-spacing: 0.08em;
+    line-height: 0.9;
+  }
+
+  .text-gradient-brand {
+    background-image: var(--brand-gradient);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  /* Status dot used in player lists */
+  .status-dot {
+    display: inline-block;
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 9999px;
+    background-color: var(--text-dim);
+  }
+  .status-dot.is-ready { background-color: var(--success); box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18); }
+  .status-dot.is-away  { background-color: var(--warning); }
+
+  /* Spinner for connecting/loading states */
+  .spinner {
+    width: 2.25rem;
+    height: 2.25rem;
+    border-radius: 9999px;
+    border: 3px solid var(--border-default);
+    border-top-color: var(--accent);
+    animation: spin 0.8s linear infinite;
+  }
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.animate-rise-in { animation: rise-in 420ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 
 /*
  * ── Light-mode Tailwind overrides ─────────────────────────────────────────────
@@ -210,7 +529,7 @@ body {
 .light .text-gray-500 { color: #9ca3af !important; }  /* → gray-400 */
 
 /* ── Shadow overrides ──────────────────────────────────────────────────────── */
-.light .shadow-indigo-900\/40 { --tw-shadow-color: rgba(99,102,241,0.1) !important; }
+.light .shadow-indigo-900\/40 { --tw-shadow-color: rgba(106,69,245,0.12) !important; }
 
 /* ── Gradient overrides ────────────────────────────────────────────────────── */
 .light .to-gray-900    { --tw-gradient-to: #ffffff !important; }
@@ -293,9 +612,9 @@ body {
 .light .text-teal-400 { color: #0d9488 !important; }
 
 /* ── Indigo/Violet colors ──────────────────────────────────────────────────── */
-.light .text-indigo-100 { color: #1e1b4b !important; }
-.light .bg-indigo-950   { background-color: #eef2ff !important; }
-.light .border-indigo-500\/20 { border-color: rgba(99,102,241,0.3) !important; }
+.light .text-indigo-100 { color: #221552 !important; }
+.light .bg-indigo-950   { background-color: #f3f0ff !important; }
+.light .border-indigo-500\/20 { border-color: rgba(106,69,245,0.3) !important; }
 
 .light .text-violet-100 { color: #2e1065 !important; }
 .light .text-violet-200 { color: #5b21b6 !important; }
@@ -372,9 +691,9 @@ body {
 .light .from-violet-900 { --tw-gradient-from: #ede9fe !important; }
 .light .via-violet-900  { --tw-gradient-stops: var(--tw-gradient-from), #ede9fe var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
 .light .to-violet-900   { --tw-gradient-to: #ede9fe !important; }
-.light .from-indigo-900 { --tw-gradient-from: #e0e7ff !important; }
-.light .via-indigo-900  { --tw-gradient-stops: var(--tw-gradient-from), #e0e7ff var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
-.light .to-indigo-900   { --tw-gradient-to: #e0e7ff !important; }
+.light .from-indigo-900 { --tw-gradient-from: #e9e3ff !important; }
+.light .via-indigo-900  { --tw-gradient-stops: var(--tw-gradient-from), #e9e3ff var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
+.light .to-indigo-900   { --tw-gradient-to: #e9e3ff !important; }
 .light .from-blue-900 { --tw-gradient-from: #dbeafe !important; }
 .light .via-blue-900  { --tw-gradient-stops: var(--tw-gradient-from), #dbeafe var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
 .light .to-blue-900   { --tw-gradient-to: #dbeafe !important; }
@@ -462,10 +781,10 @@ body {
 .light .bg-fuchsia-950\/20 { background-color: rgba(253,244,255,0.3) !important; }
 .light .bg-fuchsia-950\/35 { background-color: rgba(253,244,255,0.45) !important; }
 .light .bg-fuchsia-950\/40 { background-color: rgba(253,244,255,0.5) !important; }
-.light .bg-indigo-950\/15 { background-color: rgba(238,242,255,0.25) !important; }
-.light .bg-indigo-950\/20 { background-color: rgba(238,242,255,0.3) !important; }
-.light .bg-indigo-950\/30 { background-color: rgba(238,242,255,0.4) !important; }
-.light .bg-indigo-950\/40 { background-color: rgba(238,242,255,0.5) !important; }
+.light .bg-indigo-950\/15 { background-color: rgba(243,240,255,0.3) !important; }
+.light .bg-indigo-950\/20 { background-color: rgba(243,240,255,0.35) !important; }
+.light .bg-indigo-950\/30 { background-color: rgba(243,240,255,0.45) !important; }
+.light .bg-indigo-950\/40 { background-color: rgba(243,240,255,0.55) !important; }
 .light .bg-purple-950\/30 { background-color: rgba(250,245,255,0.4) !important; }
 .light .bg-red-950\/20 { background-color: rgba(254,242,242,0.3) !important; }
 .light .bg-red-950\/35 { background-color: rgba(254,242,242,0.45) !important; }
@@ -482,21 +801,21 @@ body {
 .light .bg-yellow-950\/30 { background-color: rgba(254,252,232,0.4) !important; }
 
 /* ── Indigo text/backgrounds (app chrome accent) ───────────────────────────── */
-.light .text-indigo-400   { color: #4f46e5 !important; }  /* → indigo-600 (better contrast) */
-.light .text-indigo-300   { color: #4338ca !important; }  /* → indigo-700 */
-.light .text-indigo-200   { color: #3730a3 !important; }  /* → indigo-800 */
+.light .text-indigo-400   { color: #5934d9 !important; }  /* → brand-700 (better contrast) */
+.light .text-indigo-300   { color: #482bb0 !important; }  /* → brand-800 */
+.light .text-indigo-200   { color: #3a258a !important; }  /* → brand-900 */
 
 /* Accent backgrounds — keep indigo but adjust dim variants */
-.light .bg-indigo-900     { background-color: #e0e7ff !important; } /* → indigo-100 */
-.light .bg-indigo-900\/50 { background-color: rgba(224,231,255,0.6) !important; }
-.light .bg-indigo-900\/30 { background-color: rgba(224,231,255,0.4) !important; }
+.light .bg-indigo-900     { background-color: #e9e3ff !important; } /* → brand-100 */
+.light .bg-indigo-900\/50 { background-color: rgba(233,227,255,0.7) !important; }
+.light .bg-indigo-900\/30 { background-color: rgba(233,227,255,0.5) !important; }
 
 /* Indigo dim backgrounds */
-.light .bg-indigo-900\/40 { background-color: rgba(224,231,255,0.5) !important; }
-.light .bg-indigo-900\/90 { background-color: rgba(224,231,255,0.9) !important; }
-.light .bg-indigo-600\/30 { background-color: rgba(99,102,241,0.15) !important; }
-.light .hover\:bg-indigo-900\/90:hover { background-color: rgba(224,231,255,0.9) !important; }
-.light .active\:bg-indigo-900:active { background-color: #e0e7ff !important; }
+.light .bg-indigo-900\/40 { background-color: rgba(233,227,255,0.6) !important; }
+.light .bg-indigo-900\/90 { background-color: rgba(233,227,255,0.92) !important; }
+.light .bg-indigo-600\/30 { background-color: rgba(106,69,245,0.15) !important; }
+.light .hover\:bg-indigo-900\/90:hover { background-color: rgba(233,227,255,0.92) !important; }
+.light .active\:bg-indigo-900:active { background-color: #e9e3ff !important; }
 
 /* Black overlays → gray overlays in light mode */
 .light .bg-black\/20 { background-color: rgba(0,0,0,0.06) !important; }
@@ -512,7 +831,7 @@ body {
  * .text-white` override that would make the text dark-on-dark in light mode).
  */
 .scoreboard-leader {
-  background-color: #4f46e5; /* indigo-600 */
+  background-image: var(--brand-gradient); /* brand gradient, white text in both modes */
   color: #ffffff;
 }
 
