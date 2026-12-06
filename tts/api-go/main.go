@@ -26,10 +26,17 @@ func main() {
 	}
 	server.RunBackgroundLoops(ctx)
 
+	// INF-24: bound every phase of a connection, not just the headers, so a
+	// slow or stalled client cannot pin goroutines/sockets indefinitely.
+	// WriteTimeout covers streaming an artifact (MP3s of a few hundred KB).
 	httpServer := &http.Server{
 		Addr:              fmt.Sprintf(":%s", cfg.Port),
 		Handler:           server.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 
 	go func() {

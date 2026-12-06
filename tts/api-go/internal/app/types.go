@@ -69,12 +69,12 @@ type UpdatePriorityRequest struct {
 }
 
 type DeleteRoomArtifactsResponse struct {
-	RoomID        string   `json:"roomId"`
-	DeletedJobs   []string `json:"deletedJobs"`
-	Count         int      `json:"count"`
-	PendingCount  int      `json:"pendingCount,omitempty"`
-	FailedCount   int      `json:"failedCount,omitempty"`
-	FailedJobIDs  []string `json:"failedJobIDs,omitempty"`
+	RoomID       string   `json:"roomId"`
+	DeletedJobs  []string `json:"deletedJobs"`
+	Count        int      `json:"count"`
+	PendingCount int      `json:"pendingCount,omitempty"`
+	FailedCount  int      `json:"failedCount,omitempty"`
+	FailedJobIDs []string `json:"failedJobIDs,omitempty"`
 }
 
 type WorkerHeartbeat struct {

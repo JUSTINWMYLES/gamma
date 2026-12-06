@@ -201,6 +201,10 @@ class RedisStore:
     def ping(self) -> None:
         self.client.ping()
 
+    def job_exists(self, job_id: str) -> bool:
+        """Whether the job record still exists (INF-21)."""
+        return bool(self.client.exists(self.job_key(job_id)))
+
     def job_key(self, job_id: str) -> str:
         return f"{self.prefix}:job:{job_id}"
 

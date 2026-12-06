@@ -16,9 +16,12 @@ from ..text_normalization_pipeline import WeTextProcessingManager, prepare_tts_r
 from .defaults import (
     DEFAULT_BROWSER_ONNX_CODEC_DIR,
     DEFAULT_BROWSER_ONNX_CODEC_REPO_ID,
+    DEFAULT_BROWSER_ONNX_CODEC_REVISION,
     DEFAULT_BROWSER_ONNX_TTS_DIR,
     DEFAULT_BROWSER_ONNX_TTS_REPO_ID,
+    DEFAULT_BROWSER_ONNX_TTS_REVISION,
     DEFAULT_MODEL_DIR,
+    resolve_model_revision,
 )
 from .ort_cpu_runtime import (
     OrtCpuRuntime,
@@ -101,7 +104,7 @@ def _normalize_download_layout(target_dir: Path, required_names: Sequence[str]) 
     _promote_directory_contents(candidate_dir, target_dir)
 
 
-def _snapshot_download_repo(*, repo_id: str, local_dir: Path, allow_patterns: Sequence[str]) -> None:
+def _snapshot_download_repo(*, repo_id: str, revision: str, local_dir: Path, allow_patterns: Sequence[str]) -> None:
     try:
         from huggingface_hub import snapshot_download
     except ModuleNotFoundError as exc:  # pragma: no cover - runtime dependency
@@ -109,8 +112,10 @@ def _snapshot_download_repo(*, repo_id: str, local_dir: Path, allow_patterns: Se
             "huggingface_hub is required to auto-download ONNX assets. Install it with `pip install huggingface_hub`."
         ) from exc
     local_dir.mkdir(parents=True, exist_ok=True)
+    logging.info("downloading %s@%s", repo_id, revision)
     snapshot_download(
         repo_id=repo_id,
+        revision=revision,  # INF-23: pinned commit, never `main`
         local_dir=str(local_dir),
         local_dir_use_symlinks=False,
         allow_patterns=list(allow_patterns),
@@ -123,11 +128,13 @@ def _download_default_browser_onnx_assets(model_dir: Path) -> None:
     codec_dir = model_dir / DEFAULT_BROWSER_ONNX_CODEC_DIR.name
     _snapshot_download_repo(
         repo_id=DEFAULT_BROWSER_ONNX_TTS_REPO_ID,
+        revision=resolve_model_revision("TTS_MODEL_REVISION", DEFAULT_BROWSER_ONNX_TTS_REVISION),
         local_dir=tts_dir,
         allow_patterns=("*.onnx", "*.data", "*.json", "tokenizer.model"),
     )
     _snapshot_download_repo(
         repo_id=DEFAULT_BROWSER_ONNX_CODEC_REPO_ID,
+        revision=resolve_model_revision("TTS_CODEC_REVISION", DEFAULT_BROWSER_ONNX_CODEC_REVISION),
         local_dir=codec_dir,
         allow_patterns=("*.onnx", "*.data", "*.json"),
     )

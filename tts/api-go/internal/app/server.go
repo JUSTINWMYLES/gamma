@@ -62,6 +62,22 @@ type Server struct {
 	router      *gin.Engine
 }
 
+// maxRequestBodyBytes caps every request body (INF-24). The largest legitimate
+// body is a CreateJobRequest whose text is capped at TTS_MAX_TEXT_LENGTH
+// (default 3000) — 64 KiB leaves ample headroom for JSON escaping while
+// stopping a client from streaming an unbounded body into the JSON decoder.
+const maxRequestBodyBytes int64 = 64 << 10
+
+// limitRequestBody wraps every request body in http.MaxBytesReader (INF-24).
+func limitRequestBody(limit int64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request.Body != nil {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		}
+		c.Next()
+	}
+}
+
 // objectStoreHealthcheck runs the read-only bucket probe by default and the
 // write+delete deep probe when /readyz?deep=1 is requested (T16). Keeping this
 // as a small helper avoids branching the readiness handler inline.
@@ -91,7 +107,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
-	router.Use(gin.Logger(), gin.Recovery())
+	router.Use(gin.Logger(), gin.Recovery(), limitRequestBody(maxRequestBodyBytes))
 
 	server := &Server{
 		cfg:         cfg,
@@ -136,20 +152,8 @@ func (s *Server) registerRoutes() {
 // /healthz and /readyz are routed outside the gated group and stay public for
 // k8s probes. Comparison uses constant time to avoid timing leaks.
 func (s *Server) authMiddleware() gin.HandlerFunc {
-	secret := s.cfg.APIToken()
-	if secret == "" {
-		return func(c *gin.Context) { c.Next() }
-	}
-	const prefix = "Bearer "
 	return func(c *gin.Context) {
-		header := c.GetHeader("Authorization")
-		if !strings.HasPrefix(header, prefix) {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
-			return
-		}
-		provided := []byte(header[len(prefix):])
-		expected := []byte(secret)
-		if subtle.ConstantTimeCompare(provided, expected) != 1 {
+		if !s.requestAuthorized(c) {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 			return
 		}
@@ -157,11 +161,34 @@ func (s *Server) authMiddleware() gin.HandlerFunc {
 	}
 }
 
+// requestAuthorized reports whether the request carries the shared bearer
+// token (always true when auth is disabled in dev mode).
+func (s *Server) requestAuthorized(c *gin.Context) bool {
+	secret := s.cfg.APIToken()
+	if secret == "" {
+		return true
+	}
+	const prefix = "Bearer "
+	header := c.GetHeader("Authorization")
+	if !strings.HasPrefix(header, prefix) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(header[len(prefix):]), []byte(secret)) == 1
+}
+
 func (s *Server) handleHealthz(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "time": time.Now().UTC()})
 }
 
 func (s *Server) handleReadyz(c *gin.Context) {
+	// INF-24: the deep probe writes and deletes an object (Class A writes) on
+	// every call. /readyz stays public for kubelet probes, but the deep
+	// variant requires the bearer token so an anonymous caller cannot use it
+	// to hammer the object store.
+	if c.Query("deep") == "1" && !s.requestAuthorized(c) {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
 	if err := s.voices.RefreshIfChanged(); err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"ready": false, "error": err.Error()})
 		return
@@ -268,17 +295,7 @@ func (s *Server) handleCreateJob(c *gin.Context) {
 	// mirror the worker's TTS_SAMPLE_MODE/TTS_DO_SAMPLE/TTS_RANDOM_SEED/
 	// TTS_MAX_NEW_FRAMES/TTS_MP3_BITRATE_KBPS. Existing hashes won't match
 	// new ones, but dedup is per-deployment so this is backward-compatible.
-	contentHash := hashContent(
-		text,
-		voice.ID,
-		s.cfg.ModelVersion,
-		strings.TrimSpace(req.Locale),
-		s.cfg.SampleMode,
-		strconv.FormatBool(s.cfg.DoSample),
-		strconv.Itoa(s.cfg.RandomSeed),
-		strconv.Itoa(s.cfg.MaxNewFrames),
-		strconv.Itoa(s.cfg.MP3BitrateKbps),
-	)
+	contentHash := jobContentHash(s.cfg, req.RoomID, text, voice.ID, req.Locale)
 	idempotencyKey := strings.TrimSpace(req.IdempotencyKey)
 	ctx := c.Request.Context()
 
@@ -542,7 +559,7 @@ func (s *Server) handleDeleteRoomArtifacts(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, DeleteRoomArtifactsResponse{
 		RoomID:       roomID,
-		DeletedJobs:   deleted,
+		DeletedJobs:  deleted,
 		Count:        len(deleted),
 		PendingCount: pendingCount,
 		FailedCount:  failedCount,
@@ -878,6 +895,28 @@ func safeObjectSegment(value string) string {
 		return "unknown"
 	}
 	return unsafePathRegex.ReplaceAllString(trimmed, "_")
+}
+
+// jobContentHash is the dedup key for a synthesis request (T1/T23).
+//
+// INF-20: the room ID is part of the key, so dedup only ever shares a job
+// WITHIN a room. Jobs and their artifacts are room-scoped (the artifact key
+// embeds the room, and DELETE /tts/rooms/:roomId/artifacts deletes every job
+// the room references); sharing one job across rooms meant room A's teardown
+// deleted the audio room B was still playing.
+func jobContentHash(cfg Config, roomID, text, voiceID, locale string) string {
+	return hashContent(
+		strings.TrimSpace(roomID),
+		text,
+		voiceID,
+		cfg.ModelVersion,
+		strings.TrimSpace(locale),
+		cfg.SampleMode,
+		strconv.FormatBool(cfg.DoSample),
+		strconv.Itoa(cfg.RandomSeed),
+		strconv.Itoa(cfg.MaxNewFrames),
+		strconv.Itoa(cfg.MP3BitrateKbps),
+	)
 }
 
 func hashContent(parts ...string) string {

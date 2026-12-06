@@ -9,9 +9,30 @@ import json
 import logging
 import os
 import threading
+import time
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
 LOGGER = logging.getLogger("gamma.tts.worker.health")
+
+
+def check_health_file(path: str, max_age_seconds: float, now: float | None = None) -> tuple[bool, str]:
+    """Return (healthy, detail) for the heartbeat-touched health file.
+
+    INF-22: existence alone proved nothing — the file is created at startup
+    and never removed, so a wedged/dead heartbeat thread still reported
+    healthy forever. The heartbeat loop touches it every heartbeat interval;
+    fail once it is older than ``max_age_seconds`` (<= 0 disables the check).
+    """
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return False, "missing"
+    if max_age_seconds <= 0:
+        return True, "ok"
+    age = (time.time() if now is None else now) - mtime
+    if age > max_age_seconds:
+        return False, f"stale ({age:.0f}s > {max_age_seconds:.0f}s)"
+    return True, "ok"
 
 
 class HealthHandler(BaseHTTPRequestHandler):
@@ -20,10 +41,12 @@ class HealthHandler(BaseHTTPRequestHandler):
         *args,
         redis_store,
         health_file,
+        max_age_seconds: float = 0.0,
         **kwargs,
     ):
         self._redis_store = redis_store
         self._health_file = health_file
+        self._max_age_seconds = max_age_seconds
         super().__init__(*args, **kwargs)
 
     def do_GET(self):
@@ -31,11 +54,9 @@ class HealthHandler(BaseHTTPRequestHandler):
             healthy = True
             details: dict[str, str] = {}
 
-            # Check health file
-            if os.path.exists(self._health_file):
-                details["health_file"] = "ok"
-            else:
-                details["health_file"] = "missing"
+            # Check health file freshness (INF-22)
+            file_ok, details["health_file"] = check_health_file(self._health_file, self._max_age_seconds)
+            if not file_ok:
                 healthy = False
 
             # Check Redis
@@ -62,10 +83,11 @@ class HealthHandler(BaseHTTPRequestHandler):
 class HealthServer:
     """Background HTTP server for Kubernetes readiness/liveness probes."""
 
-    def __init__(self, port: int, redis_store, health_file: str):
+    def __init__(self, port: int, redis_store, health_file: str, max_age_seconds: float = 0.0):
         self._port = port
         self._redis_store = redis_store
         self._health_file = health_file
+        self._max_age_seconds = max_age_seconds
         self._server: HTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -74,6 +96,7 @@ class HealthServer:
             *a,
             redis_store=self._redis_store,
             health_file=self._health_file,
+            max_age_seconds=self._max_age_seconds,
             **kw,
         )
         self._server = HTTPServer(("0.0.0.0", self._port), handler)

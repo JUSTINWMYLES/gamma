@@ -50,6 +50,7 @@ class WorkerConfig:
     log_level: str
     health_file: Path
     health_server_port: int
+    health_max_age_seconds: float
     redis_socket_timeout: float
     redis_connect_timeout: float
     redis_health_check_interval: float
@@ -130,6 +131,9 @@ def load_config() -> WorkerConfig:
         log_level=env_string("TTS_LOG_LEVEL", "INFO"),
         health_file=env_path("TTS_WORKER_HEALTH_FILE", Path("/tmp/gamma-tts-worker-health")),
         health_server_port=env_int("TTS_WORKER_HEALTH_PORT", 8091),
+        # INF-22: /healthz fails when the heartbeat loop has not touched the
+        # health file for this long (0 disables the staleness check).
+        health_max_age_seconds=env_duration_seconds("TTS_WORKER_HEALTH_MAX_AGE_SECONDS", 120.0),
         redis_socket_timeout=redis_socket_timeout,
         redis_connect_timeout=redis_connect_timeout,
         redis_health_check_interval=redis_health_check_interval,
