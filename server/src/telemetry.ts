@@ -29,12 +29,14 @@ import {
   ATTR_SERVICE_NAME,
   ATTR_SERVICE_VERSION,
 } from "@opentelemetry/semantic-conventions";
-import { metrics, trace } from "@opentelemetry/api";
+import { metrics, trace, type Meter } from "@opentelemetry/api";
+import { SERVER_VERSION } from "./version";
 
 // ── Configuration ──────────────────────────────────────────────────────────────
 
 const SERVICE_NAME = process.env.OTEL_SERVICE_NAME ?? "gamma-server";
-const SERVICE_VERSION = "0.1.0";
+// SRV-08: report the real package version instead of a hard-coded string.
+const SERVICE_VERSION = SERVER_VERSION;
 
 const OTEL_ENABLED = (process.env.OTEL_ENABLED ?? "true").toLowerCase() !== "false";
 
@@ -104,8 +106,43 @@ export async function shutdownTelemetry(): Promise<void> {
 
 // ── Convenience exports ────────────────────────────────────────────────────────
 
-/** Global meter for creating counters, histograms, gauges. */
-export const meter = metrics.getMeter(SERVICE_NAME, SERVICE_VERSION);
+/**
+ * SRV-08: instruments are created at module load (static class fields), which
+ * runs BEFORE `initTelemetry()` registers the global MeterProvider. Unlike the
+ * trace API, the metrics API has no proxy provider, so `metrics.getMeter()`
+ * at import time returned a permanent no-op meter and every metric was
+ * silently dropped. Each instrument is therefore created lazily on first use
+ * (after startup) and only cached once telemetry has been initialised.
+ */
+function lazyInstrument<I extends object>(create: (m: Meter) => I): I {
+  let instance: I | null = null;
+  const resolve = (): I => {
+    if (instance) return instance;
+    const created = create(metrics.getMeter(SERVICE_NAME, SERVICE_VERSION));
+    if (sdk || !OTEL_ENABLED) instance = created;
+    return created;
+  };
+  return new Proxy({} as I, {
+    get(_target, prop) {
+      const target = resolve() as Record<PropertyKey, unknown>;
+      const value = target[prop];
+      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+    },
+  });
+}
+
+type LazyMeter = Pick<Meter, "createCounter" | "createUpDownCounter" | "createHistogram">;
+
+/**
+ * Global meter for creating counters and histograms.
+ * Keep attributes LOW-cardinality and free of player data (no room codes,
+ * player names or session ids) — they become time-series labels (SRV-08).
+ */
+export const meter: LazyMeter = {
+  createCounter: (name, options) => lazyInstrument((m) => m.createCounter(name, options)),
+  createUpDownCounter: (name, options) => lazyInstrument((m) => m.createUpDownCounter(name, options)),
+  createHistogram: (name, options) => lazyInstrument((m) => m.createHistogram(name, options)),
+};
 
 /** Global tracer for creating spans. */
 export const tracer = trace.getTracer(SERVICE_NAME, SERVICE_VERSION);

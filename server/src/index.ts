@@ -12,8 +12,8 @@
  * Override with the PORT environment variable.
  */
 
-// Load .env file before anything else reads process.env
-import "dotenv/config";
+// Load .env files before anything else reads process.env (INF-31).
+import "./loadEnv";
 
 import { initTelemetry, shutdownTelemetry } from "./telemetry";
 import express from "express";
@@ -24,7 +24,7 @@ import { WebSocketTransport } from "@colyseus/ws-transport";
 import { RedisPresence } from "@colyseus/redis-presence";
 import { RedisDriver } from "@colyseus/redis-driver";
 import { GammaRoom } from "./rooms/GammaRoom";
-import { isOriginAllowed } from "./config";
+import { isOriginAllowed, isProduction } from "./config";
 import { fetchTTSArtifact, isTTSEnabled } from "./games/registry-45-news-broadcast/ttsApiClient";
 import {
   fetchAudioOverlayClip,
@@ -50,6 +50,20 @@ function corsMiddleware(): express.RequestHandler {
   };
 }
 
+/** SRV-04: never log credentials embedded in a connection URL. */
+export function redactUrl(raw: string): string {
+  try {
+    const url = new URL(raw);
+    if (url.username) url.username = "***";
+    if (url.password) url.password = "***";
+    return url.toString();
+  } catch {
+    return "<unparseable url>";
+  }
+}
+
+const ROOM_CODE_PATTERN = /^[A-Z0-9]{4,8}$/;
+
 function sanitizeTTSJobId(value: string): string | null {
   const trimmed = value.trim();
   return TTS_JOB_ID_PATTERN.test(trimmed) ? trimmed : null;
@@ -61,11 +75,11 @@ async function main() {
 
   // ── HTTP layer ──────────────────────────────────────────────────────────────
   const app = express();
+  app.disable("x-powered-by");
   app.use(corsMiddleware());
-  app.use(express.json());
 
   /** Health probe used by Docker Compose and Kubernetes liveness checks. */
-  app.get("/health", (_req, res) => {
+  app.get(["/health", "/ws/health"], (_req, res) => {
     res.json({ status: "ok", ts: Date.now() });
   });
 
@@ -135,6 +149,44 @@ async function main() {
   ], handleAudioOverlayClipProxy);
   app.get(["/api/tts/audio/:jobId", "/ws/api/tts/audio/:jobId"], handleTTSAudioProxy);
 
+  /**
+   * SRV-06 / CLI-32: resolve a public room code to its roomId. Clients used
+   * to download the full room listing (every live room code on the server)
+   * and search it locally; the listing endpoint is now disabled and this
+   * O(1) lookup is the only way to find a room — you must already know the
+   * code.
+   */
+  const handleRoomLookup: express.RequestHandler = async (req, res) => {
+    const code = String(req.params.code ?? "").trim().toUpperCase();
+    res.setHeader("Cache-Control", "no-store");
+    if (!ROOM_CODE_PATTERN.test(code)) {
+      res.status(400).json({ error: "invalid room code" });
+      return;
+    }
+    try {
+      const roomId = await matchMaker.presence.get(GammaRoom.roomCodeKey(code));
+      if (typeof roomId === "string" && roomId) {
+        const [listing] = await matchMaker.query({ roomId });
+        if (listing) {
+          res.json({ roomId });
+          return;
+        }
+      }
+      res.status(404).json({ error: "room not found" });
+    } catch (err) {
+      console.error("[gamma] room lookup failed:", err);
+      res.status(500).json({ error: "lookup failed" });
+    }
+  };
+  app.get(["/api/rooms/:code", "/ws/api/rooms/:code"], handleRoomLookup);
+
+  // Last-resort error handler for synchronous route errors. The async
+  // handlers above never reject: every upstream read is wrapped (SRV-11).
+  app.use(((err, _req, res, _next) => {
+    console.error("[gamma] request failed:", err);
+    if (!res.headersSent) res.status(500).json({ error: "internal error" });
+  }) as express.ErrorRequestHandler);
+
   const httpServer = createServer(app);
 
   // ── Colyseus WebSocket layer ────────────────────────────────────────────────
@@ -155,13 +207,23 @@ async function main() {
   };
 
   if (stateBackend === "redis" && redisURL) {
-    console.log(`[gamma] using Redis backend: ${redisURL}`);
+    console.log(`[gamma] using Redis backend: ${redactUrl(redisURL)}`);
     serverOpts.presence = new RedisPresence(redisURL);
     serverOpts.driver = new RedisDriver(redisURL);
+  } else if (stateBackend === "redis") {
+    // SRV-25: asking for Redis without a URL used to fall back to memory
+    // silently — in production that splits rooms across pods.
+    const message = "[gamma] STATE_BACKEND=redis but REDIS_URL is empty";
+    if (isProduction()) throw new Error(message);
+    console.warn(`${message} — falling back to in-memory backend`);
   } else {
     console.log("[gamma] using in-memory backend (no Redis)");
   }
 
+  // SRV-09: Colyseus' own signal/uncaughtException handlers are disabled; this
+  // file owns the whole shutdown sequence (see below).
+  serverOpts.gracefullyShutdown = false;
+  serverOpts.greet = false;
   const gameServer = new Server(serverOpts);
 
   /** Register all Colyseus rooms. Game plugins are loaded inside GammaRoom. */
@@ -176,26 +238,35 @@ async function main() {
       // Fail closed: no CORS headers → the browser blocks the response.
       return {} as { [header: string]: string };
     }
+    if (!origin) return {} as { [header: string]: string };
     return {
-      "Access-Control-Allow-Origin": origin ?? "*",
+      "Access-Control-Allow-Origin": origin,
       "Access-Control-Allow-Credentials": "true",
+      Vary: "Origin",
     };
   };
+  // SRV-06: Colyseus merges DEFAULT_CORS_HEADERS under ours, and the default
+  // carries `Access-Control-Allow-Origin: *` — which made the "no headers"
+  // fail-closed branch above fall back to a wildcard. Remove it.
+  delete (matchMaker.controller.DEFAULT_CORS_HEADERS as Record<string, string>)["Access-Control-Allow-Origin"];
+  // SRV-06 / CLI-32: never publish the list of live rooms (and their codes).
+  matchMaker.controller.getAvailableRooms = async () => [];
 
   // ── Boot ───────────────────────────────────────────────────────────────────
-  let sweep: ReturnType<typeof startAudioOverlaySweep> = null;
-  httpServer.listen(PORT, () => {
-    console.log(`[gamma] server listening on http://localhost:${PORT}`);
-    console.log(`[gamma] WebSocket endpoint  ws://localhost:${PORT}`);
-    console.log(`[gamma] KLIPY_API_KEY: ${process.env.KLIPY_API_KEY ? "configured" : "NOT SET — GIF search will not work"}`);
-    // T14: opt-in scheduled sweep for crash-orphaned audio-overlay clips. Only
-    // starts when AUDIO_OVERLAY_SWEEP_ENABLED is set; the R2 lifecycle rule is
-    // the authoritative backstop.
-    sweep = startAudioOverlaySweep();
-    if (sweep) {
-      console.log("[gamma] audio-overlay clip sweep enabled");
-    }
-  });
+  // SRV-10: `gameServer.listen` (not `httpServer.listen`) so the matchmaker's
+  // `accept()` runs — it registers this process, prunes dead rooms left in
+  // Redis by a crashed pod, and makes discovery report the real port.
+  await gameServer.listen(PORT);
+  console.log(`[gamma] server listening on http://localhost:${PORT}`);
+  console.log(`[gamma] WebSocket endpoint  ws://localhost:${PORT}`);
+  console.log(`[gamma] KLIPY_API_KEY: ${process.env.KLIPY_API_KEY ? "configured" : "NOT SET — GIF search will not work"}`);
+  // T14: opt-in scheduled sweep for crash-orphaned audio-overlay clips. Only
+  // starts when AUDIO_OVERLAY_SWEEP_ENABLED is set; the R2 lifecycle rule is
+  // the authoritative backstop.
+  const sweep = startAudioOverlaySweep();
+  if (sweep) {
+    console.log("[gamma] audio-overlay clip sweep enabled");
+  }
 
   // ── Graceful shutdown (D23) ───────────────────────────────────────────────
   // One coordinated handler for SIGTERM (Kubernetes pod termination) and
@@ -203,28 +274,49 @@ async function main() {
   // sweep, and telemetry) and `gracefullyShutdown()` was neither awaited nor
   // followed by `process.exit`, so the port stayed bound until k8s killed the
   // pod. The drain is time-bounded so a stuck room cannot hang termination.
+  //
+  // SRV-09: Colyseus used to register its own SIGTERM/uncaughtException
+  // handlers as well; they raced this one ("already_shutting_down") and
+  // exited before telemetry was flushed. They are disabled above
+  // (`gracefullyShutdown: false`), so this is the only shutdown path.
   const SHUTDOWN_TIMEOUT_MS = 10_000;
   let shuttingDown = false;
-  const shutdown = (signal: string): void => {
+  const shutdown = (reason: string, exitCode = 0): void => {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`[gamma] ${signal} received — shutting down gracefully`);
+    console.log(`[gamma] ${reason} — shutting down gracefully`);
     void (async () => {
       sweep?.stop();
       try {
         await Promise.race([
-          gameServer.gracefullyShutdown(),
+          gameServer.gracefullyShutdown(false),
           new Promise((resolve) => setTimeout(resolve, SHUTDOWN_TIMEOUT_MS)),
         ]);
       } catch (err) {
         console.error("[gamma] error during game server shutdown:", err);
       }
       await shutdownTelemetry();
-      process.exit(0);
+      process.exit(exitCode);
     })();
   };
-  process.on("SIGTERM", () => shutdown("SIGTERM"));
-  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM received"));
+  process.on("SIGINT", () => shutdown("SIGINT received"));
+
+  // SRV-01: a bug in one room (e.g. inside a game's own setTimeout, which the
+  // room's onUncaughtException can't see) must not take down every other
+  // room on the process. Log it and keep serving; only if errors keep
+  // coming (a systemic fault) do we restart via a graceful shutdown.
+  const crashWindow: number[] = [];
+  process.on("uncaughtException", (err) => {
+    console.error("[gamma] uncaught exception:", err);
+    const now = Date.now();
+    crashWindow.push(now);
+    while (crashWindow.length && now - crashWindow[0] > 60_000) crashWindow.shift();
+    if (crashWindow.length >= 20) shutdown("too many uncaught exceptions", 1);
+  });
+  process.on("unhandledRejection", (reason) => {
+    console.error("[gamma] unhandled promise rejection:", reason);
+  });
 }
 
 main().catch((err) => {

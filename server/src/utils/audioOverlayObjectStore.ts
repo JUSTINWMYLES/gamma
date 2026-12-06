@@ -140,12 +140,50 @@ function metadataValue(metadata: Record<string, unknown> | undefined, key: strin
   return undefined;
 }
 
-async function streamToBuffer(stream: NodeJS.ReadableStream): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+/** GX-10 / SRV-11: clips are short recordings; anything bigger is refused. */
+export const MAX_AUDIO_OVERLAY_CLIP_BYTES = 10 * 1024 * 1024;
+const CLIP_READ_TIMEOUT_MS = 15_000;
+
+/**
+ * Read an object stream fully, bounded in size and time. A stalled or
+ * oversized upstream rejects (and the stream is destroyed) instead of hanging
+ * the request or buffering unbounded memory.
+ */
+async function streamToBuffer(
+  stream: NodeJS.ReadableStream,
+  maxBytes = MAX_AUDIO_OVERLAY_CLIP_BYTES,
+  timeoutMs = CLIP_READ_TIMEOUT_MS,
+): Promise<Buffer> {
+  const destroy = (): void => {
+    (stream as NodeJS.ReadableStream & { destroy?: () => void }).destroy?.();
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      destroy();
+      reject(new Error("object read timed out"));
+    }, timeoutMs);
+  });
+  const read = (async () => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const chunk of stream) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.byteLength;
+      if (total > maxBytes) {
+        destroy();
+        throw new Error("object exceeds size limit");
+      }
+      chunks.push(buf);
+    }
+    return Buffer.concat(chunks);
+  })();
+  try {
+    return await Promise.race([read, timeout]);
+  } finally {
+    clearTimeout(timer);
+    read.catch(() => {});
   }
-  return Buffer.concat(chunks);
 }
 
 export function sanitizeAudioOverlayClipId(value: string): string | null {
@@ -280,6 +318,9 @@ class AudioOverlayObjectStore {
     try {
       const objectKey = this.objectKey(clipId);
       const stat = await this.client.statObject(this.config.bucket, objectKey);
+      if (typeof stat.size === "number" && stat.size > MAX_AUDIO_OVERLAY_CLIP_BYTES) {
+        return { ok: false, status: 413, error: "Audio clip too large" };
+      }
       const stream = await this.client.getObject(this.config.bucket, objectKey);
       return {
         ok: true,

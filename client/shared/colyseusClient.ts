@@ -3,16 +3,17 @@
  *
  * Shared Colyseus connection helpers used by both TV and phone clients.
  *
- * Server URL resolution (mobile-app-design §6.3) — async, in priority order:
- *   Phase A (stored override):  @capacitor/preferences on native, localStorage
- *                              on web — set by the Server settings screen (§6.2)
- *   Phase B (default):         VITE_SERVER_URL build define
- *                              (wss://gammagames.xyz in release builds)
- *   Phase C (web fallbacks):   window.__GAMMA_CONFIG__.serverUrl
- *                              → __SERVER_URL__ build define
- *                              → auto-derive from window.location (web only;
- *                                a WebView origin like capacitor://localhost
- *                                would otherwise resolve to the phone itself)
+ * Server URL resolution (mobile-app-design §6.3) — async, first match wins:
+ *   1. Stored override — @capacitor/preferences on native, localStorage on
+ *      web — set by the Server settings screen (§6.2). The user typed it, so
+ *      it is honoured even when it points at localhost (CLI-31).
+ *   2. `__SERVER_URL__` build define (only injected when VITE_SERVER_URL is
+ *      set at build time; wss://gammagames.xyz in release builds).
+ *   3. `import.meta.env.VITE_SERVER_URL`.
+ *   4. `window.__GAMMA_CONFIG__.serverUrl` from the container's /config.js.
+ *   5. Auto-derive from window.location (web only).
+ * Steps 2–4 ignore localhost / in-cluster (`*.svc`) URLs, which a phone on
+ * the LAN could never reach.
  *
  * The auto-derive strategy (Phase C) means that when a phone opens the page
  * via the host machine's LAN IP (e.g. http://192.168.1.5:5174), the server URL
@@ -28,6 +29,10 @@ import { Preferences } from "@capacitor/preferences";
 import { ROLE_PLAYER, ROLE_VIEW_SCREEN } from "./types";
 
 const ROOM_CONNECT_TIMEOUT_MS = 8000;
+const ROOM_LOOKUP_TIMEOUT_MS = 6000;
+
+/** Storage key for this device's slot-reclaim secret (SRV-05). */
+const RECLAIM_KEY_STORAGE_KEY = "gamma-reclaim-key";
 
 /** Storage key for the user's custom server address (§6.2). */
 const SERVER_URL_STORAGE_KEY = "gamma-server-url";
@@ -143,6 +148,15 @@ function isBrowserReachableServerUrl(url: string): boolean {
   }
 }
 
+function isUsableStoredServerUrl(url: string): boolean {
+  try {
+    const hostname = new URL(url).hostname.toLowerCase();
+    return !(hostname.endsWith(".svc") || hostname.includes(".svc."));
+  } catch {
+    return false;
+  }
+}
+
 function resolveServerUrl(): string {
   // Phase B: build-time override (only set when VITE_SERVER_URL env var is
   // present at build). wss://gammagames.xyz in release builds.
@@ -216,9 +230,11 @@ export async function ensureResolved(): Promise<string> {
   if (_resolvePromise) return _resolvePromise;
 
   _resolvePromise = (async () => {
-    // Phase A: stored override from the Server settings screen.
+    // Phase A: stored override from the Server settings screen. Honoured even
+    // for localhost (the user chose it explicitly — CLI-31); only in-cluster
+    // DNS names, which no device can resolve, are skipped.
     const stored = await readStoredServerUrl();
-    if (stored && isBrowserReachableServerUrl(stored)) {
+    if (stored && isUsableStoredServerUrl(stored)) {
       _resolvedUrl = stored;
       return stored;
     }
@@ -285,55 +301,187 @@ export async function getClient(): Promise<Colyseus.Client> {
   return _client;
 }
 
-async function withConnectionTimeout<T>(operation: Promise<T>): Promise<T> {
+// ── Device reclaim key (SRV-05) ─────────────────────────────────────────────
+
+let _reclaimKey: string | null = null;
+
+function generateReclaimKey(): string {
+  const bytes = new Uint8Array(18);
+  crypto.getRandomValues(bytes);
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/**
+ * A per-device secret sent with every player join. The server ties it to the
+ * player's slot (it is never shown to other players), so only this device can
+ * reclaim the slot by name after a refresh or a dropped connection.
+ */
+export async function getReclaimKey(): Promise<string> {
+  if (_reclaimKey) return _reclaimKey;
+  let stored: string | null = null;
+  if (isNativePlatform()) {
+    try {
+      stored = (await Preferences.get({ key: RECLAIM_KEY_STORAGE_KEY })).value ?? null;
+    } catch {
+      stored = null;
+    }
+  } else {
+    try {
+      stored = localStorage.getItem(RECLAIM_KEY_STORAGE_KEY);
+    } catch {
+      stored = null;
+    }
+  }
+  if (stored && /^[A-Za-z0-9_-]{16,128}$/.test(stored)) {
+    _reclaimKey = stored;
+    return stored;
+  }
+  const key = generateReclaimKey();
+  _reclaimKey = key;
+  if (isNativePlatform()) {
+    try {
+      await Preferences.set({ key: RECLAIM_KEY_STORAGE_KEY, value: key });
+    } catch {
+      /* in-memory key still works for this session */
+    }
+  } else {
+    try {
+      localStorage.setItem(RECLAIM_KEY_STORAGE_KEY, key);
+    } catch {
+      /* private browsing — in-memory key still works for this session */
+    }
+  }
+  return key;
+}
+
+// ── Connection helpers ──────────────────────────────────────────────────────
+
+/** Error raised when a join is abandoned (timeout or caller cancellation). */
+export class JoinAbortedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "JoinAbortedError";
+  }
+}
+
+/**
+ * Race a join against the connect timeout and an optional abort signal.
+ * CLI-05 / CLI-04: if the join is abandoned but later succeeds anyway, the
+ * late room is left immediately so it can't linger as a ghost player that
+ * holds the name.
+ */
+async function withConnectionTimeout<T extends Colyseus.Room>(
+  operation: Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let settled = false;
+  let onAbort: (() => void) | undefined;
+
+  operation.then(
+    (room) => {
+      if (settled) {
+        try {
+          void room.leave(true);
+        } catch {
+          /* already closed */
+        }
+      }
+    },
+    () => {
+      /* handled by the race below */
+    },
+  );
 
   try {
     return await Promise.race([
       operation,
       new Promise<T>((_, reject) => {
         timer = setTimeout(() => {
-          reject(new Error("Timed out connecting to the room. Check server ingress and WebSocket routing."));
+          reject(new JoinAbortedError("Timed out connecting to the room. Check your connection and try again."));
         }, ROOM_CONNECT_TIMEOUT_MS);
+      }),
+      new Promise<T>((_, reject) => {
+        if (!signal) return;
+        onAbort = () => reject(new JoinAbortedError("Join cancelled."));
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
       }),
     ]);
   } finally {
+    settled = true;
     if (timer) clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
   }
 }
 
 /**
- * Create a new room as a view screen (TV, laptop browser, projector).
- * The view screen becomes the host/admin and drives the setup wizard.
- * Returns the Colyseus Room instance.
- *
- * @deprecated TVs should no longer create rooms. Use joinAsViewer() instead.
+ * Resolve a room code to its Colyseus roomId via the server's lookup
+ * endpoint (SRV-06 / CLI-32) — the public room listing is disabled.
  */
-export async function hostRoom(): Promise<Colyseus.Room> {
-  const client = await getClient();
-  return withConnectionTimeout(client.create("gamma_room", { role: ROLE_VIEW_SCREEN }));
+async function lookupRoomId(roomCode: string, signal?: AbortSignal): Promise<string> {
+  const code = roomCode.trim().toUpperCase();
+  const base = await getServerHttpBaseUrl();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ROOM_LOOKUP_TIMEOUT_MS);
+  const forward = () => controller.abort();
+  signal?.addEventListener("abort", forward, { once: true });
+  try {
+    const res = await fetch(`${base}/api/rooms/${encodeURIComponent(code)}`, {
+      signal: controller.signal,
+      cache: "no-store",
+    });
+    if (res.status === 404 || res.status === 400) {
+      throw new Error(`Room "${code}" not found. Check the code on the TV.`);
+    }
+    if (!res.ok) throw new Error(`The server couldn't look up room "${code}" (${res.status}).`);
+    const body = (await res.json()) as { roomId?: unknown };
+    if (typeof body.roomId !== "string" || !body.roomId) {
+      throw new Error(`Room "${code}" not found. Check the code on the TV.`);
+    }
+    return body.roomId;
+  } catch (err) {
+    if (signal?.aborted) throw new JoinAbortedError("Join cancelled.");
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new JoinAbortedError("Timed out reaching the game server.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", forward);
+  }
+}
+
+/**
+ * Probe a server address for the Server settings "Test connection" button.
+ * Resolves true when the server's health endpoint answers.
+ */
+export async function testServerConnection(serverUrl: string, timeoutMs = 5000): Promise<boolean> {
+  const base = resolveServerHttpBaseUrl(serverUrl);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${base}/health`, { signal: controller.signal, cache: "no-store" });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
  * Join an existing room as a view screen (TV, laptop, projector).
  * The TV joins as a display-only participant — it cannot create rooms.
  *
- * @param roomCode  4-char room code created by a player host
+ * @param roomCode  room code created by a player host
  */
-export async function joinAsViewer(roomCode: string): Promise<Colyseus.Room> {
+export async function joinAsViewer(roomCode: string, signal?: AbortSignal): Promise<Colyseus.Room> {
   const client = await getClient();
-  // C25: wrap the whole listing + joinById flow in the connect timeout. The
-  // room-listing HTTP call (getAvailableRooms) previously ran unguarded before
-  // withConnectionTimeout, so a stalled listing request left the viewer stuck
-  // on "Connecting..." indefinitely, defeating ROOM_CONNECT_TIMEOUT_MS.
-  return withConnectionTimeout((async () => {
-    const available = await client.getAvailableRooms("gamma_room");
-    const match = available.find(
-      (r) => (r.metadata as { roomCode?: string })?.roomCode === roomCode.toUpperCase(),
-    );
-    if (!match) throw new Error(`Room "${roomCode}" not found`);
-    return client.joinById(match.roomId, { role: ROLE_VIEW_SCREEN });
-  })());
+  const roomId = await lookupRoomId(roomCode, signal);
+  return withConnectionTimeout(client.joinById(roomId, { role: ROLE_VIEW_SCREEN }), signal);
 }
 
 /**
@@ -343,28 +491,32 @@ export async function joinAsViewer(roomCode: string): Promise<Colyseus.Room> {
  *
  * @param name  Player display name (max 20 chars)
  */
-export async function createRoom(name: string): Promise<Colyseus.Room> {
+export async function createRoom(name: string, signal?: AbortSignal): Promise<Colyseus.Room> {
   const client = await getClient();
-  return withConnectionTimeout(client.create("gamma_room", { role: ROLE_PLAYER, name }));
+  const reclaimKey = await getReclaimKey();
+  return withConnectionTimeout(client.create("gamma_room", { role: ROLE_PLAYER, name, reclaimKey }), signal);
 }
 
 /**
- * Join an existing room as a player.
+ * Join an existing room as a player. Also used to reclaim your own slot after
+ * a refresh or dropped connection — the device reclaim key proves ownership.
  *
- * @param roomCode  4-char room code shown on the view screen or host device
+ * @param roomCode  room code shown on the view screen or host device
  * @param name      Player display name (max 20 chars)
  */
-export async function joinRoom(roomCode: string, name: string): Promise<Colyseus.Room> {
-  // Colyseus rooms are identified by their Colyseus room ID.
-  // We use filterBy metadata to find the room with a matching code.
+export async function joinRoom(roomCode: string, name: string, signal?: AbortSignal): Promise<Colyseus.Room> {
   const client = await getClient();
-  // C25: wrap the listing + joinById in the connect timeout (see joinAsViewer).
-  return withConnectionTimeout((async () => {
-    const available = await client.getAvailableRooms("gamma_room");
-    const match = available.find(
-      (r) => (r.metadata as { roomCode?: string })?.roomCode === roomCode.toUpperCase(),
-    );
-    if (!match) throw new Error(`Room "${roomCode}" not found`);
-    return client.joinById(match.roomId, { role: ROLE_PLAYER, name });
-  })());
+  const reclaimKey = await getReclaimKey();
+  const roomId = await lookupRoomId(roomCode, signal);
+  return withConnectionTimeout(client.joinById(roomId, { role: ROLE_PLAYER, name, reclaimKey }), signal);
+}
+
+/**
+ * Resume a dropped session with Colyseus' reconnection token (CLI-03). This
+ * keeps the same sessionId, so no slot migration is needed at all. Callers
+ * fall back to `joinRoom` (name + reclaim key) when the token has expired.
+ */
+export async function reconnectRoom(reconnectionToken: string, signal?: AbortSignal): Promise<Colyseus.Room> {
+  const client = await getClient();
+  return withConnectionTimeout(client.reconnect(reconnectionToken), signal);
 }

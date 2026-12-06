@@ -124,13 +124,19 @@ export async function fetchKlipyMedia(query: string): Promise<NormalizedMediaEnt
       `&per_page=${KLIPY_PER_PAGE}` +
       `&customer_id=gamma-game`;
 
+    // GX-10: keep the abort timer armed until the body has been read, so a
+    // stalled body can't hang the caller (it used to be cleared right after
+    // the headers arrived).
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), KLIPY_FETCH_TIMEOUT_MS);
-    const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(timer);
-
-    if (!res.ok || res.status === 204) return [];
-    const text = await res.text();
+    let text: string;
+    try {
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok || res.status === 204) return [];
+      text = await res.text();
+    } finally {
+      clearTimeout(timer);
+    }
     if (!text.trim()) return [];
     const json = JSON.parse(text) as KlipySearchResponse;
     if (json.result === false) return [];

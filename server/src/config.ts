@@ -50,6 +50,13 @@ export function getAllowedOrigins(): string[] {
   return raw.split(",").map((o) => o.trim()).filter(Boolean);
 }
 
+/** True when running a production build (NODE_ENV=production). */
+export function isProduction(): boolean {
+  return process.env.NODE_ENV === "production";
+}
+
+const LOOPBACK_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
 /**
  * Fail-closed origin check shared by HTTP CORS and WebSocket auth (D19).
  *
@@ -58,6 +65,11 @@ export function getAllowedOrigins(): string[] {
  * - When `ALLOWED_ORIGINS` is set, the origin must appear in the list.
  * - When unset/empty, only same-origin requests pass (Origin host must equal
  *   the request `Host` header). Arbitrary origins are never reflected.
+ * - SRV-07: when unset AND not production, the dev setup (Vite on :5173,
+ *   server on :2567 — different origins) is allowed out of the box: an
+ *   http(s) origin whose *hostname* matches the request host (any port — this
+ *   also covers phones on the LAN hitting `http://<lan-ip>:5173`), or any
+ *   loopback origin. Production stays strictly fail-closed.
  */
 export function isOriginAllowed(
   origin: string | undefined,
@@ -66,10 +78,17 @@ export function isOriginAllowed(
   if (!origin) return true;
   const allowed = getAllowedOrigins();
   if (allowed.length > 0) return allowed.includes(origin);
-  if (!host) return false;
+  let originUrl: URL;
   try {
-    return new URL(origin).host === host;
+    originUrl = new URL(origin);
   } catch {
     return false;
   }
+  if (host && originUrl.host === host) return true;
+  if (isProduction()) return false;
+  if (originUrl.protocol !== "http:" && originUrl.protocol !== "https:") return false;
+  if (LOOPBACK_HOSTNAMES.has(originUrl.hostname)) return true;
+  if (!host) return false;
+  const requestHostname = host.replace(/:\d+$/, "");
+  return originUrl.hostname === requestHostname;
 }
