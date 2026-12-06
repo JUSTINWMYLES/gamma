@@ -5,9 +5,7 @@ import (
 	"fmt"
 
 	networkingv1 "k8s.io/api/networking/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 
 	gammav1alpha1 "github.com/JUSTINWMYLES/gamma/operator/api/v1alpha1"
 )
@@ -144,15 +142,8 @@ func (r *GammaInstanceReconciler) reconcileIngress(ctx context.Context, instance
 	})
 }
 
-// cleanupIngress removes the Ingress if it exists and ingress is disabled.
+// cleanupIngress removes the Ingress if it exists, is controlled by this
+// instance (INF-15), and ingress is disabled.
 func (r *GammaInstanceReconciler) cleanupIngress(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
-	ingress := &networkingv1.Ingress{}
-	err := r.Get(ctx, types.NamespacedName{Name: instance.Name, Namespace: instance.Namespace}, ingress)
-	if errors.IsNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return r.Delete(ctx, ingress)
+	return r.getAndDelete(ctx, instance, clientObjectKey{name: instance.Name, object: &networkingv1.Ingress{}})
 }

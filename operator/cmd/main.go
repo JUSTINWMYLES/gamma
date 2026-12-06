@@ -5,10 +5,15 @@ import (
 	"flag"
 	"os"
 
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -51,6 +56,16 @@ func main() {
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
+	// INF-09: the operator only ever reads Secrets and RoleBindings it created
+	// itself, but controller-runtime's cached client lazily starts a
+	// CLUSTER-WIDE informer for every type it reads — i.e. an in-memory copy
+	// of every Secret in the cluster (memory + blast radius). Restrict those
+	// informers to operator-managed objects (every managed object carries
+	// labelsForComponent's managed-by label). User-supplied Secrets
+	// (objectStore.credentials.secretRef, server.secretEnvVars) are only
+	// referenced by name in pod env, never read by the operator.
+	managedByOperator := labels.SelectorFromSet(labels.Set{"app.kubernetes.io/managed-by": "gamma-operator"})
+
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme: scheme,
 		Metrics: metricsserver.Options{
@@ -59,6 +74,12 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "gamma-operator-leader-election",
+		Cache: cache.Options{
+			ByObject: map[client.Object]cache.ByObject{
+				&corev1.Secret{}:      {Label: managedByOperator},
+				&rbacv1.RoleBinding{}: {Label: managedByOperator},
+			},
+		},
 	})
 	if err != nil {
 		setupLog.Error(err, "unable to start manager")
@@ -66,8 +87,9 @@ func main() {
 	}
 
 	if err = (&controller.GammaInstanceReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		APIReader: mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "GammaInstance")
 		os.Exit(1)

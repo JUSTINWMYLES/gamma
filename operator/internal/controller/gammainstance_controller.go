@@ -35,8 +35,17 @@ const gammaInstanceFinalizer = "gamma.io/gammainstance-finalizer"
 type GammaInstanceReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+	// APIReader is an uncached reader (mgr.GetAPIReader()) used for the
+	// credential checksums (INF-13), so a Secret created earlier in the same
+	// reconcile is always visible. Optional — falls back to Client in tests.
+	APIReader client.Reader
 }
 
+// RBAC markers. These document the UNION of permissions the operator uses;
+// helm/gamma-operator/templates/clusterrole.yaml splits them (M10) into a
+// cluster-wide read role (+ rolebindings, bind, leases, events) and the
+// per-namespace `-resources` write role. TestRBACMarkersCoverHelmChart keeps
+// the two in sync — update both together.
 // +kubebuilder:rbac:groups=gamma.io,resources=gammainstances,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=gamma.io,resources=gammainstances/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=gamma.io,resources=gammainstances/finalizers,verbs=update
@@ -45,7 +54,15 @@ type GammaInstanceReconciler struct {
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses;networkpolicies,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;update;patch;delete
+// INF-01: `bind` on exactly the per-namespace write role (default release name).
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,verbs=bind,resourceNames=gamma-operator-resources
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
+// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;create;update
+// INF-16: leader election + controller Events.
+// +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile performs a single reconciliation loop for a GammaInstance CR.
 func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -109,20 +126,12 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 	}
 
-	if instance.Spec.TTS.IsTTSEnabled() {
-		if !instance.Spec.Redis.IsRedisEnabled() {
-			// D11: TTS without Redis is a permanent configuration error.
-			return r.setFailedStatus(ctx, instance, "TTSDependencies", fmt.Errorf("spec.tts.enabled=true requires spec.redis.enabled=true"))
-		}
-		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-			Type:               "TTSDependenciesReady",
-			Status:             metav1.ConditionTrue,
-			Reason:             "DependenciesSatisfied",
-			Message:            "Redis is enabled for TTS",
-			LastTransitionTime: metav1.Now(),
-		})
-	} else {
-		removeCondition(&instance.Status.Conditions, "TTSDependenciesReady")
+	if instance.Spec.TTS.IsTTSEnabled() && !instance.Spec.Redis.IsRedisEnabled() {
+		// D11: TTS without Redis is a permanent configuration error.
+		// (INF-11: the TTSDependenciesReady=True condition is written by
+		// updateStatus on the fresh copy it persists — setting it here on the
+		// in-memory instance was never saved.)
+		return r.setFailedStatus(ctx, instance, "TTSDependencies", fmt.Errorf("spec.tts.enabled=true requires spec.redis.enabled=true"))
 	}
 
 	// Step 0 (M10): grant the operator namespaced access to THIS instance's
@@ -156,17 +165,18 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 	} else {
 		// M7/D41: flipping spec.redis.enabled=false must tear down the Redis
-		// resources instead of leaking them forever. `deleteResource` tolerates
-		// NotFound, so this is idempotent on the disable path.
-		redisResources := []client.Object{
-			&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: redisName(instance), Namespace: instance.Namespace}},
-			&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: redisName(instance), Namespace: instance.Namespace}},
-			&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-redis-config", instance.Name), Namespace: instance.Namespace}},
-			&policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Name: redisName(instance), Namespace: instance.Namespace}},
-			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: redisAuthSecretName(instance), Namespace: instance.Namespace}},
+		// resources instead of leaking them forever. getAndDelete tolerates
+		// NotFound, so this is idempotent on the disable path, and (INF-15)
+		// only deletes objects this instance actually controls.
+		redisResources := []clientObjectKey{
+			{name: redisName(instance), object: &appsv1.StatefulSet{}},
+			{name: redisName(instance), object: &corev1.Service{}},
+			{name: fmt.Sprintf("%s-redis-config", instance.Name), object: &corev1.ConfigMap{}},
+			{name: redisName(instance), object: &policyv1.PodDisruptionBudget{}},
+			{name: redisAuthSecretName(instance), object: &corev1.Secret{}},
 		}
-		for _, obj := range redisResources {
-			if err := r.deleteResource(ctx, obj); err != nil {
+		for _, item := range redisResources {
+			if err := r.getAndDelete(ctx, instance, item); err != nil {
 				return r.transientError(ctx, instance, "RedisCleanup", err)
 			}
 		}
@@ -187,6 +197,10 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 		if err := r.reconcileObjectStoreDeployment(ctx, instance); err != nil {
 			return r.transientError(ctx, instance, "TTSObjectStoreDeployment", err)
+		}
+		// INF-05: only this instance's pods may reach the S3 API.
+		if err := r.reconcileObjectStoreNetworkPolicy(ctx, instance); err != nil {
+			return r.transientError(ctx, instance, "TTSObjectStoreNetworkPolicy", err)
 		}
 		// D18: single-replica SeaweedFS with persistent data — block voluntary
 		// disruption of the only replica.
@@ -375,6 +389,13 @@ func (r *GammaInstanceReconciler) finalizeInstance(ctx context.Context, instance
 		}
 		logger.Info("deleted leftover redis PVC", "pvc", pvc.Name)
 	}
+
+	// INF-18: the operator's namespaced RoleBinding is not owner-referenced
+	// (so foreground cascading deletion cannot remove it while the PVC
+	// cleanup above still needs it); delete it last, explicitly.
+	if err := r.deleteOperatorRoleBinding(ctx, instance); err != nil {
+		return fmt.Errorf("deleting operator rolebinding: %w", err)
+	}
 	return nil
 }
 
@@ -397,10 +418,46 @@ func (r *GammaInstanceReconciler) updateStatus(ctx context.Context, instance *ga
 			return err
 		}
 
+		// INF-11: written on the fresh copy so it is actually persisted.
+		if fresh.Spec.TTS.IsTTSEnabled() {
+			meta.SetStatusCondition(&fresh.Status.Conditions, metav1.Condition{
+				Type:               "TTSDependenciesReady",
+				Status:             metav1.ConditionTrue,
+				Reason:             "DependenciesSatisfied",
+				Message:            "Redis is enabled for TTS",
+				LastTransitionTime: metav1.Now(),
+			})
+		} else {
+			removeCondition(&fresh.Status.Conditions, "TTSDependenciesReady")
+		}
+
+		// INF-11: updateStatus only runs after every reconcile step
+		// succeeded, so any error condition left by an earlier transientError
+		// (Reason ReconcileError) or setFailedStatus (Reason ReconcileFailed)
+		// is stale — drop it instead of reporting a recovered resource as
+		// failing forever.
+		clearRecoveredErrorConditions(&fresh.Status.Conditions)
+
 		fresh.Status.Phase = computePhase(fresh)
 		fresh.Status.ObservedGeneration = fresh.Generation
 		return nil
 	})
+}
+
+// clearRecoveredErrorConditions removes error conditions recorded by
+// transientError / setFailedStatus (INF-11).
+func clearRecoveredErrorConditions(conditions *[]metav1.Condition) {
+	if conditions == nil {
+		return
+	}
+	filtered := make([]metav1.Condition, 0, len(*conditions))
+	for _, condition := range *conditions {
+		if condition.Reason == "ReconcileError" || condition.Reason == "ReconcileFailed" {
+			continue
+		}
+		filtered = append(filtered, condition)
+	}
+	*conditions = filtered
 }
 
 func (r *GammaInstanceReconciler) updateServerStatus(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
@@ -801,7 +858,13 @@ func (r *GammaInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Service{}).
 		Owns(&corev1.ConfigMap{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
+		// INF-13: a deleted/rotated credential Secret is regenerated (and the
+		// auth checksum rolls the consumers) immediately, not on the next
+		// periodic requeue. The Secret informer is label-filtered to
+		// operator-managed Secrets in cmd/main.go (INF-09).
+		Owns(&corev1.Secret{}).
 		Owns(&networkingv1.Ingress{}).
+		Owns(&networkingv1.NetworkPolicy{}).
 		Owns(&autoscalingv2.HorizontalPodAutoscaler{}).
 		Owns(&policyv1.PodDisruptionBudget{}).
 		Complete(r)

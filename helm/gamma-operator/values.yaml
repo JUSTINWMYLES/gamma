@@ -9,12 +9,18 @@
 
 # ── Operator image ────────────────────────────────────────────────────────────
 image:
-  repository: ghcr.io/gamma/gamma-operator
-  tag: latest
-  # D27: the default tag is the mutable :latest, so the operator must always
-  # pull to avoid running a stale cached image. If you pin `tag` to an
-  # immutable version/digest, switch this back to IfNotPresent.
-  pullPolicy: Always
+  # INF-08: release.yml publishes every image to ghcr.io/<repository owner>
+  # (lower-cased by docker/metadata-action), i.e. ghcr.io/justinwmyles.
+  repository: ghcr.io/justinwmyles/gamma-operator
+  # INF-08: empty = the chart's appVersion. release.yml packages the OCI chart
+  # with `--app-version <release>`, so a published chart deploys the operator
+  # image built from the same commit instead of the mutable :latest. A chart
+  # installed straight from a git checkout has appVersion "latest".
+  tag: ""
+  # D27/INF-08: empty = auto — `Always` when the effective tag is the mutable
+  # :latest (so a stale cached image is never run), `IfNotPresent` for a
+  # pinned version. Set explicitly to override.
+  pullPolicy: ""
 
 # ── Replica count for the operator deployment ─────────────────────────────────
 replicaCount: 1
@@ -32,6 +38,10 @@ rbac:
 # ── CRD installation ──────────────────────────────────────────────────────────
 crds:
   install: true   # Set to false if you manage CRDs separately
+  # INF-04: the CRD template carries `helm.sh/resource-policy: keep`, so
+  # `helm uninstall` leaves the CRD (and therefore every GammaInstance and its
+  # PVC data) in place. Delete it explicitly once all instances are gone:
+  #   kubectl delete crd gammainstances.gamma.io
 
 # ── Resources ─────────────────────────────────────────────────────────────────
 resources:
@@ -68,6 +78,9 @@ podSecurityContext:
   runAsNonRoot: true
   runAsUser: 65532
   fsGroup: 65532
+  # INF-16: required by the `restricted` Pod Security Standard.
+  seccompProfile:
+    type: RuntimeDefault
 
 securityContext:
   allowPrivilegeEscalation: false

@@ -26,6 +26,7 @@ import (
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	gammav1alpha1 "github.com/JUSTINWMYLES/gamma/operator/api/v1alpha1"
@@ -878,10 +879,16 @@ func TestReconcile_ServerDeploymentHasPreStopHook(t *testing.T) {
 	container := deploy.Spec.Template.Spec.Containers[0]
 	require.NotNil(t, container.Lifecycle)
 	require.NotNil(t, container.Lifecycle.PreStop)
-	// D20: the drain (65s) covers RECONNECT_GRACE_SECONDS (up to 60s) and the
-	// termination grace period (90s) covers the drain plus shutdown.
-	assert.Equal(t, []string{"sh", "-c", "sleep 65"}, container.Lifecycle.PreStop.Exec.Command)
-	assert.Equal(t, int64(90), *deploy.Spec.Template.Spec.TerminationGracePeriodSeconds)
+	// INF-10 (was D20 `sleep 65`): the preStop hook drains while clients are
+	// still connected to the game port (2567 = 0x0A07), bounded by
+	// serverDrainMaxSeconds; the grace period covers the drain plus the
+	// server's bounded shutdown.
+	assert.Equal(t, serverDrainCommand(2567), container.Lifecycle.PreStop.Exec.Command)
+	cmd := container.Lifecycle.PreStop.Exec.Command
+	require.Len(t, cmd, 3)
+	assert.Contains(t, cmd[2], `":0A07"`, "drain must count connections on the server port")
+	assert.Contains(t, cmd[2], "/proc/net/tcp6")
+	assert.Equal(t, int64(serverDrainMaxSeconds+30), *deploy.Spec.Template.Spec.TerminationGracePeriodSeconds)
 }
 
 func TestReconcile_ServerDeploymentHasPodAntiAffinity(t *testing.T) {
@@ -1673,11 +1680,14 @@ func TestReconcile_TTSAPIAuthGenerated(t *testing.T) {
 func TestReconcile_TTSAPIAuthSecretRemovedWhenTTSDisabled(t *testing.T) {
 	s := newScheme()
 	instance := newTestInstance("my-gamma", "default")
-	// TTS disabled, but a stale auth Secret exists from a previous spec.
+	// TTS disabled, but a stale auth Secret exists from a previous spec. It
+	// is controller-owned by the instance, as the operator created it (INF-15:
+	// cleanup only deletes objects the instance controls).
 	staleSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "my-gamma-tts-api-auth", Namespace: "default"},
 		Data:       map[string][]byte{ttsAPITokenKey: []byte("stale")},
 	}
+	require.NoError(t, controllerutil.SetControllerReference(instance, staleSecret, s))
 
 	client := fake.NewClientBuilder().WithScheme(s).
 		WithObjects(instance, staleSecret).

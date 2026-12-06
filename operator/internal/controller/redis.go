@@ -24,17 +24,58 @@ func (r *GammaInstanceReconciler) reconcileRedisConfigMap(ctx context.Context, i
 
 	return r.createOrUpdate(ctx, instance, cm, func() error {
 		cm.Labels = labelsForComponent(instance, "redis")
+		// INF-17: `noeviction`, not `allkeys-lru`. Redis here holds Colyseus
+		// presence/room-directory keys, the TTS job queue, worker heartbeats and
+		// leases — an LRU policy silently evicts those under memory pressure
+		// (lost jobs, workers that look dead, stale ZSET members). With
+		// noeviction a full Redis rejects writes loudly instead, and the
+		// TTS retention sweep keeps job data bounded.
 		cm.Data = map[string]string{
 			"redis.conf": fmt.Sprintf(`appendonly yes
 appendfsync everysec
 maxmemory %s
-maxmemory-policy allkeys-lru
+maxmemory-policy noeviction
 tcp-keepalive 60
 timeout 300
-`, instance.Spec.Redis.MaxMemoryValue()),
+`, redisMaxMemory(instance)),
 		}
 		return nil
 	})
+}
+
+// Default Redis container resources (D9) — shared by the StatefulSet and the
+// maxmemory derivation below so they cannot drift.
+const (
+	redisDefaultCPU    = "100m"
+	redisDefaultMemory = "256Mi"
+)
+
+// redisMaxMemory returns the maxmemory setting for redis.conf. An explicit
+// spec.redis.maxMemory always wins. INF-12: otherwise the 200mb default is
+// clamped to 80% of the container's memory limit, so a small limit (e.g. the
+// constrained example's 128Mi) does not get a maxmemory above the limit and
+// OOM-kill Redis before it ever starts rejecting writes. The headroom covers
+// Redis overhead plus the copy-on-write fork of an AOF rewrite. The default
+// 256Mi limit keeps the historical 200mb.
+func redisMaxMemory(instance *gammav1alpha1.GammaInstance) string {
+	if instance.Spec.Redis.MaxMemory != "" {
+		return instance.Spec.Redis.MaxMemory
+	}
+	const defaultMiB = 200
+	resources := guaranteedResources(instance.Spec.Redis.Resources, redisDefaultCPU, redisDefaultMemory)
+	limit, ok := resources.Limits[corev1.ResourceMemory]
+	if !ok || limit.IsZero() {
+		return instance.Spec.Redis.MaxMemoryValue()
+	}
+	// Redis "mb" units are MiB.
+	clampedMiB := limit.Value() * 4 / 5 / (1024 * 1024)
+	if clampedMiB >= defaultMiB {
+		return instance.Spec.Redis.MaxMemoryValue()
+	}
+	if clampedMiB < 1 {
+		clampedMiB = 1
+	}
+	return fmt.Sprintf("%dmb", clampedMiB)
 }
 
 // reconcileRedisStatefulSet ensures the Redis StatefulSet exists.
@@ -43,6 +84,13 @@ func (r *GammaInstanceReconciler) reconcileRedisStatefulSet(ctx context.Context,
 	labels := labelsForComponent(instance, "redis")
 	selectorLabels := selectorLabelsForComponent(instance, "redis")
 	replicas := int32(1)
+
+	// INF-13: restart Redis when its password Secret is rotated, in lockstep
+	// with the clients that embed the same password (same checksum).
+	checksum, err := r.authChecksum(ctx, instance, redisAuthSecretName(instance))
+	if err != nil {
+		return err
+	}
 
 	sts := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
@@ -62,6 +110,9 @@ func (r *GammaInstanceReconciler) reconcileRedisStatefulSet(ctx context.Context,
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
 					Labels: labels,
+					// INF-02: keep foreign template annotations (kubectl
+					// rollout restart) instead of reverting them.
+					Annotations: podTemplateAnnotations(sts.Spec.Template.Annotations, checksum, nil),
 				},
 				Spec: corev1.PodSpec{
 					// D8: restricted Pod Security. fsGroup 999 (the redis image's
@@ -99,7 +150,7 @@ func (r *GammaInstanceReconciler) reconcileRedisStatefulSet(ctx context.Context,
 									Protocol:      corev1.ProtocolTCP,
 								},
 							},
-							Resources: guaranteedResources(instance.Spec.Redis.Resources, "100m", "256Mi"), // D9: Guaranteed QoS (fits the 200mb default maxmemory)
+							Resources: guaranteedResources(instance.Spec.Redis.Resources, redisDefaultCPU, redisDefaultMemory), // D9: Guaranteed QoS (fits the 200mb default maxmemory)
 							// D8: run as the redis image's non-root `redis`
 							// user (uid 999) instead of root.
 							SecurityContext: restrictedContainerSecurityContext(int64Ptr(999)),

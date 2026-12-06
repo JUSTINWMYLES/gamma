@@ -1,6 +1,13 @@
 # k8s/examples/production.yaml
 #
-# Production-grade GammaInstance with autoscaling, ingress, and TLS.
+# Production-grade GammaInstance with ingress + TLS, persistent Redis, and the
+# News Broadcast TTS stack.
+#
+# INF-07: the game server runs a SINGLE replica. Colyseus rooms live in pod
+# memory, so >1 replica (or an HPA) only works behind a @colyseus/proxy
+# room-aware routing layer — which this repo does not ship. Do not add the
+# `gamma.io/colyseus-proxy` annotation, replicas > 1, or autoscaling unless
+# you deploy such a proxy yourself. Scale vertically (resources) instead.
 
 apiVersion: gamma.io/v1alpha1
 kind: GammaInstance
@@ -9,16 +16,10 @@ metadata:
   namespace: gamma
 spec:
   server:
-    image: ghcr.io/gamma/gamma-server:v1.0.0
-    replicas: 3
+    # Images are published by release.yml to ghcr.io/<repository owner>.
+    image: ghcr.io/justinwmyles/gamma-server:1.0.0
+    replicas: 1 # see the INF-07 note above — rooms are pod-local
     port: 2567
-    # Multi-replica requires a @colyseus/proxy layer for room-aware WebSocket
-    # routing; this annotation opts the instance into the multi-replica path
-    # (the operator otherwise hard-caps Colyseus to 1 replica because rooms
-    # are pod-local). Deploy a proxy (e.g. via spec.server.env or an
-    # in-cluster @colyseus/proxy deployment) before relying on replicas>1.
-    annotations:
-      gamma.io/colyseus-proxy: "true"
     resources:
       requests:
         cpu: "200m"
@@ -26,6 +27,14 @@ spec:
       limits:
         cpu: "1000m"
         memory: "1Gi"
+    # D19/INF-07: browser origins allowed to connect, via the dedicated field
+    # (the operator joins them into ALLOWED_ORIGINS). §7.2: include the
+    # Capacitor WebView origins (iOS: capacitor://localhost, Android:
+    # https://localhost) so the native apps can join.
+    allowedOrigins:
+      - https://gamma.example.com
+      - capacitor://localhost
+      - https://localhost
     env:
       - name: LOG_LEVEL
         value: "warn"
@@ -33,14 +42,9 @@ spec:
         value: "60"
       - name: NODE_ENV
         value: "production"
-      # §7.2: allow the Capacitor WebView origins (iOS: capacitor://localhost,
-      # Android: https://localhost) plus the web client origin. The operator
-      # joins these with commas into the server's ALLOWED_ORIGINS env var.
-      - name: ALLOWED_ORIGINS
-        value: "https://gamma.example.com,capacitor://localhost,https://localhost,http://localhost"
 
   client:
-    image: ghcr.io/gamma/gamma-client:v1.0.0
+    image: ghcr.io/justinwmyles/gamma-client:1.0.0
     replicas: 2
     serverUrl: wss://gamma.example.com/ws
     resources:
@@ -75,7 +79,7 @@ spec:
   tts:
     enabled: true
     api:
-      image: ghcr.io/gamma/gamma-tts-api:v1.0.0
+      image: ghcr.io/justinwmyles/gamma-tts-api:1.0.0
       replicas: 2
       resources:
         requests:
@@ -85,7 +89,7 @@ spec:
           cpu: "500m"
           memory: "256Mi"
     worker:
-      image: ghcr.io/gamma/gamma-tts-worker:v1.0.0
+      image: ghcr.io/justinwmyles/gamma-tts-worker:1.0.0
       replicas: 2 # each worker pod processes one job at a time
       resources:
         requests:
@@ -124,10 +128,9 @@ spec:
       annotations:
         cert-manager.io/cluster-issuer: letsencrypt-prod
 
+  # INF-07: no HPA — with a single pod-local server an HPA can only ever
+  # target 1 replica (the operator caps it), so it adds nothing.
   autoscaling:
-    enabled: true
-    minReplicas: 2
-    maxReplicas: 20
-    targetCPUUtilizationPercentage: 60
+    enabled: false
 
   region: us-east-1

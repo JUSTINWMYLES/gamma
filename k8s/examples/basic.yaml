@@ -10,7 +10,7 @@ metadata:
   namespace: gamma
 spec:
   server:
-    image: ghcr.io/gamma/gamma-server:latest
+    image: ghcr.io/justinwmyles/gamma-server:latest
     replicas: 1
     # No resources set: the operator applies Guaranteed-QoS defaults
     # (requests == limits) per workload. Set spec.<component>.resources to
@@ -22,7 +22,7 @@ spec:
         value: "30"
 
   client:
-    image: ghcr.io/gamma/gamma-client:latest
+    image: ghcr.io/justinwmyles/gamma-client:latest
     replicas: 1
     # Optional when the app is served from the same public host and can derive /ws.
     # Set explicitly when the Colyseus endpoint is on a different host or path.
@@ -37,9 +37,9 @@ spec:
   # tts:
   #   enabled: true
   #   api:
-  #     image: ghcr.io/gamma/gamma-tts-api:latest
+  #     image: ghcr.io/justinwmyles/gamma-tts-api:latest
   #   worker:
-  #     image: ghcr.io/gamma/gamma-tts-worker:latest
+  #     image: ghcr.io/justinwmyles/gamma-tts-worker:latest
   #   objectStore:
   #     image: chrislusf/seaweedfs:4.21
   #     credentials:
