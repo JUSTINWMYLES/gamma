@@ -15,6 +15,7 @@
    * instead of being swallowed by a backdrop key handler.
    */
   import { createEventDispatcher, onDestroy, onMount, tick } from "svelte";
+  import { portal } from "../lib/portal";
 
   export let title: string;
   export let description = "";
@@ -89,7 +90,7 @@
 <svelte:window on:keydown={onKeydown} />
 
 <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
-<div class="modal-backdrop" on:click|self={close} data-testid={testId ? `${testId}-backdrop` : undefined}>
+<div class="modal-backdrop" use:portal on:click|self={close} data-testid={testId ? `${testId}-backdrop` : undefined}>
   <div
     bind:this={panel}
     class={`modal-panel panel-solid ${widthClass}`}
