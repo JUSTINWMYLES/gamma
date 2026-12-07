@@ -48,10 +48,52 @@ Fixes are committed on this branch in themed commits; each registry row's status
 | `71f8700` feat(client) | Installable PWA shell, zoom only locked in-game, steadier music (CLI-19/27/28) |
 | `f3a3d8e` docs | games/client AGENTS.md (DOC-07), registry statuses, `scripts/compress-music.sh` (CLI-30) |
 | *(final)* e2e + perf | e2e specs for the stepper lobby, G11-3 scoring and new theme colours; static ambient backdrop; this summary |
+| `ff12064` fix(ui) | Visual pass: TV podium layout, TV chrome fades during a round, readable icon initials |
+| `8ef26d4` … `a1f070d` fix(games) | Independent review of the four game commits — 17 findings, see below |
+| `ec6bd0a` `cbd58ed` fix(ui) | Game details sheet and dialogs render above the app chrome (`use:portal`); Wanted Ad portrait fits a phone |
+
+## Independent review of the game fixes
+
+The four game commits (`0d9c953`, `5793ead`, `a3d8ce9`, `3bec94c`, ~13k
+lines written by parallel helpers) were each re-read by a separate reviewer
+that had not written them. Every finding was checked against the code
+before fixing; each fix has a regression test that fails on the old code.
+
+| Game | Finding | Fix |
+|------|---------|-----|
+| Tap Speed | A match ending early (forfeit, leave, decided heat) left its end timer armed; it then cut the **next** match short after a few seconds | `f5ad0ad` |
+| Grid Tap | A finished racer's phone blanked itself even when it was the rival's current target (G10-1 still broken), stranding the rival until the cap | `4870505` |
+| Grid Tap | Lanes/colours were recomputed from the group after a drop, so results and resync showed the wrong colour | `4870505` |
+| Hot Potato | G07-1 "self-offload" was not fixed: the holder could tap the target's name themselves. The credited player can now undo it with "Not me" from their own phone | `165966a` |
+| Don't Get Caught | Bracket heats ranked a player caught out early as "absent", below an opponent whose phone was off all wave | `8ef26d4` |
+| Don't Get Caught | Players with no heat in a wave still played and banked survival points | `8ef26d4` |
+| Tier Ranking | A refresh during the category pick made entry (30 s) and ranking (90 s) wait out their timers | `06c4613` |
+| Tier Ranking | Entry counter could read "3 / 2" after a drop | `06c4613` |
+| All games | Seeds from `roomCode + round` repeated on Play Again and between the practice round and round 1 (Odd One Out's practice gave away round 1's odd player); News Broadcast could reuse a TTS idempotency key | `d0c9172` |
+| Audio Overlay | Votes for a player who refreshed were rejected forever | `ab8da33` |
+| Audio Overlay | A reconnect reset the GIF-search quota (bypassing G26-3) | `ab8da33` |
+| Audio Overlay | The TV's second join-time state push stopped the clip that was playing | `ab8da33` |
+| Lowball | Duplicate items in a Funny Messages grid once the catalogue ran out mid-pool | `eba0b95` |
+| News Broadcast | A vote for a refreshed player was dropped silently and locked the voter's phone | `732ec28` |
+| News Broadcast | A stage with nobody blocking the wait ended at once with no responses | `732ec28` |
+| Paint Match | Submit total stayed stale after a leave or kick | `a1f070d` |
+
+Message contracts, viewer-never-sends, handler cleanup and seeded RNG were
+re-checked across all four commits and found sound.
+
+**Visual pass.** A headless run plays a full game on a 390×844 phone and a
+1280×720 TV in both themes, and a second run starts all 18 games with three
+phones and a TV. It found: the TV podium clipped names and squeezed bars to
+near-equal heights; the TV's floating chrome covered the map corner and timer
+mid-round (it now fades after 3 s idle); fallback icon initials were navy on
+indigo in light mode; and the game details sheet opened under the phone's
+floating chrome; and the Wanted Ad poster portrait overflowed its frame on a
+phone. All fixed (`ff12064`, `ec6bd0a`, `cbd58ed`).
 
 ## Final summary
 
-**192 registry rows: all fixed.** The last one, CLI-30 (music bitrate), was
+**192 registry rows: all fixed**, plus 16 findings from the independent
+review and 5 from the visual pass (above). The last one, CLI-30 (music bitrate), was
 done with `scripts/compress-music.sh`: 13 background tracks re-encoded from
 256–320 kbps to 128 kbps, so audio/ (and the client image and mobile bundle)
 dropped from 91 MB to 45 MB. Decoded lengths are identical, so loops and cues
@@ -59,12 +101,12 @@ keep their timing.
 
 | Check | At audit | Now |
 |-------|----------|-----|
-| Server vitest | 659 / 659 | 917 / 917 (258 new regression tests) |
-| Client vitest | 54 / 54 | 65 / 65 |
+| Server vitest | 659 / 659 | 935 / 935 (276 new regression tests) |
+| Client vitest | 54 / 54 | 69 / 69 |
 | `tsc -p server/tsconfig.test.json` | 5 errors | 0 |
-| `npm run lint` | 3 errors / 169 warnings | 0 errors / 426 warnings |
+| `npm run lint` | 3 errors / 169 warnings | 0 errors / 445 warnings |
 | `svelte-check` (client) | 101 errors | 0 errors, 0 warnings |
-| Client build, main chunk | 741 KB | 381 KB (TV game screens are lazy chunks) |
+| Client build, main chunk | 741 KB | 382 KB (TV game screens are lazy chunks) |
 | Playwright e2e | never ran in CI (blocked by the red lint/tsc gate) | 15 / 15 |
 
 **Rendering performance:** the ambient backdrop was an 80px-blurred layer
@@ -79,6 +121,7 @@ Lint warnings rose because the new game tests use `any`-typed room stubs
 
 **Follow-ups for a human:**
 - Have a listen to a couple of the re-encoded tracks on the TV (CLI-30). The originals are in git history if any track sounds worse.
-- Play through the refreshed lobby and results screens on a real TV and phone. The headless screenshots cover 1280×720 and both themes, but not real devices.
+- Play a session on a real TV and real phones. The headless runs cover 1280×720 and 390×844 in both themes and start every game, but headless phones have no microphone or motion sensors, so Audio Overlay, Sound Replication, Camp Fire, Western Standoff and Word Build (6+ players) were only checked as far as their first screens.
+- Try Hot Potato's new "Not me" button (`165966a`) with a group: it is a small rule change, so check it feels fair in play.
 - Set `AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY` / `_SECRET_KEY` in production; the server now warns at startup if they are missing (SRV-25).
 

@@ -49,7 +49,7 @@ Status: ☐ open · ✅ fixed · ⏭ deferred (reason given).
 ### 07 Hot Potato
 | ID | Sev | Finding | Status |
 |----|-----|---------|--------|
-| G07-1 | 🟠 | Double-tap Accept credits a pass to a player who never held the phone; holder can self-offload (`index.ts:376-422`). | ✅ |
+| G07-1 | 🟠 | Double-tap Accept credits a pass to a player who never held the phone; holder can self-offload (`index.ts:376-422`). | ✅ (double-tap: pass number + 1.2 s minimum; self-offload: the credited player can undo with "Not me", `165966a`) |
 | G07-2 | 🟡 | Disconnected (in-grace) players can be picked as potato phone/target → instant explosion (`index.ts:167-183,387,472`). | ✅ |
 | G07-3 | 🔵 | Fuse predictable (20 s − 2 s/round). | ✅ |
 
