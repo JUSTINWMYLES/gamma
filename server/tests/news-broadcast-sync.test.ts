@@ -222,6 +222,49 @@ describe("NewsBroadcastGame reconnect migration (G45-2 / GX-08)", () => {
     game.teardown();
   });
 
+  it("a vote naming a refreshed player's old id counts; a bad vote is answered", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new NewsBroadcastGame(room) as any;
+    void game.runRound(1);
+    await advanceUntil(() => game.session?.stage === "voting", 1_000);
+
+    // p2 refreshes during voting; p1's entry list still says "p2".
+    const slot = room.state.players.get("p2");
+    room.state.players.delete("p2");
+    slot.id = "p2b";
+    room.state.players.set("p2b", slot);
+    room.clients.push({ sessionId: "p2b", send: vi.fn() });
+    game.onPlayerReconnected("p2", "p2b", client(room, "p2b"));
+
+    const p1 = client(room, "p1");
+    game.handleInput(p1, { action: "nb_vote", targetId: "p2" });
+    expect(sentPayload(p1, "vote_confirmed")).toEqual({ targetId: "p2b" });
+    expect(game.session.votes.get("p1")).toBe("p2b");
+
+    // A vote for nobody gets an explicit rejection so the phone unlocks.
+    const p3 = client(room, "p3");
+    game.handleInput(p3, { action: "nb_vote", targetId: "ghost" });
+    expect(sentPayload(p3, "vote_rejected")).toEqual({ reason: "invalid_target" });
+    game.teardown();
+  });
+
+  it("a stage with nobody to wait on runs to its timeout instead of ending at once", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new NewsBroadcastGame(room) as any;
+    void game.runRound(1);
+    await vi.advanceTimersByTimeAsync(0);
+    const session = game.session;
+    // Nobody is blocking the wait (e.g. everyone away, still in grace).
+    game.isPlayerBlockingWait = () => false;
+    expect(game._waitIds(session)).toEqual([]);
+    expect(game._allResponded(new Set(), session)).toBe(false);
+    game.isPlayerBlockingWait = () => true;
+    expect(game._allResponded(new Set(["p1", "p2"]), session)).toBe(true);
+    game.teardown();
+  });
+
   it("rewrites ids inside the cached stage snapshot", () => {
     const room = createRoomStub(["p1", "p2"], ["tv"]);
     const game = new NewsBroadcastGame(room) as any;

@@ -298,6 +298,7 @@
     votingEntries = [];
     myVote = "";
     voteConfirmed = false;
+    voteRejected = "";
     votesIn = 0;
     totalVoters = 0;
     results = null;
@@ -622,12 +623,22 @@
     votesIn = 0;
     myVote = "";
     voteConfirmed = false;
+    voteRejected = "";
     startStageTimer(data.serverTimestamp, data.durationMs);
   }
 
   function onVoteConfirmed(data: { targetId: string }) {
     voteConfirmed = true;
     myVote = data.targetId;
+    voteRejected = "";
+  }
+
+  // The server refused the vote: unlock the ballot so the player can retry.
+  let voteRejected = "";
+  function onVoteRejected(data: { reason: string }) {
+    if (voteConfirmed) return;
+    myVote = "";
+    voteRejected = data.reason === "voting_closed" ? "Voting has closed." : "That vote didn't count. Pick again.";
   }
 
   function onVoteCountUpdate(data: { votesIn: number; totalVoters: number }) {
@@ -716,6 +727,7 @@
       room.onMessage("presentation_end", onPresentationEnd),
       room.onMessage("voting_start", onVotingStart),
       room.onMessage("vote_confirmed", onVoteConfirmed),
+      room.onMessage("vote_rejected", onVoteRejected),
       room.onMessage("vote_count_update", onVoteCountUpdate),
       room.onMessage("round_result", onRoundResult),
       room.onMessage("round_skipped", onRoundSkipped),
@@ -1194,6 +1206,8 @@
         <div class="rounded-3xl border border-emerald-500/30 bg-emerald-950/30 p-4 text-sm text-emerald-100">
           Vote locked in for <span class="font-bold">{getPlayerName(myVote)}</span>.
         </div>
+      {:else if voteRejected}
+        <p class="rounded-3xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm font-semibold text-amber-200" role="alert">{voteRejected}</p>
       {/if}
 
       {#if votingEntries.length === 0}

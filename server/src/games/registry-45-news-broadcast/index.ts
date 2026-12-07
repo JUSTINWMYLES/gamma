@@ -73,6 +73,11 @@ interface BroadcastDraft {
 }
 
 interface SessionData {
+  /**
+   * oldId → newId for players who refreshed this round. Voting phones that
+   * didn't refresh still hold the old id in their entry list.
+   */
+  idAliases: Map<string, string>;
   seed: number;
   roundId: string;
   stage: Stage;
@@ -219,6 +224,7 @@ export default class NewsBroadcastGame extends BaseGame {
     const voicesPromise = this._resolveVoices().catch(() => FALLBACK_VOICE_OPTIONS);
 
     const session: SessionData = {
+      idAliases: new Map(),
       seed: roundSeed,
       roundId,
       stage: "headline_submission",
@@ -248,7 +254,7 @@ export default class NewsBroadcastGame extends BaseGame {
     this._startStage(session, "headline_submission", "headline_submission_start", HEADLINE_SUBMISSION_DURATION_MS, {
       totalPlayers: playerIds.length,
     });
-    await this._waitForResponses(session, () => haveAllExpectedPlayersResponded(new Set(session.headlineSubmissions.keys()), this._waitIds(session)), HEADLINE_SUBMISSION_DURATION_MS);
+    await this._waitForResponses(session, () => this._allResponded(new Set(session.headlineSubmissions.keys()), session), HEADLINE_SUBMISSION_DURATION_MS);
     if (!this._live(session)) return;
 
     this._finalizeHeadlineSubmissions(session);
@@ -265,7 +271,7 @@ export default class NewsBroadcastGame extends BaseGame {
       voices: session.voices,
       totalPlayers: session.expectedPlayerIds.length,
     });
-    await this._waitForResponses(session, () => haveAllExpectedPlayersResponded(session.scriptVoiceSubmitted, this._waitIds(session)), SCRIPT_VOICE_DURATION_MS);
+    await this._waitForResponses(session, () => this._allResponded(session.scriptVoiceSubmitted, session), SCRIPT_VOICE_DURATION_MS);
     if (!this._live(session)) return;
 
     await this._finalizeScriptVoiceSubmissions(session);
@@ -274,13 +280,13 @@ export default class NewsBroadcastGame extends BaseGame {
     this._startStage(session, "gif_selection", "gif_selection_start", GIF_SELECTION_DURATION_MS, {
       totalPlayers: session.expectedPlayerIds.length,
     });
-    await this._waitForResponses(session, () => haveAllExpectedPlayersResponded(session.gifSelectedPlayers, this._waitIds(session)), GIF_SELECTION_DURATION_MS);
+    await this._waitForResponses(session, () => this._allResponded(session.gifSelectedPlayers, session), GIF_SELECTION_DURATION_MS);
     if (!this._live(session)) return;
 
     this._startStage(session, "logo_creation", "logo_creation_start", LOGO_CREATION_DURATION_MS, {
       totalPlayers: session.expectedPlayerIds.length,
     });
-    await this._waitForResponses(session, () => haveAllExpectedPlayersResponded(session.logoSubmittedPlayers, this._waitIds(session)), LOGO_CREATION_DURATION_MS);
+    await this._waitForResponses(session, () => this._allResponded(session.logoSubmittedPlayers, session), LOGO_CREATION_DURATION_MS);
     if (!this._live(session)) return;
 
     this._finalizeBroadcastSubmissions(session);
@@ -374,7 +380,7 @@ export default class NewsBroadcastGame extends BaseGame {
       totalVoters: session.expectedPlayerIds.length,
       entries: votingEntries,
     });
-    await this._waitForResponses(session, () => haveAllExpectedPlayersResponded(session.votedPlayers, this._waitIds(session)), VOTING_DURATION_MS);
+    await this._waitForResponses(session, () => this._allResponded(session.votedPlayers, session), VOTING_DURATION_MS);
     if (!this._live(session)) return;
 
     const orderedSubmissions = session.presentationOrder
@@ -495,6 +501,10 @@ export default class NewsBroadcastGame extends BaseGame {
     // G45-2: without this, every remaining stage waited its full timeout on
     // the refreshed player's dead session id.
     session.expectedPlayerIds = session.expectedPlayerIds.map((id) => (id === oldId ? newId : id));
+    session.idAliases.set(oldId, newId);
+    for (const [from, to] of session.idAliases) {
+      if (to === oldId) session.idAliases.set(from, newId);
+    }
 
     this._moveMapValue(session.headlineDrafts, oldId, newId);
     this._moveMapValue(session.headlineSubmissions, oldId, newId, (submission) => {
@@ -637,6 +647,17 @@ export default class NewsBroadcastGame extends BaseGame {
   /** Expected players a wait gate should still block on (wait tolerance). */
   private _waitIds(session: SessionData): string[] {
     return session.expectedPlayerIds.filter((id) => this.isPlayerBlockingWait(this.room.state.players.get(id)));
+  }
+
+  /**
+   * Whether every blocking player has responded. With nobody blocking (all
+   * away 15–30 s, still inside the reconnect grace) the stage is NOT
+   * complete — `[].every()` used to end it at once with zero responses —
+   * and the stage timeout applies, as in BaseGame.waitForAllReady.
+   */
+  private _allResponded(responded: ReadonlySet<string>, session: SessionData): boolean {
+    const ids = this._waitIds(session);
+    return ids.length > 0 && haveAllExpectedPlayersResponded(new Set(responded), ids);
   }
 
   private async _resolveVoices(): Promise<VoiceOption[]> {
@@ -1153,12 +1174,20 @@ export default class NewsBroadcastGame extends BaseGame {
     }
   }
 
-  private _handleVote(sessionId: string, targetId: string): void {
+  private _handleVote(sessionId: string, rawTargetId: string): void {
     const session = this.session;
-    if (!session || session.stage !== "voting") return;
-    if (!targetId || targetId === sessionId) return;
-    if (session.votedPlayers.has(sessionId)) return;
-    if (!session.broadcastSubmissions.has(targetId)) return;
+    if (!session) return;
+    // Every refusal is answered: the phone locks its ballot when it sends,
+    // and a silent drop left it locked with the vote lost.
+    const reject = (reason: string) => this.send(sessionId, "vote_rejected", { reason });
+    if (session.votedPlayers.has(sessionId)) {
+      this.send(sessionId, "vote_confirmed", { targetId: session.votes.get(sessionId) ?? "" });
+      return;
+    }
+    if (session.stage !== "voting") return reject("voting_closed");
+    const targetId = rawTargetId ? (session.idAliases.get(rawTargetId) ?? rawTargetId) : rawTargetId;
+    if (!targetId || targetId === sessionId) return reject("invalid_target");
+    if (!session.broadcastSubmissions.has(targetId)) return reject("invalid_target");
     session.votedPlayers.add(sessionId);
     session.votes.set(sessionId, targetId);
     this.send(sessionId, "vote_confirmed", { targetId });
