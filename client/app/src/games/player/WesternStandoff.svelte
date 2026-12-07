@@ -741,7 +741,7 @@
   {:else if subPhase === "resolved"}
     <div class="flex flex-1 flex-col items-center justify-center gap-4 rounded-3xl border border-green-400/25 bg-black/25 px-5 py-6 text-center">
       <h2 class="text-4xl font-black text-green-200">{resultText || "Duel Complete"}</h2>
-      {#if reactionMs > 0}
+      {#if resultReason === "shot" && reactionMs > 0}
         <p class="text-xl text-white">Reaction: {(reactionMs / 1000).toFixed(2)}s</p>
       {/if}
       {#if resultReason}
