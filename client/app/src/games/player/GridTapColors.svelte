@@ -190,10 +190,10 @@
   }
 
   function onPlayerComplete(data: { playerId: string }) {
-    if (data.playerId === me?.id) {
-      isLit = false;
-      subPhase = "waiting";
-    }
+    // G10-1: leave `isLit` alone. The server unlights the finishing tap's
+    // phone with its own grid_phone_light; THIS phone may be another racer's
+    // current target, and blanking it here stranded that racer until the cap.
+    if (data.playerId === me?.id && !isLit) subPhase = "waiting";
   }
 
   function onGroupResults(data: { results: GroupResult[] }) {

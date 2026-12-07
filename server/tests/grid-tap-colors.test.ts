@@ -715,6 +715,33 @@ describe("GridTapColorsGame audit fixes", () => {
     game.teardown();
   });
 
+  it("G10-4: a racer who drops doesn't shift the others' lanes or colours", async () => {
+    vi.useFakeTimers();
+    const { game, players } = await loadedGame(8);
+    const group = game.playerGroups[0];
+    const [a, b] = group;
+    // As _runSpeedTapRound does at the announce.
+    game.currentGroupIndex = 0;
+    game.groupLaneOrder = [...group];
+
+    // `a` leaves between the announce and the start of the race.
+    game.onPlayerDropped(a);
+    players.delete(a);
+    expect(game.playerGroups[0]).not.toContain(a);
+
+    const done = game._runSpeedTapGroup(game.playerGroups[0], 1);
+    const runB = game.activeSpeedTaps.get(b);
+    expect(runB.lane).toBe(1);
+    expect(runB.color).toBe(LANE_COLORS[1]);
+    expect(game.phoneAssignments[runB.currentPhoneIndex].groupIndex).toBe(1);
+    // The resync's lane list agrees with the lights.
+    expect(game._lanes(0)).toEqual([expect.objectContaining({ playerId: b, color: LANE_COLORS[1] })]);
+
+    vi.advanceTimersByTime(25_000);
+    await done;
+    game.teardown();
+  });
+
   it("G10-1: a tap on a phone nobody is targeting is ignored", async () => {
     vi.useFakeTimers();
     const { game } = await loadedGame(8);

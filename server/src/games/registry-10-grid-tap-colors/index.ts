@@ -191,6 +191,8 @@ export default class GridTapColorsGame extends BaseGame {
   private currentRound = 0;
   private syncPhase: GridSyncPhase = "idle";
   private currentGroupIndex = -1;
+  /** The current group's racers in lane order, as announced (G10-4). */
+  private groupLaneOrder: string[] = [];
   private announceEndsAt = 0;
   private waitingAdminEndsAt = 0;
   private musicPlaying = false;
@@ -237,6 +239,7 @@ export default class GridTapColorsGame extends BaseGame {
     // first await, so held round-state syncs and scoreRound see this round.
     this._stopTargetWatchdog();
     this.activeSpeedTaps.clear();
+    this.groupLaneOrder = [];
     this.roundResults = [];
     this.pendingScores = new Map();
     this.lastGroupResults = null;
@@ -331,7 +334,7 @@ export default class GridTapColorsGame extends BaseGame {
     for (const a of this.phoneAssignments) {
       if (a.phoneId === oldId) a.phoneId = newId;
     }
-    for (const group of this.playerGroups) {
+    for (const group of [...this.playerGroups, this.groupLaneOrder]) {
       for (let i = 0; i < group.length; i++) {
         if (group[i] === oldId) group[i] = newId;
       }
@@ -358,6 +361,16 @@ export default class GridTapColorsGame extends BaseGame {
       this.lastRoundScores[newId] = this.lastRoundScores[oldId];
       delete this.lastRoundScores[oldId];
     }
+  }
+
+  /**
+   * G10-4: a racer's lane is their position in the group when it was
+   * announced. onPlayerDropped splices the live group, so positions in it
+   * shift; lanes (and so phone blocks and colours) must not.
+   */
+  private _laneOf(playerId: string, group: readonly string[]): number {
+    const lane = this.groupLaneOrder.indexOf(playerId);
+    return lane >= 0 ? lane : group.indexOf(playerId);
   }
 
   override onPlayerDropped(sessionId: string): void {
@@ -461,6 +474,7 @@ export default class GridTapColorsGame extends BaseGame {
 
       // Announce which player/group is next with get-in-position time
       this.currentGroupIndex = gi;
+      this.groupLaneOrder = [...group];
       this.syncPhase = "player_announce";
       this.announceEndsAt = Date.now() + PLAYER_READY_DELAY_MS;
       this.broadcast("grid_player_announce", this._announcePayload(gi, PLAYER_READY_DELAY_MS));
@@ -493,7 +507,7 @@ export default class GridTapColorsGame extends BaseGame {
             tapCount: metrics.tapCount,
             averageTapTimeMs: metrics.averageTapTimeMs,
             fastestTapTimeMs: metrics.fastestTapTimeMs,
-            color: this._laneColor(group.indexOf(r.playerId)),
+            color: this._laneColor(this._laneOf(r.playerId, group)),
           };
         }),
       };
@@ -516,8 +530,9 @@ export default class GridTapColorsGame extends BaseGame {
     const practice = this.isPracticeRoundNow();
     const racers: string[] = [];
     const now = Date.now();
-    group.forEach((playerId, lane) => {
+    group.forEach((playerId) => {
       if (!this.isPlayerActive(this.room.state.players.get(playerId))) return;
+      const lane = this._laneOf(playerId, group);
       const run: ActiveSpeedTap = {
         playerId,
         lane,
@@ -780,10 +795,10 @@ export default class GridTapColorsGame extends BaseGame {
 
   private _lanes(gi: number) {
     const group = this.playerGroups[gi] ?? [];
-    return group.map((playerId, lane) => ({
+    return group.map((playerId) => ({
       playerId,
       playerName: this._playerName(playerId),
-      color: this._laneColor(lane),
+      color: this._laneColor(this._laneOf(playerId, group)),
     }));
   }
 
