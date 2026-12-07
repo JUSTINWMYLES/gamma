@@ -11,6 +11,8 @@
   export let selectedPart = "";
   export let interactive = false;
   export let compact = false;
+  /** Height/width classes that replace the default sizes (the TV sizes it in vh). */
+  export let sizeClass = "";
 
   interface BodyTarget {
     position: [number, number, number];
@@ -388,7 +390,7 @@
 <div class="relative overflow-hidden rounded-2xl bg-transparent">
   <div
     bind:this={container}
-    class={`${compact ? "h-52 w-full sm:h-60" : "h-64 w-full sm:h-80"} ${interactive ? "cursor-grab active:cursor-grabbing" : ""}`}
+    class={`${sizeClass || (compact ? "h-52 w-full sm:h-60" : "h-64 w-full sm:h-80")} ${interactive ? "cursor-grab active:cursor-grabbing" : ""}`}
   ></div>
 
   {#if selectedPart}
