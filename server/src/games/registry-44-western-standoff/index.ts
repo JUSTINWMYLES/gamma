@@ -8,6 +8,7 @@ import {
   resolveHeat1v1,
 } from "../../utils/bracket";
 import { Heat } from "../../schema/BracketState";
+import { seededShuffle, stringSeed } from "../../utils/rng";
 import {
   OrientationSnapshot,
   normalizeOrientation,
@@ -27,6 +28,18 @@ const MATCH_WIN_POINTS = 1;
 const ROUND_COUNTDOWN_MS = 3_000;
 const INITIAL_CLIENT_MOUNT_BUFFER_MS = 1_200;
 const BRACKET_INIT_DELAY_MS = 1_000;
+/**
+ * G44-1: a duelist without a usable motion sensor locks in "blind" and may
+ * fire without the turn/aim pose check — but only once this handicap has
+ * elapsed after the draw, so it is a disadvantage rather than a shortcut.
+ */
+export const NO_MOTION_HANDICAP_MS = 2_000;
+const NO_MOTION_BASELINE: OrientationSnapshot = { alpha: 0, beta: 0, gamma: 90 };
+/**
+ * G44-3: inside a 12 s duel the 30 s reconnect grace is meaningless — a
+ * duelist disconnected for longer than this forfeits to a present opponent.
+ */
+export const DUEL_DISCONNECT_GRACE_MS = 6_000;
 
 type MatchStage = "preview" | "calibrating" | "countdown" | "live" | "resolved";
 type MatchResolutionReason = "shot" | "disconnect" | "timeout";
@@ -48,6 +61,10 @@ interface MatchState {
   reactionMs: number;
   resolutionReason: MatchResolutionReason | "";
   timeoutSeed: number;
+  /** Epoch ms when the current stage's timer runs out (resync sends the remainder). */
+  stageEndsAt: number;
+  /** Duelists who locked in without a motion sensor (G44-1). */
+  noMotionPlayerIds: Set<string>;
 }
 
 interface MatchOutcome {
@@ -59,11 +76,13 @@ interface MatchOutcome {
   isPractice: boolean;
 }
 
+/** Raw `game_input` payload — every field is untrusted. */
 interface WesternStandoffInput {
-  action?: string;
-  alpha?: number;
-  beta?: number;
-  gamma?: number;
+  action?: unknown;
+  alpha?: unknown;
+  beta?: unknown;
+  gamma?: unknown;
+  noMotion?: unknown;
 }
 
 interface DuelOptions {
@@ -74,6 +93,20 @@ interface DuelOptions {
   player2Name: string;
   bracketRound: number;
   isPractice: boolean;
+}
+
+/** Deep-copy JSON-like data, rewriting every string value equal to `oldId`. */
+function replaceIdDeep<T>(value: T, oldId: string, newId: string): T {
+  if (typeof value === "string") return (value === oldId ? newId : value) as T;
+  if (Array.isArray(value)) return value.map((item) => replaceIdDeep(item, oldId, newId)) as T;
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = replaceIdDeep(item, oldId, newId);
+    }
+    return out as T;
+  }
+  return value;
 }
 
 export default class WesternStandoffGame extends BaseGame {
@@ -87,10 +120,20 @@ export default class WesternStandoffGame extends BaseGame {
 
   static override activityLevel: "none" | "some" | "full" = "some";
   static override requiresSameRoom = true;
+  // GX-07: matches the client catalog (2–16 duelists).
+  static override minPlayers = 2;
+  static override maxPlayers = 16;
 
   private currentMatch: MatchState | null = null;
-  private pendingScores = new Map<string, number>();
   private bracketSeed = 0;
+  /** G44-2: heats whose advancers have already been awarded their point. */
+  private scoredHeatIds = new Set<string>();
+
+  /** GX-02 snapshot pieces replayed to a (re)joining phone or TV. */
+  private bracketInitPayload: { totalPlayers: number; totalRounds: number } | null = null;
+  private lastAdvancePayload: { newRound: number; remainingPlayers: number } | null = null;
+  /** Latest non-duel broadcast (match result, tournament complete, skip). */
+  private tailSnapshot: { type: string; payload: unknown } | null = null;
 
   private liveMonitorInterval: ReturnType<typeof setInterval> | null = null;
   private liveResolutionTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -100,17 +143,22 @@ export default class WesternStandoffGame extends BaseGame {
   private extraIntervals: ReturnType<typeof setInterval>[] = [];
 
   protected override async onLoad(): Promise<void> {
+    // GX-06: never reset `score` here — the room owns cumulative scores.
     for (const player of this.room.state.players.values()) {
-      player.score = 0;
       player.isReady = false;
       player.isEliminated = false;
       player.currentMatchOpponentId = "";
     }
 
     this.room.state.gameConfig.matchMode = "1v1_bracket";
-    this.bracketSeed = Date.now();
+    this.scoredHeatIds.clear();
+    this.bracketInitPayload = null;
+    this.lastAdvancePayload = null;
+    this.tailSnapshot = null;
 
     const playerIds = this._activePlayers().map((player) => player.id);
+    // G44-4: seeded from the room, not Date.now(), so a draw is reproducible.
+    this.bracketSeed = stringSeed(`${this.room.state.roomCode ?? ""}:standoff:${playerIds.join(",")}`);
     this.room.state.bracket = buildBracket(playerIds, this.bracketSeed);
   }
 
@@ -129,17 +177,18 @@ export default class WesternStandoffGame extends BaseGame {
     const activePlayers = this._activePlayers();
 
     if (activePlayers.length < 2) {
-      this.broadcast("round_skipped", { reason: "Not enough connected players (need 2+)" });
+      this._broadcastTail("round_skipped", { reason: "Not enough connected players (need 2+)" });
       this.room.state.isPracticeRound = false;
       this.setPhase("scoreboard");
       await this.delay(6000);
       return;
     }
 
-    this.broadcast("standoff_bracket_init", {
+    this.bracketInitPayload = {
       totalPlayers: activePlayers.length,
       totalRounds: estimateBracketRounds(activePlayers.length, 2, 1),
-    });
+    };
+    this.broadcast("standoff_bracket_init", this.bracketInitPayload);
 
     await this.delay(BRACKET_INIT_DELAY_MS);
     if (this.isCancelled()) return;
@@ -154,6 +203,10 @@ export default class WesternStandoffGame extends BaseGame {
 
     let bracketRunning = true;
     while (bracketRunning) {
+      // G44-2: every advancement is worth a point — byes and forfeits too —
+      // so the champion always finishes strictly ahead of the runner-up.
+      this._scoreCompletedHeats();
+
       const currentBracketRound = bracket.rounds[bracket.currentRound];
       if (!currentBracketRound) {
         bracketRunning = false;
@@ -176,10 +229,12 @@ export default class WesternStandoffGame extends BaseGame {
         }
 
         advanceBracket(bracket, this.bracketSeed);
-        this.broadcast("standoff_bracket_round_advance", {
+        this.lastAdvancePayload = {
           newRound: bracket.currentRound + 1,
           remainingPlayers: advancers.length,
-        });
+        };
+        this.tailSnapshot = null;
+        this.broadcast("standoff_bracket_round_advance", this.lastAdvancePayload);
         await this.delay(BRACKET_ROUND_DELAY_MS);
         continue;
       }
@@ -218,7 +273,7 @@ export default class WesternStandoffGame extends BaseGame {
         if (this.isCancelled()) return;
 
         resolveHeat1v1(heat, outcome.winnerId);
-        this._addScore(outcome.winnerId, MATCH_WIN_POINTS);
+        this._scoreCompletedHeats();
 
         const loser = this.room.state.players.get(outcome.loserId);
         if (loser) loser.isEliminated = true;
@@ -236,22 +291,17 @@ export default class WesternStandoffGame extends BaseGame {
       }
     }
 
-    const finalRound = bracket.rounds[bracket.currentRound];
-    const finalHeat = finalRound?.heats[0];
-    const championId = finalHeat?.advancingIds[0] ?? "";
-    const [finalPlayer1Id, finalPlayer2Id] = finalHeat ? getMatchPlayers(finalHeat) : ["", ""];
-    const runnerUpId = championId === finalPlayer1Id ? finalPlayer2Id : finalPlayer1Id;
+    this._scoreCompletedHeats();
 
+    const { championId, runnerUpId } = this._findChampion();
     if (championId) {
-      this.broadcast("standoff_tournament_complete", {
+      this._broadcastTail("standoff_tournament_complete", {
         championId,
         championName: this.room.state.players.get(championId)?.name ?? "Unknown",
-        runnerUpId: runnerUpId ?? "",
+        runnerUpId,
         runnerUpName: runnerUpId ? this.room.state.players.get(runnerUpId)?.name ?? "" : "",
       });
     }
-
-    this._applyScores();
 
     this.room.state.isPracticeRound = false;
     this.setPhase("scoreboard");
@@ -263,12 +313,13 @@ export default class WesternStandoffGame extends BaseGame {
   }
 
   protected override scoreRound(_round: number): void {
-    // Scores are accumulated per duel and applied once at tournament end.
+    // G44-4: points are applied live as each heat completes (see
+    // _scoreCompletedHeats) so phones/TV show the standings during the bracket.
   }
 
   override handleInput(client: Client, data: unknown): void {
     const input = data as WesternStandoffInput;
-    if (!input?.action) return;
+    if (!input || typeof input.action !== "string") return;
 
     switch (input.action) {
       case "standoff_calibrate_done":
@@ -302,7 +353,10 @@ export default class WesternStandoffGame extends BaseGame {
     }
 
     this.currentMatch = null;
-    this.pendingScores.clear();
+    this.scoredHeatIds.clear();
+    this.bracketInitPayload = null;
+    this.lastAdvancePayload = null;
+    this.tailSnapshot = null;
   }
 
   override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
@@ -324,28 +378,43 @@ export default class WesternStandoffGame extends BaseGame {
         match.readyPlayerIds.delete(oldId);
         match.readyPlayerIds.add(newId);
       }
+
+      if (match.noMotionPlayerIds.has(oldId)) {
+        match.noMotionPlayerIds.delete(oldId);
+        match.noMotionPlayerIds.add(newId);
+      }
     }
 
-    if (this.pendingScores.has(oldId)) {
-      const score = this.pendingScores.get(oldId) ?? 0;
-      this.pendingScores.delete(oldId);
-      this.pendingScores.set(newId, (this.pendingScores.get(newId) ?? 0) + score);
+    // GX-08: cached result/champion payloads carry session ids too.
+    if (this.tailSnapshot) {
+      this.tailSnapshot = replaceIdDeep(this.tailSnapshot, oldId, newId);
     }
 
     this._replaceBracketPlayerId(oldId, newId);
   }
 
   /**
-   * M21 (theme #1): re-send the current duel's stage so a client that refreshed
-   * mid-duel resumes instead of sitting on "waiting" (which used to mean an
-   * automatic duel loss — the phone never calibrated or fired).
+   * M21 / GX-02 / G44-4: idempotent snapshot for a phone or TV that
+   * (re)joined mid-tournament: bracket size, the latest round advance, then
+   * either the live duel's current stage (with the REMAINING time, not the
+   * full stage length) or the last result / champion announcement.
+   * Duelists also get their saved calibration back so they can still fire.
    */
   override sendRoundStateSync(client: Client): void {
     if (this.room.state.phase !== "in_round") return;
+
+    if (this.bracketInitPayload) client.send("standoff_bracket_init", this.bracketInitPayload);
+    if (this.lastAdvancePayload) client.send("standoff_bracket_round_advance", this.lastAdvancePayload);
+
     const match = this.currentMatch;
-    if (!match || match.ended) return;
-    const inMatch = match.player1Id === client.sessionId || match.player2Id === client.sessionId;
-    if (!inMatch) return;
+    if (!match || match.ended) {
+      if (this.tailSnapshot) client.send(this.tailSnapshot.type, this.tailSnapshot.payload);
+      return;
+    }
+
+    const now = Date.now();
+    const remaining = (fullMs: number) =>
+      match.stageEndsAt > 0 ? Math.max(0, match.stageEndsAt - now) : fullMs;
 
     client.send("standoff_match_preview", {
       matchId: match.matchId,
@@ -354,31 +423,55 @@ export default class WesternStandoffGame extends BaseGame {
       player2Id: match.player2Id,
       player2Name: this.room.state.players.get(match.player2Id)?.name ?? "Unknown",
       bracketRound: match.bracketRound,
-      previewMs: 0,
+      previewMs: match.stage === "preview" ? remaining(MATCH_PREVIEW_MS) : 0,
       isPractice: match.isPractice,
-      serverTimestamp: Date.now(),
+      serverTimestamp: now,
     });
+
+    const isDuelist = !this.isViewScreenClient(client) && this._isPlayerInCurrentMatch(client.sessionId);
+    const calibration = isDuelist ? match.calibrations.get(client.sessionId) : undefined;
+    const sendCalibrationSaved = () => {
+      if (!calibration) return;
+      const noMotion = match.noMotionPlayerIds.has(client.sessionId);
+      client.send("standoff_calibration_saved", {
+        matchId: match.matchId,
+        readyCount: match.readyPlayerIds.size,
+        totalCount: 2,
+        baseline: calibration,
+        noMotion,
+        handicapMs: noMotion ? NO_MOTION_HANDICAP_MS : 0,
+      });
+    };
 
     switch (match.stage) {
       case "calibrating":
         client.send("standoff_calibrate_start", {
           matchId: match.matchId,
-          timeoutMs: CALIBRATION_TIMEOUT_MS,
+          timeoutMs: remaining(CALIBRATION_TIMEOUT_MS),
           totalCount: 2,
           isPractice: match.isPractice,
         });
+        client.send("standoff_ready", {
+          matchId: match.matchId,
+          readyCount: match.readyPlayerIds.size,
+          totalCount: 2,
+          readyPlayerId: "",
+        });
+        sendCalibrationSaved();
         break;
       case "countdown":
+        sendCalibrationSaved();
         client.send("standoff_paces_countdown", {
           matchId: match.matchId,
-          seconds: PACE_COUNTDOWN_SECONDS,
+          seconds: Math.max(1, Math.ceil(remaining(PACE_COUNTDOWN_SECONDS * 1000) / 1000)),
           isPractice: match.isPractice,
         });
         break;
       case "live":
+        sendCalibrationSaved();
         client.send("standoff_draw", {
           matchId: match.matchId,
-          timeoutMs: LIVE_DUEL_TIMEOUT_MS,
+          timeoutMs: remaining(LIVE_DUEL_TIMEOUT_MS),
           serverTimestamp: match.drawAt,
           isPractice: match.isPractice,
         });
@@ -425,15 +518,15 @@ export default class WesternStandoffGame extends BaseGame {
       for (const pid of present.slice(0, advanceCount)) {
         heat.advancingIds.push(pid);
       }
-      if (heat.playerIds.length === 2) {
-        this._addScore(present[0], MATCH_WIN_POINTS);
-      }
     }
+    // The advancer's point is awarded by _scoreCompletedHeats (G44-2).
     heat.status = "complete";
   }
 
   private async _runPracticeDuel(): Promise<void> {
-    const players = this._activePlayers();
+    // G44-4: pick the practice pair with the seeded RNG instead of always
+    // the first two players to join.
+    const players = seededShuffle(this._activePlayers(), stringSeed(`${this.bracketSeed}:practice`));
     if (players.length < 2) return;
 
     const player1 = players[0];
@@ -479,7 +572,10 @@ export default class WesternStandoffGame extends BaseGame {
       reactionMs: 0,
       resolutionReason: "",
       timeoutSeed: this.bracketSeed + this._stringSeed(options.matchId),
+      stageEndsAt: Date.now() + MATCH_PREVIEW_MS,
+      noMotionPlayerIds: new Set(),
     };
+    this.tailSnapshot = null;
 
     this.broadcast("standoff_match_preview", {
       matchId: options.matchId,
@@ -500,6 +596,7 @@ export default class WesternStandoffGame extends BaseGame {
     }
 
     this.currentMatch.stage = "calibrating";
+    this.currentMatch.stageEndsAt = Date.now() + CALIBRATION_TIMEOUT_MS;
     this.broadcast("standoff_calibrate_start", {
       matchId: options.matchId,
       timeoutMs: CALIBRATION_TIMEOUT_MS,
@@ -519,6 +616,7 @@ export default class WesternStandoffGame extends BaseGame {
     }
 
     this.currentMatch.stage = "countdown";
+    this.currentMatch.stageEndsAt = Date.now() + PACE_COUNTDOWN_SECONDS * 1000;
     this.broadcast("standoff_paces_countdown", {
       matchId: options.matchId,
       seconds: PACE_COUNTDOWN_SECONDS,
@@ -536,6 +634,7 @@ export default class WesternStandoffGame extends BaseGame {
 
     this.currentMatch.stage = "live";
     this.currentMatch.drawAt = Date.now();
+    this.currentMatch.stageEndsAt = this.currentMatch.drawAt + LIVE_DUEL_TIMEOUT_MS;
     this.room.state.roundDurationSecs = Math.ceil(LIVE_DUEL_TIMEOUT_MS / 1000);
     this.broadcast("standoff_draw", {
       matchId: options.matchId,
@@ -627,7 +726,9 @@ export default class WesternStandoffGame extends BaseGame {
     if (match.stage !== "calibrating") return;
     if (!this._isPlayerInCurrentMatch(client.sessionId)) return;
 
-    const orientation = normalizeOrientation(data);
+    // G44-1: a phone without motion data locks in "blind" (see handicap).
+    const noMotion = data.noMotion === true;
+    const orientation = noMotion ? { ...NO_MOTION_BASELINE } : normalizeOrientation(data);
     if (!orientation) {
       this.send(client.sessionId, "standoff_invalid_shot", {
         matchId: match.matchId,
@@ -640,11 +741,16 @@ export default class WesternStandoffGame extends BaseGame {
     match.stage = "calibrating";
     match.calibrations.set(client.sessionId, orientation);
     match.readyPlayerIds.add(client.sessionId);
+    if (noMotion) match.noMotionPlayerIds.add(client.sessionId);
+    else match.noMotionPlayerIds.delete(client.sessionId);
 
     this.send(client.sessionId, "standoff_calibration_saved", {
       matchId: match.matchId,
       readyCount: match.readyPlayerIds.size,
       totalCount: 2,
+      baseline: orientation,
+      noMotion,
+      handicapMs: noMotion ? NO_MOTION_HANDICAP_MS : 0,
     });
 
     this.broadcast("standoff_ready", {
@@ -675,22 +781,40 @@ export default class WesternStandoffGame extends BaseGame {
       return;
     }
 
-    const orientation = normalizeOrientation(data);
-    if (!orientation) {
-      this.send(client.sessionId, "standoff_invalid_shot", {
-        matchId: match.matchId,
-        reason: "invalid_orientation",
-        message: "Motion data unavailable — try again.",
-      });
-      return;
-    }
-
     const calibration = match.calibrations.get(client.sessionId);
     if (!calibration) {
       this.send(client.sessionId, "standoff_invalid_shot", {
         matchId: match.matchId,
         reason: "not_calibrated",
         message: "Calibrate before you draw.",
+      });
+      return;
+    }
+
+    // G44-1: no motion sensor → no pose check, but the shot only counts once
+    // the handicap has elapsed (the old fallback was rejected as not_turned
+    // every time, i.e. an automatic loss).
+    if (match.noMotionPlayerIds.has(client.sessionId)) {
+      const sinceDraw = Date.now() - match.drawAt;
+      if (sinceDraw < NO_MOTION_HANDICAP_MS) {
+        this.send(client.sessionId, "standoff_invalid_shot", {
+          matchId: match.matchId,
+          reason: "handicap",
+          message: "No motion sensor — hold your fire until the handicap ends.",
+          handicapRemainingMs: NO_MOTION_HANDICAP_MS - sinceDraw,
+        });
+        return;
+      }
+      this._resolveShot(match, client.sessionId);
+      return;
+    }
+
+    const orientation = normalizeOrientation(data);
+    if (!orientation) {
+      this.send(client.sessionId, "standoff_invalid_shot", {
+        matchId: match.matchId,
+        reason: "invalid_orientation",
+        message: "Motion data unavailable — try again.",
       });
       return;
     }
@@ -707,7 +831,10 @@ export default class WesternStandoffGame extends BaseGame {
       return;
     }
 
-    const winnerId = client.sessionId;
+    this._resolveShot(match, client.sessionId);
+  }
+
+  private _resolveShot(match: MatchState, winnerId: string): void {
     const loserId = winnerId === match.player1Id ? match.player2Id : match.player1Id;
     const reactionMs = Math.max(0, Date.now() - match.drawAt);
 
@@ -727,8 +854,8 @@ export default class WesternStandoffGame extends BaseGame {
   }
 
   private _resolveDisconnectedMatch(match: MatchState): boolean {
-    const player1Active = this.isPlayerActive(this.room.state.players.get(match.player1Id));
-    const player2Active = this.isPlayerActive(this.room.state.players.get(match.player2Id));
+    const player1Active = this._isPresentForDuel(match.player1Id);
+    const player2Active = this._isPresentForDuel(match.player2Id);
 
     if (player1Active && player2Active) return false;
 
@@ -779,16 +906,17 @@ export default class WesternStandoffGame extends BaseGame {
 
   private _resolveLiveTimeout(match: MatchState): void {
     if (match.ended) return;
-    // A deterministic timeout winner must be drawn from players still in the
-    // room — otherwise a survivor who stalls can be beaten by a player who
-    // disconnected mid-duel (still inside reconnect grace). Both players
-    // active (or both gone) keeps the seeded coin-flip.
-    const activeIds = [match.player1Id, match.player2Id].filter((id) =>
-      this.isPlayerActive(this.room.state.players.get(id)),
-    );
-    const winnerId = activeIds.length === 1
-      ? activeIds[0]
-      : pickDeterministicWinner([match.player1Id, match.player2Id], match.timeoutSeed);
+    // A deterministic timeout winner must be drawn from players actually
+    // here — otherwise a survivor who stalls can be beaten by a player who
+    // disconnected mid-duel. G44-3: prefer the connected duelist, then one
+    // inside the short duel grace (not the 30 s reconnect grace). Both
+    // present (or both gone) keeps the seeded coin-flip.
+    const ids = [match.player1Id, match.player2Id];
+    const connectedIds = ids.filter((id) => this.room.state.players.get(id)?.isConnected === true);
+    const presentIds = connectedIds.length > 0 ? connectedIds : ids.filter((id) => this._isPresentForDuel(id));
+    const winnerId = presentIds.length === 1
+      ? presentIds[0]
+      : pickDeterministicWinner(ids, match.timeoutSeed);
     const loserId = winnerId === match.player1Id ? match.player2Id : match.player1Id;
 
     this._resolveCurrentMatch({
@@ -815,7 +943,7 @@ export default class WesternStandoffGame extends BaseGame {
     this._clearLiveMonitor();
     this._clearLiveResolutionTimeout();
 
-    this.broadcast("standoff_match_result", {
+    this._broadcastTail("standoff_match_result", {
       matchId: match.matchId,
       winnerId: outcome.winnerId,
       winnerName: this.room.state.players.get(outcome.winnerId)?.name ?? "Unknown",
@@ -882,18 +1010,62 @@ export default class WesternStandoffGame extends BaseGame {
     return !!match && (sessionId === match.player1Id || sessionId === match.player2Id);
   }
 
-  private _addScore(playerId: string, points: number): void {
-    this.pendingScores.set(playerId, (this.pendingScores.get(playerId) ?? 0) + points);
-  }
-
-  private _applyScores(): void {
-    for (const [playerId, points] of this.pendingScores.entries()) {
-      const player = this.room.state.players.get(playerId);
-      if (player) {
-        player.score += points;
+  /**
+   * G44-2 / G44-4: award MATCH_WIN_POINTS to every advancer of each newly
+   * completed heat — duel wins, byes and forfeits alike — applied to the
+   * live score so standings are visible during the tournament. Each heat is
+   * scored exactly once.
+   */
+  private _scoreCompletedHeats(): void {
+    const bracket = this.room.state.bracket;
+    if (!bracket) return;
+    for (const round of bracket.rounds) {
+      for (const heat of round.heats) {
+        if (heat.status !== "complete" || this.scoredHeatIds.has(heat.id)) continue;
+        this.scoredHeatIds.add(heat.id);
+        for (const playerId of heat.advancingIds) {
+          if (playerId) this._addScore(playerId, MATCH_WIN_POINTS);
+        }
       }
     }
-    this.pendingScores.clear();
+  }
+
+  private _addScore(playerId: string, points: number): void {
+    const player = this.room.state.players.get(playerId);
+    if (player) player.score += points;
+  }
+
+  /**
+   * G44-2: the champion is the sole advancer of the final bracket round —
+   * whichever heat that is (not just heats[0]); the runner-up is the
+   * opponent they beat in that heat (none for a bye/forfeit with no rival).
+   */
+  private _findChampion(): { championId: string; runnerUpId: string } {
+    const bracket = this.room.state.bracket;
+    const finalRound = bracket?.rounds[bracket.currentRound];
+    if (!finalRound) return { championId: "", runnerUpId: "" };
+    for (const heat of finalRound.heats) {
+      const championId = heat.advancingIds.find((id) => !!id);
+      if (!championId) continue;
+      const [first, second] = getMatchPlayers(heat);
+      const runnerUpId = championId === first ? second : championId === second ? first : "";
+      return { championId, runnerUpId: runnerUpId ?? "" };
+    }
+    return { championId: "", runnerUpId: "" };
+  }
+
+  /** Broadcast and remember a non-duel message for the round-state sync. */
+  private _broadcastTail(type: string, payload: Record<string, unknown>): void {
+    this.tailSnapshot = { type, payload };
+    this.broadcast(type, payload);
+  }
+
+  /** G44-3: present = connected, or disconnected for less than the duel grace. */
+  private _isPresentForDuel(playerId: string): boolean {
+    const player = this.room.state.players.get(playerId);
+    if (!player) return false;
+    if (player.isConnected) return true;
+    return player.disconnectedAt > 0 && Date.now() - player.disconnectedAt < DUEL_DISCONNECT_GRACE_MS;
   }
 
   private _stringSeed(value: string): number {

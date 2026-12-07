@@ -6,8 +6,6 @@
   // queries below are type-only and erased at compile time.
   type ThreeModule = typeof import("three");
   type GLTFLoaderModule = typeof import("three/examples/jsm/loaders/GLTFLoader.js");
-  let THREE: ThreeModule | null = null;
-  let GLTFLoaderCtor: GLTFLoaderModule["GLTFLoader"] | null = null;
 
   export let compact = false;
   export let spinning = true;
@@ -25,6 +23,28 @@
   let loadError = "";
   let loadTimeout: ReturnType<typeof setTimeout> | null = null;
   let destroyed = false;
+
+  /** Free a material and any textures it references (GPU memory). */
+  function disposeMaterial(material: import("three").Material) {
+    for (const value of Object.values(material)) {
+      if (value && typeof value === "object" && (value as { isTexture?: boolean }).isTexture) {
+        (value as import("three").Texture).dispose();
+      }
+    }
+    material.dispose();
+  }
+
+  /** CLI-22: release every geometry/material/texture held by the scene. */
+  function disposeObjectTree(root: import("three").Object3D | null) {
+    root?.traverse((child) => {
+      const mesh = child as import("three").Mesh;
+      if (!(mesh as { isMesh?: boolean }).isMesh) return;
+      mesh.geometry?.dispose();
+      const material = mesh.material;
+      if (Array.isArray(material)) material.forEach(disposeMaterial);
+      else if (material) disposeMaterial(material);
+    });
+  }
 
   function setLoadError(message: string) {
     clearLoadTimeout();
@@ -83,27 +103,29 @@
     }
 
     // 2.12: lazy-load three.js on demand.
+    let modules: [ThreeModule, GLTFLoaderModule];
     try {
-      const [three, gltfModule] = await Promise.all([
+      modules = await Promise.all([
         import("three"),
         import("three/examples/jsm/loaders/GLTFLoader.js"),
       ]);
-      THREE = three;
-      GLTFLoaderCtor = gltfModule.GLTFLoader;
     } catch {
-      setLoadError("3D engine failed to load");
+      if (!destroyed) setLoadError("3D engine failed to load");
       return;
     }
-    if (destroyed) return;
+    // CLI-22: destroyed while the import was pending → no WebGL context, no DOM.
+    if (destroyed || !container) return;
 
-    scene = new THREE.Scene();
+    const [T, gltfModule] = modules;
 
-    camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
+    scene = new T.Scene();
+
+    camera = new T.PerspectiveCamera(35, 1, 0.1, 100);
     camera.position.set(0, 1.1, 7.5);
     camera.lookAt(0, 0, 0);
 
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      renderer = new T.WebGLRenderer({ antialias: true, alpha: true });
     } catch {
       setLoadError("WebGL failed to start");
       scene = null;
@@ -112,7 +134,7 @@
     }
 
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.outputColorSpace = T.SRGBColorSpace;
     renderer.setClearColor(0x000000, 0);
     renderer.domElement.style.width = "100%";
     renderer.domElement.style.height = "100%";
@@ -124,26 +146,26 @@
       setLoadError("3D model took too long to load");
     }, LOAD_TIMEOUT_MS);
 
-    scene.add(
-      new THREE.AmbientLight(0xffffff, 1.5),
-      Object.assign(new THREE.DirectionalLight(0xfff4d6, 2.2), {
-        position: new THREE.Vector3(5, 5, 6),
-      }),
-      Object.assign(new THREE.DirectionalLight(0x60a5fa, 0.8), {
-        position: new THREE.Vector3(-4, 3, 4),
-      }),
-    );
+    const keyLight = new T.DirectionalLight(0xfff4d6, 2.2);
+    keyLight.position.set(5, 5, 6);
+    const fillLight = new T.DirectionalLight(0x60a5fa, 0.8);
+    fillLight.position.set(-4, 3, 4);
+    scene.add(new T.AmbientLight(0xffffff, 1.5), keyLight, fillLight);
 
-    const loader = new GLTFLoaderCtor!();
+    const loader = new gltfModule.GLTFLoader();
     loader.load(
       "/revolver.glb",
       (gltf) => {
-        if (destroyed || !scene) return;
+        if (destroyed || !scene) {
+          // Loaded after destroy: free it instead of leaking GPU buffers.
+          disposeObjectTree(gltf.scene);
+          return;
+        }
 
         revolver = gltf.scene;
-        const box = new THREE.Box3().setFromObject(revolver);
-        const size = box.getSize(new THREE.Vector3());
-        const center = box.getCenter(new THREE.Vector3());
+        const box = new T.Box3().setFromObject(revolver);
+        const size = box.getSize(new T.Vector3());
+        const center = box.getCenter(new T.Vector3());
         const maxAxis = Math.max(size.x, size.y, size.z, 0.001);
         const scale = 3.2 / maxAxis;
 
@@ -157,7 +179,7 @@
         revolver.rotation.y = Math.PI * 0.25;
 
         revolver.traverse((child) => {
-          if (THREE && child instanceof THREE.Mesh) {
+          if (child instanceof T.Mesh) {
             child.castShadow = false;
             child.receiveShadow = false;
           }
@@ -186,21 +208,20 @@
     if (frameId) cancelAnimationFrame(frameId);
     resizeObserver?.disconnect();
 
-    if (scene) {
-      scene.traverse((child) => {
-        if (!THREE || !(child instanceof THREE.Mesh)) return;
-        child.geometry.dispose();
-        if (Array.isArray(child.material)) {
-          child.material.forEach((material) => material.dispose());
-        } else {
-          child.material.dispose();
-        }
-      });
-    }
+    frameId = 0;
+    resizeObserver = null;
+
+    // CLI-22: free geometries, materials, textures and the WebGL context.
+    disposeObjectTree(scene);
+    scene = null;
+    camera = null;
+    revolver = null;
 
     if (renderer) {
       renderer.dispose();
+      renderer.forceContextLoss();
       renderer.domElement.remove();
+      renderer = null;
     }
   });
 </script>

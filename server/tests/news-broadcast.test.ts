@@ -39,7 +39,8 @@ import {
   tallyBroadcastVotes,
   computeRoundPoints,
   normalizeMediaEntry,
-  isAllowedMediaSelection,
+  resolveAllowedMedia,
+  mediaSelectionKey,
   toPublicVoiceOption,
 } from "../src/games/registry-45-news-broadcast/newsBroadcastLogic";
 import NewsBroadcastGame from "../src/games/registry-45-news-broadcast";
@@ -601,31 +602,45 @@ describe("normalizeMediaEntry", () => {
   });
 });
 
-// ── isAllowedMediaSelection ─────────────────────────────────────────────────
+// ── resolveAllowedMedia (G45-3) ─────────────────────────────────────────────
 
-describe("isAllowedMediaSelection", () => {
-  it("allows fallback media regardless of URL set", () => {
-    expect(isAllowedMediaSelection(FALLBACK_MEDIA_ENTRY, new Set())).toBe(true);
+describe("resolveAllowedMedia", () => {
+  const klipy = {
+    ...FALLBACK_MEDIA_ENTRY,
+    provider: "klipy",
+    providerAssetId: "123",
+    previewUrl: "http://example.com/preview.jpg",
+    playbackUrl: "http://example.com/clip.mp4",
+    fallbackImageUrl: "http://example.com/still.jpg",
+    mimeType: "video/mp4",
+  };
+  const allowed = new Map([[mediaSelectionKey(klipy), klipy]]);
+
+  it("resolves the built-in fallback frame to the canonical entry", () => {
+    expect(resolveAllowedMedia(FALLBACK_MEDIA_ENTRY, new Map())).toEqual(FALLBACK_MEDIA_ENTRY);
   });
 
-  it("allows media with URL in allowed set", () => {
-    const media = {
-      ...FALLBACK_MEDIA_ENTRY,
-      provider: "klipy",
-      providerAssetId: "123",
-      previewUrl: "http://example.com/preview.jpg",
-    };
-    expect(isAllowedMediaSelection(media, new Set(["http://example.com/preview.jpg"]))).toBe(true);
+  it("ignores attacker URLs sent with the fallback provider id", () => {
+    const spoofed = { ...FALLBACK_MEDIA_ENTRY, previewUrl: "https://evil.example/x.gif", playbackUrl: "https://evil.example/x.mp4" };
+    const resolved = resolveAllowedMedia(spoofed, new Map());
+    expect(resolved?.previewUrl).toBe(FALLBACK_MEDIA_ENTRY.previewUrl);
+    expect(resolved?.playbackUrl).toBe(FALLBACK_MEDIA_ENTRY.playbackUrl);
   });
 
-  it("rejects media with URL not in allowed set", () => {
-    const media = {
-      ...FALLBACK_MEDIA_ENTRY,
-      provider: "klipy",
-      providerAssetId: "123",
-      previewUrl: "http://evil.com/preview.jpg",
-    };
-    expect(isAllowedMediaSelection(media, new Set(["http://example.com/preview.jpg"]))).toBe(false);
+  it("returns the server's copy of a searched entry, not the client's URLs", () => {
+    const tampered = { ...klipy, playbackUrl: "https://evil.example/x.mp4" };
+    const resolved = resolveAllowedMedia(tampered, allowed);
+    expect(resolved).toEqual(klipy);
+    expect(resolved).not.toBe(klipy);
+  });
+
+  it("rejects media the server never offered, even with one allowlisted URL", () => {
+    const unknown = { ...klipy, providerAssetId: "999", playbackUrl: "https://evil.example/x.mp4" };
+    expect(resolveAllowedMedia(unknown, allowed)).toBeNull();
+  });
+
+  it("rejects null input", () => {
+    expect(resolveAllowedMedia(null, allowed)).toBeNull();
   });
 });
 

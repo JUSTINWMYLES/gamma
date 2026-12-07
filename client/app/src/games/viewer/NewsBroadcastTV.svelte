@@ -189,14 +189,18 @@
     presentationAudio = null;
   }
 
-  function playPresentationAudio(entry: PresentationEntryPayload) {
+  /**
+   * @param offsetMs  GX-02: a TV that (re)joined mid-segment resumes the
+   *                  read-out where the room is instead of from the start.
+   */
+  function playPresentationAudio(entry: PresentationEntryPayload, offsetMs = 0) {
     if (entry.captionsOnly || !entry.artifactReady || !entry.artifactJobId) {
       stopPresentationAudio();
       return;
     }
 
     if (presentationAudio && presentationAudioJobId === entry.artifactJobId) {
-      presentationAudio.currentTime = 0;
+      presentationAudio.currentTime = offsetMs / 1000;
       presentationAudio.play().catch(() => {});
       return;
     }
@@ -204,10 +208,21 @@
     stopPresentationAudio();
 
     presentationAudioJobId = entry.artifactJobId;
-    presentationAudio = new Audio(buildPresentationAudioUrl(entry.artifactJobId));
-    presentationAudio.preload = "auto";
-    presentationAudio.autoplay = true;
-    presentationAudio.play().catch(() => {});
+    const audio = new Audio(buildPresentationAudioUrl(entry.artifactJobId));
+    presentationAudio = audio;
+    audio.preload = "auto";
+    if (offsetMs > 0) {
+      audio.addEventListener("loadedmetadata", () => {
+        const offsetSecs = offsetMs / 1000;
+        if (!Number.isFinite(audio.duration) || offsetSecs < audio.duration) {
+          audio.currentTime = offsetSecs;
+        } else {
+          audio.pause();
+        }
+      }, { once: true });
+    }
+    audio.autoplay = true;
+    audio.play().catch(() => {});
   }
 
   function resetRoundState() {
@@ -323,6 +338,8 @@
     entry: PresentationEntryPayload;
     durationMs: number;
     serverTimestamp: number;
+    /** Set on a resync snapshot: time already elapsed in this segment. */
+    elapsedMs?: number;
   }) {
     subPhase = "presentation";
     prepareState = null;
@@ -332,7 +349,7 @@
       entry: data.entry,
     };
     startTimer(data.serverTimestamp, data.durationMs);
-    playPresentationAudio(data.entry);
+    playPresentationAudio(data.entry, data.elapsedMs ?? 0);
   }
 
   function onPresentationEnd() {

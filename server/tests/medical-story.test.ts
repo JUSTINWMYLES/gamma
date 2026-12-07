@@ -760,3 +760,186 @@ describe("MedicalStoryGame timed payloads", () => {
     void secondWait;
   });
 });
+
+// ── Audit fixes: GX-02 / GX-05 / GX-06 / GX-08 / G43-1 ───────────────────────
+
+describe("MedicalStoryGame audit fixes", () => {
+  function createRoom(playerIds: string[] = ["p1", "p2", "p3"], tvIds: string[] = []) {
+    const players = new Map(
+      playerIds.map((id) => [id, { id, name: id.toUpperCase(), score: 0, isReady: false, isEliminated: false, isConnected: true, disconnectedAt: 0 }]),
+    );
+    return {
+      state: {
+        phase: "in_round",
+        selectedGame: "registry-43-medical-story",
+        roomCode: "MEDS",
+        phaseStartedAt: 0,
+        currentRound: 1,
+        isPracticeRound: false,
+        roundDurationSecs: 60,
+        gameConfig: { roundCount: 1, timeLimitSecs: 60, practiceRoundEnabled: false },
+        players,
+      },
+      broadcast: vi.fn(),
+      clients: [...playerIds, ...tvIds].map((sessionId) => ({ sessionId, send: vi.fn() })),
+      getViewScreenSessionIds: () => new Set(tvIds),
+    } as any;
+  }
+
+  function phaseResults(room: any) {
+    return room.broadcast.mock.calls
+      .filter(([type]: [string]) => type === "ms_phase_result")
+      .map(([, payload]: [string, any]) => payload);
+  }
+
+  /** Run a full round with instant waits; `vote` decides each phase's votes. */
+  async function runStubbedRound(room: any, vote: (game: any) => void) {
+    const game = new MedicalStoryGame(room) as any;
+    game.delay = () => Promise.resolve();
+    game._waitForRoleVotes = () => Promise.resolve();
+    game._waitForSubmissions = async (playerIds: string[]) => {
+      for (const id of playerIds) {
+        game.round.submissions.set(id, { playerId: id, text: `${id}-${game.round.currentPhase}` });
+        game.round.submittedPlayers.add(id);
+      }
+    };
+    game._waitForVotes = async () => vote(game);
+    await game.runRound(1);
+    return game;
+  }
+
+  it("onLoad keeps cumulative playlist scores (GX-06)", async () => {
+    const room = createRoom();
+    room.state.players.get("p1").score = 300;
+    const game = new MedicalStoryGame(room) as any;
+    await game.onLoad();
+    expect(room.state.players.get("p1").score).toBe(300);
+  });
+
+  it("drops practice-round pendingScores when the next round starts (GX-05)", async () => {
+    const room = createRoom(["p1", "p2"]); // < 3 players → round skipped
+    const game = new MedicalStoryGame(room) as any;
+    game.pendingScores.set("p1", 100); // earned in the unscored practice round
+    await game.runRound(1);
+    game.scoreRound(1);
+    expect(room.state.players.get("p1").score).toBe(0);
+  });
+
+  it("reports no winner (not a zero-vote 'winner') when nobody votes (G43-1)", async () => {
+    const room = createRoom();
+    await runStubbedRound(room, () => {});
+    for (const result of phaseResults(room)) {
+      expect(result.phaseWinner).toBeNull();
+      expect(result.phaseWinners).toEqual([]);
+      expect(result.points).toEqual({});
+    }
+  });
+
+  it("sends every tied winner in phaseWinners (G43-1)", async () => {
+    const room = createRoom();
+    await runStubbedRound(room, (game) => {
+      // p1 → p2, p2 → p1, p3 abstains: p1 and p2 tie at one vote each.
+      game.round.phaseVotes.set("p1", "p2");
+      game.round.phaseVotes.set("p2", "p1");
+      game.round.votedPlayers.add("p1");
+      game.round.votedPlayers.add("p2");
+    });
+    const complaint = phaseResults(room).find((r: any) => r.phase === "complaint");
+    // Patient votes count double in the complaint phase, so look at diagnosis
+    // for a pure 1–1 tie when the voters are bystanders/doctor.
+    const tied = phaseResults(room).filter((r: any) => r.phaseWinners.length === 2);
+    expect(complaint).toBeDefined();
+    expect(tied.length).toBeGreaterThan(0);
+    for (const result of tied) {
+      expect(result.phaseWinners.map((w: any) => w.playerId).sort()).toEqual(["p1", "p2"]);
+      expect(result.points.p1).toBeGreaterThan(0);
+      expect(result.points.p2).toBeGreaterThan(0);
+    }
+  });
+
+  it("re-targets votes that still name a refreshed player's old id (GX-08)", () => {
+    const room = createRoom();
+    const game = new MedicalStoryGame(room) as any;
+    game.round = {
+      roles: new Map(),
+      roleVotes: new Map(),
+      currentPhase: "complaint",
+      submissions: new Map([["p2", { playerId: "p2", text: "ouch" }]]),
+      phaseVotes: new Map(),
+      submittedPlayers: new Set(["p2"]),
+      votedPlayers: new Set(),
+      phaseWinners: new Map(),
+      history: [],
+    };
+    game.votingResolve = () => {};
+    game.lastSync = { type: "ms_voting_phase", payload: { submissions: [{ playerId: "p2", text: "ouch" }] } };
+
+    game.onPlayerReconnected("p2", "p2b", { sessionId: "p2b" });
+    expect(game.lastSync.payload.submissions[0].playerId).toBe("p2b");
+
+    // p1's phone still shows the pre-refresh id.
+    game.handleInput({ sessionId: "p1" }, { action: "ms_vote", targetPlayerId: "p2" });
+    expect(game.round.phaseVotes.get("p1")).toBe("p2b");
+  });
+
+  it("accepts role votes naming a refreshed player's old id (GX-08)", () => {
+    const room = createRoom();
+    const game = new MedicalStoryGame(room) as any;
+    game.round = {
+      roles: new Map(), roleVotes: new Map(), currentPhase: null, submissions: new Map(), phaseVotes: new Map(),
+      submittedPlayers: new Set(), votedPlayers: new Set(), phaseWinners: new Map(), history: [],
+    };
+    game.roleVoteResolve = () => {};
+    game.expectedRoleVotePlayerIds = ["p1", "p2", "p3"];
+    game.onPlayerReconnected("p3", "p3b", { sessionId: "p3b" });
+    game.handleInput({ sessionId: "p1" }, { action: "ms_role_vote", patient: "p3", doctor: "p2", nurse: "p1" });
+    expect(game.round.roleVotes.get("p1")).toEqual({ patient: "p3b", doctor: "p2", nurse: "p1" });
+  });
+
+  it("ignores non-string / non-array input fields instead of throwing", () => {
+    const room = createRoom();
+    const game = new MedicalStoryGame(room) as any;
+    game.round = {
+      roles: new Map(), roleVotes: new Map(), currentPhase: "diagnosis", submissions: new Map(), phaseVotes: new Map(),
+      submittedPlayers: new Set(), votedPlayers: new Set(), phaseWinners: new Map(), history: [],
+    };
+    game.submissionResolve = () => {};
+    const client = room.clients[0];
+    expect(() => {
+      game.handleInput(client, { action: "ms_submit", text: 5 });
+      game.handleInput(client, { action: "ms_submit", text: "Spleen-itis", tests: 7 });
+      game.handleInput(client, { action: "ms_vote", targetPlayerId: {} });
+      game.handleInput(client, { action: 3 });
+    }).not.toThrow();
+    expect(game.round.submissions.get("p1")?.tests).toEqual([]);
+  });
+
+  it("syncs a TV with the shared snapshot only, and a phone with its own acks (GX-02)", () => {
+    const room = createRoom(["p1", "p2", "p3"], ["tv"]);
+    const game = new MedicalStoryGame(room) as any;
+    game.round = {
+      roles: new Map(), roleVotes: new Map(), currentPhase: "complaint", submissions: new Map([["p1", { playerId: "p1", text: "ow" }]]),
+      phaseVotes: new Map(), submittedPlayers: new Set(["p1"]), votedPlayers: new Set(), phaseWinners: new Map(), history: [],
+    };
+    game.lastSync = { type: "ms_submission_phase", payload: { phase: "complaint", durationMs: 45_000, serverTimestamp: 1 } };
+
+    const tv = room.clients.find((c: any) => c.sessionId === "tv");
+    game.requestRoundStateSync(tv);
+    expect(tv.send.mock.calls.map((c: any[]) => c[0])).toEqual(["ms_submission_phase"]);
+
+    const p1 = room.clients[0];
+    game.requestRoundStateSync(p1);
+    expect(p1.send.mock.calls.map((c: any[]) => c[0])).toEqual(["ms_submission_phase", "ms_submit_ack"]);
+    expect(p1.send.mock.calls[1][1]).toEqual({ accepted: true });
+  });
+
+  it("does not replay the previous round's recap after a skipped round", async () => {
+    const room = createRoom(["p1", "p2"], ["tv"]);
+    const game = new MedicalStoryGame(room) as any;
+    game.lastSync = { type: "ms_round_recap", payload: {} };
+    await game.runRound(2);
+    const tv = room.clients.find((c: any) => c.sessionId === "tv");
+    game.requestRoundStateSync(tv);
+    expect(tv.send.mock.calls[0][0]).toBe("round_skipped");
+  });
+});

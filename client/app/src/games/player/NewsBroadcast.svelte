@@ -9,6 +9,7 @@
     serializeIconDesign,
     type IconDesign,
   } from "../../../../shared/playerIconDesign";
+  import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
   export let state: RoomState;
@@ -116,12 +117,23 @@
     serverTimestamp?: number;
     voices: VoiceOption[];
     assignedHeadline: string | null;
+    /** Unsubmitted headline draft (restored after a refresh). */
+    headlineDraft?: string;
     headlineSubmitted: boolean;
     scriptVoiceSubmitted: boolean;
     gifSelected: boolean;
     logoSubmitted: boolean;
     broadcastSubmitted: boolean;
     submission: BroadcastSubmission | null;
+    /** Unsubmitted script/voice/media/logo draft (restored after a refresh). */
+    draft?: {
+      script: string;
+      voicePresetId: string;
+      media: MediaEntry | null;
+      logoDesign: string;
+    } | null;
+    /** G45-4: the vote this phone already cast, if any. */
+    votedFor?: string | null;
     submittedCount: number;
     scriptVoiceCount: number;
     gifSelectedCount: number;
@@ -175,6 +187,8 @@
   let isSearching = false;
 
   let scriptVoiceSubmitted = false;
+  /** G45-5: request sent, waiting for the server's acknowledgement. */
+  let scriptVoiceSubmitting = false;
   let scriptVoiceError = "";
   let scriptVoiceTTSStatus = "";
   let scriptVoiceEstimatedSpeechMs = 0;
@@ -267,6 +281,7 @@
     mediaSearchResults = [];
     isSearching = false;
     scriptVoiceSubmitted = false;
+    scriptVoiceSubmitting = false;
     scriptVoiceError = "";
     scriptVoiceTTSStatus = "";
     scriptVoiceEstimatedSpeechMs = 0;
@@ -362,8 +377,9 @@
   }
 
   function submitScriptVoice() {
-    if (!canSubmitScriptVoice || scriptVoiceSubmitted) return;
+    if (!canSubmitScriptVoice || scriptVoiceSubmitted || scriptVoiceSubmitting) return;
     scriptVoiceError = "";
+    scriptVoiceSubmitting = true;
     room.send("game_input", {
       action: "nb_submit_script_voice",
       script: scriptInput,
@@ -461,6 +477,7 @@
     submittedCount = 0;
     scriptInput = "";
     scriptVoiceSubmitted = false;
+    scriptVoiceSubmitting = false;
     scriptVoiceError = "";
     scriptVoiceTTSStatus = "";
     scriptVoiceEstimatedSpeechMs = 0;
@@ -477,6 +494,7 @@
     ttsStatus?: string;
     estimatedSpeechMs?: number;
   }) {
+    scriptVoiceSubmitting = false;
     if (!data.accepted) {
       scriptVoiceError = data.reason ?? "Could not submit script.";
       return;
@@ -656,6 +674,21 @@
     totalPlayers = data.totalPlayers ?? totalPlayers;
     currentPresentationIndex = data.currentPresentationIndex ?? currentPresentationIndex;
     presentationOrder = data.presentationOrder ?? presentationOrder;
+    // A refreshed phone keeps its unsubmitted work.
+    if (!headlineSubmitted && data.headlineDraft && !headlineInput) {
+      headlineInput = data.headlineDraft;
+    }
+    if (data.draft && !data.submission) {
+      if (!scriptVoiceSubmitted && data.draft.script) scriptInput = data.draft.script;
+      if (data.draft.voicePresetId) selectedVoicePresetId = data.draft.voicePresetId;
+      if (data.draft.media) selectedMedia = data.draft.media;
+      if (!logoSubmitted) logoDesign = parseIconDesign(data.draft.logoDesign) ?? logoDesign;
+    }
+    // G45-4: restore a vote already cast before the refresh.
+    if (data.votedFor) {
+      myVote = data.votedFor;
+      voteConfirmed = true;
+    }
     applySubmission(data.submission);
   }
 
@@ -689,7 +722,10 @@
       room.onMessage("news_broadcast_sync", onSync),
     ];
 
-    room.send("game_input", { action: "nb_request_sync" });
+    // Resync after a refresh: the server replays the current stage snapshot
+    // (voting entries, presentation, results…) then this phone's private
+    // state (drafts, submitted flags, its vote).
+    requestRoundState(room);
   });
 
   onDestroy(() => {
@@ -761,12 +797,12 @@
         {/if}
 
         {#if headlineError}
-          <p class="text-sm text-red-400">{headlineError}</p>
+          <p class="form-error" role="alert">{headlineError}</p>
         {/if}
 
         <button
           type="button"
-          class={`w-full rounded-2xl py-3 font-bold transition-all ${canSubmitHeadline ? "bg-sky-600 text-app-primary active:scale-[0.98] active:bg-sky-500" : "bg-app-surface-alt text-app-dim"}`}
+          class="btn btn-primary btn-block"
           disabled={!canSubmitHeadline}
           on:click={submitHeadline}
         >
@@ -887,16 +923,22 @@
         {/if}
 
         {#if scriptVoiceError}
-          <p class="text-sm text-red-400">{scriptVoiceError}</p>
+          <p class="form-error" role="alert">{scriptVoiceError}</p>
         {/if}
 
         <button
           type="button"
-          class={`w-full rounded-2xl py-3 font-bold transition-all ${canSubmitScriptVoice && !scriptVoiceSubmitted ? "bg-fuchsia-600 text-app-primary active:scale-[0.98] active:bg-fuchsia-500" : "bg-app-surface-alt text-app-dim"}`}
-          disabled={!canSubmitScriptVoice || scriptVoiceSubmitted}
+          class="btn btn-primary btn-block"
+          disabled={!canSubmitScriptVoice || scriptVoiceSubmitted || scriptVoiceSubmitting}
+          aria-busy={scriptVoiceSubmitting}
           on:click={submitScriptVoice}
         >
-          {scriptVoiceSubmitted ? "Script Locked" : "Submit Script + Voice"}
+          {#if scriptVoiceSubmitting}
+            <span class="spinner !h-5 !w-5 !border-2" aria-hidden="true"></span>
+            Sending to the newsroom…
+          {:else}
+            {scriptVoiceSubmitted ? "Script Locked" : "Submit Script + Voice"}
+          {/if}
         </button>
       </div>
     </div>
@@ -945,7 +987,7 @@
             />
             <button
               type="button"
-              class={`rounded-2xl px-4 py-3 font-bold sm:flex-shrink-0 ${mediaSearchQuery.trim().length >= 2 ? "bg-sky-600 text-app-primary active:bg-sky-500" : "bg-app-surface-dim text-app-muted"}`}
+              class="btn btn-secondary sm:flex-shrink-0"
               disabled={mediaSearchQuery.trim().length < 2 || gifSelected}
               on:click={runMediaSearch}
             >Search</button>
@@ -1003,7 +1045,7 @@
         {#if selectedMedia && selectedMedia.providerAssetId !== FALLBACK_MEDIA.providerAssetId && !gifSelected}
           <button
             type="button"
-            class={`w-full rounded-2xl py-3 font-bold transition-all active:scale-[0.98] ${selectedMedia ? "bg-sky-600 text-app-primary active:bg-sky-500" : "bg-app-surface-alt text-app-dim"}`}
+            class="btn btn-primary btn-block"
             disabled={!selectedMedia || gifSelected}
             on:click={submitGif}
           >
@@ -1065,7 +1107,7 @@
 
         <button
           type="button"
-          class={`w-full rounded-2xl py-3 font-bold transition-all ${!logoSubmitted ? "bg-violet-600 text-app-primary active:scale-[0.98] active:bg-violet-500" : "bg-app-surface-alt text-app-dim"}`}
+          class="btn btn-primary btn-block"
           disabled={logoSubmitted}
           on:click={submitLogo}
         >

@@ -397,3 +397,25 @@
     </div>
   {/if}
 </div>
+
+<style>
+  /* Light-mode contrast: global `.light .text-<colour>-<50..300>` rules
+     (!important) darken these tints for light surfaces, but this game keeps
+     its dark western palette in light mode, so they ended up dark-on-dark.
+     Restore the light tints inside the game root (higher specificity wins). */
+  :global(.light) .western-standoff-theme :global(.text-amber-50) { color: #fffbeb !important; }
+  :global(.light) .western-standoff-theme :global(.text-amber-100) { color: #fef3c7 !important; }
+  :global(.light) .western-standoff-theme :global(.text-amber-200) { color: #fde68a !important; }
+  :global(.light) .western-standoff-theme :global(.text-amber-300) { color: #fcd34d !important; }
+  :global(.light) .western-standoff-theme :global(.text-yellow-100) { color: #fef9c3 !important; }
+  :global(.light) .western-standoff-theme :global(.text-yellow-200) { color: #fef08a !important; }
+  :global(.light) .western-standoff-theme :global(.text-yellow-300) { color: #fde047 !important; }
+  :global(.light) .western-standoff-theme :global(.text-green-100) { color: #dcfce7 !important; }
+  :global(.light) .western-standoff-theme :global(.text-green-200) { color: #bbf7d0 !important; }
+  :global(.light) .western-standoff-theme :global(.text-green-300) { color: #86efac !important; }
+  :global(.light) .western-standoff-theme :global(.text-red-200) { color: #fecaca !important; }
+  :global(.light) .western-standoff-theme :global(.text-red-300) { color: #fca5a5 !important; }
+  :global(.light) .western-standoff-theme :global(.text-red-400) { color: #f87171 !important; }
+  :global(.light) .western-standoff-theme :global(.text-orange-200) { color: #fed7aa !important; }
+  :global(.light) .western-standoff-theme :global(.text-cyan-200) { color: #a5f3fc !important; }
+</style>

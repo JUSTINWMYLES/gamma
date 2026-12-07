@@ -18,7 +18,6 @@
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
-  import { requestRoundState } from "../roundStateSync";
   import MedicalStoryBodyModel from "../../components/MedicalStoryBodyModel.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
 
@@ -97,6 +96,10 @@
   // ── Phase result ─────────────────────────────────────────────────────
   let phaseResults: PhaseResult[] = [];
   let phaseWinner: PhaseResult | null = null;
+  /** G43-1: every tied first-place entry (empty when nobody voted). */
+  let tiedWinners: PhaseResult[] = [];
+  /** Phases whose points were already added (a resync replays the result). */
+  let bonusAppliedPhases = new Set<string>();
   let phasePoints: Record<string, number> = {};
 
   // ── Round recap ──────────────────────────────────────────────────────
@@ -191,9 +194,11 @@
     phaseHistory = [];
     phaseResults = [];
     phaseWinner = null;
+    tiedWinners = [];
     phasePoints = {};
     phaseWinners = {};
     liveRoundScoreBonuses = {};
+    bonusAppliedPhases = new Set();
     revealedPhaseWinners = new Set();
     revealedRecapPhases = new Set();
     captureRoundStartScores();
@@ -296,6 +301,7 @@
     phase: typeof currentPhase;
     results: typeof phaseResults;
     phaseWinner: typeof phaseWinner;
+    phaseWinners?: PhaseResult[];
     points: Record<string, number>;
     scene3dPlaceholder?: { type: string; description: string };
     history?: PhaseHistoryEntry[];
@@ -304,8 +310,13 @@
     currentPhase = data.phase;
     phaseResults = data.results;
     phaseWinner = data.phaseWinner;
+    tiedWinners = data.phaseWinners ?? (data.phaseWinner ? [data.phaseWinner] : []);
     phasePoints = data.points;
-    addLiveRoundScoreBonuses(data.points);
+    // GX-02: the server may replay this result to a (re)joined TV — idempotent.
+    if (!bonusAppliedPhases.has(data.phase)) {
+      bonusAppliedPhases.add(data.phase);
+      addLiveRoundScoreBonuses(data.points);
+    }
     scene3dPlaceholder = data.scene3dPlaceholder ?? null;
     phaseHistory = data.history ?? phaseHistory;
 
@@ -323,11 +334,14 @@
     history?: PhaseHistoryEntry[];
     recapTimeline?: RecapTimelineEntry[];
   }) {
+    // GX-02: a replayed recap (resync push) must not restart the reveal.
+    const alreadyShowingRecap = subPhase === "round_recap" && recapTimer !== null;
     subPhase = "round_recap";
     phaseWinners = data.phaseWinners;
     liveRoundScoreBonuses = { ...data.scores };
     phaseHistory = data.history ?? phaseHistory;
     recapTimeline = data.recapTimeline ?? [];
+    if (alreadyShowingRecap) return;
     recapStartTime = Date.now();
     revealedRecapPhases = new Set();
 
@@ -432,9 +446,8 @@
   // ── Lifecycle ────────────────────────────────────────────────────────
 
   onMount(() => {
-    // M21 (theme #1): a TV that remounted mid-round missed the phase
-    // broadcasts; ask the server to re-send the current phase.
-    requestRoundState(room);
+    // GX-02: displays never send messages. A TV that (re)joined mid-round
+    // gets the current phase pushed by the server shortly after it joins.
 
     unsubs = [
       room.onMessage("ms_role_phase", onRolePhase),
@@ -660,9 +673,35 @@
       <!-- ── Phase result ───────────────────────────────────────── -->
       <div class="text-center space-y-6 w-full max-w-3xl">
         <p class="text-6xl">{phaseIcons[currentPhase]}</p>
-        <h2 class="text-3xl font-black text-emerald-400">{phaseLabels[currentPhase]} — Winner!</h2>
+        <h2 class="text-3xl font-black text-emerald-400">
+          {phaseLabels[currentPhase]} — {tiedWinners.length > 1 ? "It's a Tie!" : tiedWinners.length === 1 ? "Winner!" : "No Winner"}
+        </h2>
 
-        {#if phaseWinner}
+        {#if tiedWinners.length > 1}
+          <div class="w-full max-w-5xl mx-auto space-y-4">
+            <p class="text-lg text-amber-300 font-bold">
+              {tiedWinners.length}-way tie at {tiedWinners[0].voteCount} vote{tiedWinners[0].voteCount !== 1 ? 's' : ''} — every tied entry scores
+            </p>
+            <div class="grid gap-4" style="grid-template-columns: repeat({Math.min(tiedWinners.length, 3)}, minmax(0, 1fr));">
+              {#each tiedWinners as winner (winner.playerId)}
+                <div class="bg-gradient-to-br from-amber-900/50 to-yellow-900/50 border-2 border-amber-500 rounded-2xl p-6 text-left">
+                  <p class="text-xl font-bold text-app-primary mb-2 break-words">"{winner.text}"</p>
+                  {#if winner.bodyPart}
+                    <p class="text-base text-amber-200">📍 {winner.bodyPart}</p>
+                  {/if}
+                  {#if winner.action}
+                    <p class="text-base text-amber-200">⚡ {winner.action}</p>
+                  {/if}
+                  {#if winner.tests && winner.tests.length > 0}
+                    <p class="text-base text-amber-200">🧪 {winner.tests.join(", ")}</p>
+                  {/if}
+                  <p class="text-base text-app-secondary mt-2">by {getPlayerName(winner.playerId)}</p>
+                  <p class="text-lg text-amber-300 font-bold mt-1">+{phasePoints[winner.playerId] ?? 0} pts</p>
+                </div>
+              {/each}
+            </div>
+          </div>
+        {:else if phaseWinner}
           <div
             class="grid gap-6 items-center w-full max-w-5xl mx-auto"
             style={phaseHasBodyModel(currentPhase) && phaseWinner.bodyPart ? "grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);" : ""}
@@ -692,6 +731,8 @@
               </p>
             </div>
           </div>
+        {:else if phaseResults.length > 0}
+          <p class="text-xl text-app-muted">No votes were cast, so nobody wins this phase.</p>
         {:else}
           <p class="text-xl text-app-muted">No submissions this phase.</p>
         {/if}

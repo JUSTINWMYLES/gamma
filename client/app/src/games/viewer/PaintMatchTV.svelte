@@ -15,7 +15,6 @@
   import type { RoomState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
-  import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
   export let state: RoomState;
@@ -51,10 +50,9 @@
       timeLeft = Math.max(0, state.roundDurationSecs - elapsed);
     }, 200);
 
-    // M21 (theme #1): if this TV remounted mid-round (page refresh), the one-shot
-    // `color_target` broadcast has already fired. Ask the server to re-send it
-    // so the target doesn't sit blank.
-    requestRoundState(room);
+    // GX-02: displays never send messages. If this TV (re)joined mid-round,
+    // the server pushes the round snapshot (target colour, submit count,
+    // results) to it shortly after it joins — handled by the listeners below.
 
     unsubs.push(room.onMessage("color_target", (msg: { roundId: number; targetRGB: [number, number, number] }) => {
       targetRGB = msg.targetRGB;
@@ -74,6 +72,7 @@
       rankings: typeof rankings;
     }) => {
       rankings = msg.rankings;
+      if (msg.targetRGB) targetRGB = msg.targetRGB;
       showResults = true;
     }));
 
