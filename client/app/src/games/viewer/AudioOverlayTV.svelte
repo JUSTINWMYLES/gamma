@@ -99,6 +99,8 @@
 
   // ── Playback phase ──────────────────────────────────────────────
 
+  /** Entry currently in playback (to recognise a repeat state push). */
+  let playbackPlayerId = "";
   let playbackName = "";
   let playbackGifUrl = "";
   let playbackGifLabel = "";
@@ -289,8 +291,16 @@
     introDurationMs: number;
     postDurationMs: number;
   }) {
+    // A TV that just joined gets the round state twice (~1.5 s and ~4 s in).
+    // Once the intro is over, the second push carries no audio; restarting
+    // here used to stop the clip the first push started, leaving the TV
+    // silent for the rest of the entry. Keep playing the same entry.
+    const hasAudio = !!(data.audioClipPath || data.audioBase64);
+    if (subPhase === "playback" && data.playerId === playbackPlayerId && !hasAudio) return;
+
     subPhase = "playback";
     stopAudio();
+    playbackPlayerId = data.playerId;
     playbackName = data.playerName;
     playbackGifUrl = data.gifUrl;
     playbackGifLabel = data.gifLabel;
@@ -313,6 +323,7 @@
 
   function onPlaybackDone() {
     subPhase = "playback_done";
+    playbackPlayerId = "";
     stopAudio();
     playbackName = "";
     playbackGifUrl = "";

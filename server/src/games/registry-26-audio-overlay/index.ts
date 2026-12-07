@@ -454,6 +454,12 @@ export default class AudioOverlayGame extends BaseGame {
   private roundSync: RoundSyncSnapshot | null = null;
   /** G26-3: per-player GIF search throttle / coalescing state (this round). */
   private readonly gifSearchStates = new Map<string, GifSearchState>();
+  /**
+   * oldId → newId for players who refreshed this round. Phones that didn't
+   * refresh still hold the old id in their cached ballot, so votes for it
+   * are resolved through here (as Lowball and Wanted Ad do).
+   */
+  private idAliases = new Map<string, string>();
   /** GIF search backend (a field so tests can stub the network). */
   private gifSearch: (query: string) => Promise<GifSearchResult> = searchKlipyGifs;
   // S16: wait-loop poll intervals + fallback timeouts are not self-guarded against
@@ -832,8 +838,26 @@ export default class AudioOverlayGame extends BaseGame {
             : remapSessionId(this.roundSync.viewPayload, oldId, newId),
       };
     }
-    // A refreshed phone starts a fresh search session.
-    this._clearGifSearchState(oldId);
+    this.idAliases.set(oldId, newId);
+    for (const [from, to] of this.idAliases) {
+      if (to === oldId) this.idAliases.set(from, newId);
+    }
+
+    // Carry the search quota and spacing over (a reconnect used to grant a
+    // fresh 30 searches with no throttle). The pending query and its timer
+    // are dropped: an in-flight reply goes to the old id anyway.
+    const searchState = this.gifSearchStates.get(oldId);
+    if (searchState) {
+      if (searchState.timer) clearTimeout(searchState.timer);
+      this.gifSearchStates.delete(oldId);
+      this.gifSearchStates.set(newId, {
+        inFlight: false,
+        lastStartedAt: searchState.lastStartedAt,
+        pending: null,
+        timer: null,
+        count: searchState.count,
+      });
+    }
 
     if (!this.session) return;
 
@@ -1010,6 +1034,7 @@ export default class AudioOverlayGame extends BaseGame {
   private _resetRoundState(): void {
     this.session = null;
     this.roundSync = null;
+    this.idAliases.clear();
     this._clearGifSearchStates();
     // The previous round has finished, so its wait timers are all stale (a
     // leftover category fallback used to null the next round's resolver).
@@ -1365,7 +1390,8 @@ export default class AudioOverlayGame extends BaseGame {
     }
   }
 
-  private _handleVote(client: Client, targetId: unknown): void {
+  private _handleVote(client: Client, rawTargetId: unknown): void {
+    const targetId = typeof rawTargetId === "string" ? (this.idAliases.get(rawTargetId) ?? rawTargetId) : rawTargetId;
     const sessionId = client.sessionId;
     const session = this.session;
     if (!session) return;

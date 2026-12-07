@@ -683,6 +683,32 @@ describe("Phone status restore on refresh", () => {
     expect(sentOf(p1, "vote_confirmed")).toEqual([{ targetId: "p2" }]);
   });
 
+  it("a vote naming a player's pre-refresh id counts for them", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      stage: "voting",
+      assignments: new Map([
+        ["p1", createAssignment("p1", "Alex", { hasAudio: true })],
+        ["p2", createAssignment("p2", "Blair", { hasAudio: true })],
+      ]),
+      votingEligibleVoterIds: new Set(["p1", "p2", "p3"]),
+      votes: new Map(),
+    });
+    // p2 refreshes during voting; p3's ballot still says "p2".
+    migratePlayer(room, "p2", "p2b");
+    game.onPlayerReconnected("p2", "p2b", getClient(room, "p2b"));
+    const p3 = getClient(room, "p3");
+    game.handleInput(p3, { action: "vote", targetId: "p2" });
+    expect(sentOf(p3, "vote_rejected")).toEqual([]);
+    expect(sentOf(p3, "vote_confirmed")).toEqual([{ targetId: "p2b" }]);
+    expect(game.session.votes.get("p3")).toBe("p2b");
+    // ...and p2b still can't vote for themselves via the old id.
+    const p2b = getClient(room, "p2b");
+    game.handleInput(p2b, { action: "vote", targetId: "p2" });
+    expect(sentOf(p2b, "vote_rejected")).toEqual([{ reason: "invalid_target" }]);
+  });
+
   it("re-confirms a repeated vote instead of ignoring it", () => {
     const room = createRoomStub(["p1", "p2", "p3"]);
     const game = new AudioOverlayGame(room) as any;
@@ -935,6 +961,28 @@ describe("G26-3: GIF search throttle, cache and label validation", () => {
     }
     expect(game.gifSearch).toHaveBeenCalledTimes(30);
     expect(sentOf(p1, "gif_search_results").at(-1)).toEqual({ gifs: [], query: "query 30", error: "rate_limited" });
+  });
+
+  it("a reconnect doesn't reset the search quota", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.gifSearch = vi.fn(async () => ({ ok: true, gifs: [] }));
+    game.session = createSession({ stage: "gif_selection" });
+
+    for (let i = 0; i < 30; i++) {
+      game.handleInput(getClient(room, "p1"), { action: "search_gifs", query: `query ${i}` });
+      await vi.advanceTimersByTimeAsync(1_100);
+    }
+    expect(game.gifSearch).toHaveBeenCalledTimes(30);
+
+    migratePlayer(room, "p1", "p1b");
+    game.onPlayerReconnected("p1", "p1b", getClient(room, "p1b"));
+    const p1b = getClient(room, "p1b");
+    game.handleInput(p1b, { action: "search_gifs", query: "one more" });
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(game.gifSearch).toHaveBeenCalledTimes(30);
+    expect(sentOf(p1b, "gif_search_results").at(-1)).toEqual({ gifs: [], query: "one more", error: "rate_limited" });
   });
 
   it("drops unsafe URLs and sanitises labels from the GIF backend", async () => {
