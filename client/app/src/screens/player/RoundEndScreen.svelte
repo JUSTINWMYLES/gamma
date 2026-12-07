@@ -18,28 +18,46 @@
     if (g.includes("dont-get-caught")) return "You evaded the guards!";
     if (g.includes("shave-the-yak")) return "Nice shaving!";
     if (g.includes("odd-one-out")) return "You survived the vote!";
-    if (g.includes("audio-overlay")) return "Round complete!";
     if (g.includes("lowball")) return "Bids are in!";
     return "Round complete!";
   }
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-6 p-6" data-testid="phone-round-end">
-  <h2 class="text-3xl font-black text-indigo-400">{roundLabel} End</h2>
-  <div class="text-center">
-    <p class="text-app-muted text-sm">Your score</p>
-    <p class="text-5xl font-black">{me?.score ?? 0}</p>
+<div class="relative z-10 flex flex-1 flex-col items-center justify-center gap-6 p-6" data-testid="phone-round-end">
+  <div class="text-center animate-rise-in">
+    <p class="eyebrow">{roundLabel} complete</p>
+    <h2 class="mt-1 text-3xl font-extrabold tracking-tight text-app-primary">
+      {me?.isEliminated ? getRoundMessage(game, true) : getRoundMessage(game, false)}
+    </h2>
   </div>
-  {#if me?.isEliminated}
-    <p class="text-red-400 font-semibold">{getRoundMessage(game, true)}</p>
-  {:else}
-    <p class="text-green-400 font-semibold">{getRoundMessage(game, false)}</p>
-  {/if}
-  {#if isLastRound}
-    <p class="text-yellow-400 font-bold text-lg">That's the last round — game over!</p>
-  {:else if state.isPracticeRound}
-    <p class="text-app-muted text-sm">Scored rounds start next.</p>
-  {:else}
-    <p class="text-app-muted text-sm">Get ready for round {state.currentRound + 1}...</p>
-  {/if}
+
+  <div class="panel w-full max-w-xs p-6 text-center animate-rise-in" style="animation-delay: 80ms">
+    <p class="eyebrow">Your score</p>
+    <p class="score wordmark">{me?.score ?? 0}</p>
+    {#if me?.isEliminated}
+      <span class="chip mt-2 !border-red-500/40 !text-red-400">Out this round</span>
+    {/if}
+  </div>
+
+  <p class="text-center text-sm font-semibold text-app-muted" role="status">
+    {#if isLastRound}
+      That was the last round — final scores next!
+    {:else if state.isPracticeRound}
+      Practice done — scored rounds start next.
+    {:else}
+      Get ready for round {state.currentRound + 1}…
+    {/if}
+  </p>
 </div>
+
+<style>
+  .score {
+    font-size: 4.5rem;
+    line-height: 1;
+    margin-top: 0.25rem;
+    background-image: var(--brand-gradient);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+</style>

@@ -46,6 +46,19 @@
   let transitionTimer: ReturnType<typeof setTimeout> | null = null;
   let slideProgress = 0; // 0-1 progress through current slide
 
+  // CLI-15 (WCAG 2.2.2): phones can pause the auto-advance, and it starts
+  // paused for people who ask for reduced motion. The TV (display-only, no
+  // one interacts with it) keeps advancing.
+  const prefersReducedMotion =
+    typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  let paused = mode === "player" && prefersReducedMotion;
+
+  function togglePaused() {
+    paused = !paused;
+    if (paused) clearAutoAdvance();
+    else scheduleAutoAdvance();
+  }
+
   $: slide = slides[currentIndex] ?? slides[0];
   $: isLastSlide = currentIndex === slides.length - 1;
   $: headingSize = scale === "large" ? "text-6xl" : "text-3xl";
@@ -84,8 +97,8 @@
     clearAutoAdvance();
     slideProgress = 0;
 
-    // Don't auto-advance on the last slide
-    if (isLastSlide) return;
+    // Don't auto-advance on the last slide, or while paused.
+    if (isLastSlide || paused) return;
 
     const startTime = Date.now();
     progressTimer = setInterval(() => {
@@ -186,25 +199,45 @@
   {/if}
 
   <!-- Bottom area: dots + button/counter -->
-  <div class="absolute bottom-0 inset-x-0 z-20 flex flex-col items-center gap-4 pb-6 px-6">
+  <div class="absolute bottom-0 inset-x-0 z-20 flex flex-col items-center gap-3 px-6 pb-[calc(env(safe-area-inset-bottom)+1.5rem)]">
     <!-- Progress dots -->
     {#if slides.length > 1}
-      <div class="flex gap-2 items-center">
+      <div class="flex items-center">
         {#each Array.from(slides.keys()) as i}
+          <!-- CLI-16: 44px hit area around a small visual dot. -->
           <button
-            class="{dotSize} rounded-full transition-all duration-300 {i === currentIndex
+            type="button"
+            class="flex h-11 w-8 items-center justify-center"
+            on:click={() => goToSlide(i)}
+            aria-label="Go to slide {i + 1}"
+            aria-current={i === currentIndex ? "step" : undefined}
+          >
+            <span class="{dotSize} block rounded-full transition-all duration-300 {i === currentIndex
               ? 'bg-app-inverse scale-125'
               : i < currentIndex
                 ? 'bg-white/60'
-                : 'bg-white/25'}"
-            on:click={() => goToSlide(i)}
-            aria-label="Go to slide {i + 1}"
-          ></button>
+                : 'bg-white/25'}"></span>
+          </button>
         {/each}
+        {#if mode === "player" && !isLastSlide}
+          <button
+            type="button"
+            class="ml-1 flex h-11 w-11 items-center justify-center rounded-full text-white/80 hover:text-white"
+            on:click={togglePaused}
+            aria-label={paused ? "Play slideshow" : "Pause slideshow"}
+            aria-pressed={paused}
+          >
+            {#if paused}
+              <svg viewBox="0 0 20 20" fill="currentColor" class="h-5 w-5" aria-hidden="true"><path d="M6.3 2.84A1.5 1.5 0 0 0 4 4.11v11.78a1.5 1.5 0 0 0 2.3 1.27l9.344-5.891a1.5 1.5 0 0 0 0-2.538L6.3 2.841Z"/></svg>
+            {:else}
+              <svg viewBox="0 0 20 20" fill="currentColor" class="h-5 w-5" aria-hidden="true"><path d="M5.75 3a.75.75 0 0 0-.75.75v12.5c0 .414.336.75.75.75h1.5a.75.75 0 0 0 .75-.75V3.75A.75.75 0 0 0 7.25 3h-1.5ZM12.75 3a.75.75 0 0 0-.75.75v12.5c0 .414.336.75.75.75h1.5a.75.75 0 0 0 .75-.75V3.75a.75.75 0 0 0-.75-.75h-1.5Z"/></svg>
+            {/if}
+          </button>
+        {/if}
       </div>
 
       <!-- Auto-advance progress bar (thin line under dots, only on non-last slides) -->
-      {#if !isLastSlide}
+      {#if !isLastSlide && !paused}
         <div class="w-32 h-0.5 bg-white/10 rounded-full overflow-hidden">
           <div
             class="h-full bg-white/40 rounded-full transition-all"
@@ -217,15 +250,14 @@
     <!-- Player mode: Got it! button -->
     {#if mode === "player"}
       {#if isReady}
-        <div class="w-full max-w-xs py-4 rounded-xl text-lg font-bold
-          bg-green-700/80 text-green-200 text-center backdrop-blur-sm">
-          Ready! Waiting for others...
+        <div class="w-full max-w-xs py-4 rounded-2xl text-lg font-bold
+          bg-green-700/85 text-white text-center backdrop-blur-sm" role="status">
+          Ready! Waiting for others…
         </div>
       {:else}
         <button
-          class="w-full max-w-xs py-4 rounded-xl text-lg font-bold
-            bg-white/20 backdrop-blur-sm text-app-primary border border-white/30
-            hover:bg-white/30 active:bg-white/40 active:scale-95 transition-all"
+          type="button"
+          class="btn btn-lg btn-block max-w-xs !bg-white !text-[#16141f] shadow-xl"
           on:click={handleConfirm}
           data-testid="got-it-btn"
         >
@@ -237,7 +269,7 @@
     <!-- Viewer mode: ready counter -->
     {#if mode === "viewer"}
       <div class="flex items-center gap-4 text-white/70">
-        <div class="w-6 h-6 rounded-full border-3 border-white/50 border-t-transparent animate-spin"></div>
+        <div class="w-6 h-6 rounded-full border-[3px] border-white/50 border-t-transparent animate-spin"></div>
         <p class="{scale === 'large' ? 'text-xl' : 'text-base'}">
           Waiting for players...
           <span class="text-app-primary font-bold">{readyCount}/{totalCount}</span>

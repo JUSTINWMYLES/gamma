@@ -1,109 +1,112 @@
 <script lang="ts">
   import type { PlayerState } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import TvStandings from "../../components/TvStandings.svelte";
+  import { displayRank } from "../../lib/ranking";
   export let sortedPlayers: PlayerState[];
 
-  const TV_STANDINGS_LIMIT = 5;
-
   $: allTied = sortedPlayers.length > 1 && sortedPlayers.every((p) => p.score === sortedPlayers[0].score);
-
-  // Top-3 podium data (bar chart)
   $: top3 = sortedPlayers.slice(0, 3);
-  $: maxScore = top3[0]?.score ?? 1;
-
-  function rankNumber(index: number, players: PlayerState[]): number {
-    let rank = 1;
-    for (let i = 0; i < index; i++) {
-      if (players[i].score > players[index].score) rank++;
-    }
-    return rank;
-  }
-
-  function ordinal(rank: number): string {
-    if (rank === 1) return "1st";
-    if (rank === 2) return "2nd";
-    if (rank === 3) return "3rd";
-    return `${rank}th`;
-  }
-
-  function rankBadge(rank: number): string {
-    if (rank === 1) return "🥇";
-    if (rank === 2) return "🥈";
-    if (rank === 3) return "🥉";
-    return `#${rank}`;
-  }
-
-  // Heights as % of the podium column (1st = 100%, others proportional, min 20%)
-  function barHeight(score: number): number {
-    if (maxScore === 0) return 20;
-    return Math.max(20, Math.round((score / maxScore) * 100));
-  }
+  $: maxScore = top3[0]?.score ?? 0;
+  $: winners = sortedPlayers.filter((p) => p.score === maxScore);
 
   // Podium display order: 2nd, 1st, 3rd (left-to-right on stage)
   $: podiumOrder = [top3[1], top3[0], top3[2]].filter(Boolean) as PlayerState[];
 
-  // C5: bar/label colors must be keyed off the player's resolved RANK, not the
-  // fixed visual slot — otherwise two players tied for 1st render as gold + silver
-  // while both badges read "🥇 1st".
-  function podiumColor(rank: number): string {
-    if (rank === 1) return "bg-yellow-400";
-    if (rank === 2) return "bg-gray-400";
-    if (rank === 3) return "bg-amber-600";
-    return "bg-gray-600";
-  }
-  function podiumLabelColor(rank: number): string {
-    if (rank === 1) return "text-yellow-300";
-    if (rank === 2) return "text-gray-300";
-    if (rank === 3) return "text-amber-400";
-    return "text-gray-400";
+  // Heights as % of the podium column (1st = 100%, others proportional, min 22%)
+  function barHeight(score: number): number {
+    if (maxScore <= 0) return 22;
+    return Math.max(22, Math.round((score / maxScore) * 100));
   }
 
-  $: topFinalists = sortedPlayers.slice(0, TV_STANDINGS_LIMIT);
+  // C5: colours follow the player's resolved RANK, not the visual slot, so
+  // two players tied for first both get gold.
+  const PODIUM: Record<number, { bar: string; label: string; medal: string }> = {
+    1: { bar: "linear-gradient(180deg, #fde68a, #f59e0b)", label: "1st", medal: "🥇" },
+    2: { bar: "linear-gradient(180deg, #e5e7eb, #9ca3af)", label: "2nd", medal: "🥈" },
+    3: { bar: "linear-gradient(180deg, #fdba74, #c2410c)", label: "3rd", medal: "🥉" },
+  };
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" data-testid="game-over-screen">
-  <h1 class="text-6xl font-black text-yellow-400">{allTied ? "It's a Tie!" : "Game Over!"}</h1>
+<div class="relative z-10 flex flex-1 flex-col items-center justify-center gap-[2.5vh] px-[4vw] py-[5vh]" data-testid="game-over-screen">
+  <div class="text-center">
+    <p class="eyebrow !text-[clamp(0.9rem,2.2vh,1.3rem)]">Game over</p>
+    <h1 class="mt-1 text-[clamp(2.25rem,7.5vh,4.75rem)] font-extrabold leading-tight tracking-tight text-gradient-brand">
+      {#if allTied}
+        It's a tie!
+      {:else if winners.length > 1}
+        {winners.map((w) => w.name).join(" & ")} tie for the win!
+      {:else}
+        {winners[0]?.name ?? "?"} wins!
+      {/if}
+    </h1>
+  </div>
 
   {#if top3.length > 0}
-    <!-- Podium bar chart -->
-    <div class="flex items-end justify-center gap-6 h-64 w-full max-w-xl">
-      {#each podiumOrder as p, slot}
-        {@const sourceIndex = sortedPlayers.findIndex((sp) => sp.id === p.id)}
-        {@const resolvedRank = sourceIndex >= 0 ? rankNumber(sourceIndex, sortedPlayers) : slot + 1}
-        {@const h = barHeight(p.score)}
-        <div class="flex flex-col items-center justify-end gap-2 flex-1">
-          <!-- Name + score above bar -->
-          <PlayerIcon player={p} size={40} />
-          <p class="font-bold text-center text-sm leading-tight {podiumLabelColor(resolvedRank)}">{p.name}</p>
-          <p class="font-mono text-lg font-black {podiumLabelColor(resolvedRank)}">{p.score}</p>
-          <!-- The bar -->
-          <div
-            class="w-full rounded-t-xl {podiumColor(resolvedRank)} transition-all duration-700"
-            style="height: {h}%;"
-          ></div>
-          <!-- Podium label below -->
-          <p class="text-sm font-bold {podiumLabelColor(resolvedRank)}">{rankBadge(resolvedRank)} {ordinal(resolvedRank)}</p>
+    <div class="podium" aria-label="Podium">
+      {#each podiumOrder as p (p.id)}
+        {@const rank = displayRank(sortedPlayers, sortedPlayers.findIndex((sp) => sp.id === p.id))}
+        {@const style = PODIUM[rank] ?? PODIUM[3]}
+        <div class="podium-col">
+          <PlayerIcon player={p} size={52} />
+          <p class="podium-name">{p.name}</p>
+          <p class="podium-score">{p.score}</p>
+          <div class="podium-bar" style="height: {barHeight(p.score)}%; background: {style.bar};">
+            <span>{style.medal} {style.label}</span>
+          </div>
         </div>
       {/each}
     </div>
   {/if}
 
-  <div class="w-full max-w-md space-y-2">
-    <p class="text-center text-sm uppercase tracking-widest text-app-faint">Top 5 Final Standings</p>
-    {#each topFinalists as p, i}
-      {@const resolvedRank = rankNumber(i, sortedPlayers)}
-      <div class="flex items-center gap-4 bg-app-surface-alt rounded-xl px-6 py-3">
-        <span class="text-2xl w-10 text-center">{rankBadge(resolvedRank)}</span>
-        <PlayerIcon player={p} size={32} />
-        <span class="flex-1 font-semibold">{p.name}</span>
-        <span class="font-mono text-xl">{p.score}</span>
-      </div>
-    {/each}
-  </div>
-
-  {#if sortedPlayers.length > TV_STANDINGS_LIMIT}
-    <p class="text-sm text-app-faint">Full standings are available on the players' phones.</p>
+  {#if sortedPlayers.length > 3}
+    <TvStandings players={sortedPlayers} limit={5} highlightLeader={false} />
   {/if}
 
-  <p class="mt-2 text-sm text-app-faint">Use the host phone to continue.</p>
+  <p class="text-[clamp(0.85rem,1.9vh,1.1rem)] font-semibold text-app-muted">The host continues from their phone.</p>
 </div>
+
+<style>
+  .podium {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 2vw;
+    width: min(90vw, 46rem);
+    height: 32vh;
+  }
+  .podium-col {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.6vh;
+    height: 100%;
+    min-width: 0;
+  }
+  .podium-name {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: clamp(0.95rem, 2.3vh, 1.4rem);
+    font-weight: 800;
+    color: var(--text-primary);
+  }
+  .podium-score { font-size: clamp(1rem, 2.6vh, 1.6rem); font-weight: 800; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  .podium-bar {
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    width: 100%;
+    min-height: 3rem;
+    padding-top: 0.8vh;
+    border-radius: 14px 14px 4px 4px;
+    box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.6);
+    animation: grow 800ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    transform-origin: bottom;
+  }
+  .podium-bar span { font-size: clamp(0.9rem, 2.2vh, 1.3rem); font-weight: 800; color: #1c1305; }
+  @keyframes grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+</style>
