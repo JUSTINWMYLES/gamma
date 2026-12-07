@@ -110,10 +110,13 @@
     }, SLIDE_DURATION_MS);
   }
 
+  // Stops the auto-advance only. A crossfade already under way must finish:
+  // cancelling it here (as pause/play did) left isTransitioning stuck at
+  // true, so the slide stayed faded out and the arrows and dots stopped
+  // working until "Got it".
   function clearAutoAdvance() {
     if (autoAdvanceTimer) { clearTimeout(autoAdvanceTimer); autoAdvanceTimer = null; }
     if (progressTimer) { clearInterval(progressTimer); progressTimer = null; }
-    if (transitionTimer) { clearTimeout(transitionTimer); transitionTimer = null; }
     slideProgress = 0;
   }
 
@@ -127,6 +130,7 @@
 
   onDestroy(() => {
     clearAutoAdvance();
+    if (transitionTimer) { clearTimeout(transitionTimer); transitionTimer = null; }
   });
 </script>
 
