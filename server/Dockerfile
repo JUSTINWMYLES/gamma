@@ -37,16 +37,17 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY server/package.json ./server/
 COPY client/app/package.json ./client/app/
-COPY client/shared/ ./client/shared/
 RUN npm ci --workspace=server --omit=dev --ignore-scripts
 
 # Copy compiled output
 COPY --from=builder /app/server/dist ./server/dist
 
 # D4: run as the non-root `node` user (uid 1000) shipped with node:alpine.
-# The server binds PORT 2567 (>1024) and writes nothing to disk, so it needs no
-# root privileges. Ensure the workdir is owned by node.
-RUN chown -R node:node /app
+# The server binds PORT 2567 (>1024) and writes nothing to disk, so the app
+# files can stay root-owned and read-only to it. SRV-27: the old
+# `chown -R node:node /app` re-wrote every file into a duplicate layer
+# (~doubling node_modules in the image); client/shared is a build-time-only
+# input and is no longer copied into the runtime stage.
 USER node
 
 EXPOSE 2567

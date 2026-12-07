@@ -195,6 +195,8 @@ export function buildAudioOverlayClipProxyPath(clipId: string): string {
   return `/api/audio-overlay/clips/${encodeURIComponent(clipId)}`;
 }
 
+let warnedDevCredentials = false;
+
 export function parseAudioOverlayObjectStoreConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): AudioOverlayObjectStoreConfig | null {
@@ -207,6 +209,19 @@ export function parseAudioOverlayObjectStoreConfig(
   );
   const parsedEndpoint = parseEndpoint(endpoint, useSSL);
   if (!parsedEndpoint) return null;
+
+  // SRV-25: the gamma/gammalocal fallback is the docker-compose dev pair.
+  // Say so loudly if a production deployment is silently running on it.
+  const hasCredentials =
+    !!readEnvString(env, "AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY") &&
+    !!readEnvString(env, "AUDIO_OVERLAY_OBJECT_STORE_SECRET_KEY");
+  if (!hasCredentials && env.NODE_ENV === "production" && !warnedDevCredentials) {
+    warnedDevCredentials = true;
+    console.warn(
+      "[audioOverlayObjectStore] AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY/SECRET_KEY are not set — " +
+        "falling back to the local development credentials. Set real credentials in production.",
+    );
+  }
 
   return {
     endpoint: `${parsedEndpoint.endPoint}:${parsedEndpoint.port}`,

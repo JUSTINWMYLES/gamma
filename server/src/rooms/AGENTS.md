@@ -1,48 +1,80 @@
 # SERVER ROOMS
 
 ## OVERVIEW
-Single Colyseus room type `"gamma_room"` implemented in `GammaRoom.ts` (763 lines). All lobby logic, game lifecycle, reconnect, and OTEL telemetry live here.
+Single Colyseus room type `"gamma_room"` implemented in `GammaRoom.ts`. Lobby
+logic, game lifecycle, reconnect/reclaim, rate limiting and OTEL telemetry live
+here; everything game-specific lives in the game plugins (`../games`).
 
 ## KEY FILES
 - `GammaRoom.ts` — the room
-- `playerNameUtils.ts` — name sanitization + comparison helpers
+- `playerNameUtils.ts` — `sanitizePlayerName` (NFKC, invisible-char stripping,
+  20 code points) + comparison helpers
 
 ## GAMMAROOM INTERNALS
 
 ### Lifecycle
 ```
-onCreate → _registerMessages → (clients join) → host selects game →
+onCreate → _tryClaimRoomCode (atomic presence claim, TTL'd) → _registerMessages →
+clients join (onAuth → onJoin) → host runs setup + selects game →
 "start_game" → _startGame() → new GameClass(this) → game.start() →
-(rounds run in BaseGame) → game.teardown() → back to lobby
+(rounds run in BaseGame) → game_over → "play_again" → next playlist game or lobby
 ```
+A game that throws is torn down and the room returns to the lobby with an
+error message (scores kept). `onUncaughtException` catches handler/clock
+errors so one bad message never crashes the process.
 
-### Important message handlers (this.onMessage)
-| Message | Handler | Notes |
-|---------|---------|-------|
-| `player_ready` | sets PlayerState.isReady | |
-| `select_game` | sets state.selectedGame; calls loadGame() for defaults | |
-| `update_config` | updates state.gameConfig fields | host only |
-| `start_game` | calls `_startGame()` | host only |
-| `game_input` | forwarded to `this.game.handleInput(client, data)` | active game only |
-| `kick_player` | removes player from room | host only |
-| `update_permissions` | updates PlayerState mic/motion flags | |
+### Message handlers
+All handlers are registered through `this._on(type, handler)`, which
+normalises the payload to a plain object (junk → `{}`) and applies the
+per-client control-message rate limit.
 
-### Join roles
-- `role: "player"` → added to `state.players`, first player becomes host
-- `role: "view_screen"` → viewer/TV client, sets `state.viewScreenSessionId`
+| Message | Who | Notes |
+|---------|-----|-------|
+| `player_ready` / `player_unready` | player | lobby + instructions |
+| `customize_player` | player | icon design stored compact (32 KB cap, strict hex colours) |
+| `update_permissions` | player | mic/motion flags |
+| `kick_player` | host | closes with 4010; name + reclaim key banned |
+| `update_setup` | host | lobby setup wizard |
+| `select_game` / `set_queue` / `clear_queue` | host | all go through `_applyGameSelection` (defaults, round bounds, bracket support) |
+| `update_config` | host | clamps to the selected game's bounds |
+| `start_game` | host | min/max players enforced |
+| `play_again` | host | advance playlist or reset to lobby |
+| `end_game_to_lobby` | host | abort the running game |
+| `game_input` | player | forwarded to `game.handleInput`; `request_round_state` → `game.requestRoundStateSync` (rate limited) |
+
+Displays (TVs) never send messages. When a display joins mid-round the room
+pushes `game.requestRoundStateSync(tv)` at +1.5 s and +4 s.
+
+### Join roles and close codes
+- `role: "player"` → `state.players`; first player becomes host.
+- `role: "view_screen"` (alias `"viewer"`) → display; tracked in
+  `viewScreenSessionIds` (capped).
+- Close / ServerError codes: 4001 origin rejected, 4002 name taken, 4004 game in
+  progress, 4006 bad role, 4008 session replaced (opened elsewhere), 4009 room
+  full, 4010 kicked, 4011 too many displays.
 
 ### Reconnect flow
-1. Colyseus `allowReconnection` (short grace window)
-2. Name-based reconnect: if new join has same name as a recently disconnected slot (within `RECONNECT_GRACE_SECONDS` env), the slot is reclaimed and `game.onPlayerReconnected?.(oldId, newId, client)` is called
+1. Colyseus `allowReconnection` with the client's reconnection token.
+2. Reclaim by name: a join with the same name *and the same per-device
+   `reclaimKey`* (client-generated, never replicated) takes the slot back — the
+   pending `allowReconnection` is rejected for real, the PlayerState and bracket
+   ids migrate, and `game.onPlayerReconnected?.(oldId, newId, client)` runs.
+   A matching key may also take over a half-open "connected" slot; the stale
+   socket is closed with 4008.
 
 ### Host selection
-- First player to join becomes host (`hostSessionId`)
-- If host leaves, host migrates to another active player
+- First player to join becomes host (`hostSessionId`).
+- If the host leaves, host passes to another active player (falling back to
+  eliminated players); a player joining a hostless room becomes host.
 
 ### Telemetry
-GammaRoom uses exported `meter`/`tracer` from `../telemetry.ts` — OTEL counters and spans are active on join, start, and game lifecycle events.
+Uses the lazily created instruments from `../telemetry.ts`. Metric attributes
+never include room codes or player names.
 
 ## ANTI-PATTERNS
-- Do not add game-specific logic to GammaRoom — put it in the game plugin (`BaseGame` subclass).
-- Always guard host-only messages with `_isHost(client)`.
-- Do not block the Colyseus event loop with synchronous heavy work — game lifecycle is async via `BaseGame.start()`.
+- Do not add game-specific logic to GammaRoom — put it in the game plugin.
+- Always guard host-only messages with `_isHost(client)` and phase checks with
+  `_requirePhase`.
+- Never hold a `Client` across an `await`; keep the sessionId and look it up in
+  `this.clients` (`_findClient`).
+- Do not block the event loop with synchronous heavy work.

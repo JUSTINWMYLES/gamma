@@ -21,7 +21,7 @@ Scope: `server/src` outside the game plugin directories (GammaRoom, schema, Base
 | SRV-12 | 🟡 | S23 "cancel old reconnection" is a no-op (`client.leave(4007)` on a closed socket) → old token still reconnects as a ghost and flips `isConnected` on the migrated slot. | `GammaRoom.ts:281-289,335-345,439-449` | ✅ |
 | SRV-13 | 🟡 | Game `onLoad`/`runRound`/`scoreRound` errors are only logged — phase stays `game_loading`/`in_round`, no teardown, no client message. | `GammaRoom.ts:1085-1096`; `BaseGame.ts:173-188` | ✅ |
 | SRV-14 | 🟡 | Same-name rejoin rejected (4002) for up to ~60 s while a half-open socket still counts as connected (12 s ping × 4). | `index.ts:152`; `GammaRoom.ts:291-293` | ✅ |
-| SRV-15 | 🟡 | Docker base image is Node 20 (EOL 2026-04-30). | `server/Dockerfile:4,31` | ☐ |
+| SRV-15 | 🟡 | Docker base image is Node 20 (EOL 2026-04-30). | `server/Dockerfile:4,31` | ✅ (Node 22, INF-33) |
 | SRV-16 | 🟡 | Rate-limit gaps: only `game_input` is limited; `request_round_state` bypasses it; unthrottled `console.warn` per rejected message; `set_queue` accepts an uncapped array and logs it. | `GammaRoom.ts:879-927,1246-1254` | ✅ |
 | SRV-17 | 🟡 | Config goes stale across queued games: `set_queue`/queue-advance skip mode validation + per-game defaults; `resolvedGameMode` never reset; `minRounds`/`maxRounds` never enforced. | `GammaRoom.ts:772-810,912-941,1105-1158` | ✅ |
 | SRV-18 | 🔵 | Name reclaim migrates only `currentMatchOpponentId`, not `state.bracket` heats/advancing/champion; 5 plugins carry their own copies. | `GammaRoom.ts:473-479` | ✅ (room-level; per-game copies tracked in GX-08) |
@@ -31,8 +31,8 @@ Scope: `server/src` outside the game plugin directories (GammaRoom, schema, Base
 | SRV-22 | 🔵 | Room-code presence keys: no TTL, non-atomic exists→set, un-awaited set/del (Redis rejection = unhandled rejection). | `GammaRoom.ts:223-238,396-398` | ✅ |
 | SRV-23 | 🔵 | `kick_player` has no ban list (instant rejoin); doesn't cancel a pending reservation; reuses close code 4001. | `GammaRoom.ts:736-755` | ✅ |
 | SRV-24 | 🔵 | Name sanitisation: non-string `name` throws; no NFKC / zero-width stripping; `.slice(0,20)` can split surrogate pairs. | `playerNameUtils.ts:1-4` | ✅ |
-| SRV-25 | 🔵 | Env drift: `AUDIO_OVERLAY_SWEEP_*` undocumented; `STATE_BACKEND=redis` with empty `REDIS_URL` silently uses memory; object store silently uses dev creds. | `index.ts:157-177`; `audioOverlayObjectStore.ts:345-424` | ☐ |
-| SRV-26 | 🔵 | Tilemap module-level mutable state shared across rooms (latent). | `utils/tilemap.ts:197-221` | ☐ |
-| SRV-27 | 🔵 | Dockerfile `chown -R` duplicates node_modules layer; `client/shared` copied but unused; `BaseGame._timers` never pruned. | `server/Dockerfile:47`; `BaseGame.ts:495-500` | ☐ |
-| SRV-28 | 🔵 | Dead code: `viewScreenSessionId`, unused `express.json()`, unused `reconnectToken`; stale `rooms/AGENTS.md` & `games/AGENTS.md`. | various | ☐ |
-| SRV-29 | 🟡 | Test gaps: malformed payloads on every handler, `_startGame` edge cases, queue flow, kick, host migration, real-Colyseus reconnect, HTTP proxies, shutdown. | `server/tests/` | ☐ |
+| SRV-25 | 🔵 | Env drift: `AUDIO_OVERLAY_SWEEP_*` undocumented; `STATE_BACKEND=redis` with empty `REDIS_URL` silently uses memory; object store silently uses dev creds. | `index.ts:157-177`; `audioOverlayObjectStore.ts:345-424` | ✅ |
+| SRV-26 | 🔵 | Tilemap module-level mutable state shared across rooms (latent). | `utils/tilemap.ts:197-221` | ✅ |
+| SRV-27 | 🔵 | Dockerfile `chown -R` duplicates node_modules layer; `client/shared` copied but unused; `BaseGame._timers` never pruned. | `server/Dockerfile:47`; `BaseGame.ts:495-500` | ✅ |
+| SRV-28 | 🔵 | Dead code: `viewScreenSessionId`, unused `express.json()`, unused `reconnectToken`; stale `rooms/AGENTS.md` & `games/AGENTS.md`. | various | ✅ (code; AGENTS.md drift tracked in DOC-07) |
+| SRV-29 | 🟡 | Test gaps: malformed payloads on every handler, `_startGame` edge cases, queue flow, kick, host migration, real-Colyseus reconnect, HTTP proxies, shutdown. | `server/tests/` | ✅ |
