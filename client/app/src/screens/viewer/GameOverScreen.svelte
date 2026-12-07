@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { PlayerState } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
-  import TvStandings from "../../components/TvStandings.svelte";
   import { displayRank } from "../../lib/ranking";
   export let sortedPlayers: PlayerState[];
 
@@ -9,6 +8,13 @@
   $: top3 = sortedPlayers.slice(0, 3);
   $: maxScore = top3[0]?.score ?? 0;
   $: winners = sortedPlayers.filter((p) => p.score === maxScore);
+
+  // A TV can't scroll, so everything has to fit on one screen. The podium
+  // already shows the top three; everyone else gets a compact tile, at most
+  // two rows of them, then a "+N more" line (phones show the full list).
+  const MAX_TILES = 6;
+  $: rest = sortedPlayers.slice(3, 3 + MAX_TILES);
+  $: hidden = Math.max(0, sortedPlayers.length - 3 - MAX_TILES);
 
   // Podium display order: 2nd, 1st, 3rd (left-to-right on stage)
   $: podiumOrder = [top3[1], top3[0], top3[2]].filter(Boolean) as PlayerState[];
@@ -27,7 +33,7 @@
   };
 </script>
 
-<div class="relative z-10 flex flex-1 flex-col items-center justify-center gap-[2.5vh] px-[4vw] py-[5vh]" data-testid="game-over-screen">
+<div class="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center gap-[2.5vh] px-[4vw] py-[4vh]" data-testid="game-over-screen">
   <div class="text-center">
     <p class="eyebrow !text-[clamp(0.9rem,2.2vh,1.3rem)]">Game over</p>
     <h1 class="mt-1 text-[clamp(2.25rem,7.5vh,4.75rem)] font-extrabold leading-tight tracking-tight text-gradient-brand">
@@ -42,7 +48,7 @@
   </div>
 
   {#if top3.length > 0}
-    <div class="podium" aria-label="Podium">
+    <div class="podium" class:with-rest={rest.length > 0} aria-label="Podium">
       {#each podiumOrder as p (p.id)}
         {@const rank = displayRank(sortedPlayers, sortedPlayers.findIndex((sp) => sp.id === p.id))}
         {@const style = PODIUM[rank] ?? PODIUM[3]}
@@ -62,8 +68,20 @@
     </div>
   {/if}
 
-  {#if sortedPlayers.length > 3}
-    <TvStandings players={sortedPlayers} limit={5} highlightLeader={false} />
+  {#if rest.length > 0}
+    <ol class="rest" aria-label="Other places">
+      {#each rest as p, i (p.id)}
+        <li class="rest-tile">
+          <span class="rest-rank">#{displayRank(sortedPlayers, i + 3)}</span>
+          <PlayerIcon player={p} size={30} />
+          <span class="rest-name">{p.name}</span>
+          <span class="rest-score">{p.score}</span>
+        </li>
+      {/each}
+    </ol>
+    {#if hidden > 0}
+      <p class="more">+{hidden} more — full standings on everyone's phone</p>
+    {/if}
   {/if}
 
   <p class="text-[clamp(0.85rem,1.9vh,1.1rem)] font-semibold text-app-muted">The host continues from their phone.</p>
@@ -78,6 +96,7 @@
     width: min(90vw, 46rem);
     height: 40vh;
   }
+  .podium.with-rest { height: 33vh; }
   .podium-col {
     flex: 1;
     display: flex;
@@ -127,5 +146,31 @@
     transform-origin: bottom;
   }
   .podium-bar span { font-size: clamp(0.9rem, 2.2vh, 1.3rem); font-weight: 800; color: #1c1305; }
+  .rest {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 1vh 1.2vw;
+    width: min(92vw, 60rem);
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .rest-tile {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    width: calc((100% - 2.4vw) / 3);
+    min-width: 0;
+    padding: 0.8vh 1rem;
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-default);
+    font-size: clamp(0.9rem, 2.2vh, 1.3rem);
+  }
+  .rest-rank { font-weight: 800; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+  .rest-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; color: var(--text-primary); }
+  .rest-score { font-weight: 800; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+  .more { font-size: clamp(0.85rem, 1.8vh, 1.05rem); color: var(--text-muted); }
   @keyframes grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
 </style>
