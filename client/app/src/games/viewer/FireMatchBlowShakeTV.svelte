@@ -4,6 +4,7 @@
   import type { RoomState } from "../../../../shared/types";
   import CampfireCanvas from "../shared/CampfireCanvas.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import { fitCampfires, CAMPFIRE_GAP_X, CAMPFIRE_GAP_Y } from "./campfireLayout";
 
   export let room: Room;
   export let state: RoomState;
@@ -64,8 +65,13 @@
     return from + (to - from) * pct;
   }
 
-  // Canvas size adapts to number of players
-  $: campfireSize = players.length <= 2 ? 280 : players.length <= 4 ? 200 : 160;
+  // A TV can't scroll, so the fires are sized to the space the grid actually
+  // has (up to 16 players). Fixed sizes per player count overflowed: with 4
+  // players the second row ran off the bottom of a 720p screen.
+  let gridW = 0;
+  let gridH = 0;
+  $: layout = fitCampfires(players.length, gridW, gridH);
+  $: campfireSize = layout.size;
 
   const STAGE_LABELS: Record<FireStage, string> = {
     strike: "Strike",
@@ -252,25 +258,29 @@
   });
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center p-8 gap-6" style="--game-accent: #fb923c; --game-accent-strong: #f97316;">
-  <h1 class="text-5xl font-black text-orange-400">Camp Fire</h1>
+<div class="flex-1 min-h-0 flex flex-col items-center justify-center px-6 py-4 gap-3" style="--game-accent: #fb923c; --game-accent-strong: #f97316;">
+  <h1 class="text-3xl font-black text-orange-400">Camp Fire</h1>
 
   {#if phase === "active"}
     <!-- Timer -->
-    <p class="text-7xl font-mono font-black {timeLeft < 10 ? 'text-red-400 animate-pulse' : 'text-app-primary'}">
+    <p class="text-6xl leading-none font-mono font-black {timeLeft < 10 ? 'text-red-400 animate-pulse' : 'text-app-primary'}">
       {Math.ceil(timeLeft)}
     </p>
 
     <!-- Individual campfires for each player -->
-      <div class="flex flex-wrap items-start justify-center gap-6 w-full max-w-6xl">
+    <div class="flex-1 min-h-0 w-full" bind:clientWidth={gridW} bind:clientHeight={gridH}>
+      <div
+        class="grid h-full content-center justify-center"
+        style="grid-template-columns: repeat({layout.cols}, {campfireSize}px); column-gap: {CAMPFIRE_GAP_X}px; row-gap: {CAMPFIRE_GAP_Y}px;"
+      >
         {#each players as p (p.playerId)}
-        <div class="flex flex-col items-center gap-2 {p.finished ? 'opacity-60' : ''}">
+        <div class="flex min-w-0 flex-col items-center gap-1.5 {p.finished ? 'opacity-60' : ''}">
           <!-- Player campfire -->
-          <CampfireCanvas intensity={playerIntensity(p)} width={campfireSize} height={Math.round(campfireSize * 1.15)} />
+          <CampfireCanvas bleed intensity={playerIntensity(p)} width={campfireSize} height={Math.round(campfireSize * 1.15)} />
 
           <!-- Player name + status -->
           <div class="text-center">
-            <p class="font-bold text-app-primary text-sm truncate max-w-[180px]">{p.playerName}</p>
+            <p class="font-bold text-app-primary text-sm truncate" style="max-width: {campfireSize + CAMPFIRE_GAP_X}px">{p.playerName}</p>
             {#if p.finished}
               <p class="text-green-400 text-xs font-bold uppercase">Done!</p>
             {:else if p.stage}
@@ -311,13 +321,14 @@
           <p class="text-[10px] text-app-faint">Effort: {p.totalContribution}</p>
         </div>
       {/each}
+      </div>
     </div>
 
   {:else if phase === "round_end"}
     <!-- Round results -->
     <div class="flex items-center gap-10 w-full max-w-5xl">
       <div class="flex-shrink-0">
-        <CampfireCanvas intensity={allFinished ? 0 : 0.3} width={300} height={350} />
+        <CampfireCanvas intensity={allFinished ? 0 : 0.3} width={roundResults.length > 8 ? 200 : 260} height={roundResults.length > 8 ? 230 : 300} />
       </div>
 
       <div class="flex-1 space-y-4">
@@ -325,8 +336,9 @@
           {allFinished ? 'Everyone finished!' : "Time's up!"}
         </h2>
 
-        <div class="bg-app-surface-alt border border-app rounded-xl p-5 space-y-3">
+        <div class="bg-app-surface-alt border border-app rounded-xl p-5">
           <p class="text-xs uppercase tracking-widest text-app-muted mb-3">Results</p>
+          <div class="grid gap-x-8 {roundResults.length > 8 ? 'grid-cols-2 gap-y-2' : 'gap-y-3'}">
           {#each roundResults as r, rank (r.playerId)}
             {@const player = state.players.get(r.playerId)}
             <div class="flex items-center gap-3">
@@ -339,12 +351,13 @@
               {/if}
             </div>
           {/each}
+          </div>
         </div>
       </div>
     </div>
 
   {:else}
     <p class="text-2xl text-app-muted">Get ready...</p>
-    <CampfireCanvas intensity={0} width={350} height={400} />
+    <CampfireCanvas intensity={0} width={280} height={320} />
   {/if}
 </div>

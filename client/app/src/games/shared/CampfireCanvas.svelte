@@ -15,6 +15,9 @@
   export let intensity: number = 0;
   export let width: number = 280;
   export let height: number = 320;
+  /** Let the glow padding bleed sideways too, so the canvas only takes
+   *  `width` of layout space (for tight grids of fires on the TV). */
+  export let bleed: boolean = false;
 
   /** Extra canvas padding to prevent glow clipping at edges. */
   const PAD = 80;
@@ -292,5 +295,5 @@
   width={canvasW}
   height={canvasH}
   class="block mx-auto"
-  style="image-rendering: auto; margin: -{PAD}px auto; width: {canvasW}px; height: {canvasH}px;"
+  style="image-rendering: auto; margin: -{PAD}px {bleed ? `-${PAD}px` : "auto"}; width: {canvasW}px; height: {canvasH}px;"
 ></canvas>
