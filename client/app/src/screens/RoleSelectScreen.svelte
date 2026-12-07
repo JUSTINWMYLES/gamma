@@ -23,7 +23,7 @@
   const gameCount = GAME_REGISTRY.length;
 </script>
 
-<div class="relative z-10 flex-1 flex flex-col min-h-screen">
+<div class="relative z-10 flex-1 flex flex-col min-h-[100dvh]">
   <div class="flex-1 flex flex-col items-center justify-center gap-10 px-6 pt-20 pb-10">
     <div class="text-center animate-rise-in">
       <GammaTitle subtitle="Party games for everyone" size="lg" />

@@ -2,118 +2,281 @@
   /**
    * Viewer LobbyScreen — display-only lobby for TV/projector.
    *
-   * The viewer joins an existing room and shows:
-   *   - Room code (large, for players to join)
-   *   - Player list
-   *   - Setup progress & selected game (readonly card grid)
+   * 2026 refresh:
+   *   - UI-03: a join hero with the room code, the URL to open and a QR code
+   *     that deep-links phones straight into the join form (`?join=CODE`);
+   *   - UI-04: sized in viewport units and laid out as rows that never exceed
+   *     the screen, so 1280×720 TV browsers show everything (the player list
+   *     scrolls inside its panel instead of pushing the code off-screen).
    *
-   * All controls (setup wizard, game selection, start) are on the
-   * host player's phone.
+   * All controls (setup wizard, game selection, start) are on the host
+   * player's phone; this component never sends messages.
    */
   import type { RoomState } from "../../../../shared/types";
   import { GAME_REGISTRY } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import JoinQrCode from "../../components/JoinQrCode.svelte";
+  import { buildJoinUrl, displayUrl, getPublicAppUrl } from "../../lib/joinUrl";
+  import { getGameCardTheme } from "../../lib/gameCardThemes";
 
   export let state: RoomState;
 
   $: setupStep = state.setupStep ?? 0;
   $: setupDone = setupStep >= 4;
   $: selectedGameMeta = GAME_REGISTRY.find((g) => g.id === state.selectedGame);
-  $: allPlayersReady = [...state.players.values()].every((p) => !p.isConnected || p.isReady);
-  $: connectedPlayers = [...state.players.values()].filter((p) => p.isConnected);
+  $: selectedTheme = selectedGameMeta ? getGameCardTheme(selectedGameMeta.id) : null;
+  $: players = [...state.players.values()];
+  $: connectedPlayers = players.filter((p) => p.isConnected);
+  $: allPlayersReady = connectedPlayers.every((p) => p.isReady || p.id === state.hostSessionId);
+  $: readyCount = connectedPlayers.filter((p) => p.isReady || p.id === state.hostSessionId).length;
   $: micReadyCount = connectedPlayers.filter((p) => p.micPermission === "granted").length;
   $: motionReadyCount = connectedPlayers.filter((p) => p.motionPermission === "granted").length;
-  $: densePlayerList = state.players.size >= 13;
+  $: densePlayerList = players.length >= 9;
+
+  $: joinUrl = buildJoinUrl(state.roomCode);
+  $: appUrl = getPublicAppUrl();
+
+  const SETUP_LABELS: Record<number, string> = {
+    1: "Choosing where everyone is playing…",
+    2: "Choosing how active the games are…",
+    3: "Choosing the display setup…",
+  };
 </script>
 
-<div class={`flex-1 flex flex-col items-center justify-center ${densePlayerList ? 'gap-4 p-6' : 'gap-8 p-10'}`}>
-  <!-- Room code — big and prominent for players to join -->
-  <div class="text-center">
-    <p class={`${densePlayerList ? 'text-6xl' : 'text-8xl'} font-black tracking-widest font-mono text-indigo-400`} data-testid="room-code">{state.roomCode}</p>
-  </div>
+<div class="tv-lobby" class:is-setup={!setupDone}>
+  <!-- ── Join hero ─────────────────────────────────────────────────── -->
+  <section class="join-hero panel" aria-label="How to join">
+    <div class="join-steps">
+      <p class="eyebrow">Join on your phone</p>
+      <ol class="mt-[1.2vh] space-y-[0.9vh]">
+        <li><span class="step-num">1</span>
+          {#if appUrl}Open <strong class="text-app-primary">{displayUrl(appUrl)}</strong>{:else}Open the Gamma app{/if}
+        </li>
+        <li><span class="step-num">2</span> Tap <strong class="text-app-primary">Join a room</strong></li>
+        <li><span class="step-num">3</span> Enter the code</li>
+      </ol>
+    </div>
+
+    <div class="join-code">
+      <p class="eyebrow">Room code</p>
+      <p class="code wordmark" data-testid="room-code">{state.roomCode}</p>
+    </div>
+
+    {#if joinUrl}
+      <div class="join-qr">
+        <JoinQrCode value={joinUrl} size={160} label={`Scan to join room ${state.roomCode}`} />
+        <p class="mt-[0.8vh] text-center text-[clamp(0.75rem,1.6vh,0.95rem)] font-semibold text-app-muted">Scan to join</p>
+      </div>
+    {/if}
+  </section>
 
   {#if !setupDone}
-    <!-- Setup in progress — passive display -->
-    <div class="text-center space-y-3">
-      <p class="text-2xl font-bold text-app-secondary animate-pulse">Setting up...</p>
-      <p class="text-app-faint">The host is configuring the session on their phone.</p>
-      {#if setupStep === 1}
-        <p class="text-app-muted">Choosing location mode...</p>
-      {:else if setupStep === 2}
-        <p class="text-app-muted">Choosing activity level...</p>
-      {:else if setupStep === 3}
-        <p class="text-app-muted">Choosing display setup...</p>
-      {/if}
-    </div>
-  {:else}
-    <div class="w-full max-w-5xl grid grid-cols-2 gap-8">
-      <!-- Left: setup summary + player list -->
-      <div class="space-y-4">
-        <div class="flex gap-2 flex-wrap">
-          <span class="px-3 py-1 bg-app-surface-alt rounded-full text-sm text-app-secondary">
-            {state.locationMode === "same" ? "Same room" : "Remote"}
-          </span>
-          <span class="px-3 py-1 bg-app-surface-alt rounded-full text-sm text-app-secondary">
-            {state.activityLevel === "none" ? "No movement" :
-             state.activityLevel === "some" ? "Some movement" : "Full movement"}
-          </span>
-          <span class="px-3 py-1 bg-app-surface-alt rounded-full text-sm text-app-secondary">
-            {state.hasSecondaryDisplay ? "With TV" : "Phone only"}
-          </span>
-          <span class="px-3 py-1 bg-app-surface-alt rounded-full text-sm text-app-secondary">
-            Mic {micReadyCount}/{connectedPlayers.length}
-          </span>
-          <span class="px-3 py-1 bg-app-surface-alt rounded-full text-sm text-app-secondary">
-            Motion {motionReadyCount}/{connectedPlayers.length}
-          </span>
-        </div>
-        <div>
-          <h2 class="text-lg font-semibold text-app-secondary mb-3">Players ({state.players.size})</h2>
-          <ul class={densePlayerList ? "grid grid-cols-2 gap-2 max-h-[55vh] overflow-y-auto pr-1" : "space-y-2 max-h-[55vh] overflow-y-auto pr-1"} data-testid="player-list">
-            {#each [...state.players.values()] as player (player.id)}
-              <li class={`flex items-center gap-2 bg-app-surface-alt rounded-lg ${densePlayerList ? "px-3 py-1.5" : "px-4 py-2"}`}>
-                <PlayerIcon player={player} size={densePlayerList ? 26 : 32} />
-                <span class={`flex-1 truncate ${densePlayerList ? "text-sm font-semibold" : "font-medium"}`}>{player.name}</span>
-                {#if player.isReady}
-                  <span class={`${densePlayerList ? "text-[11px]" : "text-sm"} text-green-400 font-semibold`}>READY</span>
-                {:else}
-                  <span class={`${densePlayerList ? "text-[11px]" : "text-sm"} text-app-faint`}>Waiting...</span>
-                {/if}
-              </li>
-            {/each}
-            {#if state.players.size === 0}
-              <li class="text-app-faint italic text-sm">No players yet. Ask them to enter the room code!</li>
-            {/if}
-          </ul>
-        </div>
+    <!-- ── Setup in progress ───────────────────────────────────────── -->
+    <section class="panel setup-panel" aria-live="polite">
+      <span class="spinner" aria-hidden="true"></span>
+      <div>
+        <p class="text-[clamp(1.25rem,3.2vh,2rem)] font-extrabold text-app-primary">The host is setting up</p>
+        <p class="mt-1 text-[clamp(0.9rem,2vh,1.2rem)] text-app-muted">{SETUP_LABELS[setupStep] ?? "Configuring the session on their phone…"}</p>
       </div>
-
-      <!-- Right: game display -->
-      <div class="space-y-4">
-        {#if selectedGameMeta}
-          <div class="bg-indigo-900/50 border border-indigo-600 rounded-xl p-6 text-center">
-            <p class="text-xs text-indigo-400 uppercase tracking-widest mb-2">Selected Game</p>
-            <p class="text-2xl font-bold text-app-primary">{selectedGameMeta.label}</p>
-            <p class="text-sm text-app-secondary mt-2">{selectedGameMeta.description}</p>
-          </div>
-          {#if allPlayersReady && state.players.size >= 1}
-            <div class="text-center">
-              <p class="text-green-400 text-lg font-bold animate-pulse">All players ready!</p>
-              <p class="text-app-muted text-sm">Waiting for host to start...</p>
-            </div>
-          {:else}
-            <div class="text-center">
-              <p class="text-app-muted">Waiting for players to ready up...</p>
-            </div>
+      <p class="ml-auto text-[clamp(0.9rem,2vh,1.2rem)] font-semibold text-app-secondary">{connectedPlayers.length} {connectedPlayers.length === 1 ? "player" : "players"} here</p>
+    </section>
+  {:else}
+    <!-- ── Lobby: players | game ───────────────────────────────────── -->
+    <div class="lobby-grid">
+      <section class="panel players-panel" aria-labelledby="tv-players-heading">
+        <header class="flex items-center justify-between gap-3">
+          <h2 id="tv-players-heading" class="panel-title">Players <span class="text-app-muted">({players.length})</span></h2>
+          <span class="flex flex-wrap justify-end gap-1.5">
+            <span class="chip">{state.locationMode === "same" ? "🏠 Same room" : "🌍 Remote"}</span>
+            <span class="chip">{state.activityLevel === "none" ? "🛋️ No movement" : state.activityLevel === "some" ? "🚶 Some movement" : "🏃 Full movement"}</span>
+            <span class="chip">🎙️ Mic {micReadyCount}/{connectedPlayers.length}</span>
+            <span class="chip">📳 Motion {motionReadyCount}/{connectedPlayers.length}</span>
+          </span>
+        </header>
+        <ul class="player-list" class:dense={densePlayerList} data-testid="player-list">
+          {#each players as player (player.id)}
+            <li class="player-row" class:is-away={!player.isConnected}>
+              <PlayerIcon {player} size={densePlayerList ? 30 : 38} />
+              <span class="flex-1 truncate font-semibold text-app-primary">{player.name}</span>
+              {#if player.id === state.hostSessionId}
+                <span class="chip chip-accent">👑 Host</span>
+              {:else if !player.isConnected}
+                <span class="chip">Reconnecting…</span>
+              {:else if player.isReady}
+                <span class="chip chip-success">Ready</span>
+              {:else}
+                <span class="text-[clamp(0.75rem,1.6vh,0.95rem)] font-semibold text-app-faint">Waiting…</span>
+              {/if}
+            </li>
+          {/each}
+          {#if players.length === 0}
+            <li class="py-6 text-center text-app-muted">No players yet — scan the code to jump in!</li>
           {/if}
+        </ul>
+      </section>
+
+      <section class="panel game-panel" aria-live="polite" style={selectedTheme ? `--game-accent: ${selectedTheme.accent}` : ""}>
+        {#if selectedGameMeta && selectedTheme}
+          <div class="game-art" style="background: {selectedTheme.bg}">
+            <span class="eyebrow !text-white/80">Up next</span>
+            <p class="game-title">{selectedGameMeta.label}</p>
+          </div>
+          <div class="flex flex-1 flex-col justify-between gap-[1.5vh] p-[2.2vh]">
+            <p class="text-[clamp(0.95rem,2.1vh,1.25rem)] leading-relaxed text-app-secondary">{selectedGameMeta.description}</p>
+            <div class="flex items-center gap-3">
+              {#if allPlayersReady && connectedPlayers.length >= 1}
+                <span class="status-dot is-ready" aria-hidden="true"></span>
+                <p class="text-[clamp(1rem,2.4vh,1.4rem)] font-bold text-app-primary">Everyone's ready — waiting for the host to start</p>
+              {:else}
+                <span class="status-dot is-away" aria-hidden="true"></span>
+                <p class="text-[clamp(1rem,2.4vh,1.4rem)] font-bold text-app-primary">{readyCount}/{connectedPlayers.length} ready</p>
+              {/if}
+            </div>
+          </div>
         {:else}
-          <div class="bg-app-overlay border border-app-strong rounded-xl p-6 text-center">
-            <p class="text-sm font-semibold uppercase tracking-widest text-app-muted">Game Selection</p>
-            <p class="mt-3 text-xl font-bold text-app-primary">Host is picking a game</p>
-            <p class="mt-2 text-sm text-app-muted">The game list is hidden on the TV so the lobby stays within the screen.</p>
+          <div class="flex flex-1 flex-col items-center justify-center gap-[1.5vh] p-[3vh] text-center">
+            <span class="text-[clamp(2.5rem,7vh,4.5rem)]" aria-hidden="true">🎲</span>
+            <p class="text-[clamp(1.25rem,3.2vh,2rem)] font-extrabold text-app-primary">The host is picking a game</p>
+            <p class="max-w-md text-[clamp(0.9rem,2vh,1.15rem)] text-app-muted">Ready up on your phone while you wait.</p>
           </div>
         {/if}
-      </div>
+      </section>
     </div>
   {/if}
 </div>
+
+<style>
+  .tv-lobby {
+    position: relative;
+    z-index: 10;
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 2.4vh;
+    width: 100%;
+    max-width: 1600px;
+    margin: 0 auto;
+    padding: max(9vh, 4.5rem) 4vw 3vh;
+  }
+  .tv-lobby.is-setup { grid-template-rows: auto auto; align-content: center; }
+
+  .join-hero {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 3vw;
+    padding: 2.4vh 2.5vw;
+  }
+  .join-steps ol { list-style: none; padding: 0; margin: 0; }
+  .join-steps li {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    font-size: clamp(0.95rem, 2.2vh, 1.35rem);
+    color: var(--text-secondary);
+  }
+  .step-num {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: clamp(1.5rem, 3.4vh, 2.1rem);
+    height: clamp(1.5rem, 3.4vh, 2.1rem);
+    border-radius: 999px;
+    background: var(--accent-glow);
+    color: var(--accent-text);
+    font-weight: 800;
+    font-size: 0.85em;
+  }
+
+  .join-code { text-align: center; }
+  .code {
+    font-size: clamp(3.5rem, 14vh, 9.5rem);
+    line-height: 0.95;
+    letter-spacing: 0.16em;
+    margin-right: -0.16em;
+    background-image: var(--brand-gradient);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    filter: drop-shadow(0 6px 24px var(--accent-glow-strong));
+  }
+
+  .join-qr { justify-self: end; }
+  .join-qr :global(svg) { width: clamp(96px, 19vh, 180px); height: auto; }
+
+  .setup-panel {
+    display: flex;
+    align-items: center;
+    gap: 1.5rem;
+    padding: 3vh 2.5vw;
+  }
+
+  .lobby-grid {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 2vw;
+    min-height: 0;
+  }
+
+  .players-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 1.6vh;
+    min-height: 0;
+    padding: 2.2vh 1.6vw;
+  }
+  .panel-title { font-size: clamp(1.05rem, 2.6vh, 1.5rem); font-weight: 800; color: var(--text-primary); }
+
+  .player-list {
+    display: grid;
+    gap: 0.9vh;
+    align-content: start;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 0.25rem;
+    font-size: clamp(0.95rem, 2.2vh, 1.3rem);
+  }
+  .player-list.dense { grid-template-columns: 1fr 1fr; font-size: clamp(0.85rem, 1.9vh, 1.1rem); }
+  .player-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-width: 0;
+    padding: 0.9vh 0.9rem;
+    border-radius: var(--radius-md);
+    background: var(--bg-surface-alt);
+  }
+  .player-row.is-away { opacity: 0.6; }
+
+  .game-panel {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    padding: 0;
+  }
+  .game-art {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    gap: 0.4vh;
+    min-height: 16vh;
+    padding: 2.2vh;
+    border-bottom: 1px solid var(--border-default);
+  }
+  .game-title {
+    font-size: clamp(1.6rem, 5vh, 3.2rem);
+    font-weight: 800;
+    line-height: 1.05;
+    color: var(--game-accent);
+    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.45);
+  }
+
+  @media (max-aspect-ratio: 4/3) {
+    .join-hero { grid-template-columns: 1fr auto; }
+    .join-steps { display: none; }
+    .lobby-grid { grid-template-columns: 1fr; }
+  }
+</style>

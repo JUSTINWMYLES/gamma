@@ -28,6 +28,8 @@ module.exports = {
     files: [
       './index.html',
       './src/**/*.{html,js,ts,svelte}',
+      // CLI-20: instruction slides carry Tailwind classes (bgClass etc.).
+      './src/**/*.instructions.json',
       '../shared/**/*.ts',
     ],
   },

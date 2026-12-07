@@ -44,6 +44,8 @@ declare global {
   interface Window {
     __GAMMA_CONFIG__?: {
       serverUrl?: string;
+      /** Public web URL phones should open to join (TV QR code, UI-03). */
+      publicUrl?: string;
     };
   }
 }

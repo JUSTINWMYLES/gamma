@@ -2,14 +2,17 @@
   /**
    * GameCardGrid.svelte
    *
-   * Cards-style game selection grid. Each game gets a themed visual card
-   * with gradient backgrounds, icons, player counts, and tags.
-   * Based on cards.html prototype but softer in general view.
+   * Themed game selection grid (2026 refresh, UI-05):
+   *   - each card is an <article> with two sibling buttons (select, details)
+   *     — no nested interactive elements;
+   *   - availability reasons render as a badge on the art, never over the title;
+   *   - readable type (≥ 12 px) and a 44 px details target (CLI-16).
    */
   import type { GameMeta, RoomState } from "../../../shared/types";
   import { GAME_REGISTRY, getGameUnavailableReason } from "../../../shared/types";
   import { createEventDispatcher } from "svelte";
   import GameCardArt from "./GameCardArt.svelte";
+  import { getGameCardTheme } from "../lib/gameCardThemes";
 
   export let state: RoomState;
   export let readonly = false;
@@ -19,394 +22,260 @@
     detail: { gameId: string };
   }>();
 
-  /** Theme mapping per game ID — maps to card visual styles. */
-  const CARD_THEMES: Record<string, {
-    icon: string;
-    theme: string;
-    bg: string;
-    glow: string;
-    footerBg: string;
-    border: string;
-    nameColor: string;
-    metaColor: string;
-  }> = {
-    "registry-03-tap-speed": {
-      icon: "zap", theme: "lava",
-      bg: "radial-gradient(ellipse at 50% 100%, #3d0e00, #0d0200)",
-      glow: "rgba(255,120,0,0.4)",
-      footerBg: "#100300", border: "rgba(255,80,0,0.25)",
-      nameColor: "#ff6020", metaColor: "rgba(255,120,60,0.6)",
-    },
-    "registry-04-escape-maze": {
-      icon: "maze", theme: "forest",
-      bg: "radial-gradient(ellipse at 50% 60%, #0a200a, #040a03)",
-      glow: "rgba(40,140,40,0.4)",
-      footerBg: "#050e04", border: "rgba(60,180,60,0.2)",
-      nameColor: "#70e870", metaColor: "rgba(100,220,100,0.6)",
-    },
-    "registry-06-sound-replication": {
-      icon: "audio", theme: "arcane",
-      bg: "radial-gradient(ellipse at 50% 50%, #1a0030, #06000e)",
-      glow: "rgba(160,40,220,0.4)",
-      footerBg: "#0a0015", border: "rgba(180,0,255,0.25)",
-      nameColor: "#d080ff", metaColor: "rgba(180,100,255,0.6)",
-    },
-    "registry-07-hot-potato": {
-      icon: "fire", theme: "dragon",
-      bg: "radial-gradient(ellipse at 50% 80%, #3d0a00, #0d0302)",
-      glow: "rgba(180,60,0,0.4)",
-      footerBg: "#1a0500", border: "rgba(255,80,0,0.2)",
-      nameColor: "#ff9050", metaColor: "rgba(255,140,80,0.6)",
-    },
-    "registry-14-dont-get-caught": {
-      icon: "stealth", theme: "shadow",
-      bg: "#050505",
-      glow: "rgba(0,0,0,0.6)",
-      footerBg: "#080808", border: "rgba(180,180,180,0.1)",
-      nameColor: "#c8c8c8", metaColor: "rgba(160,160,160,0.5)",
-    },
-    "registry-17-fire-match-blow-shake": {
-      icon: "flame", theme: "treasure",
-      bg: "linear-gradient(180deg, #1e1500, #0e0a00)",
-      glow: "rgba(180,130,0,0.35)",
-      footerBg: "#1a1200", border: "rgba(200,150,20,0.2)",
-      nameColor: "#f0c040", metaColor: "rgba(220,180,80,0.6)",
-    },
-    "registry-19-shave-the-yak": {
-      icon: "scissors", theme: "mint",
-      bg: "radial-gradient(ellipse at 50% 80%, #001e10, #000a06)",
-      glow: "rgba(0,160,100,0.35)",
-      footerBg: "#000e07", border: "rgba(0,180,120,0.2)",
-      nameColor: "#40f0a0", metaColor: "rgba(60,220,140,0.6)",
-    },
-    "registry-20-odd-one-out": {
-      icon: "eye", theme: "rose",
-      bg: "radial-gradient(ellipse at 50% 50%, #200010, #08000a)",
-      glow: "rgba(180,20,80,0.4)",
-      footerBg: "#0e0008", border: "rgba(220,40,100,0.2)",
-      nameColor: "#f060a0", metaColor: "rgba(240,80,140,0.6)",
-    },
-    "registry-25-lowball-marketplace": {
-      icon: "money", theme: "treasure",
-      bg: "linear-gradient(180deg, #1e1500, #0e0a00)",
-      glow: "rgba(180,130,0,0.35)",
-      footerBg: "#1a1200", border: "rgba(200,150,20,0.2)",
-      nameColor: "#f0c040", metaColor: "rgba(220,180,80,0.6)",
-    },
-    "registry-26-audio-overlay": {
-      icon: "laugh", theme: "space",
-      bg: "#020408",
-      glow: "rgba(60,80,200,0.35)",
-      footerBg: "#020408", border: "rgba(80,120,255,0.2)",
-      nameColor: "#80a8ff", metaColor: "rgba(100,140,255,0.6)",
-    },
-  };
-
-  function getTheme(id: string) {
-    return CARD_THEMES[id] ?? {
-      icon: "default", theme: "shadow",
-      bg: "#050505", glow: "rgba(0,0,0,0.4)",
-      footerBg: "#080808", border: "rgba(180,180,180,0.1)",
-      nameColor: "#c8c8c8", metaColor: "rgba(160,160,160,0.5)",
-    };
-  }
-
-  function handleClick(game: GameMeta, unavailable: string | null) {
+  function handleSelect(game: GameMeta, unavailable: string | null) {
     if (readonly) {
-      // Non-host: clicking a card opens detail view
+      // Non-host: tapping a card opens the detail view.
       dispatch("detail", { gameId: game.id });
       return;
     }
-    if (unavailable) return;
+    if (unavailable) {
+      // Still useful: show why, and what the game is.
+      dispatch("detail", { gameId: game.id });
+      return;
+    }
     dispatch("select", { gameId: game.id });
   }
 
-  function handleCardKeydown(event: KeyboardEvent, game: GameMeta, unavailable: string | null) {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    handleClick(game, unavailable);
-  }
-
-  function handleDetailClick(e: Event, game: GameMeta) {
-    e.stopPropagation();
-    dispatch("detail", { gameId: game.id });
-  }
+  // CLI-27: unavailability depends on only a few state fields; recompute only
+  // when those change instead of on every server patch.
+  $: availabilityKey = [
+    state.players.size,
+    state.locationMode,
+    state.activityLevel,
+    state.hasSecondaryDisplay,
+    [...state.players.values()].map((p) => `${p.isConnected}${p.micPermission}${p.motionPermission}`).join(","),
+  ].join("|");
+  let unavailableById: Record<string, string | null> = {};
+  $: availabilityKey, (unavailableById = Object.fromEntries(
+    GAME_REGISTRY.map((g) => [g.id, getGameUnavailableReason(g, state)]),
+  ));
 </script>
 
-<div class="card-grid">
+<div class="card-grid" role="list">
   {#each GAME_REGISTRY as game (game.id)}
-    {@const theme = getTheme(game.id)}
-    {@const unavailable = getGameUnavailableReason(game, state)}
+    {@const theme = getGameCardTheme(game.id)}
+    {@const unavailable = unavailableById[game.id] ?? null}
     {@const selected = state.selectedGame === game.id}
-    <div
+    <article
       class="card"
       class:selected
       class:unavailable={!!unavailable}
-      class:readonly
-      style="--glow: {theme.glow}; --footer-bg: {theme.footerBg}; --border-color: {theme.border}; --name-color: {theme.nameColor}; --meta-color: {theme.metaColor};"
-      role="button"
-      tabindex="0"
-      aria-disabled={!!unavailable && !readonly}
-      on:click={() => handleClick(game, unavailable)}
-      on:keydown={(event) => handleCardKeydown(event, game, unavailable)}
+      role="listitem"
+      style="--glow: {theme.glow}; --footer-bg: {theme.footerBg}; --border-color: {theme.border}; --name-color: {theme.accent}; --meta-color: {theme.meta};"
+      data-testid={`game-card-${game.id}`}
     >
-      <div class="card-art" style="background: {theme.bg}">
-        <GameCardArt gameId={game.id} accent={theme.nameColor} />
-        <button type="button" class="card-info-btn" on:click={(e) => handleDetailClick(e, game)} title="View details">
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-            <circle cx="7" cy="7" r="6" stroke="currentColor" stroke-width="1.2"/>
-            <line x1="7" y1="6" x2="7" y2="10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-            <circle cx="7" cy="4.2" r="0.8" fill="currentColor"/>
-          </svg>
-        </button>
-      </div>
-      <div class="card-footer">
-        <span class="card-name">{game.label}</span>
-        <p class="card-desc">{game.description}</p>
-        <div class="card-meta">
-          <span>{game.minPlayers}–{game.maxPlayers} players</span>
-          {#if game.tags.length > 0}
-            <span class="card-tag">{game.tags[0]}</span>
+      <button
+        type="button"
+        class="card-main"
+        aria-pressed={readonly ? undefined : selected}
+        aria-describedby={unavailable ? `game-card-why-${game.id}` : undefined}
+        on:click={() => handleSelect(game, unavailable)}
+      >
+        <span class="card-art" style="background: {theme.bg}">
+          <GameCardArt gameId={game.id} accent={theme.accent} />
+          {#if unavailable}
+            <span class="card-badge" id={`game-card-why-${game.id}`}>{unavailable}</span>
+          {:else if selected}
+            <span class="card-badge card-badge-selected">✓ Selected</span>
           {/if}
-        </div>
-      </div>
-      {#if unavailable}
-        <div class="card-overlay">
-          <span class="card-unavailable-text">{unavailable}</span>
-        </div>
-      {/if}
-      {#if selected}
-        <div class="card-selected-ring"></div>
-      {/if}
-    </div>
+        </span>
+        <span class="card-footer">
+          <span class="card-name">{game.label}</span>
+          <span class="card-desc">{game.description}</span>
+          <span class="card-meta">
+            <span>{game.minPlayers}–{game.maxPlayers} players</span>
+            {#if game.tags.length > 0}
+              <span class="card-tag">{game.tags[0]}</span>
+            {/if}
+          </span>
+        </span>
+      </button>
+      <button
+        type="button"
+        class="card-info-btn"
+        aria-label={`About ${game.label}`}
+        title="Details"
+        on:click={() => dispatch("detail", { gameId: game.id })}
+      >
+        <svg width="16" height="16" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <circle cx="7" cy="7" r="6" stroke="currentColor" stroke-width="1.3"/>
+          <line x1="7" y1="6" x2="7" y2="10" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+          <circle cx="7" cy="4.2" r="0.85" fill="currentColor"/>
+        </svg>
+      </button>
+    </article>
   {/each}
 </div>
 
 <style>
   .card-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-    gap: 16px;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 14px;
     max-width: 1000px;
     width: 100%;
-    padding-top: 8px;
+    padding-top: 4px;
   }
 
   .card {
-    border-radius: 12px;
-    overflow: hidden;
-    cursor: pointer;
-    transition: transform 0.3s cubic-bezier(.2,.8,.3,1.2), box-shadow 0.3s;
     position: relative;
+    border-radius: var(--radius-lg, 16px);
+    overflow: hidden;
+    border: 1px solid var(--border-color);
+    background: var(--footer-bg);
+    transition: transform 0.25s cubic-bezier(.2,.8,.3,1.2), box-shadow 0.25s, opacity 0.2s;
+  }
+
+  .card-main {
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--border-color);
+    width: 100%;
+    height: 100%;
     padding: 0;
-    text-align: left;
-    color: inherit;
+    border: 0;
     background: transparent;
-    box-shadow: none;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
   }
+  .card-main:focus-visible { outline: none; box-shadow: inset 0 0 0 3px var(--accent); border-radius: inherit; }
 
-  .card:not(.unavailable):not(.readonly):hover {
-    transform: translateY(-6px) scale(1.02);
-    box-shadow: 0 8px 24px rgba(0,0,0,0.3);
-  }
-
-  /* Suppress hover lift on touch devices to prevent random pop during scroll */
-  @media (hover: none) {
-    .card:not(.unavailable):not(.readonly):hover {
-      transform: none;
-      box-shadow: none;
+  @media (hover: hover) {
+    .card:not(.unavailable):hover {
+      transform: translateY(-4px);
+      box-shadow: 0 14px 30px -12px var(--glow);
     }
   }
+  .card:not(.unavailable):active { transform: scale(0.98); }
 
-  .card:not(.unavailable):not(.readonly):active {
-    transform: scale(0.97);
-  }
+  .card.unavailable .card-art { filter: grayscale(0.7) brightness(0.7); }
+  .card.unavailable .card-footer { opacity: 0.7; }
 
-  .card.unavailable {
-    opacity: 0.5;
-    cursor: default;
-    filter: grayscale(0.5);
-  }
-
-  .card.readonly {
-    cursor: default;
+  .card.selected {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent), 0 14px 30px -12px var(--accent-glow-strong);
   }
 
   .card-art {
-    flex: 0 0 80px;
     position: relative;
     display: flex;
     align-items: center;
     justify-content: center;
+    height: 92px;
     overflow: hidden;
   }
 
+  .card-badge {
+    position: absolute;
+    left: 8px;
+    bottom: 8px;
+    right: 48px;
+    width: fit-content;
+    max-width: calc(100% - 56px);
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.72);
+    color: #fff;
+    font-size: 0.72rem;
+    font-weight: 700;
+    line-height: 1.25;
+    backdrop-filter: blur(4px);
+  }
+  .card-badge-selected { background: var(--accent-strong); }
+
   .card-info-btn {
     position: absolute;
-    top: 6px;
-    right: 6px;
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    background: rgba(0, 0, 0, 0.5);
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    color: rgba(255, 255, 255, 0.6);
+    top: 0;
+    right: 0;
+    width: 44px;
+    height: 44px;
     display: flex;
     align-items: center;
     justify-content: center;
-    cursor: pointer;
     padding: 0;
-    opacity: 0;
-    transition: opacity 0.2s, background 0.15s;
+    border: 0;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.85);
+    cursor: pointer;
+    z-index: 2;
+  }
+  .card-info-btn::before {
+    content: "";
+    position: absolute;
+    inset: 7px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.5);
+    border: 1px solid rgba(255, 255, 255, 0.18);
     backdrop-filter: blur(4px);
+    z-index: -1;
+    transition: background 0.15s;
   }
-
-  .card:hover .card-info-btn,
-  .card:focus-within .card-info-btn {
-    opacity: 1;
-  }
-
-  /* Always show on touch devices since there's no hover */
-  @media (hover: none) {
-    .card-info-btn {
-      opacity: 0.7;
-    }
-  }
-
-  .card-info-btn:hover {
-    background: rgba(0, 0, 0, 0.7);
-    color: white;
-  }
+  .card-info-btn:hover::before { background: rgba(0, 0, 0, 0.72); }
+  .card-info-btn:focus-visible { outline: none; }
+  .card-info-btn:focus-visible::before { box-shadow: 0 0 0 3px var(--accent); }
 
   .card-footer {
-    padding: 10px 12px 12px;
-    position: relative;
-    z-index: 2;
-    background: var(--footer-bg);
-    border-top: 1px solid var(--border-color);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
     flex: 1;
+    padding: 10px 12px 12px;
+    border-top: 1px solid var(--border-color);
+    background: var(--footer-bg);
   }
 
   .card-name {
-    display: block;
-    font-size: 0.8rem;
-    font-weight: 700;
+    font-size: 0.95rem;
+    font-weight: 800;
+    letter-spacing: 0.01em;
     color: var(--name-color);
-    margin-bottom: 2px;
-    letter-spacing: 0.04em;
+    line-height: 1.2;
   }
 
   .card-desc {
     display: -webkit-box;
     -webkit-line-clamp: 2;
+    line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
-    font-size: 0.6rem;
-    line-height: 1.35;
+    font-size: 0.75rem;
+    line-height: 1.4;
     color: var(--meta-color);
-    margin-bottom: 4px;
   }
 
   .card-meta {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 0.65rem;
+    gap: 6px;
+    margin-top: auto;
+    padding-top: 2px;
+    font-size: 0.72rem;
+    font-weight: 600;
     color: var(--meta-color);
   }
 
   .card-tag {
-    font-size: 0.6rem;
-    padding: 1px 6px;
+    padding: 1px 7px;
     border-radius: 99px;
     border: 1px solid currentColor;
-    opacity: 0.7;
+    white-space: nowrap;
   }
 
-  .card-overlay {
-    position: absolute;
-    inset: 0;
-    background: rgba(0,0,0,0.6);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 5;
-    border-radius: 12px;
-    pointer-events: none;
-  }
-
-  .card.unavailable .card-info-btn {
-    opacity: 0.9;
-  }
-
-  .card-unavailable-text {
-    font-size: 0.7rem;
-    color: rgba(255,255,255,0.7);
-    text-align: center;
-    padding: 8px;
-  }
-
-  .card-selected-ring {
-    position: absolute;
-    inset: -2px;
-    border: 3px solid #818cf8;
-    border-radius: 14px;
-    z-index: 6;
-    box-shadow: 0 0 20px rgba(129,140,248,0.4);
-    pointer-events: none;
-  }
-
-  /* ── Light mode overrides ──────────────────────────────────────── */
+  /* ── Light mode ─────────────────────────────────────────────── */
   :global(.light) .card {
-    border-color: rgba(0,0,0,0.1);
-    box-shadow: 0 1px 4px rgba(0,0,0,0.08);
-  }
-
-  :global(.light) .card:not(.unavailable):not(.readonly):hover {
-    box-shadow: 0 6px 16px rgba(0,0,0,0.12);
-  }
-
-  @media (hover: none) {
-    :global(.light) .card:not(.unavailable):not(.readonly):hover {
-      box-shadow: 0 1px 4px rgba(0,0,0,0.08);
-    }
-  }
-
-  :global(.light) .card-art {
-    /* Lighten the dark gradient backgrounds for light mode */
-    filter: brightness(1.8) saturate(0.7);
-  }
-
-  :global(.light) .card-footer {
+    border-color: var(--border-default);
     background: #ffffff;
-    border-top-color: rgba(0,0,0,0.08);
+    box-shadow: var(--shadow-sm, 0 1px 3px rgba(22,20,31,0.08));
   }
+  :global(.light) .card-footer { background: #ffffff; border-top-color: var(--border-default); }
+  :global(.light) .card-name { color: var(--text-primary); }
+  :global(.light) .card-desc,
+  :global(.light) .card-meta { color: var(--text-muted); }
 
-  :global(.light) .card-name {
-    filter: brightness(0.7) saturate(1.2);
-  }
-
-  :global(.light) .card-desc {
-    color: #6b7280;
-  }
-
-  :global(.light) .card-meta {
-    color: #9ca3af;
-  }
-
-  :global(.light) .card-tag {
-    border-color: rgba(0,0,0,0.15);
-    color: #6b7280;
-  }
-
-  :global(.light) .card-overlay {
-    background: rgba(255,255,255,0.7);
-  }
-
-  :global(.light) .card-unavailable-text {
-    color: rgba(0,0,0,0.5);
+  @media (prefers-reduced-motion: reduce) {
+    .card { transition: none; }
+    .card:not(.unavailable):hover, .card:not(.unavailable):active { transform: none; }
   }
 </style>

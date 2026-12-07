@@ -5,9 +5,11 @@
   import { onDestroy, onMount } from "svelte";
   import GameCardGrid from "../../components/GameCardGrid.svelte";
   import GameDetailView from "../../components/GameDetailView.svelte";
+  import { getGameCardTheme } from "../../lib/gameCardThemes";
   import PlayerCustomizer from "../../components/PlayerCustomizer.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
-  import { markMotionPermissionGranted, isMotionPermissionGrantedThisSession, cacheMicStream } from "../../lib/permissions";
+  import Modal from "../../components/Modal.svelte";
+  import { markMotionPermissionGranted, isMotionPermissionGrantedThisSession } from "../../lib/permissions";
 
   export let room: Room;
   export let state: RoomState;
@@ -108,12 +110,14 @@
     }
 
     // ── Microphone ──
+    // CLI-13: this only obtains the *permission*. The stream is stopped
+    // straight away so the mic indicator isn't lit for the whole session —
+    // games open their own stream while they actually record (the browser
+    // remembers the grant, so there is no second prompt).
     try {
       if (navigator.mediaDevices?.getUserMedia) {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        // Cache the granted stream so games can reuse it without triggering
-        // additional browser permission prompts mid-session.
-        cacheMicStream(stream);
+        stream.getTracks().forEach((track) => track.stop());
         result.mic = "granted";
       }
     } catch {
@@ -125,7 +129,24 @@
     try {
       localStorage.setItem(CONSENT_KEY, JSON.stringify(result));
     } catch { /* storage unavailable — non-critical */ }
-    showConsent = false;
+    // CLI-26: keep the dialog open when motion was denied so the help text
+    // is actually readable; the player dismisses it with "Continue".
+    if (!permissionMessage) showConsent = false;
+  }
+
+  /**
+   * CLI-13: a "granted" mic answer stored in localStorage may be stale (iOS
+   * resets grants per page session; the user may have revoked it). Ask the
+   * Permissions API where available before telling the server it's granted.
+   */
+  async function verifyStoredMicGrant(saved: PermissionResult): Promise<PermissionResult> {
+    if (saved.mic !== "granted") return saved;
+    try {
+      // "microphone" isn't in every lib.dom PermissionName union yet.
+      const status = await navigator.permissions?.query({ name: "microphone" } as unknown as PermissionDescriptor);
+      if (status && status.state !== "granted") return { ...saved, mic: "skipped" };
+    } catch { /* Permissions API unsupported for microphone — trust the stored answer */ }
+    return saved;
   }
 
   function skipConsent() {
@@ -164,19 +185,6 @@
   let detailGameId: string | null = null;
   $: detailGame = detailGameId ? GAME_REGISTRY.find((g) => g.id === detailGameId) ?? null : null;
 
-  /** Card theme colors — must mirror the CARD_THEMES in GameCardGrid */
-  const DETAIL_THEMES: Record<string, { accent: string; bg: string }> = {
-    "registry-03-tap-speed": { accent: "#ff6020", bg: "radial-gradient(ellipse at 50% 100%, #3d0e00, #0d0200)" },
-    "registry-04-escape-maze": { accent: "#70e870", bg: "radial-gradient(ellipse at 50% 60%, #0a200a, #040a03)" },
-    "registry-06-sound-replication": { accent: "#d080ff", bg: "radial-gradient(ellipse at 50% 50%, #1a0030, #06000e)" },
-    "registry-07-hot-potato": { accent: "#ff9050", bg: "radial-gradient(ellipse at 50% 80%, #3d0a00, #0d0302)" },
-    "registry-14-dont-get-caught": { accent: "#c8c8c8", bg: "#050505" },
-    "registry-17-fire-match-blow-shake": { accent: "#f0c040", bg: "linear-gradient(180deg, #1e1500, #0e0a00)" },
-    "registry-19-shave-the-yak": { accent: "#40f0a0", bg: "radial-gradient(ellipse at 50% 80%, #001e10, #000a06)" },
-    "registry-20-odd-one-out": { accent: "#f060a0", bg: "radial-gradient(ellipse at 50% 50%, #200010, #08000a)" },
-    "registry-25-lowball-marketplace": { accent: "#f0c040", bg: "linear-gradient(180deg, #1e1500, #0e0a00)" },
-    "registry-26-audio-overlay": { accent: "#80a8ff", bg: "#020408" },
-  };
 
   function openDetail(gameId: string) {
     detailGameId = gameId;
@@ -262,10 +270,6 @@
     return pendingSetupChoice === choiceId ? "is-pending" : "";
   }
 
-  function setupOptionDescriptionClass(choiceId: string): string {
-    return pendingSetupChoice === choiceId ? "is-pending" : "";
-  }
-
   function resetSetup() {
     sendSetup({ locationMode: "", activityLevel: "", hasSecondaryDisplay: false, setupStep: 1 });
   }
@@ -282,12 +286,30 @@
     room.send("start_game", {});
   }
 
-  function kickPlayer(targetId: string) {
-    room.send("kick_player", { targetId });
+  // CLI-16: kicking is destructive — confirm first.
+  let kickTarget: PlayerState | null = null;
+  function confirmKick() {
+    if (kickTarget) room.send("kick_player", { targetId: kickTarget.id });
+    kickTarget = null;
   }
 
   function updateConfig(patch: Record<string, unknown>) {
     room.send("update_config", patch);
+  }
+
+  // CLI-25: steppers send relative changes; the server clamps to the selected
+  // game's real bounds and the displayed value always comes from state.
+  const ROUNDS_UI_MAX = 10;
+  const TIME_STEP_SECS = 10;
+  const TIME_MIN_SECS = 10;
+  const TIME_MAX_SECS = 300;
+  function stepRounds(delta: number) {
+    const next = Math.max(1, Math.min(ROUNDS_UI_MAX, state.gameConfig.roundCount + delta));
+    if (next !== state.gameConfig.roundCount) updateConfig({ roundCount: next });
+  }
+  function stepTime(delta: number) {
+    const next = Math.max(TIME_MIN_SECS, Math.min(TIME_MAX_SECS, state.gameConfig.timeLimitSecs + delta));
+    if (next !== state.gameConfig.timeLimitSecs) updateConfig({ timeLimitSecs: next });
   }
 
   /**
@@ -332,6 +354,7 @@
         syncPermissionsToServer(permResult);
       } else {
         const parsed = JSON.parse(saved) as PermissionResult;
+        if (!parsed || typeof parsed !== "object") throw new Error("bad consent record");
 
         // If cached result claims motion was granted but we're on a
         // platform that gates it behind requestPermission (iOS) and
@@ -345,8 +368,10 @@
         if (motionNeedsRerequest) {
           showConsent = true;
         } else {
-          permResult = parsed;
-          syncPermissionsToServer(permResult);
+          void verifyStoredMicGrant(parsed).then((verified) => {
+            permResult = verified;
+            syncPermissionsToServer(verified);
+          });
         }
       }
     } catch {
@@ -362,34 +387,53 @@
   });
 </script>
 
-<div class="flex-1 flex flex-col items-center gap-6 p-6 pt-10 overflow-y-auto touch-manipulation" data-testid="phone-lobby">
+<div class="lobby relative z-10 flex flex-1 flex-col items-center gap-5 overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] pt-4 touch-manipulation" data-testid="phone-lobby">
 
-  <!-- ── Device permission consent overlay ─────────────────────── -->
+  <!-- ── Device permission consent (CLI-11 accessible dialog) ───────── -->
   {#if showConsent}
-    <div class="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 p-6">
-      <div class="bg-app-surface border border-app rounded-2xl p-6 max-w-xs w-full text-center space-y-4 shadow-2xl">
-        <h3 class="text-lg font-bold text-app-primary">Enable Game Features</h3>
-        <p class="text-sm text-app-muted leading-relaxed">
-          Some games use your microphone plus motion and tilt sensors. Grant access here so games can turn them on only while they are actually in use.
-        </p>
+    <Modal
+      title="Enable game features"
+      description="Some games use your microphone and your phone's motion sensors. Allow them once here — games only switch them on while they're actually in use."
+      testId="consent-dialog"
+      on:close={skipConsent}
+    >
+      <ul class="space-y-2 text-sm text-app-secondary">
+        <li class="flex items-start gap-2"><span aria-hidden="true">🎙️</span><span><strong class="text-app-primary">Microphone</strong> — singing, sound and voice games.</span></li>
+        <li class="flex items-start gap-2"><span aria-hidden="true">📳</span><span><strong class="text-app-primary">Motion</strong> — shake, tilt and quick-draw games.</span></li>
+      </ul>
+      {#if permissionMessage}
+        <p class="form-error mt-4" role="alert">{permissionMessage}</p>
+      {/if}
+      <svelte:fragment slot="actions">
         {#if permissionMessage}
-          <p class="text-xs text-amber-300 leading-relaxed">{permissionMessage}</p>
+          <button type="button" class="btn btn-secondary" on:click={() => (showConsent = false)}>Continue</button>
+          <button type="button" class="btn btn-primary" on:click={requestAllPermissions}>Try again</button>
+        {:else}
+          <button type="button" class="btn btn-ghost" on:click={skipConsent}>Skip for now</button>
+          <button type="button" class="btn btn-primary" data-autofocus on:click={requestAllPermissions}>Enable Permissions</button>
         {/if}
-        <button
-          class="w-full py-3 rounded-xl text-base font-bold bg-indigo-600 text-app-primary active:bg-indigo-500 transition-colors"
-          on:click={requestAllPermissions}
-        >Enable Permissions</button>
-        <button
-          class="w-full py-2 text-sm text-app-faint active:text-gray-300 transition-colors"
-          on:click={skipConsent}
-        >Skip for now</button>
-      </div>
-    </div>
+      </svelte:fragment>
+    </Modal>
   {/if}
 
-  <!-- ── Game detail overlay ──────────────────────────────────── -->
+  <!-- ── Kick confirmation (CLI-16) ─────────────────────────────────── -->
+  {#if kickTarget}
+    <Modal
+      title={`Remove ${kickTarget.name}?`}
+      description="They'll be disconnected and can't rejoin this room with the same name."
+      testId="kick-dialog"
+      on:close={() => (kickTarget = null)}
+    >
+      <svelte:fragment slot="actions">
+        <button type="button" class="btn btn-secondary" data-autofocus on:click={() => (kickTarget = null)}>Cancel</button>
+        <button type="button" class="btn btn-danger" on:click={confirmKick} data-testid="confirm-kick-btn">Remove</button>
+      </svelte:fragment>
+    </Modal>
+  {/if}
+
+  <!-- ── Game detail overlay ─────────────────────────────────────────── -->
   {#if detailGame}
-    {@const dTheme = DETAIL_THEMES[detailGame.id] ?? { accent: "#818cf8", bg: "#050505" }}
+    {@const dTheme = getGameCardTheme(detailGame.id)}
     {@const dUnavailable = getGameUnavailableReason(detailGame, state)}
     <GameDetailView
       game={detailGame}
@@ -403,177 +447,163 @@
     />
   {/if}
 
-  <!-- ── Room code (always visible) ──────────────────────────────── -->
-  <div class="text-center">
-    <p class="text-app-muted text-sm">Room</p>
-    <p class="text-4xl font-mono font-black tracking-widest text-app-primary">{state.roomCode}</p>
-  </div>
+  <!-- ── Room code ───────────────────────────────────────────────────── -->
+  <header class="text-center">
+    <p class="eyebrow">Room code</p>
+    <p class="wordmark font-mono room-code" data-testid="lobby-room-code">{state.roomCode}</p>
+  </header>
 
   {#if !setupDone}
-    <!-- ── Setup in progress ─────────────────────────────────────── -->
+    <!-- ── Setup in progress ───────────────────────────────────────── -->
     {#if isHost}
-      <!-- Host: interactive setup wizard -->
-      <div class="w-full max-w-sm">
+      <section class="w-full max-w-sm" aria-labelledby="setup-heading">
+        <div class="mb-4 flex items-center justify-center gap-1.5" aria-hidden="true">
+          {#each [1, 2, 3] as step}
+            <span class="h-1.5 rounded-full transition-all {step === setupStep ? 'w-8 bg-[var(--accent)]' : step < setupStep ? 'w-4 bg-[var(--accent)] opacity-60' : 'w-4 bg-app-surface-dim'}"></span>
+          {/each}
+        </div>
+        <p class="eyebrow text-center">Step {setupStep} of 3</p>
         {#if setupStep === 1}
-          <h2 class="text-xl font-bold text-center mb-4 text-indigo-400">Are you all in the same room?</h2>
+          <h2 id="setup-heading" class="setup-heading">Are you all in the same room?</h2>
           <div class="space-y-3">
-            <button
-              class={`setup-option w-full min-h-[104px] flex items-center gap-4 p-6 rounded-2xl border-2 transition-all ${setupOptionClass("location-same")}`}
-              on:click={() => chooseSetupOption("location-same", () => selectLocation("same"))}
-            >
-              <span class="text-4xl">🏠</span>
-              <div class="text-left">
-                <span class="text-lg font-black block">Together</span>
-                <span class={`setup-option-description text-sm ${setupOptionDescriptionClass("location-same")}`}>Everyone is in the same physical room</span>
-              </div>
+            <button type="button" class={`setup-option ${setupOptionClass("location-same")}`} on:click={() => chooseSetupOption("location-same", () => selectLocation("same"))}>
+              <span class="setup-emoji" aria-hidden="true">🏠</span>
+              <span class="text-left">
+                <span class="setup-title">Together</span>
+                <span class="setup-desc">Everyone is in the same physical room</span>
+              </span>
             </button>
-            <button
-              class={`setup-option w-full min-h-[104px] flex items-center gap-4 p-6 rounded-2xl border-2 transition-all ${setupOptionClass("location-remote")}`}
-              on:click={() => chooseSetupOption("location-remote", () => selectLocation("remote"))}
-            >
-              <span class="text-4xl">🌍</span>
-              <div class="text-left">
-                <span class="text-lg font-black block">Remote</span>
-                <span class={`setup-option-description text-sm ${setupOptionDescriptionClass("location-remote")}`}>Players are in different locations</span>
-              </div>
+            <button type="button" class={`setup-option ${setupOptionClass("location-remote")}`} on:click={() => chooseSetupOption("location-remote", () => selectLocation("remote"))}>
+              <span class="setup-emoji" aria-hidden="true">🌍</span>
+              <span class="text-left">
+                <span class="setup-title">Remote</span>
+                <span class="setup-desc">Players are in different locations</span>
+              </span>
             </button>
           </div>
 
         {:else if setupStep === 2}
-          <h2 class="text-xl font-bold text-center mb-4 text-indigo-400">How active?</h2>
+          <h2 id="setup-heading" class="setup-heading">How active?</h2>
           <div class="space-y-3">
-            <button
-              data-testid="setup-activity-none"
-              class={`setup-option w-full min-h-[96px] flex items-center gap-4 p-5 rounded-2xl border-2 transition-all ${setupOptionClass("activity-none")}`}
-              on:click={() => chooseSetupOption("activity-none", () => selectActivity("none"))}
-            >
-              <span class="text-3xl">🛋️</span>
-              <div class="text-left">
-                <span class="text-base font-black block">None</span>
-                <span class={`setup-option-description text-sm ${setupOptionDescriptionClass("activity-none")}`}>Stay seated — all phone-based games</span>
-              </div>
+            <button type="button" data-testid="setup-activity-none" class={`setup-option ${setupOptionClass("activity-none")}`} on:click={() => chooseSetupOption("activity-none", () => selectActivity("none"))}>
+              <span class="setup-emoji" aria-hidden="true">🛋️</span>
+              <span class="text-left">
+                <span class="setup-title">None</span>
+                <span class="setup-desc">Stay seated — all phone-based games</span>
+              </span>
             </button>
-            <button
-              class={`setup-option w-full min-h-[96px] flex items-center gap-4 p-5 rounded-2xl border-2 transition-all ${setupOptionClass("activity-some")}`}
-              on:click={() => chooseSetupOption("activity-some", () => selectActivity("some"))}
-            >
-              <span class="text-3xl">🚶</span>
-              <div class="text-left">
-                <span class="text-base font-black block">Some</span>
-                <span class={`setup-option-description text-sm ${setupOptionDescriptionClass("activity-some")}`}>Light movement — passing phones, standing up</span>
-              </div>
+            <button type="button" class={`setup-option ${setupOptionClass("activity-some")}`} on:click={() => chooseSetupOption("activity-some", () => selectActivity("some"))}>
+              <span class="setup-emoji" aria-hidden="true">🚶</span>
+              <span class="text-left">
+                <span class="setup-title">Some</span>
+                <span class="setup-desc">Light movement — passing phones, standing up</span>
+              </span>
             </button>
-            <button
-              class={`setup-option w-full min-h-[96px] flex items-center gap-4 p-5 rounded-2xl border-2 transition-all ${setupOptionClass("activity-full")}`}
-              on:click={() => chooseSetupOption("activity-full", () => selectActivity("full"))}
-            >
-              <span class="text-3xl">🏃</span>
-              <div class="text-left">
-                <span class="text-base font-black block">Full</span>
-                <span class={`setup-option-description text-sm ${setupOptionDescriptionClass("activity-full")}`}>Running, shaking, physical challenges</span>
-              </div>
+            <button type="button" class={`setup-option ${setupOptionClass("activity-full")}`} on:click={() => chooseSetupOption("activity-full", () => selectActivity("full"))}>
+              <span class="setup-emoji" aria-hidden="true">🏃</span>
+              <span class="text-left">
+                <span class="setup-title">Full</span>
+                <span class="setup-desc">Running, shaking, physical challenges</span>
+              </span>
             </button>
           </div>
 
         {:else if setupStep === 3}
-          <h2 class="text-xl font-bold text-center mb-4 text-indigo-400">Using a shared screen?</h2>
+          <h2 id="setup-heading" class="setup-heading">Using a shared screen?</h2>
           <div class="space-y-3">
-            <button
-              class={`setup-option w-full min-h-[104px] flex items-center gap-4 p-6 rounded-2xl border-2 transition-all ${setupOptionClass("display-yes")}`}
-              on:click={() => chooseSetupOption("display-yes", () => selectDisplay(true))}
-            >
-              <span class="text-4xl">📺</span>
-              <div class="text-left">
-                <span class="text-lg font-black block">Yes</span>
-                <span class={`setup-option-description text-sm ${setupOptionDescriptionClass("display-yes")}`}>TV, laptop, or projector as a shared display</span>
-              </div>
+            <button type="button" class={`setup-option ${setupOptionClass("display-yes")}`} on:click={() => chooseSetupOption("display-yes", () => selectDisplay(true))}>
+              <span class="setup-emoji" aria-hidden="true">📺</span>
+              <span class="text-left">
+                <span class="setup-title">Yes</span>
+                <span class="setup-desc">TV, laptop, or projector as a shared display</span>
+              </span>
             </button>
-            <button
-              class={`setup-option w-full min-h-[104px] flex items-center gap-4 p-6 rounded-2xl border-2 transition-all ${setupOptionClass("display-no")}`}
-              on:click={() => chooseSetupOption("display-no", () => selectDisplay(false))}
-            >
-              <span class="text-4xl">📱</span>
-              <div class="text-left">
-                <span class="text-lg font-black block">Phone only</span>
-                <span class={`setup-option-description text-sm ${setupOptionDescriptionClass("display-no")}`}>Everyone plays on their own phone — no shared screen</span>
-              </div>
+            <button type="button" class={`setup-option ${setupOptionClass("display-no")}`} on:click={() => chooseSetupOption("display-no", () => selectDisplay(false))}>
+              <span class="setup-emoji" aria-hidden="true">📱</span>
+              <span class="text-left">
+                <span class="setup-title">Phone only</span>
+                <span class="setup-desc">Everyone plays on their own phone — no shared screen</span>
+              </span>
             </button>
           </div>
         {/if}
-      </div>
+      </section>
     {:else}
-      <!-- Non-host: passive waiting -->
-      <h1 class="text-2xl font-black text-indigo-400 text-center">Setting up…</h1>
-      <p class="text-app-muted text-center">
-        {SETUP_STEP_LABELS[state.setupStep ?? 1] ?? "Host is completing setup…"}
-      </p>
+      <div class="panel w-full max-w-sm p-6 text-center">
+        <span class="spinner mx-auto block" aria-hidden="true"></span>
+        <h1 class="mt-4 text-xl font-extrabold text-app-primary">Setting up…</h1>
+        <p class="mt-1 text-sm text-app-muted" role="status">
+          {SETUP_STEP_LABELS[state.setupStep ?? 1] ?? "Host is completing setup…"}
+        </p>
+      </div>
     {/if}
 
   {:else}
-    <!-- ── Setup done — lobby ────────────────────────────────────── -->
-    {#if isHost}
-      <h1 class="text-2xl font-black text-indigo-400">Pick a game</h1>
-    {:else}
-      <h1 class="text-2xl font-black text-indigo-400">Waiting for host…</h1>
-    {/if}
-
-    <!-- Setup summary -->
-    <div class="flex gap-2 flex-wrap justify-center text-xs">
-      <span class="px-2 py-1 bg-app-surface-alt rounded-full text-app-muted">
-        {state.locationMode === "same" ? "🏠 Same room" : "🌍 Remote"}
-      </span>
-      <span class="px-2 py-1 bg-app-surface-alt rounded-full text-app-muted">
-        {state.activityLevel === "none" ? "🛋️ No movement" :
-         state.activityLevel === "some" ? "🚶 Some movement" : "🏃 Full movement"}
-      </span>
-      {#if isHost}
-        <button
-          class="px-2 py-1 bg-app-surface-dim rounded-full text-xs text-app-muted active:text-white transition-colors"
-          on:click={resetSetup}
-        >Change</button>
-      {/if}
+    <!-- ── Setup done — lobby ──────────────────────────────────────── -->
+    <div class="w-full max-w-sm text-center">
+      <h1 class="text-2xl font-extrabold tracking-tight text-app-primary">
+        {isHost ? "Pick a game" : "Waiting for host…"}
+      </h1>
+      <div class="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+        <span class="chip">{state.locationMode === "same" ? "🏠 Same room" : "🌍 Remote"}</span>
+        <span class="chip">
+          {state.activityLevel === "none" ? "🛋️ No movement" : state.activityLevel === "some" ? "🚶 Some movement" : "🏃 Full movement"}
+        </span>
+        <span class="chip">{state.hasSecondaryDisplay ? "📺 Shared screen" : "📱 Phones only"}</span>
+        {#if isHost}
+          <button type="button" class="btn btn-ghost btn-sm !min-h-[2.25rem] !px-3" on:click={resetSetup}>Change</button>
+        {/if}
+      </div>
     </div>
 
-    <!-- Player customizer panel -->
     {#if showCustomizer}
-      <div class="bg-app-overlay border border-app rounded-2xl p-5 w-full max-w-xs shadow-xl">
+      <div class="panel w-full max-w-sm p-5">
         <PlayerCustomizer {room} {me} on:done={() => (showCustomizer = false)} />
       </div>
     {/if}
 
-    <!-- Player list + action buttons (BEFORE game selection so they're visible on phone) -->
-    <div class="bg-app-surface-alt rounded-xl p-4 w-full max-w-xs">
-      <div class="flex items-center justify-between mb-2">
-        <p class="text-app-muted text-sm text-center flex-1">Players ({state.players.size})</p>
+    <!-- Player list (before game selection so it's visible on phones) -->
+    <section class="panel w-full max-w-sm p-4" aria-labelledby="players-heading">
+      <div class="mb-2 flex items-center justify-between gap-2">
+        <h2 id="players-heading" class="text-sm font-bold text-app-primary">Players <span class="text-app-muted">({state.players.size})</span></h2>
         <button
-          class="text-xs px-2.5 py-1 rounded-lg transition-colors
-            {showCustomizer
-              ? 'bg-indigo-600 text-app-primary'
-              : 'bg-app-surface-dim text-app-muted active:text-white'}"
+          type="button"
+          class="btn btn-sm {showCustomizer ? 'btn-primary' : 'btn-secondary'}"
+          aria-expanded={showCustomizer}
           on:click={() => (showCustomizer = !showCustomizer)}
-        >{hasCustomIcon ? 'Edit icon' : 'Set icon'}</button>
+        >{hasCustomIcon ? "Edit icon" : "Set icon"}</button>
       </div>
-      <ul class="space-y-1">
-        {#each [...state.players.values()] as p}
-          <li class="flex items-center justify-between text-sm">
-            <span class="flex items-center gap-1.5">
-              <PlayerIcon player={p} size={34} />
-              {#if p.id === state.hostSessionId}
-                <span class="text-yellow-400 text-xs" title="Host">&#x1F451;</span>
-              {/if}
-              <span class="{p.id === me?.id ? 'font-bold text-indigo-400' : 'text-app-secondary'}">{p.name}{p.id === me?.id ? ' (you)' : ''}</span>
+      <ul class="divide-y divide-app">
+        {#each [...state.players.values()] as p (p.id)}
+          <li class="flex min-h-[3.25rem] items-center justify-between gap-2 py-1.5">
+            <span class="flex min-w-0 items-center gap-2.5">
+              <span class="relative">
+                <PlayerIcon player={p} size={36} />
+                {#if !p.isConnected}<span class="status-dot is-away absolute -bottom-0.5 -right-0.5" title="Reconnecting"></span>{/if}
+              </span>
+              <span class="truncate text-sm {p.id === me?.id ? 'font-bold text-app-accent' : 'font-semibold text-app-secondary'}">
+                {p.name}{p.id === me?.id ? " (you)" : ""}
+              </span>
             </span>
-            <span class="flex items-center gap-2">
+            <span class="flex shrink-0 items-center gap-1.5">
               {#if p.id === state.hostSessionId}
-                <span class="text-yellow-400 text-xs font-semibold">Host</span>
+                <span class="chip chip-accent">👑 Host</span>
               {:else if p.isReady}
-                <span class="text-green-400 font-bold">&#x2713;</span>
+                <span class="chip chip-success">Ready</span>
+              {:else}
+                <span class="text-xs font-semibold text-app-faint">Not ready</span>
               {/if}
               {#if isHost && p.id !== me?.id}
                 <button
-                  class="text-red-400 text-xs font-bold px-2 py-0.5 rounded bg-app-surface-dim active:bg-red-900 transition-colors"
-                  on:click={() => kickPlayer(p.id)}
-                >Kick</button>
+                  type="button"
+                  class="icon-btn icon-btn-sm icon-btn-danger"
+                  aria-label={`Remove ${p.name}`}
+                  title="Remove player"
+                  on:click={() => (kickTarget = p)}
+                  data-testid="kick-btn"
+                >
+                  <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4" aria-hidden="true"><path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z"/></svg>
+                </button>
               {/if}
             </span>
           </li>
@@ -581,232 +611,184 @@
       </ul>
 
       {#if me}
-        <div class="mt-3 pt-3 border-t border-app space-y-1 text-xs text-app-muted">
-          <div class="flex items-center justify-between">
-            <span>Microphone</span>
-            <span class={me.micPermission === 'granted' ? 'text-green-400' : 'text-app-muted'}>{permissionSummary(me.micPermission)}</span>
-          </div>
-          <div class="flex items-center justify-between">
-            <span>Motion</span>
-            <span class={me.motionPermission === 'granted' ? 'text-green-400' : 'text-app-muted'}>{permissionSummary(me.motionPermission)}</span>
-          </div>
-          {#if me.micPermission !== 'granted' || me.motionPermission !== 'granted'}
-            <button
-              class="w-full mt-2 py-2 rounded-lg bg-app-surface-dim text-app-secondary font-semibold active:bg-indigo-700 transition-colors"
-              on:click={() => (showConsent = true)}
-            >Enable device permissions</button>
+        <div class="mt-3 flex items-center justify-between gap-2 border-t border-app pt-3 text-xs">
+          <span class="flex flex-wrap gap-1.5">
+            <span class="chip {me.micPermission === 'granted' ? 'chip-success' : ''}">🎙️ Mic: {permissionSummary(me.micPermission)}</span>
+            <span class="chip {me.motionPermission === 'granted' ? 'chip-success' : ''}">📳 Motion: {permissionSummary(me.motionPermission)}</span>
+          </span>
+          {#if me.micPermission !== "granted" || me.motionPermission !== "granted"}
+            <button type="button" class="btn btn-ghost btn-sm shrink-0" on:click={() => (showConsent = true)}>Enable</button>
           {/if}
         </div>
       {/if}
-    </div>
+    </section>
 
-    <!-- Host: start button. Non-host: ready button. -->
+    <!-- Host: start (only once a game is picked — UI-13). Others: ready. -->
     {#if isHost}
-      <button
-        class="w-full max-w-xs py-4 rounded-xl text-lg font-bold transition-all active:scale-95
-          {canStart
-            ? 'bg-indigo-600 active:bg-indigo-500 text-app-primary'
-            : 'bg-app-surface-dim text-app-faint'}"
-        disabled={!canStart}
-        on:click={start}
-        data-testid="start-btn"
-      >{canStart ? 'Start Game' : !state.selectedGame ? 'Pick a game' : selectedGameUnavailable ? selectedGameUnavailable : !allPlayersReady ? 'Waiting for players...' : 'Start Game'}</button>
+      {#if state.selectedGame}
+        <div class="w-full max-w-sm">
+          <button
+            type="button"
+            class="btn btn-lg btn-block {canStart ? 'btn-primary' : 'btn-secondary'}"
+            disabled={!canStart}
+            on:click={start}
+            data-testid="start-btn"
+          >{canStart ? `Start ${selectedGameMeta?.label ?? "game"}` : selectedGameUnavailable ? selectedGameUnavailable : !allPlayersReady ? "Waiting for players to ready up…" : "Start game"}</button>
+        </div>
+      {/if}
     {:else}
-      <button
-        class="w-full max-w-xs py-4 rounded-xl text-lg font-bold transition-all active:scale-95
-          {me?.isReady
-            ? 'bg-green-700 text-green-200 active:bg-red-800 active:text-red-200'
-            : 'bg-indigo-600 active:bg-indigo-500 text-app-primary'}"
-        on:click={me?.isReady ? unready : ready}
-        data-testid="ready-btn"
-      >{me?.isReady ? 'Ready ✓ (tap to undo)' : 'Ready Up'}</button>
+      <div class="w-full max-w-sm">
+        <button
+          type="button"
+          class="btn btn-lg btn-block {me?.isReady ? 'btn-success' : 'btn-primary'}"
+          aria-pressed={!!me?.isReady}
+          on:click={me?.isReady ? unready : ready}
+          data-testid="ready-btn"
+        >{me?.isReady ? "Ready ✓ (tap to undo)" : "Ready Up"}</button>
+      </div>
     {/if}
 
-    <!-- Game selection area -->
+    <!-- Game selection -->
     {#if isHost}
-      <!-- Selection mode: single game vs playlist -->
-      <div class="flex items-center gap-1 bg-app-surface-alt rounded-lg p-1">
-        <button
-          class="px-3 py-1.5 text-xs font-semibold rounded-md transition-colors
-            {selectionMode === 'single' ? 'bg-indigo-600 text-app-primary' : 'text-app-muted active:text-white'}"
-          on:click={() => { selectionMode = "single"; clearQueue(); }}
-        >Single Game</button>
-        <button
-          class="px-3 py-1.5 text-xs font-semibold rounded-md transition-colors
-            {selectionMode === 'playlist' ? 'bg-indigo-600 text-app-primary' : 'text-app-muted active:text-white'}"
-          on:click={() => (selectionMode = "playlist")}
-        >Playlist</button>
+      <div class="segmented" role="group" aria-label="Selection mode">
+        <button type="button" class:active={selectionMode === "single"} aria-pressed={selectionMode === "single"} on:click={() => { selectionMode = "single"; clearQueue(); }}>Single Game</button>
+        <button type="button" class:active={selectionMode === "playlist"} aria-pressed={selectionMode === "playlist"} on:click={() => (selectionMode = "playlist")}>Playlist</button>
       </div>
 
       {#if selectionMode === "playlist"}
-        <!-- Playlist presets -->
-        <div class="w-full max-w-xs space-y-3">
-          <p class="text-xs text-app-muted text-center">
-            Auto-picks random games matching your setup ({availableGames.length} available)
+        <section class="w-full max-w-sm space-y-3">
+          <p class="text-center text-sm text-app-muted">
+            Random games that fit your setup ({availableGames.length} available)
           </p>
           <div class="grid grid-cols-3 gap-2">
-            <button
-              class="py-3 rounded-lg text-sm font-bold transition-colors
-                {hasQueue && (state.gameQueue?.length ?? 0) === 4 ? 'bg-indigo-600 text-app-primary' : 'bg-app-surface-alt text-app-secondary border border-app active:border-indigo-500'}"
-              on:click={() => buildRandomPlaylist(4)}
-              disabled={availableGames.length === 0}
-            >Quick 4</button>
-            <button
-              class="py-3 rounded-lg text-sm font-bold transition-colors
-                {hasQueue && (state.gameQueue?.length ?? 0) === 8 ? 'bg-indigo-600 text-app-primary' : 'bg-app-surface-alt text-app-secondary border border-app active:border-indigo-500'}"
-              on:click={() => buildRandomPlaylist(8)}
-              disabled={availableGames.length === 0}
-            >Party 8</button>
-            <button
-              class="py-3 rounded-lg text-sm font-bold transition-colors
-                {hasQueue && (state.gameQueue?.length ?? 0) === 12 ? 'bg-indigo-600 text-app-primary' : 'bg-app-surface-alt text-app-secondary border border-app active:border-indigo-500'}"
-              on:click={() => buildRandomPlaylist(12)}
-              disabled={availableGames.length === 0}
-            >Marathon 12</button>
+            {#each [[4, "Quick 4"], [8, "Party 8"], [12, "Marathon 12"]] as [count, label]}
+              {@const active = hasQueue && (state.gameQueue?.length ?? 0) === count}
+              <button
+                type="button"
+                class="btn {active ? 'btn-primary' : 'btn-secondary'} !px-2"
+                aria-pressed={active}
+                on:click={() => buildRandomPlaylist(Number(count))}
+                disabled={availableGames.length === 0}
+              >{label}</button>
+            {/each}
           </div>
 
           {#if hasQueue}
-            <!-- Queue display -->
-            <div class="bg-app-surface rounded-lg p-3 space-y-1.5">
-              <div class="flex items-center justify-between">
-                <p class="text-xs font-semibold text-app-muted uppercase tracking-wide">Queue ({state.gameQueue?.length ?? 0} games)</p>
-                <button
-                  class="text-xs text-red-400 font-semibold active:text-red-300"
-                  on:click={clearQueue}
-                >Clear</button>
+            <div class="panel p-3">
+              <div class="mb-1 flex items-center justify-between">
+                <p class="eyebrow">Queue · {state.gameQueue?.length ?? 0} games</p>
+                <button type="button" class="btn btn-ghost btn-sm !min-h-[2.25rem]" on:click={clearQueue}>Clear</button>
               </div>
-              {#each (state.gameQueue ?? []) as gameId, i}
-                {@const meta = GAME_REGISTRY.find((g) => g.id === gameId)}
-                <div class="flex items-center gap-2 text-xs
-                  {i === (state.queueIndex ?? 0) ? 'text-indigo-400 font-bold' : 'text-app-faint'}">
-                  <span class="w-5 text-right font-mono">{i + 1}.</span>
-                  <span>{meta?.label ?? gameId}</span>
-                  {#if i === (state.queueIndex ?? 0)}
-                    <span class="text-indigo-400 text-[10px]">UP NEXT</span>
-                  {/if}
-                </div>
-              {/each}
+              <ol class="space-y-1">
+                {#each (state.gameQueue ?? []) as gameId, i}
+                  {@const meta = GAME_REGISTRY.find((g) => g.id === gameId)}
+                  <li class="flex items-center gap-2 text-sm {i === (state.queueIndex ?? 0) ? 'font-bold text-app-primary' : 'text-app-muted'}">
+                    <span class="w-5 text-right font-mono text-xs text-app-faint">{i + 1}.</span>
+                    <span class="truncate">{meta?.label ?? gameId}</span>
+                    {#if i === (state.queueIndex ?? 0)}<span class="chip chip-accent ml-auto">Up next</span>{/if}
+                  </li>
+                {/each}
+              </ol>
             </div>
           {/if}
-        </div>
+        </section>
       {:else}
-        <div class="w-full overflow-x-auto px-2">
+        <div class="w-full max-w-3xl">
           <GameCardGrid {state} on:select={(e) => selectGame(e.detail.gameId)} on:detail={(e) => openDetail(e.detail.gameId)} />
         </div>
       {/if}
 
-      <!-- Config (shown in both single + playlist modes when a game is selected) -->
+      <!-- Config (single + playlist modes, once a game is selected) -->
       {#if state.selectedGame}
-        <div class="bg-app-surface-alt rounded-xl p-4 w-full max-w-xs space-y-3">
-          <h3 class="text-xs font-semibold text-app-muted uppercase tracking-wide">Config</h3>
-          <label class="flex items-center justify-between">
-            <span class="text-sm text-app-secondary">Rounds</span>
-            <input
-              type="number"
-              min="1"
-              max="5"
-              value={state.gameConfig.roundCount}
-              class="w-14 bg-app-surface-dim text-app-primary text-center rounded px-2 py-1 text-sm"
-              on:change={(e) => updateConfig({ roundCount: Number(e.currentTarget.value) })}
-            />
-          </label>
+        <section class="panel w-full max-w-sm divide-y divide-app px-4 py-1" aria-label="Game settings">
+          <div class="config-row">
+            <span class="text-sm font-semibold text-app-secondary" id="cfg-rounds">Rounds</span>
+            <span class="stepper" role="group" aria-labelledby="cfg-rounds">
+              <button type="button" class="icon-btn icon-btn-sm" aria-label="Fewer rounds" on:click={() => stepRounds(-1)} disabled={state.gameConfig.roundCount <= 1}>−</button>
+              <output class="stepper-value" aria-live="polite">{state.gameConfig.roundCount}</output>
+              <button type="button" class="icon-btn icon-btn-sm" aria-label="More rounds" on:click={() => stepRounds(1)} disabled={state.gameConfig.roundCount >= ROUNDS_UI_MAX}>+</button>
+            </span>
+          </div>
           {#if isLowballFunnyMessages}
-            <div class="flex items-center justify-between">
-              <span class="text-sm text-app-secondary">Funny Message Time</span>
-              <span class="text-sm font-semibold text-app-primary">Fixed 180s</span>
+            <div class="config-row">
+              <span class="text-sm font-semibold text-app-secondary">Message time</span>
+              <span class="text-sm font-bold text-app-primary">Fixed 180 s</span>
             </div>
           {:else}
-            <label class="flex items-center justify-between">
-              <span class="text-sm text-app-secondary">Time Limit (s)</span>
-              <input
-                type="number"
-                min="10"
-                max="120"
-                value={state.gameConfig.timeLimitSecs}
-                class="w-14 bg-app-surface-dim text-app-primary text-center rounded px-2 py-1 text-sm"
-                on:change={(e) => updateConfig({ timeLimitSecs: Number(e.currentTarget.value) })}
-              />
-            </label>
+            <div class="config-row">
+              <span class="text-sm font-semibold text-app-secondary" id="cfg-time">Time limit</span>
+              <span class="stepper" role="group" aria-labelledby="cfg-time">
+                <button type="button" class="icon-btn icon-btn-sm" aria-label="Less time" on:click={() => stepTime(-TIME_STEP_SECS)} disabled={state.gameConfig.timeLimitSecs <= TIME_MIN_SECS}>−</button>
+                <output class="stepper-value" aria-live="polite">{state.gameConfig.timeLimitSecs}s</output>
+                <button type="button" class="icon-btn icon-btn-sm" aria-label="More time" on:click={() => stepTime(TIME_STEP_SECS)} disabled={state.gameConfig.timeLimitSecs >= TIME_MAX_SECS}>+</button>
+              </span>
+            </div>
           {/if}
-          <label class="flex items-center justify-between gap-3">
-            <span class="text-sm text-app-secondary">Practice Round</span>
+          <label class="config-row cursor-pointer">
+            <span class="text-sm font-semibold text-app-secondary">Practice round</span>
             <input
               type="checkbox"
+              role="switch"
+              class="switch"
               checked={state.gameConfig.practiceRoundEnabled}
-              class="w-5 h-5 accent-indigo-500"
               on:change={(e) => updateConfig({ practiceRoundEnabled: e.currentTarget.checked })}
             />
           </label>
 
           {#if state.selectedGame === "registry-25-lowball-marketplace"}
-            <label class="flex items-center justify-between gap-3">
-              <span class="text-sm text-app-secondary">Mode</span>
-              <select
-                class="bg-app-surface-dim text-app-primary rounded px-2 py-1 text-sm"
-                value={state.gameConfig.gameMode === "funny_messages" ? "funny_messages" : "classic"}
-                on:change={(e) => updateConfig({ gameMode: e.currentTarget.value })}
-              >
-                <option value="classic">Classic Bidding</option>
-                <option value="funny_messages">Funny Messages</option>
+            <label class="config-row">
+              <span class="text-sm font-semibold text-app-secondary">Mode</span>
+              <select class="field config-select" value={state.gameConfig.gameMode === "funny_messages" ? "funny_messages" : "classic"} on:change={(e) => updateConfig({ gameMode: e.currentTarget.value })}>
+                <option value="classic">Classic bidding</option>
+                <option value="funny_messages">Funny messages</option>
               </select>
             </label>
           {:else if state.selectedGame === "registry-26-audio-overlay"}
-            <label class="flex items-center justify-between gap-3">
-              <span class="text-sm text-app-secondary">Mode</span>
-              <select
-                class="bg-app-surface-dim text-app-primary rounded px-2 py-1 text-sm"
-                value={state.gameConfig.gameMode === "record_own" ? "record_own" : "randomized"}
-                on:change={(e) => updateConfig({ gameMode: e.currentTarget.value })}
-              >
-                <option value="randomized">Random GIF Swap</option>
-                <option value="record_own">Record Own GIF</option>
+            <label class="config-row">
+              <span class="text-sm font-semibold text-app-secondary">Mode</span>
+              <select class="field config-select" value={state.gameConfig.gameMode === "record_own" ? "record_own" : "randomized"} on:change={(e) => updateConfig({ gameMode: e.currentTarget.value })}>
+                <option value="randomized">Random GIF swap</option>
+                <option value="record_own">Record own GIF</option>
               </select>
             </label>
           {:else if state.selectedGame === "registry-04-escape-maze"}
-            <label class="flex items-center justify-between gap-3">
-              <span class="text-sm text-app-secondary">Mode</span>
-              <select
-                class="bg-app-surface-dim text-app-primary rounded px-2 py-1 text-sm"
-                value={state.gameConfig.gameMode === "team" ? "team" : "individual"}
-                on:change={(e) => updateConfig({ gameMode: e.currentTarget.value })}
-              >
+            <label class="config-row">
+              <span class="text-sm font-semibold text-app-secondary">Mode</span>
+              <select class="field config-select" value={state.gameConfig.gameMode === "team" ? "team" : "individual"} on:change={(e) => updateConfig({ gameMode: e.currentTarget.value })}>
                 <option value="individual">Individual</option>
                 <option value="team">Teams of 4</option>
               </select>
             </label>
           {/if}
-        </div>
+        </section>
       {/if}
     {:else}
       <!-- Non-host view -->
       {#if hasQueue}
-        <!-- Non-host: show queue info -->
-        <div class="w-full max-w-xs bg-app-surface rounded-lg p-3 space-y-1.5">
-          <p class="text-xs font-semibold text-app-muted uppercase tracking-wide">Playlist ({state.gameQueue?.length ?? 0} games)</p>
-          {#each (state.gameQueue ?? []) as gameId, i}
-            {@const meta = GAME_REGISTRY.find((g) => g.id === gameId)}
-            <div class="flex items-center gap-2 text-xs
-              {i === (state.queueIndex ?? 0) ? 'text-indigo-400 font-bold' : 'text-app-faint'}">
-              <span class="w-5 text-right font-mono">{i + 1}.</span>
-              <span>{meta?.label ?? gameId}</span>
-              {#if i === (state.queueIndex ?? 0)}
-                <span class="text-indigo-400 text-[10px]">UP NEXT</span>
-              {/if}
-            </div>
-          {/each}
-        </div>
+        <section class="panel w-full max-w-sm p-3">
+          <p class="eyebrow mb-1">Playlist · {state.gameQueue?.length ?? 0} games</p>
+          <ol class="space-y-1">
+            {#each (state.gameQueue ?? []) as gameId, i}
+              {@const meta = GAME_REGISTRY.find((g) => g.id === gameId)}
+              <li class="flex items-center gap-2 text-sm {i === (state.queueIndex ?? 0) ? 'font-bold text-app-primary' : 'text-app-muted'}">
+                <span class="w-5 text-right font-mono text-xs text-app-faint">{i + 1}.</span>
+                <span class="truncate">{meta?.label ?? gameId}</span>
+                {#if i === (state.queueIndex ?? 0)}<span class="chip chip-accent ml-auto">Up next</span>{/if}
+              </li>
+            {/each}
+          </ol>
+        </section>
       {:else}
-        <!-- Non-host: show selected game banner (if any) + always-browsable game list -->
         {#if selectedGameMeta}
-          <div class="bg-indigo-900 border border-indigo-600 rounded-xl p-3 w-full max-w-xs text-center">
-            <p class="text-xs text-indigo-400 uppercase tracking-widest mb-0.5">Selected game</p>
-            <p class="font-bold text-app-primary text-sm">{selectedGameMeta.label}</p>
+          <div class="panel w-full max-w-sm p-4 text-center" style="border-color: var(--border-accent)">
+            <p class="eyebrow">Selected game</p>
+            <p class="mt-1 text-lg font-extrabold text-app-primary">{selectedGameMeta.label}</p>
           </div>
         {:else}
-          <p class="text-app-muted text-sm text-center">Host is picking a game…</p>
+          <p class="text-center text-sm text-app-muted" role="status">Host is picking a game…</p>
         {/if}
 
-        <div class="w-full overflow-x-auto px-2">
+        <div class="w-full max-w-3xl">
           <GameCardGrid {state} readonly={true} on:detail={(e) => openDetail(e.detail.gameId)} />
         </div>
       {/if}
@@ -815,55 +797,106 @@
 </div>
 
 <style>
+  .room-code {
+    font-size: 2.75rem;
+    line-height: 1;
+    letter-spacing: 0.22em;
+    margin-right: -0.22em;
+    color: var(--text-primary);
+  }
+
+  .setup-heading {
+    margin: 0.25rem 0 1rem;
+    text-align: center;
+    font-size: 1.35rem;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+    color: var(--text-primary);
+  }
+
   .setup-option {
-    border-color: #374151;
-    background: rgba(31, 41, 55, 0.9);
-    color: #ffffff;
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    width: 100%;
+    min-height: 96px;
+    padding: 1.1rem 1.25rem;
+    border-radius: var(--radius-lg, 16px);
+    border: 2px solid var(--border-default);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    transition: border-color 150ms ease, background-color 150ms ease, transform 120ms ease, box-shadow 150ms ease;
   }
-
-  .setup-option:hover {
-    border-color: #6366f1;
-    background: rgba(49, 46, 129, 0.9);
-  }
-
+  .setup-option:hover { border-color: var(--accent); }
+  .setup-option:focus-visible { outline: none; box-shadow: var(--ring-focus); }
+  .setup-option:active,
   .setup-option.is-pending {
-    border-color: #818cf8;
-    background: rgba(49, 46, 129, 0.9);
+    border-color: var(--accent);
+    background: var(--accent-glow);
     transform: scale(0.99);
-    box-shadow: 0 18px 40px rgba(15, 23, 42, 0.35);
   }
+  .setup-emoji { font-size: 2.25rem; line-height: 1; }
+  .setup-title { display: block; font-size: 1.1rem; font-weight: 800; }
+  .setup-desc { display: block; font-size: 0.875rem; color: var(--text-muted); }
+  .setup-option.is-pending .setup-desc { color: var(--accent-text); }
 
-  .setup-option-description {
-    color: #9ca3af;
+  .segmented {
+    display: inline-flex;
+    gap: 0.25rem;
+    padding: 0.25rem;
+    border-radius: 999px;
+    background: var(--bg-surface-alt);
+    border: 1px solid var(--border-default);
   }
+  .segmented button {
+    min-height: 2.5rem;
+    padding: 0 1.1rem;
+    border-radius: 999px;
+    font-size: 0.875rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+  .segmented button.active { background: var(--accent-strong); color: #fff; }
+  .segmented button:focus-visible { outline: none; box-shadow: var(--ring-focus); }
 
-  .setup-option-description.is-pending {
-    color: #e0e7ff;
+  .config-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    min-height: 3.5rem;
   }
+  .stepper { display: inline-flex; align-items: center; gap: 0.5rem; }
+  .stepper-value { min-width: 3rem; text-align: center; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--text-primary); }
+  .stepper :global(.icon-btn) { font-size: 1.25rem; font-weight: 700; }
+  .config-select { width: auto; min-height: 2.75rem; padding: 0 2rem 0 0.75rem; font-size: 0.875rem; }
 
-  :global(.light) .setup-option {
-    border-color: #d1d5db;
-    background: #ffffff;
-    color: #111827;
+  .switch {
+    appearance: none;
+    -webkit-appearance: none;
+    position: relative;
+    width: 3rem;
+    height: 1.75rem;
+    border-radius: 999px;
+    background: var(--bg-surface-dim);
+    border: 1px solid var(--border-strong);
+    cursor: pointer;
+    transition: background-color 150ms ease;
   }
-
-  :global(.light) .setup-option:hover {
-    border-color: #818cf8;
-    background: #eef2ff;
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 1.35rem;
+    height: 1.35rem;
+    border-radius: 999px;
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+    transition: transform 150ms ease;
   }
-
-  :global(.light) .setup-option.is-pending {
-    border-color: #818cf8;
-    background: #eef2ff;
-    color: #111827;
-    box-shadow: 0 18px 40px rgba(129, 140, 248, 0.22);
-  }
-
-  :global(.light) .setup-option-description {
-    color: #6b7280;
-  }
-
-  :global(.light) .setup-option-description.is-pending {
-    color: #4338ca;
-  }
+  .switch:checked { background: var(--accent-strong); border-color: var(--accent-strong); }
+  .switch:checked::after { transform: translateX(1.25rem); }
+  .switch:focus-visible { outline: none; box-shadow: var(--ring-focus); }
 </style>

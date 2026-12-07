@@ -59,7 +59,7 @@ export async function startAsHost(page: Page): Promise<void> {
  */
 export async function getHostRoomCode(hostPage: Page): Promise<string> {
   // Room code is the 4-char mono text in the phone lobby
-  const codeEl = hostPage.locator('[data-testid="phone-lobby"] p.font-mono').first();
+  const codeEl = hostPage.locator('[data-testid="lobby-room-code"]');
   await expect(codeEl).toBeVisible({ timeout: 10_000 });
   return (await codeEl.textContent())?.trim() ?? "";
 }

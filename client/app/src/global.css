@@ -36,8 +36,8 @@
   --text-primary:   #f7f5ff;
   --text-secondary: #d6d2ea;
   --text-muted:     #a49fbf;
-  --text-faint:     #827d9f;
-  --text-dim:       #625d7d;
+  --text-faint:     #928db0;   /* CLI-10: ≥4.5:1 on every surface */
+  --text-dim:       #7a7598;   /* decorative / disabled only (≥3:1) */
 
   /* ── Borders ──────────────────────────────────────────────────── */
   --border-default: #2c2942;
@@ -96,7 +96,7 @@
   --text-primary:   #16141f;
   --text-secondary: #3a3650;
   --text-muted:     #5f5a78;
-  --text-faint:     #7d7896;
+  --text-faint:     #6a6585;   /* CLI-10: ≥4.5:1 on surface-alt */
   /* 2.6: the dimmest token must still be legible on light surfaces (it is
    * used for disabled-button labels). */
   --text-dim:       #6b6782;
@@ -139,8 +139,8 @@
   --text-primary:   #f7f5ff;
   --text-secondary: #d6d2ea;
   --text-muted:     #a49fbf;
-  --text-faint:     #827d9f;
-  --text-dim:       #625d7d;
+  --text-faint:     #928db0;   /* CLI-10: ≥4.5:1 on every surface */
+  --text-dim:       #7a7598;   /* decorative / disabled only (≥3:1) */
   --border-default: #2c2942;
   --border-strong:  #232135;
   --border-accent:  #7c5cff;
@@ -358,7 +358,7 @@ body {
     background-color: #dc2626;
     box-shadow: 0 12px 28px -14px rgba(220, 38, 38, 0.7);
   }
-  .btn-danger:hover:not(:disabled) { background-color: #ef4444; }
+  .btn-danger:hover:not(:disabled) { background-color: #b91c1c; }
 
   .btn-warning {
     color: #1c1305;
@@ -395,7 +395,9 @@ body {
   .icon-btn:hover { color: var(--text-primary); background-color: var(--bg-surface-alt); }
   .icon-btn:active { transform: scale(0.94); }
   .icon-btn:focus-visible { outline: none; box-shadow: var(--ring-focus); }
-  .icon-btn-sm { width: 2.25rem; height: 2.25rem; border-radius: 0.7rem; }
+  .icon-btn-sm { position: relative; width: 2.25rem; height: 2.25rem; border-radius: 0.7rem; }
+  /* 36px visual, 44px touch target (CLI-16). */
+  .icon-btn-sm::after { content: ""; position: absolute; inset: -4px; }
   .icon-btn-danger:hover { color: #ffffff; background-color: #dc2626; border-color: #dc2626; }
 
   /* Inline error/notice text with an icon-friendly layout. */
@@ -549,7 +551,9 @@ body {
  */
 
 /* ── Remaining neutral text (western/on-art/podium leftovers) ─────────────── */
-.light .text-white    { color: #111827 !important; }  /* → gray-900 */
+/* CLI-10: there is deliberately NO `.light .text-white` override — it turned
+ * every white-on-colour label (buttons, badges, scrims) dark. `text-white`
+ * means "on a coloured/dark surface"; use `text-app-primary` for body text. */
 .light .text-gray-300 { color: #374151 !important; }  /* → gray-700 */
 .light .text-gray-400 { color: #6b7280 !important; }  /* → gray-500 */
 .light .text-gray-500 { color: #9ca3af !important; }  /* → gray-400 */
@@ -576,6 +580,18 @@ body {
 .light .border-amber-500\/20 { border-color: rgba(245,158,11,0.3) !important; }
 .light .border-amber-500\/25 { border-color: rgba(245,158,11,0.35) !important; }
 .light .border-amber-900\/40 { border-color: rgba(120,53,15,0.3) !important; }
+
+/* ── CLI-10: -400/-500 accent text used on app surfaces ────────────────────── */
+.light .text-red-400     { color: #b91c1c !important; }
+.light .text-red-500     { color: #b91c1c !important; }
+.light .text-cyan-400    { color: #0e7490 !important; }
+.light .text-orange-400  { color: #c2410c !important; }
+.light .text-blue-400    { color: #1d4ed8 !important; }
+.light .text-violet-400  { color: #6d28d9 !important; }
+.light .text-green-500   { color: #15803d !important; }
+.light .text-emerald-500 { color: #047857 !important; }
+.light .text-yellow-500  { color: #a16207 !important; }
+.light .text-amber-500   { color: #b45309 !important; }
 
 /* ── Red colors ────────────────────────────────────────────────────────────── */
 .light .text-red-100 { color: #7f1d1d !important; }
@@ -614,7 +630,7 @@ body {
 .light .text-purple-100 { color: #3b0764 !important; }
 .light .text-purple-200 { color: #581c87 !important; }
 .light .text-purple-300 { color: #7e22ce !important; }
-.light .text-purple-400 { color: #9333ea !important; }
+.light .text-purple-400 { color: #7e22ce !important; }
 .light .bg-purple-950   { background-color: #faf5ff !important; }
 .light .border-purple-500\/20 { border-color: rgba(168,85,247,0.3) !important; }
 .light .border-purple-500\/30 { border-color: rgba(168,85,247,0.4) !important; }
@@ -666,7 +682,7 @@ body {
 .light .text-yellow-100 { color: #713f12 !important; }
 .light .text-yellow-200 { color: #854d0e !important; }
 .light .text-yellow-300 { color: #a16207 !important; }
-.light .text-yellow-400 { color: #ca8a04 !important; }
+.light .text-yellow-400 { color: #a16207 !important; }
 .light .bg-yellow-950   { background-color: #fefce8 !important; }
 
 /* ── Orange colors ─────────────────────────────────────────────────────────── */
@@ -687,7 +703,7 @@ body {
 .light .text-green-100 { color: #14532d !important; }
 .light .text-green-200 { color: #166534 !important; }
 .light .text-green-300 { color: #15803d !important; }
-.light .text-green-400 { color: #16a34a !important; }
+.light .text-green-400 { color: #15803d !important; }
 
 /* ── Gradient overrides for instruction slides ─────────────────────────────── */
 .light .from-amber-900 { --tw-gradient-from: #fef3c7 !important; }
@@ -851,15 +867,6 @@ body {
 
 /* White borders on art need contrast on light bg */
 .light .border-white\/10 { border-color: rgba(0,0,0,0.1) !important; }
-
-/* ── Scoreboard leader row (2.4) ─────────────────────────────────────────────
- * Keeps indigo-600 bg + white text in both modes (avoids the `.light
- * .text-white` override that would make the text dark-on-dark in light mode).
- */
-.scoreboard-leader {
-  background-image: var(--brand-gradient); /* brand gradient, white text in both modes */
-  color: #ffffff;
-}
 
 /* ── Tier Ranking D-tier tile (M19) ──────────────────────────────────────────
  * The D tier uses a dark slate→gray tile in BOTH modes; its label must stay
