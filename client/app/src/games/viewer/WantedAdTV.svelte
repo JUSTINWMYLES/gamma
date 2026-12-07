@@ -21,6 +21,9 @@
 
   let submittedCount = 0;
   let totalPlayers = 0;
+  // Who has turned in this phase (sent with the progress count), so each tile
+  // can say "Turned in" instead of every tile saying "Sketching outlaw".
+  let submittedIds = new Set<string>();
 
   let revealPoster: PosterData | null = null;
   let revealIndex = 0;
@@ -69,12 +72,14 @@
     roundSkipped = false;
     skipReason = "";
     submittedCount = 0;
+    submittedIds = new Set();
     totalPlayers = data.totalPlayers;
     startTimerFromEnd(data.serverTimestamp + data.durationMs);
   }
 
-  function onCharacterProgress(data: { submittedCount: number; totalPlayers: number }) {
+  function onCharacterProgress(data: { submittedCount: number; submittedIds?: string[]; totalPlayers: number }) {
     submittedCount = data.submittedCount;
+    if (Array.isArray(data.submittedIds)) submittedIds = new Set(data.submittedIds);
     totalPlayers = data.totalPlayers;
   }
 
@@ -83,12 +88,14 @@
     roundSkipped = false;
     skipReason = "";
     submittedCount = 0;
+    submittedIds = new Set();
     totalPlayers = data.totalPlayers;
     startTimerFromEnd(data.serverTimestamp + data.durationMs);
   }
 
-  function onSubmissionProgress(data: { submittedCount: number; totalPlayers: number }) {
+  function onSubmissionProgress(data: { submittedCount: number; submittedIds?: string[]; totalPlayers: number }) {
     submittedCount = data.submittedCount;
+    if (Array.isArray(data.submittedIds)) submittedIds = new Set(data.submittedIds);
     totalPlayers = data.totalPlayers;
   }
 
@@ -174,6 +181,7 @@
 
   $: timerDisplay = String(Math.max(0, Math.ceil(timeLeft))).padStart(2, "0");
   $: playerCards = [...state.players.values()];
+  $: tilesCompact = playerCards.length > 6;
   // G28-2: round points and running totals are shown separately. Scores are
   // applied after the result screen, so the projected total is score + round
   // points (practice rounds award nothing).
@@ -199,21 +207,21 @@
     </div>
 
   {:else if subPhase === "character_creation"}
-    <div class="w-full max-w-7xl space-y-8">
+    <div class="w-full max-w-7xl space-y-[3vh]">
       <div class="flex items-start justify-between gap-8">
-        <div class="space-y-3 max-w-4xl">
+        <div class="space-y-[1.5vh] max-w-4xl">
           <p class="text-lg uppercase tracking-[0.4em] text-red-200/70">{getRoundProgressLabel(state)}</p>
-          <h2 class="text-6xl font-black text-red-100 tracking-[0.12em]">Invent New Outlaws</h2>
+          <h2 class="text-[clamp(2.25rem,7.5vh,3.75rem)] leading-tight font-black text-red-100 tracking-[0.12em]">Invent New Outlaws</h2>
           <p class="text-xl text-red-50/80">Everyone is drawing a fresh frontier character. Once the sheriff has enough new faces, the posters get reassigned so nobody writes their own outlaw.</p>
         </div>
         <div class="text-right shrink-0">
-          <p class:animate-pulse={timeLeft < 10} class="min-w-[3ch] text-right text-7xl font-black font-mono tabular-nums text-yellow-300">{timerDisplay}</p>
+          <p class:animate-pulse={timeLeft < 10} class="min-w-[3ch] text-right text-[clamp(3rem,10vh,4.5rem)] leading-none font-black font-mono tabular-nums text-yellow-300">{timerDisplay}</p>
           <p class="text-sm uppercase tracking-[0.3em] text-red-200/60">seconds left</p>
         </div>
       </div>
 
       <div class="grid gap-8 lg:grid-cols-[1.15fr_0.85fr] items-start">
-        <div class="rounded-[32px] border border-red-500/25 bg-red-950/20 p-8 space-y-5">
+        <div class="rounded-[32px] border border-red-500/25 bg-red-950/20 p-[3vh] space-y-[2vh]">
           <div class="flex items-center justify-between text-red-100/85">
             <span class="text-sm uppercase tracking-[0.3em]">Characters turned in</span>
             <span class="text-2xl font-black">{submittedCount} / {totalPlayers}</span>
@@ -221,20 +229,23 @@
           <div class="h-4 overflow-hidden rounded-full bg-black/30">
             <div class="h-full bg-red-400 transition-all duration-500" style="width:{totalPlayers > 0 ? (submittedCount / totalPlayers) * 100 : 0}%"></div>
           </div>
-          <div class="grid grid-cols-2 xl:grid-cols-3 gap-4 pt-2">
-            {#each playerCards as player}
-              <div class="rounded-2xl border border-white/10 bg-black/20 px-4 py-3 flex items-center gap-3">
-                <PlayerIcon {player} size={42} />
-                <div>
-                  <p class="font-black text-yellow-300">{player.name}</p>
-                  <p class="text-xs uppercase tracking-[0.2em] text-red-100/55">Sketching outlaw</p>
+          <!-- A TV can't scroll: past six players the tiles go four across and
+               compact (twelve used to run off the bottom of a 720p screen). -->
+          <div class="grid gap-[1.2vh] {tilesCompact ? 'grid-cols-4' : 'grid-cols-2 xl:grid-cols-3'}">
+            {#each playerCards as player (player.id)}
+              {@const done = submittedIds.has(player.id)}
+              <div class="flex min-w-0 items-center gap-3 rounded-2xl border bg-black/20 {tilesCompact ? 'px-3 py-2' : 'px-4 py-3'} {done ? 'border-green-400/40' : 'border-white/10'}">
+                <PlayerIcon {player} size={tilesCompact ? 30 : 42} />
+                <div class="min-w-0">
+                  <p class="truncate font-black text-yellow-300">{player.name}</p>
+                  <p class="truncate text-xs uppercase tracking-[0.2em] {done ? 'text-green-300' : 'text-red-100/55'}">{done ? "✓ Turned in" : "Sketching"}</p>
                 </div>
               </div>
             {/each}
           </div>
         </div>
 
-        <div class="rounded-[32px] border border-red-500/25 bg-black/25 p-8 space-y-4">
+        <div class="rounded-[32px] border border-red-500/25 bg-black/25 p-[3vh] space-y-4">
           <p class="text-sm uppercase tracking-[0.3em] text-red-200/70">What each player submits</p>
           <div class="space-y-3 text-lg text-red-50/80">
             <p>Name the outlaw.</p>
@@ -247,21 +258,21 @@
     </div>
 
   {:else if subPhase === "submission"}
-    <div class="w-full max-w-7xl space-y-8">
+    <div class="w-full max-w-7xl space-y-[3vh]">
       <div class="flex items-start justify-between gap-8">
-        <div class="space-y-3 max-w-4xl">
+        <div class="space-y-[1.5vh] max-w-4xl">
           <p class="text-lg uppercase tracking-[0.4em] text-amber-200/70">Poster Writing</p>
-          <h2 class="text-6xl font-black text-amber-100 tracking-[0.12em]">Put A Price On Their Head</h2>
+          <h2 class="text-[clamp(2.25rem,7.5vh,3.75rem)] leading-tight font-black text-amber-100 tracking-[0.12em]">Put A Price On Their Head</h2>
           <p class="text-xl text-amber-50/80">Players received someone else's new outlaw. They keep the portrait and description, then write the condition, bounty text, and reason the town wants them caught.</p>
         </div>
         <div class="text-right shrink-0">
-          <p class:animate-pulse={timeLeft < 10} class="min-w-[3ch] text-right text-7xl font-black font-mono tabular-nums text-yellow-300">{timerDisplay}</p>
+          <p class:animate-pulse={timeLeft < 10} class="min-w-[3ch] text-right text-[clamp(3rem,10vh,4.5rem)] leading-none font-black font-mono tabular-nums text-yellow-300">{timerDisplay}</p>
           <p class="text-sm uppercase tracking-[0.3em] text-amber-200/60">seconds left</p>
         </div>
       </div>
 
       <div class="grid gap-8 lg:grid-cols-[1.1fr_0.9fr] items-start">
-        <div class="rounded-[32px] border border-amber-500/25 bg-amber-950/20 p-8 space-y-5">
+        <div class="rounded-[32px] border border-amber-500/25 bg-amber-950/20 p-[3vh] space-y-[2vh]">
           <div class="flex items-center justify-between text-amber-100/85">
             <span class="text-sm uppercase tracking-[0.3em]">Posters turned in</span>
             <span class="text-2xl font-black">{submittedCount} / {totalPlayers}</span>
@@ -269,20 +280,23 @@
           <div class="h-4 overflow-hidden rounded-full bg-black/30">
             <div class="h-full bg-amber-400 transition-all duration-500" style="width:{totalPlayers > 0 ? (submittedCount / totalPlayers) * 100 : 0}%"></div>
           </div>
-          <div class="grid grid-cols-2 xl:grid-cols-3 gap-4 pt-2">
-            {#each playerCards as player}
-              <div class="rounded-2xl border border-white/10 bg-black/20 px-4 py-3 flex items-center gap-3">
-                <PlayerIcon {player} size={42} />
-                <div>
-                  <p class="font-black text-yellow-300">{player.name}</p>
-                  <p class="text-xs uppercase tracking-[0.2em] text-amber-100/55">Writing bounty</p>
+          <!-- A TV can't scroll: past six players the tiles go four across and
+               compact (twelve used to run off the bottom of a 720p screen). -->
+          <div class="grid gap-[1.2vh] {tilesCompact ? 'grid-cols-4' : 'grid-cols-2 xl:grid-cols-3'}">
+            {#each playerCards as player (player.id)}
+              {@const done = submittedIds.has(player.id)}
+              <div class="flex min-w-0 items-center gap-3 rounded-2xl border bg-black/20 {tilesCompact ? 'px-3 py-2' : 'px-4 py-3'} {done ? 'border-green-400/40' : 'border-white/10'}">
+                <PlayerIcon {player} size={tilesCompact ? 30 : 42} />
+                <div class="min-w-0">
+                  <p class="truncate font-black text-yellow-300">{player.name}</p>
+                  <p class="truncate text-xs uppercase tracking-[0.2em] {done ? 'text-green-300' : 'text-amber-100/55'}">{done ? "✓ Turned in" : "Writing"}</p>
                 </div>
               </div>
             {/each}
           </div>
         </div>
 
-        <div class="rounded-[32px] border border-amber-500/25 bg-black/25 p-8 space-y-4">
+        <div class="rounded-[32px] border border-amber-500/25 bg-black/25 p-[3vh] space-y-4">
           <p class="text-sm uppercase tracking-[0.3em] text-amber-200/70">Poster ingredients</p>
           <div class="space-y-3 text-lg text-amber-50/80">
             <p>Custom condition line</p>
@@ -326,7 +340,7 @@
           <p class="text-xl text-fuchsia-50/80">Players vote on the funniest, most convincing wanted ad.</p>
         </div>
         <div class="text-right shrink-0">
-          <p class:animate-pulse={timeLeft < 10} class="min-w-[3ch] text-right text-7xl font-black font-mono tabular-nums text-yellow-300">{timerDisplay}</p>
+          <p class:animate-pulse={timeLeft < 10} class="min-w-[3ch] text-right text-[clamp(3rem,10vh,4.5rem)] leading-none font-black font-mono tabular-nums text-yellow-300">{timerDisplay}</p>
           <p class="text-sm uppercase tracking-[0.3em] text-fuchsia-200/60">seconds left</p>
         </div>
       </div>

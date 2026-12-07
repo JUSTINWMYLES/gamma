@@ -246,7 +246,7 @@ describe("WantedAdGame", () => {
     game.sendRoundStateSync(c1);
     expect(waTypes(c1)).toEqual(["wa_character_creation_start", "wa_character_progress", "wa_character_ack"]);
     expect(waLast(c1, "wa_character_ack")).toMatchObject({ accepted: true, alreadySubmitted: true });
-    expect(waLast(c1, "wa_character_progress")).toEqual({ submittedCount: 1, totalPlayers: 3 });
+    expect(waLast(c1, "wa_character_progress")).toEqual({ submittedCount: 1, submittedIds: ["p1"], totalPlayers: 3 });
 
     // A repeat submit is re-confirmed, not rejected.
     c1.send.mockClear();
@@ -376,6 +376,41 @@ describe("WantedAdGame", () => {
     game.scoreRound(1);
     expect(p1.score).toBeGreaterThan(10);
     game.teardown();
+  });
+
+  it("tells the TV who has turned in, keeping it right across a refresh and a drop", async () => {
+    vi.useFakeTimers();
+    const room = createWaRoom(["p1", "p2", "p3", "p4"]);
+    const game = new WantedAdGame(room) as any;
+    const run = game.runRound(1);
+    const progress = (type: string) => room.broadcast.mock.calls.filter(([t]: [string]) => t === type).map(([, d]: [string, any]) => d);
+
+    submitCharacter(game, room, "p1");
+    expect(progress("wa_character_progress").at(-1)).toMatchObject({ submittedCount: 1, submittedIds: ["p1"] });
+
+    // p1 refreshes: the TV is told the new id, not left holding the old one.
+    const p1 = room.state.players.get("p1");
+    room.state.players.delete("p1");
+    p1.id = "p1b";
+    room.state.players.set("p1b", p1);
+    const fresh = { sessionId: "p1b", send: vi.fn() };
+    room.clients.push(fresh);
+    game.onPlayerReconnected("p1", "p1b", fresh);
+    expect(progress("wa_character_progress").at(-1)).toMatchObject({ submittedIds: ["p1b"] });
+
+    submitCharacter(game, room, "p2");
+    submitCharacter(game, room, "p3");
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(game.round.phase).toBe("poster");
+
+    // A drop in the poster phase re-sends poster progress only: a character
+    // count sent then would overwrite the poster count on the TV.
+    room.broadcast.mockClear();
+    game.onPlayerDropped("p4");
+    expect(progress("wa_character_progress")).toHaveLength(0);
+    expect(progress("wa_submission_progress").at(-1)).toMatchObject({ submittedCount: 0, submittedIds: [] });
+    game.teardown();
+    void run;
   });
 
   it("type-checks untrusted input fields", async () => {

@@ -323,6 +323,24 @@ export default class WantedAdGame extends BaseGame {
       this.pendingScores.delete(oldId);
       this.pendingScores.set(newId, score);
     }
+
+    // The TV marks who has turned in by id: re-send the progress with the
+    // remapped id so a refreshed player doesn't show as still working.
+    const rd = this.round;
+    if (rd?.phase === "character" && this.expectedCharacterPlayerIds.length > 0) {
+      this.broadcast("wa_character_progress", {
+        submittedCount: rd.characterSubmittedPlayers.size,
+        submittedIds: [...rd.characterSubmittedPlayers],
+        totalPlayers: this.expectedCharacterPlayerIds.length,
+      });
+    }
+    if (rd?.phase === "poster" && this.expectedPosterPlayerIds.length > 0) {
+      this.broadcast("wa_submission_progress", {
+        submittedCount: rd.posterSubmittedPlayers.size,
+        submittedIds: [...rd.posterSubmittedPlayers],
+        totalPlayers: this.expectedPosterPlayerIds.length,
+      });
+    }
   }
 
   /**
@@ -355,6 +373,7 @@ export default class WantedAdGame extends BaseGame {
         });
         client.send("wa_character_progress", {
           submittedCount: rd.characterSubmittedPlayers.size,
+          submittedIds: [...rd.characterSubmittedPlayers],
           totalPlayers: this.expectedCharacterPlayerIds.length,
         });
         const character = isPlayer ? rd.characters.get(id) : undefined;
@@ -373,6 +392,7 @@ export default class WantedAdGame extends BaseGame {
         });
         client.send("wa_submission_progress", {
           submittedCount: rd.posterSubmittedPlayers.size,
+          submittedIds: [...rd.posterSubmittedPlayers],
           totalPlayers: this.expectedPosterPlayerIds.length,
         });
         if (!isPlayer) break;
@@ -455,16 +475,21 @@ export default class WantedAdGame extends BaseGame {
       rd.votes.delete(sessionId);
     }
 
-    // Re-broadcast honest progress counts so phones/TVs don't show stale totals.
-    if (this.expectedCharacterPlayerIds.length > 0) {
+    // Re-broadcast honest progress counts so phones/TVs don't show stale
+    // totals — for the phase that's running (both expected lists stay set
+    // across phases, and a late character count would overwrite the poster
+    // count on the TV).
+    if (rd?.phase === "character" && this.expectedCharacterPlayerIds.length > 0) {
       this.broadcast("wa_character_progress", {
         submittedCount: rd?.characterSubmittedPlayers.size ?? 0,
+        submittedIds: rd ? [...rd.characterSubmittedPlayers] : [],
         totalPlayers: this.expectedCharacterPlayerIds.length,
       });
     }
-    if (this.expectedPosterPlayerIds.length > 0) {
+    if (rd?.phase === "poster" && this.expectedPosterPlayerIds.length > 0) {
       this.broadcast("wa_submission_progress", {
         submittedCount: rd?.posterSubmittedPlayers.size ?? 0,
+        submittedIds: rd ? [...rd.posterSubmittedPlayers] : [],
         totalPlayers: this.expectedPosterPlayerIds.length,
       });
     }
@@ -675,6 +700,7 @@ export default class WantedAdGame extends BaseGame {
     });
     this.broadcast("wa_character_progress", {
       submittedCount: this.round.characterSubmittedPlayers.size,
+      submittedIds: [...this.round.characterSubmittedPlayers],
       totalPlayers: this.expectedCharacterPlayerIds.length,
     });
 
@@ -721,6 +747,7 @@ export default class WantedAdGame extends BaseGame {
     });
     this.broadcast("wa_submission_progress", {
       submittedCount: this.round.posterSubmittedPlayers.size,
+      submittedIds: [...this.round.posterSubmittedPlayers],
       totalPlayers: this.expectedPosterPlayerIds.length,
     });
 
