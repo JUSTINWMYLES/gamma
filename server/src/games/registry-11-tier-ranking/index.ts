@@ -77,8 +77,19 @@ interface RoundData {
    * phase payload (the phone used to echo `state.currentRound`, which is 0 in
    * the practice round while the server expected 1 → every entry rejected). */
   roundToken: number;
-  /** Seed key for this round's RNG draws (the effective round number). */
+  /** The effective round number. */
   roundNum: number;
+  /**
+   * Seed key for this round's RNG draws. The practice round also runs as
+   * runRound(1), so it gets its own key — otherwise round 1 repeated the
+   * practice round's category chooser.
+   */
+  seedKey: string;
+  /**
+   * Players this round waits on. Kept on the round (not a local in runRound)
+   * so a reconnect remaps it before the entry and ranking phases copy it.
+   */
+  playerIds: string[];
   chooserId: string;
   category: string | null;
   /** Accepted unique entries (original casing for display). */
@@ -174,13 +185,16 @@ export default class TierRankingGame extends BaseGame {
     const playerIds = players.map((p) => p.id);
 
     // ── 1. Select category chooser ─────────────────────────────────────────
-    const chooserRng = seededRng(stringSeed(`${this.room.state.roomCode}:${roundNum}:chooser`));
+    const seedKey = this.isPracticeRoundNow() ? "practice" : String(roundNum);
+    const chooserRng = seededRng(stringSeed(`${this.room.state.roomCode}:${seedKey}:chooser`));
     const chooserId = playerIds.length > 0 ? selectCategoryChooser(playerIds, chooserRng) : "";
     const chooserName = this.room.state.players.get(chooserId)?.name ?? "Unknown";
 
     const rd: RoundData = {
       roundToken,
       roundNum,
+      seedKey,
+      playerIds: [...playerIds],
       chooserId,
       category: null,
       entries: [],
@@ -212,7 +226,7 @@ export default class TierRankingGame extends BaseGame {
     });
 
     // ── 2. Wait for category choice (or timeout) ───────────────────────────
-    const category = await this._waitForCategory(roundNum);
+    const category = await this._waitForCategory(seedKey);
     if (this.isCancelled() || this.round !== rd) return;
     rd.category = category;
 
@@ -221,7 +235,7 @@ export default class TierRankingGame extends BaseGame {
     // ── 3. Entry submission phase ──────────────────────────────────────────
     this.phase = "entry";
     this.phaseEndsAt = Date.now() + ENTRY_SUBMIT_DURATION_SECS * 1000;
-    this.expectedEntryPlayerIds = [...playerIds];
+    this.expectedEntryPlayerIds = [...rd.playerIds];
     this.broadcast("tr_entry_phase", {
       category,
       durationMs: ENTRY_SUBMIT_DURATION_SECS * 1000,
@@ -230,7 +244,7 @@ export default class TierRankingGame extends BaseGame {
       expectedCount: this.expectedEntryPlayerIds.length,
     });
 
-    await this._waitForEntries(playerIds);
+    await this._waitForEntries(rd.playerIds);
     if (this.isCancelled() || this.round !== rd) return;
 
     const entries = rd.entries;
@@ -243,7 +257,7 @@ export default class TierRankingGame extends BaseGame {
     // ── 4. Tier ranking phase ──────────────────────────────────────────────
     this.phase = "ranking";
     this.phaseEndsAt = Date.now() + TIER_RANK_DURATION_SECS * 1000;
-    this.expectedRankingPlayerIds = [...playerIds];
+    this.expectedRankingPlayerIds = [...rd.playerIds];
     this.broadcast("tr_ranking_phase", {
       items: entries,
       category,
@@ -253,7 +267,7 @@ export default class TierRankingGame extends BaseGame {
 
     this.room.state.roundDurationSecs = TIER_RANK_DURATION_SECS;
 
-    await this._waitForRankings(playerIds);
+    await this._waitForRankings(rd.playerIds);
     if (this.isCancelled() || this.round !== rd) return;
 
     // ── 5. Aggregate results ───────────────────────────────────────────────
@@ -301,9 +315,12 @@ export default class TierRankingGame extends BaseGame {
     };
   }
 
+  // Counts submitters, not entries: a player who drops keeps their entry in
+  // the pool to rank but leaves the expected count, and counting entries
+  // could then show "3 / 2".
   private _entryProgressPayload(rd: RoundData) {
     return {
-      currentEntryCount: rd.entries.length,
+      currentEntryCount: rd.entryPlayersSubmitted.size,
       expectedCount: this.expectedEntryPlayerIds.length,
     };
   }
@@ -373,6 +390,8 @@ export default class TierRankingGame extends BaseGame {
     };
     if (this.round) {
       if (this.round.chooserId === oldId) this.round.chooserId = newId;
+      const i = this.round.playerIds.indexOf(oldId);
+      if (i >= 0) this.round.playerIds[i] = newId;
       remapSet(this.round.entryPlayersSubmitted);
       remapSet(this.round.rankingsSubmitted);
       remapMap(this.round.entryByPlayer);
@@ -437,7 +456,7 @@ export default class TierRankingGame extends BaseGame {
         if (isPlayer && rd.entryPlayersSubmitted.has(client.sessionId)) {
           client.send("tr_entry_ack", {
             accepted: true,
-            currentEntryCount: rd.entries.length,
+            currentEntryCount: rd.entryPlayersSubmitted.size,
             entry: rd.entryByPlayer.get(client.sessionId) ?? "",
           });
         }
@@ -484,7 +503,7 @@ export default class TierRankingGame extends BaseGame {
     // If the chooser drops mid-category-pick, resolve immediately with a seeded
     // fallback instead of making everyone wait out the full timeout.
     if (this.round?.chooserId === sessionId && this.categoryResolve) {
-      const suggestionRng = seededRng(stringSeed(`${this.room.state.roomCode}:${this.round.roundNum}:suggestion`));
+      const suggestionRng = seededRng(stringSeed(`${this.room.state.roomCode}:${this.round.seedKey}:suggestion`));
       this.categoryResolve(pickRandomSuggestion(suggestionRng));
     }
     const entryCountBefore = this.expectedEntryPlayerIds.length;
@@ -497,6 +516,7 @@ export default class TierRankingGame extends BaseGame {
     };
     removeId(this.expectedEntryPlayerIds);
     removeId(this.expectedRankingPlayerIds);
+    if (this.round) removeId(this.round.playerIds);
 
     // Their partial votes shouldn't count once they're gone.
     if (this.round) {
@@ -544,13 +564,13 @@ export default class TierRankingGame extends BaseGame {
     return finish;
   }
 
-  private _waitForCategory(roundNum: number): Promise<string> {
+  private _waitForCategory(seedKey: string): Promise<string> {
     return new Promise<string>((resolve) => {
       const finish = this._armPhaseTimeout<string>(
         resolve,
         CATEGORY_PICK_DURATION_SECS * 1000,
         (done) => {
-          const suggestionRng = seededRng(stringSeed(`${this.room.state.roomCode}:${roundNum}:suggestion`));
+          const suggestionRng = seededRng(stringSeed(`${this.room.state.roomCode}:${seedKey}:suggestion`));
           done(pickRandomSuggestion(suggestionRng));
         },
         (done) => {
@@ -650,7 +670,7 @@ export default class TierRankingGame extends BaseGame {
       this.send(client.sessionId, "tr_entry_ack", {
         accepted: false,
         reason: "You already submitted an entry for this round.",
-        currentEntryCount: rd.entries.length,
+        currentEntryCount: rd.entryPlayersSubmitted.size,
       });
       return;
     }
@@ -660,7 +680,7 @@ export default class TierRankingGame extends BaseGame {
       this.send(client.sessionId, "tr_entry_ack", {
         accepted: false,
         reason: "Entry cannot be empty.",
-        currentEntryCount: rd.entries.length,
+        currentEntryCount: rd.entryPlayersSubmitted.size,
       });
       return;
     }
@@ -671,7 +691,7 @@ export default class TierRankingGame extends BaseGame {
       this.send(client.sessionId, "tr_entry_ack", {
         accepted: false,
         reason: `Entry is too long (max ${MAX_ENTRY_LENGTH} characters).`,
-        currentEntryCount: rd.entries.length,
+        currentEntryCount: rd.entryPlayersSubmitted.size,
       });
       return;
     }
@@ -680,7 +700,7 @@ export default class TierRankingGame extends BaseGame {
       this.send(client.sessionId, "tr_entry_ack", {
         accepted: false,
         reason: "That entry has already been submitted. Try something else!",
-        currentEntryCount: rd.entries.length,
+        currentEntryCount: rd.entryPlayersSubmitted.size,
       });
       return;
     }
@@ -693,7 +713,7 @@ export default class TierRankingGame extends BaseGame {
 
     this.send(client.sessionId, "tr_entry_ack", {
       accepted: true,
-      currentEntryCount: rd.entries.length,
+      currentEntryCount: rd.entryPlayersSubmitted.size,
       entry: accepted,
     });
     // G11-2: the ack only reaches the submitter, so the TV's "N / M entries"

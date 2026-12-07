@@ -770,4 +770,83 @@ describe("TierRankingGame", () => {
     expect(game.round.entryPlayersSubmitted.has("p1b")).toBe(true);
     game.teardown();
   });
+
+  it("a refresh during the category pick doesn't make entry and ranking wait out their timers", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2", "p3"]);
+    const game = new TierRankingGame(room) as any;
+    void game.runRound(1);
+    await vi.advanceTimersByTimeAsync(0);
+    const cat = lastBroadcast(room, "tr_category_phase");
+
+    // p3 refreshes while the chooser is still picking.
+    const p3 = room.state.players.get("p3");
+    room.state.players.delete("p3");
+    room.state.players.set("p3b", { ...p3, id: "p3b" });
+    room.clients.push({ sessionId: "p3b", send: vi.fn() });
+    game.onPlayerReconnected("p3", "p3b");
+    const chooserId = cat.chooserId === "p3" ? "p3b" : cat.chooserId;
+
+    game.handleInput(clientOf(room, chooserId), { action: "tr_set_category", category: "Snacks" });
+    await vi.advanceTimersByTimeAsync(0);
+    const { roundToken } = lastBroadcast(room, "tr_entry_phase");
+    for (const [id, entry] of [["p1", "Chips"], ["p2", "Nuts"], ["p3b", "Fruit"]]) {
+      game.handleInput(clientOf(room, id), { action: "tr_submit_entry", entry, roundToken });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(game.phase).toBe("ranking"); // not still waiting on the old "p3"
+
+    for (const id of ["p1", "p2", "p3b"]) {
+      game.handleInput(clientOf(room, id), {
+        action: "tr_submit_rankings",
+        roundToken,
+        rankings: [{ item: "Chips", tier: "S" }, { item: "Nuts", tier: "A" }, { item: "Fruit", tier: "B" }],
+      });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(game.round.results).not.toBeNull(); // ranking ended without the 90 s timeout
+    game.teardown();
+  });
+
+  it("the practice round and round 1 draw the category chooser from different seeds", async () => {
+    vi.useFakeTimers();
+    let differing = 0;
+    for (const code of ["AAAA", "BBBB", "CCCC", "DDDD", "EEEE", "FFFF", "GGGG", "HHHH"]) {
+      const choosers: string[] = [];
+      for (const practice of [true, false]) {
+        const room = createTrRoom(["p1", "p2", "p3", "p4"]);
+        room.state.roomCode = code;
+        room.state.isPracticeRound = practice;
+        const game = new TierRankingGame(room) as any;
+        void game.runRound(1);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(game.round.seedKey).toBe(practice ? "practice" : "1");
+        choosers.push(lastBroadcast(room, "tr_category_phase").chooserId);
+        game.teardown();
+      }
+      if (choosers[0] !== choosers[1]) differing++;
+    }
+    // With one shared seed they were identical for every room.
+    expect(differing).toBeGreaterThan(0);
+  });
+
+  it("entry progress counts submitters, so a drop can't show more entries than expected", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2", "p3"]);
+    const game = new TierRankingGame(room) as any;
+    void game.runRound(1);
+    await vi.advanceTimersByTimeAsync(0);
+    const cat = lastBroadcast(room, "tr_category_phase");
+    game.handleInput(clientOf(room, cat.chooserId), { action: "tr_set_category", category: "Snacks" });
+    await vi.advanceTimersByTimeAsync(0);
+    const { roundToken } = lastBroadcast(room, "tr_entry_phase");
+    game.handleInput(clientOf(room, "p1"), { action: "tr_submit_entry", entry: "Chips", roundToken });
+    game.handleInput(clientOf(room, "p2"), { action: "tr_submit_entry", entry: "Nuts", roundToken });
+    room.state.players.get("p2").isConnected = false;
+    game.onPlayerDropped("p2");
+    const progress = lastBroadcast(room, "tr_entry_progress");
+    expect(progress).toEqual({ currentEntryCount: 1, expectedCount: 2 });
+    expect(game.round.entries).toContain("Nuts"); // still in the pool to rank
+    game.teardown();
+  });
 });
