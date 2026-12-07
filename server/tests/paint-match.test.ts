@@ -577,6 +577,36 @@ describe("PaintMatchGame audit fixes", () => {
     expect(game.roundData.resultsPayload.rankings.map((r: any) => r.playerId)).toContain("p1b");
   });
 
+  it("scores a player who never adds paint 0 and ranks them last, even when white is closest", async () => {
+    const room = createRoom(["p1", "p2", "p3"]);
+    const { game, round } = await startRound(room);
+    game.roundData.targetRGB = [235, 235, 235]; // near-white target
+    game.handleInput(client(room, "p1"), { action: "mix_submit", mix: { red: 0, yellow: 0, blue: 0, white: 1, black: 0.05 } });
+    game.handleInput(client(room, "p2"), { action: "mix_submit", mix: { red: 0, yellow: 0, blue: 0, white: 0, black: 1 } });
+    // p3 never touches a slider and is auto-submitted at the deadline.
+    await vi.advanceTimersByTimeAsync(31_000);
+    const rankings = game.roundData.resultsPayload.rankings;
+    const p3 = rankings.find((r: any) => r.playerId === "p3");
+    const p2 = rankings.find((r: any) => r.playerId === "p2");
+    expect(p3).toMatchObject({ score: 0, noPaint: true, rank: 3 });
+    expect(p3.distance).toBeLessThan(p2.distance); // white was closer than black...
+    expect(p2.rank).toBe(2); // ...but a real attempt still ranks above no paint
+    expect(rankings.find((r: any) => r.playerId === "p1").noPaint).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await round;
+  });
+
+  it("scores Submit on an untouched canvas 0 and tells the phone why", async () => {
+    const room = createRoom(["p1", "p2"]);
+    const { game } = await startRound(room);
+    const p1 = client(room, "p1");
+    game.handleInput(p1, { action: "mix_submit", mix: { red: 0, yellow: 0, blue: 0, white: 0, black: 0 } });
+    const confirm = p1.send.mock.calls.find(([type]: [string]) => type === "submit_confirmed")[1];
+    expect(confirm).toMatchObject({ score: 0, noPaint: true });
+    expect(game.roundData.submissions.get("p1").score).toBe(0);
+    game.teardown();
+  });
+
   it("ignores mix input after the reveal and from non-players", async () => {
     const room = createRoom(["p1", "p2"]);
     const { game } = await startRound(room);

@@ -45,6 +45,7 @@ import {
   mixToRGB,
   deltaE,
   computeScore,
+  isEmptyMix,
   rankResults,
   generateTargetColor,
 } from "./colorUtils";
@@ -68,6 +69,7 @@ interface PlayerSubmission {
   rgb: RGB;
   distance: number;
   score: number;
+  noPaint: boolean;
   submittedAt: number;
 }
 
@@ -320,15 +322,14 @@ export default class PaintMatchGame extends BaseGame {
       ? { red: mix!.red, yellow: mix!.yellow, blue: mix!.blue, white: mix!.white, black: mix!.black }
       : this.roundData.currentMixes.get(client.sessionId) ?? { ...EMPTY_MIX };
 
-    const rgb = mixToRGB(finalMix);
-    const distance = deltaE(rgb, this.roundData.targetRGB);
-    const score = computeScore(distance);
+    const { rgb, distance, score, noPaint } = this._scoreMix(finalMix);
 
     this.roundData.submissions.set(client.sessionId, {
       mix: finalMix,
       rgb,
       distance,
       score,
+      noPaint,
       submittedAt: Date.now(),
     });
 
@@ -337,6 +338,7 @@ export default class PaintMatchGame extends BaseGame {
       mixRGB: rgb,
       distance,
       score,
+      ...(noPaint ? { noPaint: true } : {}),
     });
 
     // Broadcast updated submit count
@@ -410,18 +412,31 @@ export default class PaintMatchGame extends BaseGame {
       if (this.roundData.submissions.has(p.id)) continue;
 
       const mix = this.roundData.currentMixes.get(p.id) ?? { ...EMPTY_MIX };
-      const rgb = mixToRGB(mix);
-      const distance = deltaE(rgb, this.roundData.targetRGB);
-      const score = computeScore(distance);
+      const { rgb, distance, score, noPaint } = this._scoreMix(mix);
 
       this.roundData.submissions.set(p.id, {
         mix,
         rgb,
         distance,
         score,
+        noPaint,
         submittedAt: Date.now(),
       });
     }
+  }
+
+  /**
+   * A mix with no paint in it renders as white and used to be scored like any
+   * other colour, so a player who never touched a slider (or tapped Submit
+   * straight away) got over half marks against a mid-tone target — 561 of
+   * 1000 in play, next to 574-590 for players who were mixing. No paint now
+   * scores nothing and ranks last; white has to come from the white tube.
+   */
+  private _scoreMix(mix: PaintMix): { rgb: RGB; distance: number; score: number; noPaint: boolean } {
+    const rgb = mixToRGB(mix);
+    const distance = deltaE(rgb, this.roundData!.targetRGB);
+    const noPaint = isEmptyMix(mix);
+    return { rgb, distance, score: noPaint ? 0 : computeScore(distance), noPaint };
   }
 
   /** Compute and rank results for all submitted players. */
@@ -436,6 +451,7 @@ export default class PaintMatchGame extends BaseGame {
         distance: Math.round(sub.distance * 100) / 100,
         score: sub.score,
         rank: 0, // filled by rankResults
+        ...(sub.noPaint ? { noPaint: true } : {}),
       });
     }
 

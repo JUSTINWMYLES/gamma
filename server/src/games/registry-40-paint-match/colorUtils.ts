@@ -42,6 +42,13 @@ export interface RoundResult {
   distance: number; // CIE76 deltaE
   score: number;
   rank: number;
+  /** No paint in the mix at all: scores 0 and ranks last. */
+  noPaint?: boolean;
+}
+
+/** True when a mix has no paint in it (it renders as plain white). */
+export function isEmptyMix(mix: PaintMix): boolean {
+  return mix.red + mix.yellow + mix.blue + mix.white + mix.black <= 0;
 }
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -258,8 +265,10 @@ export function rankResults(results: RoundResult[]): RoundResult[] {
   // Pre-sort in place by distance (asc) then score (desc) so equal-distance
   // ties keep the higher-scoring player first; rankWithTies' stable index
   // tiebreak preserves that order and assigns shared ranks (S9).
-  results.sort((a, b) => a.distance - b.distance || b.score - a.score);
-  const slots = rankWithTies(results, (r) => r.distance, { ascending: true });
+  // A no-paint entry ranks last whatever its distance from the target.
+  const key = (r: RoundResult) => (r.noPaint ? Number.POSITIVE_INFINITY : r.distance);
+  results.sort((a, b) => key(a) - key(b) || b.score - a.score);
+  const slots = rankWithTies(results, key, { ascending: true });
   for (const slot of slots) slot.item.rank = slot.rank;
   return results;
 }

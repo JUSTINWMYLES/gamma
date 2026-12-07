@@ -55,6 +55,7 @@
     distance: number;
     score: number;
     rank: number;
+    noPaint?: boolean;
   }> = [];
   let myResult: (typeof rankings)[number] | undefined;
 
@@ -313,7 +314,11 @@
       {#if myResult}
         <div class="text-center">
           <p class="text-3xl font-black text-amber-400">+{myResult.score}</p>
-          <p class="text-xs text-app-muted">Distance: {Math.round(myResult.distance * 10) / 10}</p>
+          {#if myResult.noPaint}
+            <p class="text-xs text-app-muted">No paint added — a blank canvas scores nothing</p>
+          {:else}
+            <p class="text-xs text-app-muted">Distance: {Math.round(myResult.distance * 10) / 10}</p>
+          {/if}
         </div>
       {/if}
     </div>
