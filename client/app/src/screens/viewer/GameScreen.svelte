@@ -452,8 +452,10 @@
      row, not an overlay: floating over the game it covered the timer bar and
      a player's tap box in Tap Speed, and Don't Get Caught's HUD. -->
 {#if showBracketPanel}
+  <!-- mt-16 keeps its header (and the wave count) clear of the TV's
+       floating theme/close buttons, which reappear on every interaction. -->
   <div
-    class="m-2 w-[min(20rem,26vw)] max-h-[calc(100%-1rem)] flex-none self-start overflow-hidden rounded-xl bg-app-overlay backdrop-blur shadow-2xl border border-app"
+    class="mx-2 mb-2 mt-16 w-[min(20rem,26vw)] max-h-[calc(100%-4.5rem)] flex-none self-start overflow-hidden rounded-xl bg-app-overlay backdrop-blur shadow-2xl border border-app"
     data-testid="bracket-tv-panel"
   >
     <BracketTV {state} />
