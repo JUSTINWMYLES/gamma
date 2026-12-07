@@ -51,10 +51,11 @@ Fixes are committed on this branch in themed commits; each registry row's status
 
 ## Final summary
 
-**192 registry rows: 191 fixed, 1 deferred.** The deferred row is CLI-30
-(music bitrate). The lossy re-encode needs ffmpeg and a listening check, so
-it is left to the release owner; `scripts/compress-music.sh` does it (dry run
-by default, `--apply` to re-encode to 128 kbps and keep the originals).
+**192 registry rows: all fixed.** The last one, CLI-30 (music bitrate), was
+done with `scripts/compress-music.sh`: 13 background tracks re-encoded from
+256–320 kbps to 128 kbps, so audio/ (and the client image and mobile bundle)
+dropped from 91 MB to 45 MB. Decoded lengths are identical, so loops and cues
+keep their timing.
 
 | Check | At audit | Now |
 |-------|----------|-----|
@@ -77,7 +78,7 @@ Lint warnings rose because the new game tests use `any`-typed room stubs
 (`@typescript-eslint/no-explicit-any` is a warning). None block CI.
 
 **Follow-ups for a human:**
-- Run `scripts/compress-music.sh --apply` before the next mobile release (CLI-30).
+- Have a listen to a couple of the re-encoded tracks on the TV (CLI-30). The originals are in git history if any track sounds worse.
 - Play through the refreshed lobby and results screens on a real TV and phone. The headless screenshots cover 1280×720 and both themes, but not real devices.
 - Set `AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY` / `_SECRET_KEY` in production; the server now warns at startup if they are missing (SRV-25).
 

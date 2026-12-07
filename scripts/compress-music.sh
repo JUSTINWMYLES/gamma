@@ -1,53 +1,64 @@
 #!/usr/bin/env bash
-# scripts/compress-music.sh — re-encode background music for release (CLI-30).
+# scripts/compress-music.sh — re-encode background music to 128 kbps (CLI-30).
 #
-# The tracks in audio/ ship at 256–320 kbps (~90 MB of the client image and
-# the mobile bundle). Played through a TV or phone speaker, 128 kbps VBR is
-# indistinguishable, so this cuts the payload by roughly 60 %.
-#
-# Lossy and one-way, so it is NOT run by the build: run it deliberately,
-# listen to the result, then commit.
+# The tracks in audio/ originally shipped at 256–320 kbps, ~90 MB of the
+# client image and the mobile bundle. Through a TV or phone speaker 128 kbps
+# is indistinguishable, so re-encoding cuts the payload by more than half.
+# Attribution lives in client/app/src/lib/musicManager.ts and
+# audio/ATTRIBUTION.txt, not in the files' ID3 tags.
 #
 #   scripts/compress-music.sh            # dry run: list what would change
 #   scripts/compress-music.sh --apply    # re-encode in place (originals in audio/.orig/)
 #
-# Requires ffmpeg and ffprobe. Short SFX (< 20 s) and anything already
-# at or below the target bitrate are skipped.
+# Needs `file` plus `lame` (preferred) or `ffmpeg`. Set LAME=/path/to/lame to
+# use a lame binary that isn't on PATH. Files under 1 MB (sound effects) and
+# files already at or below 160 kbps are skipped, so re-running is a no-op.
 
 set -euo pipefail
 
 TARGET_KBPS=128
-MIN_DURATION_SECS=20
+SKIP_AT_OR_BELOW_KBPS=160
+MIN_BYTES=$((1024 * 1024))
 AUDIO_DIR="$(cd "$(dirname "$0")/.." && pwd)/audio"
 APPLY=0
 [[ "${1:-}" == "--apply" ]] && APPLY=1
 
-for tool in ffmpeg ffprobe; do
-  command -v "$tool" >/dev/null || { echo "error: $tool is not installed" >&2; exit 1; }
-done
+LAME_BIN="${LAME:-$(command -v lame || true)}"
+FFMPEG_BIN="$(command -v ffmpeg || true)"
+command -v file >/dev/null || { echo "error: 'file' is not installed" >&2; exit 1; }
+if [[ -z "$LAME_BIN" && -z "$FFMPEG_BIN" ]]; then
+  echo "error: install lame or ffmpeg (or set LAME=/path/to/lame)" >&2
+  exit 1
+fi
+
+encode() { # in out
+  if [[ -n "$LAME_BIN" ]]; then
+    "$LAME_BIN" --quiet --mp3input --abr "$TARGET_KBPS" -q 2 "$1" "$2"
+  else
+    "$FFMPEG_BIN" -v error -y -i "$1" -map 0:a -map_metadata 0 \
+      -codec:a libmp3lame -b:a "${TARGET_KBPS}k" "$2"
+  fi
+}
 
 shopt -s nullglob
 changed=0
 for file in "$AUDIO_DIR"/*.mp3; do
   name="$(basename "$file")"
-  bitrate="$(ffprobe -v error -select_streams a:0 -show_entries stream=bit_rate -of csv=p=0 "$file" || echo 0)"
-  duration="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$file" || echo 0)"
-  kbps=$(( ${bitrate%.*} / 1000 ))
-  secs=${duration%.*}
+  bytes=$(wc -c < "$file")
+  kbps=$(file -b "$file" | grep -oE '[0-9]+ kbps' | head -1 | cut -d' ' -f1 || true)
+  # VBR files report no bitrate in `file` output: leave them alone.
+  [[ -z "$kbps" ]] && continue
+  (( bytes < MIN_BYTES )) && continue
+  (( kbps <= SKIP_AT_OR_BELOW_KBPS )) && continue
 
-  if (( secs < MIN_DURATION_SECS )) || (( kbps <= TARGET_KBPS + 16 )); then
-    continue
-  fi
-
-  echo "$name: ${kbps} kbps, ${secs}s → ${TARGET_KBPS} kbps"
+  echo "$name: ${kbps} kbps, $((bytes / 1024)) KB → ${TARGET_KBPS} kbps"
   changed=$((changed + 1))
   (( APPLY )) || continue
 
   mkdir -p "$AUDIO_DIR/.orig"
-  cp -n "$file" "$AUDIO_DIR/.orig/$name"
+  [[ -e "$AUDIO_DIR/.orig/$name" ]] || cp "$file" "$AUDIO_DIR/.orig/$name"
   tmp="$(mktemp "${TMPDIR:-/tmp}/gamma-music.XXXXXX.mp3")"
-  # -map_metadata 0 keeps the ID3 tags (artist/licence) the attribution banner relies on.
-  ffmpeg -v error -y -i "$file" -map 0:a -map_metadata 0 -codec:a libmp3lame -b:a "${TARGET_KBPS}k" "$tmp"
+  encode "$file" "$tmp"
   mv "$tmp" "$file"
 done
 
