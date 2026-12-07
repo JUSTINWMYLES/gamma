@@ -256,11 +256,6 @@
     return resolved.fallbackImageUrl || resolved.previewUrl || resolved.playbackUrl || FALLBACK_MEDIA.previewUrl;
   }
 
-  function getPlayerName(playerId: string | null | undefined): string {
-    if (!playerId) return "No winner";
-    return state.players.get(playerId)?.name ?? playerId;
-  }
-
   function onHeadlineSubmissionStart(data: { durationMs: number; serverTimestamp: number; totalPlayers: number }) {
     resetRoundState();
     subPhase = "headline_submission";
