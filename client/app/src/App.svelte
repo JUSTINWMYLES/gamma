@@ -722,6 +722,11 @@
        44px controls, safe-area aware. The theme toggle is ALWAYS visible,
        including in-game, so nobody is stuck in a theme that doesn't suit
        the room's lighting. -->
+  {#if inRoom && role === "player"}
+    <!-- Behind the phone's floating buttons: scrolled content passes under
+         a solid strip that fades out, instead of showing between buttons. -->
+    <div class="phone-chrome-scrim" aria-hidden="true"></div>
+  {/if}
   <div class="app-chrome app-chrome-left" class:chrome-hidden={tvChromeIdle}>
     {#if inRoom && role === "player"}
       <button type="button" class="icon-btn icon-btn-danger" aria-label="Leave room" title="Leave room" on:click={() => (showLeaveConfirm = true)} data-testid="leave-room-btn">
@@ -962,6 +967,16 @@
   .app-chrome-left { left: calc(env(safe-area-inset-left) + 0.75rem); }
   .app-chrome-right { right: calc(env(safe-area-inset-right) + 0.75rem); }
   .app-chrome:empty { display: none; }
+  .phone-chrome-scrim {
+    position: fixed;
+    inset: 0 0 auto 0;
+    /* Same height as the root's top strip, so it only shows once the page
+       has scrolled; solid behind the buttons, fading below them. */
+    height: calc(env(safe-area-inset-top) + 4rem);
+    z-index: 40;
+    pointer-events: none;
+    background: linear-gradient(to bottom, var(--bg-base) 85%, transparent);
+  }
   .app-chrome { transition: opacity 400ms ease; }
   .app-chrome.chrome-hidden { opacity: 0; pointer-events: none; }
 
