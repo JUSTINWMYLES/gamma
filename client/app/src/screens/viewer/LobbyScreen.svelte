@@ -84,8 +84,8 @@
     <!-- ── Lobby: players | game ───────────────────────────────────── -->
     <div class="lobby-grid">
       <section class="panel players-panel" aria-labelledby="tv-players-heading">
-        <header class="flex items-center justify-between gap-3">
-          <h2 id="tv-players-heading" class="panel-title">Players <span class="text-app-muted">({players.length})</span></h2>
+        <header class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <h2 id="tv-players-heading" class="panel-title whitespace-nowrap">Players <span class="text-app-muted">({players.length})</span></h2>
           <span class="flex flex-wrap justify-end gap-1.5">
             <span class="chip">{state.locationMode === "same" ? "🏠 Same room" : "🌍 Remote"}</span>
             <span class="chip">{state.activityLevel === "none" ? "🛋️ No movement" : state.activityLevel === "some" ? "🚶 Some movement" : "🏃 Full movement"}</span>

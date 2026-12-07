@@ -13,11 +13,10 @@
   // Podium display order: 2nd, 1st, 3rd (left-to-right on stage)
   $: podiumOrder = [top3[1], top3[0], top3[2]].filter(Boolean) as PlayerState[];
 
-  // Heights as % of the podium column (1st = 100%, others proportional, min 22%)
-  function barHeight(score: number): number {
-    if (maxScore <= 0) return 22;
-    return Math.max(22, Math.round((score / maxScore) * 100));
-  }
+  // Bar heights follow the resolved rank (ties share a height), as a % of
+  // the space left under the name and score. Proportional-to-score bars were
+  // near-identical whenever scores were close.
+  const BAR_HEIGHT: Record<number, number> = { 1: 100, 2: 74, 3: 54 };
 
   // C5: colours follow the player's resolved RANK, not the visual slot, so
   // two players tied for first both get gold.
@@ -48,11 +47,15 @@
         {@const rank = displayRank(sortedPlayers, sortedPlayers.findIndex((sp) => sp.id === p.id))}
         {@const style = PODIUM[rank] ?? PODIUM[3]}
         <div class="podium-col">
-          <PlayerIcon player={p} size={52} />
-          <p class="podium-name">{p.name}</p>
-          <p class="podium-score">{p.score}</p>
-          <div class="podium-bar" style="height: {barHeight(p.score)}%; background: {style.bar};">
-            <span>{style.medal} {style.label}</span>
+          <div class="podium-head">
+            <PlayerIcon player={p} size={52} />
+            <p class="podium-name">{p.name}</p>
+            <p class="podium-score">{p.score}</p>
+          </div>
+          <div class="podium-slot">
+            <div class="podium-bar" style="height: {BAR_HEIGHT[rank] ?? 54}%; background: {style.bar};">
+              <span>{style.medal} {style.label}</span>
+            </div>
           </div>
         </div>
       {/each}
@@ -73,17 +76,32 @@
     justify-content: center;
     gap: 2vw;
     width: min(90vw, 46rem);
-    height: 32vh;
+    height: 40vh;
   }
   .podium-col {
     flex: 1;
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: flex-end;
-    gap: 0.6vh;
     height: 100%;
     min-width: 0;
+  }
+  /* Icon, name and score never shrink; the bar gets whatever is left. */
+  .podium-head {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.4vh;
+    max-width: 100%;
+    padding-bottom: 0.8vh;
+  }
+  .podium-slot {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    display: flex;
+    align-items: flex-end;
   }
   .podium-name {
     max-width: 100%;
@@ -92,9 +110,10 @@
     white-space: nowrap;
     font-size: clamp(0.95rem, 2.3vh, 1.4rem);
     font-weight: 800;
+    line-height: 1.3;
     color: var(--text-primary);
   }
-  .podium-score { font-size: clamp(1rem, 2.6vh, 1.6rem); font-weight: 800; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  .podium-score { font-size: clamp(1rem, 2.6vh, 1.6rem); font-weight: 800; line-height: 1.2; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
   .podium-bar {
     display: flex;
     align-items: flex-start;

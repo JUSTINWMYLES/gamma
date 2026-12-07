@@ -76,6 +76,31 @@ const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
  * so only strict hex colours are accepted (`#000;scale:60` would otherwise
  * inject CSS on every TV showing the player). Mirrors the server check.
  */
+/**
+ * Text colour that stays readable on `bg` (a strict hex colour): whichever of
+ * white or near-black has the higher WCAG contrast ratio. Invalid input → white.
+ */
+export function readableTextOn(bg: string): string {
+  if (!isSafeIconColor(bg)) return ICON_TEXT_LIGHT;
+  const luminance = relativeLuminance(bg);
+  const contrastWithLight = 1.05 / (luminance + 0.05);
+  const contrastWithDark = (luminance + 0.05) / (relativeLuminance(ICON_TEXT_DARK) + 0.05);
+  return contrastWithDark > contrastWithLight ? ICON_TEXT_DARK : ICON_TEXT_LIGHT;
+}
+
+const ICON_TEXT_LIGHT = "#ffffff";
+const ICON_TEXT_DARK = "#16141f";
+
+function relativeLuminance(color: string): number {
+  let hex = color.slice(1);
+  if (hex.length === 3) hex = hex.split("").map((c) => c + c).join("");
+  const channel = (i: number) => {
+    const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4);
+}
+
 export function isSafeIconColor(value: unknown): value is string {
   return typeof value === "string" && HEX_COLOR_RE.test(value);
 }

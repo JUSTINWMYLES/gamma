@@ -572,6 +572,7 @@
   });
 
   onDestroy(() => {
+    clearTimeout(tvChromeTimer);
     window.removeEventListener("pointerdown", handleMusicInteraction);
     window.removeEventListener("keydown", handleMusicInteraction);
     window.removeEventListener("touchstart", handleMusicInteraction);
@@ -666,6 +667,26 @@
   // CLI-19: pinch-zoom is blocked only while a phone is actually playing.
   $: setZoomLock(role === "player" && inRoom && (phase === "countdown" || phase === "in_round"));
 
+  // On a TV the floating chrome (room badge, theme, disconnect) sat on top of
+  // the game — over the map corner and the timer. Nobody is at a TV's
+  // controls mid-round, so fade the chrome out after a few idle seconds
+  // during a round and bring it back on any mouse/remote/keyboard input.
+  const TV_CHROME_IDLE_MS = 3000;
+  let tvChromeIdle = false;
+  let tvChromeTimer: ReturnType<typeof setTimeout> | undefined;
+  $: tvChromeAutoHide = inViewerRoom && phase === "in_round";
+  $: if (tvChromeAutoHide) wakeTvChrome();
+  else resetTvChrome();
+  function wakeTvChrome() {
+    tvChromeIdle = false;
+    clearTimeout(tvChromeTimer);
+    if (tvChromeAutoHide) tvChromeTimer = setTimeout(() => (tvChromeIdle = true), TV_CHROME_IDLE_MS);
+  }
+  function resetTvChrome() {
+    clearTimeout(tvChromeTimer);
+    tvChromeIdle = false;
+  }
+
   // §12.6: subtle haptics on round start/end (native + web vibrate). A single
   // tap when a round begins, a triple tap when it ends. Fires only on phase
   // transitions, so reconnects that restore an in-progress phase are silent.
@@ -684,6 +705,11 @@
 <!-- Template                                                           -->
 <!-- ═══════════════════════════════════════════════════════════════════ -->
 
+<svelte:window
+  on:pointermove={() => tvChromeAutoHide && wakeTvChrome()}
+  on:keydown={() => tvChromeAutoHide && wakeTvChrome()}
+/>
+
 <div data-testid="app-root" class={appRootClass}>
 
   <audio bind:this={musicAudio} preload="auto" on:ended={() => music.onMusicEnded(role, phase, state?.selectedGame ?? "", viewerTrackOverride)} />
@@ -696,7 +722,7 @@
        44px controls, safe-area aware. The theme toggle is ALWAYS visible,
        including in-game, so nobody is stuck in a theme that doesn't suit
        the room's lighting. -->
-  <div class="app-chrome app-chrome-left">
+  <div class="app-chrome app-chrome-left" class:chrome-hidden={tvChromeIdle}>
     {#if inRoom && role === "player"}
       <button type="button" class="icon-btn icon-btn-danger" aria-label="Leave room" title="Leave room" on:click={() => (showLeaveConfirm = true)} data-testid="leave-room-btn">
         <svg viewBox="0 0 20 20" fill="currentColor" class="h-5 w-5" aria-hidden="true"><path fill-rule="evenodd" d="M3 4.25A2.25 2.25 0 0 1 5.25 2h5.5A2.25 2.25 0 0 1 13 4.25v2a.75.75 0 0 1-1.5 0v-2a.75.75 0 0 0-.75-.75h-5.5a.75.75 0 0 0-.75.75v11.5c0 .414.336.75.75.75h5.5a.75.75 0 0 0 .75-.75v-2a.75.75 0 0 1 1.5 0v2A2.25 2.25 0 0 1 10.75 18h-5.5A2.25 2.25 0 0 1 3 15.75V4.25Z" clip-rule="evenodd"/><path fill-rule="evenodd" d="M6 10a.75.75 0 0 1 .75-.75h9.546l-1.048-.943a.75.75 0 1 1 1.004-1.114l2.5 2.25a.75.75 0 0 1 0 1.114l-2.5 2.25a.75.75 0 1 1-1.004-1.114l1.048-.943H6.75A.75.75 0 0 1 6 10Z" clip-rule="evenodd"/></svg>
@@ -716,7 +742,7 @@
     {/if}
   </div>
 
-  <div class="app-chrome app-chrome-right">
+  <div class="app-chrome app-chrome-right" class:chrome-hidden={tvChromeIdle}>
     <ThemeToggle />
     {#if inViewerRoom}
       <button type="button" class="icon-btn icon-btn-danger" aria-label="Disconnect this display" title="Disconnect display" on:click={() => (showLeaveConfirm = true)} data-testid="leave-room-btn">
@@ -936,6 +962,8 @@
   .app-chrome-left { left: calc(env(safe-area-inset-left) + 0.75rem); }
   .app-chrome-right { right: calc(env(safe-area-inset-right) + 0.75rem); }
   .app-chrome:empty { display: none; }
+  .app-chrome { transition: opacity 400ms ease; }
+  .app-chrome.chrome-hidden { opacity: 0; pointer-events: none; }
 
   .chip-room {
     height: 2.75rem;

@@ -6,6 +6,7 @@
     DEFAULT_TEXT_COLOR,
     designFromPlayer,
     isSafeIconColor,
+    readableTextOn,
     getIconStrokeRenderWidth,
     ICON_VIEWBOX_SIZE,
     iconDesignHasVisibleContent,
@@ -25,6 +26,9 @@
   $: textColor = isSafeIconColor(design.text?.color) ? design.text!.color : DEFAULT_TEXT_COLOR;
   const strokeColor = (c: string) => (isSafeIconColor(c) ? c : DEFAULT_BRUSH_COLOR);
   $: fontSize = Math.round(size * 0.4);
+  // The fallback initial sits on bgColor, not on the page, so its colour must
+  // follow the circle (it used the theme's text colour: navy on indigo in light mode).
+  $: initialColor = readableTextOn(bgColor);
 
   function pointsToPath(points: Array<{ x: number; y: number }>): string {
     if (points.length === 0) return "";
@@ -76,6 +80,6 @@
       >{design.text.value}</span>
     {/if}
   {:else}
-    <span class="font-bold text-app-primary leading-none tracking-tight" style="font-size:{fontSize}px;">{fallbackText}</span>
+    <span class="font-bold leading-none tracking-tight" style="font-size:{fontSize}px;color:{initialColor};">{fallbackText}</span>
   {/if}
 </span>

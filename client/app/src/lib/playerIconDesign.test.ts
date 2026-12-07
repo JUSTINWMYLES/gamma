@@ -6,6 +6,7 @@ import {
   getIconStrokeRenderWidth,
   isSafeIconColor,
   parseIconDesign,
+  readableTextOn,
   serializeIconDesign,
 } from "../../../shared/playerIconDesign";
 
@@ -193,5 +194,22 @@ describe("icon colour validation (CLI-06)", () => {
     }));
     expect(design?.strokes[0]?.size).toBe(2);
     expect(Number.isFinite(design?.strokes[0]?.points[0]?.x)).toBe(true);
+  });
+});
+
+describe("readableTextOn (fallback initial contrast)", () => {
+  it("keeps white text on the default indigo and other dark circles", () => {
+    expect(readableTextOn("#6366f1")).toBe("#ffffff");
+    expect(readableTextOn("#000")).toBe("#ffffff");
+    expect(readableTextOn("#7c3aed")).toBe("#ffffff");
+  });
+  it("switches to dark text on light circles", () => {
+    expect(readableTextOn("#ffffff")).toBe("#16141f");
+    expect(readableTextOn("#fde68a")).toBe("#16141f");
+    expect(readableTextOn("#7dd3fc")).toBe("#16141f");
+  });
+  it("falls back to white for anything that isn't strict hex", () => {
+    expect(readableTextOn("red")).toBe("#ffffff");
+    expect(readableTextOn("url(x)")).toBe("#ffffff");
   });
 });
