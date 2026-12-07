@@ -92,7 +92,7 @@
   });
 </script>
 
-<div class="flex-1 flex flex-col bg-app-base" data-testid="paint-match-tv" style="--game-accent: #f472b6; --game-accent-strong: #ec4899;">
+<div class="flex-1 min-h-0 overflow-hidden flex flex-col bg-app-base" data-testid="paint-match-tv" style="--game-accent: #f472b6; --game-accent-strong: #ec4899;">
   {#if showResults && rankings.length > 0}
     <!-- ── Results reveal ───────────────────────────────────────── -->
     <!-- A TV can't scroll: the target sits beside the cards, which go four
@@ -153,12 +153,14 @@
 
   {:else if targetRGB}
     <!-- ── Target colour display ────────────────────────────────── -->
-    <div class="flex-1 flex flex-col items-center justify-center gap-6 p-8">
+    <!-- Sized to the screen height: a fixed 320 px swatch pushed the timer
+         under the music credit on a 540p TV. -->
+    <div class="flex-1 min-h-0 flex flex-col items-center justify-center gap-[2.5vh] px-8 py-[4vh]">
       <p class="text-sm text-app-muted uppercase tracking-widest">Match This Colour</p>
 
       <!-- Giant target swatch -->
       <div
-        class="w-80 h-80 rounded-3xl border-4 border-white/20 shadow-2xl transition-colors"
+        class="h-[min(20rem,42vh)] w-[min(20rem,42vh)] rounded-3xl border-4 border-white/20 shadow-2xl transition-colors"
         style="background:rgb({targetRGB[0]},{targetRGB[1]},{targetRGB[2]})"
         data-testid="tv-target-swatch"
       ></div>
@@ -170,7 +172,7 @@
 
       <!-- Timer -->
       <p
-        class="text-6xl font-black font-mono {timeLeft < 10 ? 'text-red-400' : 'text-app-primary'}"
+        class="text-[clamp(2.5rem,9vh,3.75rem)] leading-none font-black font-mono {timeLeft < 10 ? 'text-red-400' : 'text-app-primary'}"
         data-testid="tv-timer"
       >{Math.ceil(timeLeft)}</p>
 

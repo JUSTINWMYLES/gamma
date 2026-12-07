@@ -14,6 +14,7 @@
    */
   import type { RoomState } from "../../../../shared/types";
   import { GAME_REGISTRY } from "../../../../shared/types";
+  import { afterUpdate } from "svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
   import JoinQrCode from "../../components/JoinQrCode.svelte";
   import { buildJoinUrl, displayUrl, getPublicAppUrl } from "../../lib/joinUrl";
@@ -32,6 +33,23 @@
   $: micReadyCount = connectedPlayers.filter((p) => p.micPermission === "granted").length;
   $: motionReadyCount = connectedPlayers.filter((p) => p.motionPermission === "granted").length;
   $: densePlayerList = players.length >= 9;
+
+  // A TV can't scroll: show the rows that fit and end with "+N more" (with
+  // 16 players the list used to hide the last few in a scroll box).
+  let listEl: HTMLUListElement | undefined;
+  let listH = 0;
+  let rowH = 0;
+  let viewportH = 0;
+  afterUpdate(() => {
+    const h = (listEl?.firstElementChild as HTMLElement | null)?.offsetHeight ?? 0;
+    if (h > 0 && h !== rowH) rowH = h;
+  });
+  $: rowGap = viewportH * 0.009; // .player-list gap: 0.9vh
+  $: playerCols = densePlayerList ? 2 : 1;
+  $: rowsFit = listH > 0 && rowH > 0 ? Math.max(1, Math.floor((listH + rowGap) / (rowH + rowGap))) : Infinity;
+  $: playerCapacity = rowsFit === Infinity ? players.length : rowsFit * playerCols;
+  $: shownPlayers = players.length > playerCapacity ? players.slice(0, Math.max(1, playerCapacity - 1)) : players;
+  $: hiddenPlayers = players.length - shownPlayers.length;
 
   $: joinUrl = buildJoinUrl(state.roomCode);
   $: appUrl = getPublicAppUrl();
@@ -93,8 +111,8 @@
             <span class="chip">📳 Motion {motionReadyCount}/{connectedPlayers.length}</span>
           </span>
         </header>
-        <ul class="player-list" class:dense={densePlayerList} data-testid="player-list">
-          {#each players as player (player.id)}
+        <ul class="player-list" class:dense={densePlayerList} data-testid="player-list" bind:this={listEl} bind:clientHeight={listH}>
+          {#each shownPlayers as player (player.id)}
             <li class="player-row" class:is-away={!player.isConnected}>
               <PlayerIcon {player} size={densePlayerList ? 30 : 38} />
               <span class="flex-1 truncate font-semibold text-app-primary">{player.name}</span>
@@ -109,6 +127,9 @@
               {/if}
             </li>
           {/each}
+          {#if hiddenPlayers > 0}
+            <li class="player-row justify-center font-semibold text-app-muted">+{hiddenPlayers} more</li>
+          {/if}
           {#if players.length === 0}
             <li class="py-6 text-center text-app-muted">No players yet — scan the code to jump in!</li>
           {/if}
@@ -144,6 +165,8 @@
     </div>
   {/if}
 </div>
+
+<svelte:window bind:innerHeight={viewportH} />
 
 <style>
   .tv-lobby {
@@ -234,7 +257,8 @@
     gap: 0.9vh;
     align-content: start;
     min-height: 0;
-    overflow-y: auto;
+    flex: 1;
+    overflow: hidden;
     padding-right: 0.25rem;
     font-size: clamp(0.95rem, 2.2vh, 1.3rem);
   }
@@ -277,6 +301,11 @@
   @media (max-aspect-ratio: 4/3) {
     .join-hero { grid-template-columns: 1fr auto; }
     .join-steps { display: none; }
+  }
+  /* Stack the panels only on a screen taller than it is wide: stacked on a
+     4:3 TV or projector, each got half the height and three players
+     already overflowed the list. */
+  @media (max-aspect-ratio: 1/1) {
     .lobby-grid { grid-template-columns: 1fr; }
   }
 </style>

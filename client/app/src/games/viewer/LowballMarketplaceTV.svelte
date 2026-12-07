@@ -610,11 +610,13 @@
       </div>
 
       <!-- Item card -->
-      <div class="bg-app-surface-alt border-x border-b border-app rounded-b-2xl p-8 space-y-6">
+      <!-- Sized to the screen height; on a 540p TV the card, timer and
+           prompt ran under the music credit. -->
+      <div class="bg-app-surface-alt border-x border-b border-app rounded-b-2xl px-8 py-[3vh] space-y-[2.5vh]">
         <div class="flex gap-8 items-start">
           <!-- Image placeholder -->
-          <div class="w-40 h-40 bg-app-surface-dim rounded-xl flex items-center justify-center flex-shrink-0 border border-app">
-            <span class="text-7xl">{itemEmoji}</span>
+          <div class="h-[min(10rem,20vh)] w-[min(10rem,20vh)] bg-app-surface-dim rounded-xl flex items-center justify-center flex-shrink-0 border border-app">
+            <span class="text-[clamp(2.75rem,9vh,4.5rem)] leading-none">{itemEmoji}</span>
           </div>
 
           <!-- Item details -->
@@ -644,8 +646,8 @@
           </div>
         </div>
 
-        <!-- Fake seller info -->
-        <div class="border-t border-app pt-4 flex items-center gap-4">
+        <!-- Fake seller info (flavour: left out on short screens) -->
+        <div class="border-t border-app pt-[2vh] flex items-center gap-4 [@media(max-height:600px)]:hidden">
           <div class="w-10 h-10 bg-app-surface-dim rounded-full flex items-center justify-center">
             <span class="text-lg">🤷</span>
           </div>
@@ -653,30 +655,28 @@
             <p class="text-sm font-semibold text-app-secondary">Definitely_Legit_Seller_42</p>
             <p class="text-xs text-app-faint">Member since yesterday &bull; 0 reviews</p>
           </div>
-          <div class="ml-auto text-right">
-            {#if characteristics.length > 0}
-              {#each characteristics.slice(0, 2) as c}
-                <p class="text-xs text-app-faint">{c.label}: <span class="text-yellow-400">{c.value}</span></p>
-              {/each}
-            {:else}
+          <!-- With characteristics, the chips above already show them. -->
+          {#if characteristics.length === 0}
+            <div class="ml-auto text-right">
               <p class="text-xs text-app-faint">Condition: <span class="text-yellow-400">It exists</span></p>
               <p class="text-xs text-app-faint">Shipping: <span class="text-app-muted">Your problem</span></p>
-            {/if}
-          </div>
+            </div>
+          {/if}
         </div>
       </div>
     </div>
 
-    <!-- Timer + bid progress -->
-    <div class="text-center space-y-3">
-      <p class="text-6xl font-mono font-black {biddingTimeLeft < 5 ? 'text-red-400 animate-pulse' : 'text-app-primary'}">
+    <!-- Timer beside the prompt and bid progress: one row instead of three. -->
+    <div class="flex items-center justify-center gap-8">
+      <p class="text-[clamp(2.75rem,9vh,3.75rem)] leading-none font-mono font-black {biddingTimeLeft < 5 ? 'text-red-400 animate-pulse' : 'text-app-primary'}">
         {Math.ceil(biddingTimeLeft)}
       </p>
+      <div class="space-y-2 text-left">
       <p class="text-xl text-app-secondary">Place your lowball offers on your phones!</p>
 
       <!-- Bid progress -->
       {#if totalBidders > 0}
-        <div class="w-64 mx-auto">
+        <div class="w-64">
           <div class="flex justify-between text-sm text-app-muted mb-1">
             <span>Bids placed</span>
             <span>{bidsIn} / {totalBidders}</span>
@@ -689,6 +689,7 @@
           </div>
         </div>
       {/if}
+      </div>
     </div>
 
   {:else if subPhase === "reveal"}
