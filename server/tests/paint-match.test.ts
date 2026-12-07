@@ -530,6 +530,18 @@ describe("PaintMatchGame audit fixes", () => {
     game.teardown();
   });
 
+  it("a leave or kick (slot still present and connected when notified) updates the total", async () => {
+    const room = createRoom();
+    const { game } = await startRound(room);
+    game.handleInput(client(room, "p1"), { action: "mix_submit", mix: MIX });
+    room.broadcast.mockClear();
+
+    // GammaRoom notifies the game before it deletes the slot.
+    game.onPlayerDropped("p3");
+    expect(room.broadcast).toHaveBeenCalledWith("submit_count", { submitted: 1, total: 2 });
+    game.teardown();
+  });
+
   it("stops waiting on a disconnected player after the wait tolerance, not the 30 s grace (G40-2)", async () => {
     const room = createRoom(["p1", "p2"]);
     room.state.gameConfig.timeLimitSecs = 120;

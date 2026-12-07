@@ -248,7 +248,10 @@ export default class PaintMatchGame extends BaseGame {
     if (!this.roundData) return;
     this.roundData.currentMixes.delete(sessionId);
     this.roundData.submissions.delete(sessionId);
-    if (!this.roundData.resultsPayload) this._broadcastSubmitCount();
+    // GammaRoom calls this BEFORE deleting the slot, and after a voluntary
+    // leave or a kick the player is still marked connected: leave them out
+    // explicitly or the count reads "1/3" instead of "1/2".
+    if (!this.roundData.resultsPayload) this._broadcastSubmitCount(sessionId);
   }
 
   /**
@@ -443,17 +446,17 @@ export default class PaintMatchGame extends BaseGame {
    * G40-2: count only submissions from players still in the round, so the
    * numerator can never exceed the denominator (4/3).
    */
-  private _submitCount(): { submitted: number; total: number } {
+  private _submitCount(excludeId?: string): { submitted: number; total: number } {
     const rd = this.roundData;
-    const active = this._activePlayers();
+    const active = this._activePlayers().filter((p) => p.id !== excludeId);
     const submitted = rd ? active.filter((p) => rd.submissions.has(p.id)).length : 0;
     return { submitted, total: active.length };
   }
 
   /** Broadcast the current submit count to all clients. */
-  private _broadcastSubmitCount(): void {
+  private _broadcastSubmitCount(excludeId?: string): void {
     if (!this.roundData) return;
-    this.broadcast("submit_count", this._submitCount());
+    this.broadcast("submit_count", this._submitCount(excludeId));
   }
 
   /**
