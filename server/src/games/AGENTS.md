@@ -32,14 +32,19 @@ export default class MyGame extends BaseGame {
   protected scoreRound(round: number): void { /* update PlayerState scores */ }
   handleInput(client: Client, data: unknown): void { /* handle game_input */ }
   teardown(): void { /* clear timers, reset state */ }
-  // Optional: onPlayerReconnected(oldId, newId, client) — migrate sessionId maps
+  // Optional:
+  // onPlayerReconnected(oldId, newId, client) — migrate every sessionId-keyed map,
+  //   cached payload, vote and turn pointer from oldId to newId
+  // onPlayerDropped(sessionId) — the reconnect grace expired: stop waiting for them
+  // sendRoundStateSync(client) — push the current round snapshot to one client
 }
 ```
 
 ### 2. Add client UI (phone + TV)
 - Phone: `client/app/src/games/player/MyGame.svelte`
 - TV: `client/app/src/games/viewer/MyGameTV.svelte`
-- Register in `client/app/src/screens/player/GameScreen.svelte` and `screens/viewer/GameScreen.svelte`
+- Register lazy loaders in `client/app/src/games/player/registry.ts` and `games/viewer/registry.ts` (the GameScreens need no changes)
+- Add a theme to `client/app/src/lib/gameCardThemes.ts` for the lobby card
 - Add instruction JSON: `client/app/src/games/player/MyGame.instructions.json`
 
 ### 3. Test
@@ -56,7 +61,11 @@ All available in game plugin via `this.*`:
 | `send(sessionId, type, payload)` | Send to one client |
 | `delay(ms)` | Awaitable timer (auto-cleared on teardown) |
 | `waitForAllReady(timeoutMs)` | Wait for all active players ready |
-| `isPlayerActive(sessionId)` | Check if player still connected |
+| `isPlayerActive(player)` | Takes a `PlayerState` (not an id): connected, or inside the reconnect grace |
+| `getWaitBlockingPlayers()` | Players a "wait for everyone" step should still wait for |
+| `isViewScreenClient(client)` / `sendToViewScreens` / `sendToPlayerClients` | Display vs phone routing |
+| `isPracticeRoundNow()` | True during the unscored practice round — never bank practice points into round 1 |
+| `requestRoundStateSync(client)` | Safe entry point for resyncs: held during countdown/grace and flushed once `runRound()` has set the round up (GX-03) |
 | `setPhase(phase)` | Update `room.state.phase` |
 | `this.room` | Full Colyseus Room access |
 | `this.room.state` | Mutable RoomState (Schema — changes replicate) |
@@ -64,28 +73,33 @@ All available in game plugin via `this.*`:
 ## REGISTERED GAMES
 | Registry ID | Class | Notable |
 |-------------|-------|---------|
-| registry-03-tap-speed | TapSpeedGame | Bracket-driven match loop (745 lines) |
-| registry-04-escape-maze | EscapeMazeGame | Maze gen, team-shake mode (1140 lines) |
-| registry-06-sound-replication | SoundReplicationGame | Server-side audio analysis (914 lines) |
-| registry-07-hot-potato | HotPotatoGame | Pass/vote timer flow (560 lines) |
+| registry-03-tap-speed | TapSpeedGame | Bracket-driven match loop |
+| registry-04-escape-maze | EscapeMazeGame | Maze gen, team-shake mode |
+| registry-06-sound-replication | SoundReplicationGame | Server-side audio analysis |
+| registry-07-hot-potato | HotPotatoGame | Pass/vote timer flow |
 | registry-10-grid-tap-colors | GridTapColorsGame | Speed-tap + memory modes; helper: `gridTapLogic.ts` |
 | registry-11-tier-ranking | TierRankingGame | Helper: `tierRankingLogic.ts` |
-| registry-14-dont-get-caught | DontGetCaughtGame | Guard AI + LOS + tilemap (1212 lines) |
-| registry-17-fire-match-blow-shake | FireMatchBlowShakeGame | Staged mini-game + bracket (601 lines) |
+| registry-14-dont-get-caught | DontGetCaughtGame | Guard AI + LOS + static frozen tilemap (shared by all rooms) |
+| registry-17-fire-match-blow-shake | FireMatchBlowShakeGame | Staged mini-game + bracket |
 | registry-19-shave-the-yak | ShaveYakGame | Per-player pixel mask; exports `YAK_W`, `YAK_H` |
 | registry-20-odd-one-out | OddOneOutGame | |
-| registry-25-lowball-marketplace | LowballMarketplaceGame | Large item catalogue (2488 lines) |
-| registry-26-audio-overlay | AudioOverlayGame | Klipy GIF API; exports `GifEntry`, `GifCategory` (937 lines) |
+| registry-25-lowball-marketplace | LowballMarketplaceGame | Large item catalogue |
+| registry-26-audio-overlay | AudioOverlayGame | Klipy GIF API; helper: `audioOverlayLogic.ts` |
 | registry-27-word-build | WordBuildGame | Helper: `wordBuildLogic.ts` |
 | registry-28-wanted-ad | WantedAdGame | Helper: `wantedAdLogic.ts` |
 | registry-40-paint-match | PaintMatchGame | Color math; helper: `colorUtils.ts` |
-| registry-43-medical-story | MedicalStoryGame | Role voting, multi-phase (712 lines); helper: `medicalStoryLogic.ts` |
+| registry-43-medical-story | MedicalStoryGame | Role voting, multi-phase; helper: `medicalStoryLogic.ts` |
+| registry-44-western-standoff | WesternStandoffGame | Motion-pose duels, bracket; helper: `westernStandoffLogic.ts` |
+| registry-45-news-broadcast | NewsBroadcastGame | Script writing + TTS jobs (`tts/`); helper: `newsBroadcastLogic.ts` |
 
 ## ANTI-PATTERNS
 - Do not store raw WebSocket client objects across async awaits — use `sessionId` and `room.clients` lookup.
 - Always clear timers in `teardown()` — use `this.delay()` / `this._timers` not raw `setTimeout`.
 - Implement `onPlayerReconnected(oldId, newId, client)` if you keep any `Map<sessionId, ...>` state.
 - Do not call `Math.random()` — use `server/src/utils/rng.ts` seeded RNG.
+- Do not push round state from `onJoin`/`onPlayerReconnected`: the client has not registered its handlers yet. Implement `sendRoundStateSync`; the room and phones trigger it through `requestRoundStateSync`.
+- Validate every `handleInput` field (type, range, finite numbers, enum membership; never use a client string as an object key without an own-property check).
+- Declare `minPlayers`/`maxPlayers` when a game needs them — the room enforces them at start.
 
 ## REFERENCES
 - `BaseGame.ts` — full lifecycle API

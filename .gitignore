@@ -32,3 +32,6 @@ __pycache__/
 *.keystore
 *.p12
 *.mobileprovision
+
+# scripts/compress-music.sh backups
+audio/.orig/

@@ -42,7 +42,7 @@ Note: Go, Docker and Helm are not installed on the audit machine — operator/ch
 
 | ID | Sev | Finding | Anchors | Status |
 |----|-----|---------|---------|--------|
-| INF-30 | 🟠 | CI red on HEAD: 3 lint errors + `tsc -p server/tsconfig.test.json` 5 errors (`gamma-room-origin.test.ts` `onAuth`) → e2e skipped, releases blocked. | `ci.yml:37-49,270` | ⏭ errors are in server/client source files owned by the parallel client/server work stream (handed off); CI-side fixes landed under INF-34 |
+| INF-30 | 🟠 | CI red on HEAD: 3 lint errors + `tsc -p server/tsconfig.test.json` 5 errors (`gamma-room-origin.test.ts` `onAuth`) → e2e skipped, releases blocked. | `ci.yml:37-49,270` | ✅ (lint 0 errors, server test tsconfig clean, svelte-check 0 errors — all CI gates green locally) |
 | INF-31 | 🟠 | e2e + quickstart broken by fail-closed origins: no `ALLOWED_ORIGINS` in globalSetup / CI; root `.env` never loaded (dotenv cwd = `server/`). (Same root cause as SRV-07.) | `e2e/globalSetup.ts`; `server/src/index.ts:16` | ✅ |
 | INF-32 | 🟠 | Mobile release uses Node 20 but `@capacitor/cli` 8.5 requires ≥22 → `cap sync` aborts every run. | `mobile-release.yml:42-66` | ✅ |
 | INF-33 | 🟡 | EOL runtimes: Node 20 (server/client images, CI, engines), nginx 1.25. | Dockerfiles; workflows | ✅ |
@@ -68,4 +68,4 @@ Note: Go, Docker and Helm are not installed on the audit machine — operator/ch
 | DOC-04 | 🔵 | `operator/AGENTS.md` field names/defaults wrong; claims no envtest; claims RBAC markers match Helm. | `operator/AGENTS.md` | ✅ |
 | DOC-05 | 🔵 | `docs/developers/audio.md` wrong asset path; omits the `REFERENCED_AUDIO` allowlist step. | `docs/developers/audio.md:96-116` | ✅ |
 | DOC-06 | 🔵 | `.env.example`: worker token claim wrong; `DOCKER_REGISTRY`, `OPERATOR_NAMESPACE`, `CLIENT_PORT` never read; `AUDIO_OVERLAY_SWEEP_*` missing. | `.env.example` | ✅ |
-| DOC-07 | 🔵 | `rooms/AGENTS.md` / `games/AGENTS.md` stale (line counts, `viewScreenSessionId`, missing registry-44/45, `isPlayerActive` signature); `client/shared/AGENTS.md` URL precedence wrong. | AGENTS.md files | ☐ |
+| DOC-07 | 🔵 | `rooms/AGENTS.md` / `games/AGENTS.md` stale (line counts, `viewScreenSessionId`, missing registry-44/45, `isPlayerActive` signature); `client/shared/AGENTS.md` URL precedence wrong. | AGENTS.md files | ✅ |

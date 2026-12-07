@@ -41,3 +41,4 @@ tts/worker/models/
 **/*.pyc
 *.tgz
 *.tar.gz
+audio/.orig
