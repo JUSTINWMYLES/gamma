@@ -70,6 +70,21 @@
     "#6366f1", "#ec4899", "#f59e0b", "#10b981",
     "#3b82f6", "#ef4444", "#8b5cf6", "#14b8a6",
   ];
+  // One colour per player, by join order — the same order the map draws in.
+  // The HUD used its score-sorted index, so a player's dot stopped matching
+  // their marker on the map as soon as the scores diverged.
+  $: playerColorById = new Map(
+    [...state.players.values()].map((p, i) => [p.id, PLAYER_COLORS[i % PLAYER_COLORS.length]]),
+  );
+
+  // A TV can't scroll: the HUD shows as many players as fit, then "+N more"
+  // (it was a scroll box that silently hid the rest of a 12-player room).
+  const HUD_ROW_H = 32; // 28 px row + 4 px gap
+  let hudListH = 0;
+  $: hudPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);
+  $: hudCapacity = hudListH > 0 ? Math.max(1, Math.floor((hudListH + 4) / HUD_ROW_H)) : hudPlayers.length;
+  $: hudShown = hudPlayers.length > hudCapacity ? hudPlayers.slice(0, hudCapacity - 1) : hudPlayers;
+  $: hudHidden = hudPlayers.length - hudShown.length;
 
   let canvas: HTMLCanvasElement;
   let ctx: CanvasRenderingContext2D;
@@ -379,7 +394,7 @@
   </div>
 
   <!-- HUD sidebar -->
-  <div class="w-56 bg-app-surface-alt p-4 flex flex-col gap-4 flex-shrink-0">
+  <div class="w-56 min-h-0 bg-app-surface-alt p-4 flex flex-col gap-4 flex-shrink-0">
     <!-- Timer -->
     <div class="text-center">
       <p class="text-xs text-app-muted uppercase tracking-widest">Time</p>
@@ -391,17 +406,17 @@
     </div>
 
     <!-- Player scores -->
-    <div>
+    <div class="flex min-h-[4.5rem] flex-1 flex-col">
       <p class="text-xs text-app-muted uppercase tracking-widest mb-2">Players</p>
-      <ul class="space-y-1 max-h-[40vh] overflow-y-auto pr-1">
-        {#each [...state.players.values()].sort((a, b) => b.score - a.score) as p, i}
+      <ul class="min-h-0 flex-1 space-y-1 overflow-hidden" bind:clientHeight={hudListH}>
+        {#each hudShown as p (p.id)}
           <li
-            class="flex items-center gap-2 rounded px-2 py-1
+            class="flex h-7 items-center gap-2 rounded px-2
               {p.isEliminated ? 'opacity-40' : ''}"
           >
             <span
               class="w-3 h-3 rounded-full flex-shrink-0"
-              style="background:{['#6366f1','#ec4899','#f59e0b','#10b981','#3b82f6','#ef4444','#8b5cf6','#14b8a6'][i % 8]}"
+              style="background:{playerColorById.get(p.id) ?? PLAYER_COLORS[0]}"
             ></span>
             <PlayerIcon player={p} size={20} />
             <span class="flex-1 text-sm truncate">{p.name}</span>
@@ -411,11 +426,14 @@
             {/if}
           </li>
         {/each}
+        {#if hudHidden > 0}
+          <li class="flex h-7 items-center px-2 text-xs text-app-muted">+{hudHidden} more</li>
+        {/if}
       </ul>
     </div>
 
     <!-- Guards status -->
-    <div class="mt-auto">
+    <div class="flex-none">
       <p class="text-xs text-app-muted uppercase tracking-widest mb-1">Guards</p>
       {#each [...(state.guards?.values() ?? [])] as g}
         <p class="text-sm font-semibold capitalize
@@ -429,12 +447,13 @@
 </div>
 {/if}
 
-<!-- Shared fixed-tree bracket panel for bracket-capable games (§3.6).
-     Rendered as a non-blocking overlay so the game-specific live TV stays
-     interactive; the panel reads `state.bracket` directly (Schema-driven). -->
+<!-- Shared fixed-tree bracket panel for bracket-capable games (§3.6); it
+     reads `state.bracket` directly (Schema-driven). It is a sidebar in the
+     row, not an overlay: floating over the game it covered the timer bar and
+     a player's tap box in Tap Speed, and Don't Get Caught's HUD. -->
 {#if showBracketPanel}
   <div
-    class="absolute top-2 right-2 w-80 max-h-[90vh] overflow-hidden rounded-xl bg-app-overlay backdrop-blur shadow-2xl border border-app z-20"
+    class="m-2 w-[min(20rem,26vw)] max-h-[calc(100%-1rem)] flex-none self-start overflow-hidden rounded-xl bg-app-overlay backdrop-blur shadow-2xl border border-app"
     data-testid="bracket-tv-panel"
   >
     <BracketTV {state} />
