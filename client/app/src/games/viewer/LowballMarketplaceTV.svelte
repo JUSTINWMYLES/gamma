@@ -558,7 +558,6 @@
 
   // ── Derived values ──────────────────────────────────────────────
 
-  $: sortedPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);
   $: itemEmoji = item ? (IMAGE_EMOJI[item.imageHint] ?? "🏷️") : "🏷️";
   $: acceptedRankings = rankings.filter((r) => r.accepted);
   $: rejectedRankings = rankings.filter((r) => !r.accepted);
@@ -569,10 +568,15 @@
     ? fmResults.entries.find((e) => e.playerId === fmResults?.winner)
     : null;
   $: fmStatusList = [...fmPlayerStatuses.values()];
-  $: topFivePlayers = sortedPlayers.slice(0, 5);
+  // Results views stop at ten bids / six messages: a TV can't scroll.
+  const BIDS_SHOWN = 10;
+  const FM_SHOWN = 6;
+  $: acceptedShown = acceptedRankings.slice(0, BIDS_SHOWN);
+  $: rejectedShown = rejectedRankings.slice(0, Math.max(0, BIDS_SHOWN - acceptedShown.length));
+  $: bidsHidden = acceptedRankings.length + rejectedRankings.length - acceptedShown.length - rejectedShown.length;
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" style="--game-accent: #22c55e; --game-accent-strong: #16a34a;" data-testid="lowball-marketplace-tv">
+<div class="flex-1 min-h-0 flex flex-col items-center justify-center gap-[3vh] px-10 py-[4vh]" style="--game-accent: #22c55e; --game-accent-strong: #16a34a;" data-testid="lowball-marketplace-tv">
 
   <!-- Round header -->
   <p class="text-sm text-app-muted uppercase tracking-widest">
@@ -754,10 +758,15 @@
     </div>
 
   {:else if subPhase === "results"}
-    <!-- Classic Results -->
-    <div class="w-full max-w-2xl space-y-6">
+    <!-- Classic Results. A TV can't scroll: the deal sits beside the bids,
+         which stop at ten rows. The overall standings follow on the round-end
+         screen (with this round's points, which the totals here don't include
+         yet). -->
+    <div class="flex w-full max-w-6xl flex-col gap-[2.5vh]">
       <h1 class="text-3xl font-bold text-center text-emerald-400">Round Results</h1>
 
+      <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-start gap-6">
+      <div class="space-y-[2.5vh]">
       <!-- Item details card -->
       {#if resultItemName}
         <div class="bg-app-overlay border border-app rounded-xl p-4 flex items-center gap-4">
@@ -781,7 +790,7 @@
       <!-- Winner -->
       {#if acceptedRankings.length > 0}
         {@const winner = acceptedRankings[0]}
-        <div class="text-center bg-emerald-500/10 border-2 border-emerald-500 rounded-2xl p-6 shadow-lg">
+        <div class="text-center bg-emerald-500/10 border-2 border-emerald-500 rounded-2xl p-[2.5vh] shadow-lg">
           <p class="text-sm text-emerald-400 uppercase tracking-widest mb-2">Best Deal</p>
           <p class="text-4xl font-black text-app-primary">{winner.playerName}</p>
           <p class="text-lg text-emerald-400 mt-1">
@@ -793,12 +802,14 @@
         </div>
       {/if}
 
+      </div>
+
       <!-- Rankings table -->
       <div class="bg-app-surface-alt rounded-xl p-4">
         <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">All Bids</p>
-        <div class="space-y-2">
+        <div class="space-y-[0.9vh]">
           <!-- Accepted bids -->
-          {#each acceptedRankings as entry}
+          {#each acceptedShown as entry}
             {@const isWinner = entry.rank === 1}
             <div class="flex items-center gap-3">
               <span class="w-6 text-center font-mono text-sm {isWinner ? 'text-emerald-400' : 'text-app-muted'}">
@@ -819,7 +830,7 @@
           {/each}
 
           <!-- Reserve line -->
-          {#if rejectedRankings.length > 0}
+          {#if rejectedShown.length > 0}
             <div class="flex items-center gap-3 py-1">
               <div class="flex-1 border-t border-dashed border-yellow-600"></div>
               <span class="text-xs text-yellow-400 font-bold">RESERVE: {formatPrice(resultReserve)}</span>
@@ -828,7 +839,7 @@
           {/if}
 
           <!-- Rejected bids -->
-          {#each rejectedRankings as entry}
+          {#each rejectedShown as entry}
             <div class="flex items-center gap-3 opacity-50">
               <span class="w-6 text-center font-mono text-sm text-red-400">✕</span>
               <span class="w-28 truncate font-semibold text-app-muted">{entry.playerName}</span>
@@ -837,22 +848,12 @@
               <span class="text-sm font-mono text-app-faint">+0</span>
             </div>
           {/each}
+          {#if bidsHidden > 0}
+            <p class="text-center text-sm text-app-muted">+{bidsHidden} more</p>
+          {/if}
         </div>
       </div>
 
-      <!-- Overall standings -->
-      <div class="bg-app-surface-alt rounded-xl p-4">
-        <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">Top 5 Overall Standings</p>
-        <div class="space-y-1">
-          {#each topFivePlayers as p, i}
-            <div class="flex items-center gap-3">
-              <span class="w-6 text-center text-app-faint font-mono text-sm">{i + 1}.</span>
-              <PlayerIcon player={p} size={24} />
-              <span class="flex-1 truncate font-semibold text-app-primary">{p.name}</span>
-              <span class="font-mono text-lg font-bold text-app-primary">{p.score}</span>
-            </div>
-          {/each}
-        </div>
       </div>
     </div>
 
@@ -1096,14 +1097,16 @@
     </div>
 
   {:else if subPhase === "fm_results"}
-    <!-- Funny Messages Results -->
-    <div class="w-full max-w-3xl space-y-6">
+    <!-- Funny Messages Results: the winner beside the messages, which stop
+         at six (one line each) since a TV can't scroll. -->
+    <div class="flex w-full max-w-6xl flex-col gap-[2.5vh]">
       <h1 class="text-3xl font-bold text-center text-emerald-400">Round Results</h1>
 
       {#if fmResults}
+        <div class="grid {fmWinnerEntry ? 'grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]' : ''} items-start gap-6">
         <!-- Winner highlight -->
         {#if fmWinnerEntry}
-          <div class="text-center bg-yellow-500/15 border-2 border-yellow-500 rounded-2xl p-6 shadow-lg max-w-2xl mx-auto">
+          <div class="text-center bg-yellow-500/15 border-2 border-yellow-500 rounded-2xl p-[2.5vh] shadow-lg">
             <p class="text-sm text-yellow-400 uppercase tracking-widest mb-2">Funniest Message</p>
             <p class="text-4xl font-black text-app-primary">{fmWinnerEntry.playerName}</p>
             <p class="text-lg text-yellow-400 mt-2">
@@ -1121,8 +1124,8 @@
         <!-- All entries ranked -->
         <div class="bg-app-surface-alt rounded-xl p-4">
           <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">All Messages</p>
-          <div class="space-y-3">
-            {#each fmSortedEntries as entry, i}
+          <div class="space-y-[1.2vh]">
+            {#each fmSortedEntries.slice(0, FM_SHOWN) as entry, i}
               {@const isWinner = entry.playerId === fmResults?.winner}
               {@const points = fmResults?.scores[entry.playerId] ?? 0}
               <div class="flex items-start gap-3">
@@ -1138,30 +1141,20 @@
                     <span class="ml-auto text-sm text-app-faint">{entry.voteCount} vote{entry.voteCount !== 1 ? "s" : ""}</span>
                     <span class="text-sm font-mono {points > 0 ? 'text-green-400' : 'text-app-faint'}">+{points}</span>
                   </div>
-                  <p class="text-sm text-app-muted mt-1">
+                  <p class="text-sm text-app-muted mt-0.5 truncate">
                     <span class="text-emerald-400">{entry.itemName}</span>:
                     <span class="italic text-app-secondary">"{entry.message}"</span>
                   </p>
                 </div>
               </div>
             {/each}
+            {#if fmSortedEntries.length > FM_SHOWN}
+              <p class="text-center text-sm text-app-muted">+{fmSortedEntries.length - FM_SHOWN} more</p>
+            {/if}
           </div>
+        </div>
         </div>
 
-        <!-- Overall standings -->
-        <div class="bg-app-surface-alt rounded-xl p-4">
-          <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">Top 5 Overall Standings</p>
-          <div class="space-y-1">
-            {#each topFivePlayers as p, i}
-              <div class="flex items-center gap-3">
-                <span class="w-6 text-center text-app-faint font-mono text-sm">{i + 1}.</span>
-                <PlayerIcon player={p} size={24} />
-                <span class="flex-1 truncate font-semibold text-app-primary">{p.name}</span>
-                <span class="font-mono text-lg font-bold text-app-primary">{p.score}</span>
-              </div>
-            {/each}
-          </div>
-        </div>
       {/if}
     </div>
   {/if}

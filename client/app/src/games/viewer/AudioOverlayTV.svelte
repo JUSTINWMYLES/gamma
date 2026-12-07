@@ -401,8 +401,7 @@
     unsubs = [];
   });
 
-  $: sortedPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);
-  $: topFivePlayers = sortedPlayers.slice(0, 5);
+  const RESULTS_SHOWN = 8;
   $: sortedResults = results?.entries
     ? [...results.entries].sort((a, b) => b.voteCount - a.voteCount)
     : [];
@@ -420,7 +419,7 @@
   }
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" style="--game-accent: #a855f7; --game-accent-strong: #9333ea;" data-testid="audio-overlay-tv">
+<div class="flex-1 min-h-0 flex flex-col items-center justify-center gap-[3vh] px-10 py-[4vh]" style="--game-accent: #a855f7; --game-accent-strong: #9333ea;" data-testid="audio-overlay-tv">
 
   <!-- Round header -->
   <p class="text-sm text-app-muted uppercase tracking-widest">
@@ -649,79 +648,69 @@
     </div>
 
   {:else if subPhase === "results"}
-    <!-- Results -->
-    <div class="w-full max-w-2xl space-y-6">
-      <h1 class="text-3xl font-bold text-center text-purple-400">Results</h1>
+    <!-- Results. A TV can't scroll: the winner sits beside the scores, which
+         stop at eight rows. The overall standings follow on the round-end
+         screen (with this round's points, which the players' totals here
+         don't include yet). -->
+    <div class="flex min-h-0 w-full max-w-6xl flex-col gap-[2.5vh]">
+      <h1 class="text-center text-3xl font-bold text-purple-400">Results</h1>
 
       {#if results}
-        <!-- Winner -->
-        {#if results.winner}
-          {@const winnerEntry = results.entries.find((e) => e.playerId === results?.winner)}
-          <div class="text-center space-y-4">
-            <div class="bg-yellow-900/60 border-2 border-yellow-500 rounded-2xl p-6 shadow-lg">
-              <p class="text-sm text-yellow-400 uppercase tracking-widest mb-2">Best Audio Overlay</p>
-              <p class="text-4xl font-black text-yellow-200">{winnerEntry?.playerName ?? "???"}</p>
-              <p class="text-lg text-yellow-400 mt-1">{winnerEntry?.voteCount ?? 0} votes</p>
+        <div class="grid min-h-0 items-center gap-8 {results.winner ? 'grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]' : ''}">
+          {#if results.winner}
+            {@const winnerEntry = results.entries.find((e) => e.playerId === results?.winner)}
+            <div class="space-y-[2vh] text-center">
+              <div class="rounded-2xl border-2 border-yellow-500 bg-yellow-900/60 p-[2.5vh] shadow-lg">
+                <p class="mb-2 text-sm uppercase tracking-widest text-yellow-400">Best Audio Overlay</p>
+                <p class="truncate text-4xl font-black text-yellow-200">{winnerEntry?.playerName ?? "???"}</p>
+                <p class="mt-1 text-lg text-yellow-400">{winnerEntry?.voteCount ?? 0} votes</p>
+              </div>
+              {#if winnerEntry?.gifUrl}
+                <img
+                  src={winnerEntry.gifUrl}
+                  alt={winnerEntry.gifLabel}
+                  class="mx-auto h-[28vh] w-auto max-w-full rounded-xl border-2 border-yellow-500 object-cover"
+                />
+              {/if}
             </div>
-            <!-- Show winner's GIF -->
-            {#if winnerEntry?.gifUrl}
-              <img
-                src={winnerEntry.gifUrl}
-                alt={winnerEntry.gifLabel}
-                class="w-64 h-40 object-cover rounded-xl mx-auto border-2 border-yellow-500"
-              />
-            {/if}
-          </div>
-        {/if}
+          {/if}
 
-        <!-- All entries ranked -->
-        <div class="bg-app-surface-alt rounded-xl p-4">
-          <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">Scores</p>
-          <div class="space-y-2">
-            {#each sortedResults as entry, i}
-              {@const score = results.scores[entry.playerId] ?? 0}
-              {@const isWinner = entry.playerId === results.winner}
-              {@const resultPlayer = state.players.get(entry.playerId)}
-              <div class="flex items-center gap-3">
-                <span class="w-6 text-center text-app-faint font-mono text-sm">{i + 1}.</span>
-                {#if resultPlayer}
-                  <PlayerIcon player={resultPlayer} size={28} />
-                {:else}
-                  <div class="w-7 h-7 rounded-full bg-app-surface-dim"></div>
-                {/if}
-                <span class="w-28 truncate font-semibold text-app-primary">
-                  {entry.playerName}
-                  {#if isWinner}
-                    <span class="text-yellow-400 text-xs ml-1">★</span>
+          <div class="rounded-xl bg-app-surface-alt p-4">
+            <p class="mb-3 text-center text-xs uppercase tracking-widest text-app-muted">Scores</p>
+            <div class="space-y-[1vh]">
+              {#each sortedResults.slice(0, RESULTS_SHOWN) as entry, i}
+                {@const score = results.scores[entry.playerId] ?? 0}
+                {@const isWinner = entry.playerId === results.winner}
+                {@const resultPlayer = state.players.get(entry.playerId)}
+                <div class="flex items-center gap-3">
+                  <span class="w-6 text-center font-mono text-sm text-app-faint">{i + 1}.</span>
+                  {#if resultPlayer}
+                    <PlayerIcon player={resultPlayer} size={28} />
+                  {:else}
+                    <div class="h-7 w-7 rounded-full bg-app-surface-dim"></div>
                   {/if}
-                </span>
-                <div class="flex-1 h-6 bg-app-surface-dim rounded-full overflow-hidden">
-                  <div
-                    class="h-full rounded-full transition-all {isWinner ? 'bg-yellow-500' : score > 0 ? 'bg-purple-500' : 'bg-app-surface-dim'}"
-                    style="width:{score > 0 ? Math.min(100, (score / 200) * 100) : 0}%"
-                  ></div>
+                  <span class="w-28 truncate font-semibold text-app-primary">
+                    {entry.playerName}
+                    {#if isWinner}
+                      <span class="ml-1 text-xs text-yellow-400">★</span>
+                    {/if}
+                  </span>
+                  <div class="h-[2.4vh] min-h-3 flex-1 overflow-hidden rounded-full bg-app-surface-dim">
+                    <div
+                      class="h-full rounded-full transition-all {isWinner ? 'bg-yellow-500' : score > 0 ? 'bg-purple-500' : 'bg-app-surface-dim'}"
+                      style="width:{score > 0 ? Math.min(100, (score / 200) * 100) : 0}%"
+                    ></div>
+                  </div>
+                  <span class="w-10 text-right text-xs text-app-muted">{entry.voteCount}v</span>
+                  <span class="w-16 text-right font-mono {score > 0 ? 'text-green-400' : 'text-app-faint'}">
+                    +{score}
+                  </span>
                 </div>
-                <span class="w-10 text-right text-xs text-app-muted">{entry.voteCount}v</span>
-                <span class="w-16 text-right font-mono {score > 0 ? 'text-green-400' : 'text-app-faint'}">
-                  +{score}
-                </span>
-              </div>
-            {/each}
-          </div>
-        </div>
-
-        <!-- Overall standings -->
-        <div class="bg-app-surface-alt rounded-xl p-4">
-          <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">Top 5 Overall Standings</p>
-          <div class="space-y-1">
-            {#each topFivePlayers as p, i}
-              <div class="flex items-center gap-3">
-                <span class="w-6 text-center text-app-faint font-mono text-sm">{i + 1}.</span>
-                <PlayerIcon player={p} size={24} />
-                <span class="flex-1 truncate font-semibold text-app-primary">{p.name}</span>
-                <span class="font-mono text-lg font-bold text-app-primary">{p.score}</span>
-              </div>
-            {/each}
+              {/each}
+            </div>
+            {#if sortedResults.length > RESULTS_SHOWN}
+              <p class="mt-2 text-center text-sm text-app-muted">+{sortedResults.length - RESULTS_SHOWN} more</p>
+            {/if}
           </div>
         </div>
       {/if}
