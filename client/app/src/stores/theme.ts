@@ -42,6 +42,9 @@ function getInitialTheme(): Theme {
   return "dark";
 }
 
+/** Page background per theme — matches `--bg-base` in global.css. */
+const THEME_BACKGROUND: Record<Theme, string> = { dark: "#0c0b14", light: "#f6f5fb" };
+
 function applyTheme(theme: Theme): void {
   if (typeof document === "undefined") return;
   const html = document.documentElement;
@@ -50,6 +53,13 @@ function applyTheme(theme: Theme): void {
   } else {
     html.classList.remove("light");
   }
+  // The pre-paint script in index.html sets an inline background; keep it
+  // (overscroll area) and the browser UI colour in step with the toggle.
+  html.style.background = THEME_BACKGROUND[theme];
+  document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
+    meta.setAttribute("content", THEME_BACKGROUND[theme]);
+    meta.removeAttribute("media");
+  });
 }
 
 const initial = getInitialTheme();

@@ -38,6 +38,9 @@
   } from "./lib/roomConnector";
   import { MusicManager, type TrackId } from "./lib/musicManager";
   import { vibrate } from "./lib/haptics";
+  import { setZoomLock } from "./lib/deviceLockdown";
+  import { prefetchPlayerGame } from "./games/player/registry";
+  import { prefetchViewerGame } from "./games/viewer/registry";
   import { isServerVersionCompatible, MIN_SERVER_VERSION } from "../../shared/version";
 
   // ── Shared components ─────────────────────────────────────────────
@@ -609,21 +612,32 @@
   // Keep viewer music in sync with room phase + selected game. CLI-21: on an
   // error / non-viewer screen the track is dropped entirely (not just
   // paused), so a later tap can't resume stale music.
+  //
+  // CLI-27: every server patch reassigns `state`, so the decision is reduced
+  // to a primitive key first — Svelte skips reactive blocks whose string
+  // inputs didn't change, so music only re-syncs on real transitions.
   let musicStopped = true;
-  $: if (role === "viewer" && state && !connecting && !reconnecting && !error) {
-    phase;
-    viewerTrackOverride;
-    musicStopped = false;
-    void music.sync(role, phase, state.selectedGame, viewerTrackOverride, connecting, error, !!state);
-  } else if (reconnecting) {
-    music.pause();
-  } else if (!musicStopped) {
-    musicStopped = true;
-    music.cleanup();
+  $: selectedGameId = state?.selectedGame ?? "";
+  $: musicKey =
+    role === "viewer" && state && !connecting && !reconnecting && !error
+      ? `play|${phase}|${selectedGameId}|${viewerTrackOverride ?? ""}`
+      : reconnecting ? "pause" : "stop";
+  $: applyMusic(musicKey);
+
+  function applyMusic(key: string): void {
+    if (key.startsWith("play|")) {
+      musicStopped = false;
+      void music.sync(role, phase, selectedGameId, viewerTrackOverride, connecting, error, true);
+    } else if (key === "pause") {
+      music.pause();
+    } else if (!musicStopped) {
+      musicStopped = true;
+      music.cleanup();
+    }
   }
 
-  $: activeTrackAttribution = role === "viewer" && state
-    ? music.getAttribution(role, phase, state.selectedGame, viewerTrackOverride)
+  $: activeTrackAttribution = musicKey.startsWith("play|")
+    ? music.getAttribution(role, phase, selectedGameId, viewerTrackOverride)
     : "";
 
   $: showViewerAttributionBanner = inViewerRoom && !!activeTrackAttribution;
@@ -640,6 +654,17 @@
   // Show floating background on pre-game screens only (not during active games)
   const gamePhases: Phase[] = ["instructions", "countdown", "in_round", "round_end", "scoreboard", "game_over", "game_loading"];
   $: showBackground = !inRoom || !gamePhases.includes(phase);
+
+  // CLI-08/09: download the selected game's chunk while instructions show.
+  $: prefetchKey = inRoom && selectedGameId && (phase === "game_loading" || phase === "instructions" || phase === "countdown")
+    ? `${role}|${selectedGameId}` : "";
+  $: if (prefetchKey) {
+    if (role === "viewer") prefetchViewerGame(selectedGameId);
+    else prefetchPlayerGame(selectedGameId);
+  }
+
+  // CLI-19: pinch-zoom is blocked only while a phone is actually playing.
+  $: setZoomLock(role === "player" && inRoom && (phase === "countdown" || phase === "in_round"));
 
   // §12.6: subtle haptics on round start/end (native + web vibrate). A single
   // tap when a round begins, a triple tap when it ends. Fires only on phase
@@ -815,7 +840,7 @@
 
         {#if showViewerAttributionBanner}
           <div class="flex-shrink-0 px-3 py-2 text-[11px] text-app-muted bg-app-overlay border-t border-app text-center">
-            {activeTrackAttribution} • https://creativecommons.org/licenses/by/4.0/ • Full credit: ATTRIBUTIONS.md
+            <span aria-hidden="true">♪</span> {activeTrackAttribution.replace(/^Music:\s*/, "")}
           </div>
         {/if}
       </div>
