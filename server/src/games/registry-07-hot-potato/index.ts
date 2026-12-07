@@ -34,7 +34,8 @@
  *   "potato_round_start"  { potatoDeviceId, potatoDeviceName }
  *                         (the fuse length is never sent — it is hidden, G07-3)
  *   "potato_show_target"  { targetId, targetName, passNumber }
- *   "potato_accepted"     { acceptorName, passNumber }
+ *   "potato_accepted"     { acceptorId, acceptorName, passNumber, disputeMs }
+ *   "potato_pass_disputed" { disputerName, holderName, passNumber }
  *   "potato_exploded"     { holderId, holderName, targetId, targetName, passCount }
  *   "potato_play_sound"   {}
  *   "potato_vote_start"   { holderId, holderName, targetId, targetName, durationMs, serverTimestamp }
@@ -45,6 +46,7 @@
  *
  * Client messages ← players:
  *   { action: "potato_accept", passNumber }   (passNumber = the pass shown)
+ *   { action: "potato_not_me" }              (from the credited player's OWN phone)
  *   { action: "potato_vote", targetId }
  */
 
@@ -79,6 +81,15 @@ const FUSE_JITTER_MAX = 1.3;
  * tapping Accept themselves) does not.
  */
 const MIN_PASS_INTERVAL_MS = 1_200;
+
+/**
+ * G07-1: anyone holding the potato phone can tap "I'M <name>" for the person
+ * they were meant to hand it to. The credited player's own phone offers
+ * "Not me" for this long; it puts the potato back with the real holder.
+ * (Requiring the receiver's own phone for every pass would stall the game
+ * whenever a phone is pocketed or locked.)
+ */
+const DISPUTE_WINDOW_MS = 8_000;
 
 /**
  * G07-2: a brief potato-phone disconnect (screen lock, network blip) no longer
@@ -131,6 +142,12 @@ interface RoundData {
 
   /** Name of the player who accepted the last pass ("" before the first). */
   lastAcceptorName: string;
+
+  /** Holder before the last pass — who the potato goes back to on "Not me". */
+  previousHolderId: string;
+
+  /** When the last pass was accepted; 0 once it can no longer be disputed. */
+  lastPassAt: number;
 
   /** Per-player pass-received counts (for "most passes" bonus). */
   passCounts: Map<string, number>;
@@ -261,6 +278,8 @@ export default class HotPotatoGame extends BaseGame {
       passCount: 0,
       targetShownAt: now,
       lastAcceptorName: "",
+      previousHolderId: "",
+      lastPassAt: 0,
       passCounts: new Map(),
       votes: new Map(),
       votingOpen: false,
@@ -321,6 +340,9 @@ export default class HotPotatoGame extends BaseGame {
       case "potato_accept":
         this._handleAccept(client, input.passNumber);
         break;
+      case "potato_not_me":
+        this._handleDispute(client);
+        break;
       case "potato_vote":
         if (typeof input.targetId === "string") this._handleVote(client, input.targetId);
         break;
@@ -367,6 +389,7 @@ export default class HotPotatoGame extends BaseGame {
     if (rd.potatoDeviceId === oldId) rd.potatoDeviceId = newId;
     if (rd.holderId === oldId) rd.holderId = newId;
     if (rd.targetId === oldId) rd.targetId = newId;
+    if (rd.previousHolderId === oldId) rd.previousHolderId = newId;
 
     if (rd.passCounts.has(oldId)) {
       const count = rd.passCounts.get(oldId) ?? 0;
@@ -394,6 +417,7 @@ export default class HotPotatoGame extends BaseGame {
 
     rd.passCounts.delete(sessionId);
     rd.votes.delete(sessionId);
+    if (rd.previousHolderId === sessionId) rd.previousHolderId = "";
 
     // G07-2: the player the potato was heading to left for good — point the
     // potato phone at someone who is still here.
@@ -432,10 +456,7 @@ export default class HotPotatoGame extends BaseGame {
         potatoDeviceName: potatoPlayer?.name ?? "Unknown",
       });
       if (rd.passCount > 0) {
-        client.send("potato_accepted", {
-          acceptorName: rd.lastAcceptorName,
-          passNumber: rd.passCount,
-        });
+        client.send("potato_accepted", this._acceptedPayload(rd));
       }
       if (client.sessionId === rd.potatoDeviceId) {
         const target = this.room.state.players.get(rd.targetId);
@@ -514,18 +535,65 @@ export default class HotPotatoGame extends BaseGame {
 
     // The previous target is now the holder
     const previousTarget = rd.targetId;
+    rd.previousHolderId = rd.holderId;
+    rd.lastPassAt = Date.now();
     rd.holderId = previousTarget;
     rd.lastAcceptorName = acceptor.name;
 
     // Broadcast that the pass was accepted
-    this.broadcast("potato_accepted", {
-      acceptorName: acceptor.name,
-      passNumber: rd.passCount,
-    });
+    this.broadcast("potato_accepted", this._acceptedPayload(rd));
 
     // Pick a new target (excluding the current holder). Seed per pass, not per
     // round, so each new target is a fresh pick.
     this._retarget([rd.holderId]);
+  }
+
+  private _acceptedPayload(rd: RoundData) {
+    return {
+      acceptorId: rd.holderId,
+      acceptorName: rd.lastAcceptorName,
+      passNumber: rd.passCount,
+      disputeMs: rd.lastPassAt ? Math.max(0, rd.lastPassAt + DISPUTE_WINDOW_MS - Date.now()) : 0,
+    };
+  }
+
+  /**
+   * G07-1: the player just credited with a pass says it wasn't them. Undo the
+   * pass — the potato goes back to the previous holder, and the potato phone
+   * points at the disputer again. Only from the disputer's own phone (not the
+   * potato phone, which the holder has in hand), and only once, shortly after
+   * the pass. A false "Not me" is visible to the room and settled by the vote.
+   */
+  private _handleDispute(client: Client): void {
+    const rd = this.round;
+    if (!rd || rd.exploded || rd.votingOpen || rd.passCount === 0) return;
+    if (client.sessionId !== rd.holderId || client.sessionId === rd.potatoDeviceId) return;
+    if (!rd.lastPassAt || Date.now() - rd.lastPassAt > DISPUTE_WINDOW_MS) return;
+    const previous = this.room.state.players.get(rd.previousHolderId);
+    const disputer = this.room.state.players.get(client.sessionId);
+    if (!previous || !disputer) return;
+
+    rd.passCount--;
+    const count = (rd.passCounts.get(disputer.id) ?? 0) - 1;
+    if (count > 0) rd.passCounts.set(disputer.id, count);
+    else rd.passCounts.delete(disputer.id);
+    rd.holderId = previous.id;
+    rd.previousHolderId = "";
+    rd.lastPassAt = 0;
+    rd.lastAcceptorName = rd.passCount > 0 ? previous.name : "";
+    rd.targetId = disputer.id;
+    rd.targetShownAt = Date.now();
+
+    this.broadcast("potato_pass_disputed", {
+      disputerName: disputer.name,
+      holderName: previous.name,
+      passNumber: rd.passCount,
+    });
+    this.send(rd.potatoDeviceId, "potato_show_target", {
+      targetId: disputer.id,
+      targetName: disputer.name,
+      passNumber: rd.passCount,
+    });
   }
 
   /**

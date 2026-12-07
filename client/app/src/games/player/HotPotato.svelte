@@ -56,6 +56,19 @@
   let passNumber = 0;
   let lastAcceptorName = "";
 
+  // G07-1: when the potato says I took it but I didn't (the holder tapped my
+  // name themselves), my own phone can undo the pass for a few seconds.
+  let canDispute = false;
+  let disputeTimer: ReturnType<typeof setTimeout> | null = null;
+  let disputeNotice = "";
+  let disputeNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function setDisputable(ms: number) {
+    if (disputeTimer) { clearTimeout(disputeTimer); disputeTimer = null; }
+    canDispute = ms > 0;
+    if (canDispute) disputeTimer = setTimeout(() => (canDispute = false), ms);
+  }
+
   // G07-1: the server ignores an accept within MIN_PASS_INTERVAL_MS of the
   // target being shown, and one naming a pass that already happened. Mirror
   // that here so a double-tap can't fire a second accept, and re-enable the
@@ -116,6 +129,8 @@
   function clearAllTimers() {
     if (votingTimer) { clearInterval(votingTimer); votingTimer = null; }
     if (acceptLockTimer) { clearTimeout(acceptLockTimer); acceptLockTimer = null; }
+    if (disputeTimer) { clearTimeout(disputeTimer); disputeTimer = null; }
+    if (disputeNoticeTimer) { clearTimeout(disputeNoticeTimer); disputeNoticeTimer = null; }
   }
 
   // ── Actions ────────────────────────────────────────────────────
@@ -124,6 +139,12 @@
     if (subPhase !== "i_am_potato" || acceptLocked) return;
     lockAccept(ACCEPT_RETRY_MS);
     room.send("game_input", { action: "potato_accept", passNumber });
+  }
+
+  function disputePass() {
+    if (!canDispute) return;
+    setDisputable(0);
+    room.send("game_input", { action: "potato_not_me" });
   }
 
   function castVote(tid: string) {
@@ -144,6 +165,8 @@
     passNumber = 0;
     myVote = null;
     voteConfirmed = false;
+    setDisputable(0);
+    disputeNotice = "";
 
     iAmPotatoDevice = data.potatoDeviceId === me?.id;
     potatoDeviceName = data.potatoDeviceName;
@@ -170,11 +193,23 @@
   }
 
   function onPotatoAccepted(data: {
+    acceptorId?: string;
     acceptorName: string;
     passNumber: number;
+    disputeMs?: number;
   }) {
     lastAcceptorName = data.acceptorName;
     passNumber = data.passNumber;
+    setDisputable(!iAmPotatoDevice && data.acceptorId === me?.id ? (data.disputeMs ?? 0) : 0);
+  }
+
+  function onPassDisputed(data: { disputerName: string; holderName: string; passNumber: number }) {
+    setDisputable(0);
+    passNumber = data.passNumber;
+    lastAcceptorName = data.passNumber > 0 ? data.holderName : "";
+    disputeNotice = `${data.disputerName} didn't get it — the potato is still with ${data.holderName}.`;
+    if (disputeNoticeTimer) clearTimeout(disputeNoticeTimer);
+    disputeNoticeTimer = setTimeout(() => (disputeNotice = ""), 5000);
   }
 
   function onPotatoExploded(data: {
@@ -272,6 +307,7 @@
       room.onMessage("potato_round_start", onPotatoRoundStart),
       room.onMessage("potato_show_target", onPotatoShowTarget),
       room.onMessage("potato_accepted", onPotatoAccepted),
+      room.onMessage("potato_pass_disputed", onPassDisputed),
       room.onMessage("potato_exploded", onPotatoExploded),
       room.onMessage("potato_play_sound", onPotatoPlaySound),
       room.onMessage("potato_vote_start", onPotatoVoteStart),
@@ -377,6 +413,18 @@
         {/if}
         <p class="text-xs text-app-dim">{passNumber} pass{passNumber !== 1 ? "es" : ""} so far</p>
       </div>
+
+      {#if canDispute}
+        <div class="space-y-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4" role="alert">
+          <p class="text-sm text-app-primary">The potato says <strong>you</strong> just took it.</p>
+          <button type="button" class="btn btn-secondary btn-block" on:click={disputePass} data-testid="potato-not-me">
+            Not me — I don't have it
+          </button>
+        </div>
+      {/if}
+      {#if disputeNotice}
+        <p class="text-sm font-semibold text-amber-400" role="status">{disputeNotice}</p>
+      {/if}
 
       <p class="text-xs text-app-dim italic">
         Wait for the potato to explode, then you'll vote!

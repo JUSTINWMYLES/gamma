@@ -100,6 +100,18 @@
   }) {
     lastAcceptorName = data.acceptorName;
     passCount = data.passNumber;
+    disputeNotice = "";
+  }
+
+  // G07-1: the credited player said "Not me" — the pass was undone.
+  let disputeNotice = "";
+  let disputeNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+  function onPassDisputed(data: { disputerName: string; holderName: string; passNumber: number }) {
+    passCount = data.passNumber;
+    lastAcceptorName = data.passNumber > 0 ? data.holderName : "";
+    disputeNotice = `${data.disputerName} says it wasn't them — back to ${data.holderName}!`;
+    if (disputeNoticeTimer) clearTimeout(disputeNoticeTimer);
+    disputeNoticeTimer = setTimeout(() => (disputeNotice = ""), 5000);
   }
 
   function onPotatoExploded(data: {
@@ -178,6 +190,7 @@
     unsubs = [
       room.onMessage("potato_round_start", onPotatoRoundStart),
       room.onMessage("potato_accepted", onPotatoAccepted),
+      room.onMessage("potato_pass_disputed", onPassDisputed),
       room.onMessage("potato_exploded", onPotatoExploded),
       room.onMessage("potato_vote_start", onPotatoVoteStart),
       room.onMessage("potato_vote_update", onPotatoVoteUpdate),
@@ -188,6 +201,7 @@
 
   onDestroy(() => {
     clearAllTimers();
+    if (disputeNoticeTimer) clearTimeout(disputeNoticeTimer);
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
@@ -240,6 +254,9 @@
           <p class="text-lg text-app-muted">
             Last accepted by <span class="font-bold text-app-primary">{lastAcceptorName}</span>
           </p>
+        {/if}
+        {#if disputeNotice}
+          <p class="text-2xl font-bold text-amber-400" role="status">{disputeNotice}</p>
         {/if}
 
         <p class="text-6xl font-mono font-black text-app-primary">

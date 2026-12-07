@@ -205,6 +205,67 @@ describe("HotPotatoGame accept validation (G07-1)", () => {
   });
 });
 
+describe("HotPotatoGame pass dispute (G07-1 self-offload)", () => {
+  function passOnce(room: any, game: any) {
+    const rd = game.round;
+    const device = getClient(room, rd.potatoDeviceId);
+    const before = rd.holderId;
+    const credited = rd.targetId;
+    vi.advanceTimersByTime(1_500);
+    game.handleInput(device, { action: "potato_accept", passNumber: rd.passCount });
+    return { rd, before, credited };
+  }
+
+  it("the credited player's own phone can undo a pass they never received", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T00:00:00.000Z"));
+    const room = createRoomStub(["p1", "p2", "p3", "p4"]);
+    const game = new HotPotatoGame(room) as any;
+    void startRound(game);
+    const { rd, before, credited } = passOnce(room, game);
+    // The holder tapped the target's name themselves.
+    expect(rd.holderId).toBe(credited);
+    const accepted = room.broadcast.mock.calls.find((c: unknown[]) => c[0] === "potato_accepted")[1];
+    expect(accepted).toMatchObject({ acceptorId: credited, passNumber: 1, disputeMs: 8_000 });
+
+    if (credited === rd.potatoDeviceId) return; // can't dispute from the potato itself
+    game.handleInput(getClient(room, credited), { action: "potato_not_me" });
+
+    expect(rd.holderId).toBe(before);
+    expect(rd.passCount).toBe(0);
+    expect(rd.passCounts.get(credited) ?? 0).toBe(0);
+    expect(rd.targetId).toBe(credited); // the potato is pointed at them again
+    expect(room.broadcast).toHaveBeenCalledWith("potato_pass_disputed", expect.objectContaining({ passNumber: 0 }));
+    const device = getClient(room, rd.potatoDeviceId);
+    expect(device.send).toHaveBeenLastCalledWith("potato_show_target", expect.objectContaining({ targetId: credited, passNumber: 0 }));
+
+    // Only once: a second "Not me" does nothing.
+    game.handleInput(getClient(room, credited), { action: "potato_not_me" });
+    expect(rd.holderId).toBe(before);
+    game.teardown();
+  });
+
+  it("a dispute is refused from anyone else, from the potato phone, or after the window", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T00:00:00.000Z"));
+    const room = createRoomStub(["p1", "p2", "p3", "p4"]);
+    const game = new HotPotatoGame(room) as any;
+    void startRound(game);
+    const { rd, credited } = passOnce(room, game);
+
+    const bystander = room.clients.find((c: { sessionId: string }) => c.sessionId !== credited && c.sessionId !== rd.potatoDeviceId);
+    game.handleInput(bystander, { action: "potato_not_me" });
+    game.handleInput(getClient(room, rd.potatoDeviceId), { action: "potato_not_me" });
+    expect(rd.holderId).toBe(credited);
+
+    vi.advanceTimersByTime(8_100);
+    game.handleInput(getClient(room, credited), { action: "potato_not_me" });
+    expect(rd.holderId).toBe(credited);
+    expect(rd.passCount).toBe(1);
+    game.teardown();
+  });
+});
+
 describe("HotPotatoGame connected-only picks (G07-2)", () => {
   it("never picks an in-grace disconnected player as the potato device or a target", () => {
     vi.useFakeTimers();
@@ -324,10 +385,11 @@ describe("HotPotatoGame round-state sync (GX-02 / GX-03 / GX-05 / GX-08)", () =>
     const tv = getClient(room, "tv");
     game.sendRoundStateSync(tv);
     expect(sentTypes(tv)).toEqual(["potato_round_start", "potato_accepted"]);
-    expect(tv.send).toHaveBeenCalledWith("potato_accepted", {
+    expect(tv.send).toHaveBeenCalledWith("potato_accepted", expect.objectContaining({
+      acceptorId: rd.holderId,
       acceptorName: room.state.players.get(rd.holderId).name,
       passNumber: 1,
-    });
+    }));
     game.teardown();
   });
 
