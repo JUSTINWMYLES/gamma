@@ -158,7 +158,27 @@ describe("NewsBroadcastGame round-state sync (GX-02 / G45-4)", () => {
     const tv = client(room, "tv");
     game.requestRoundStateSync(tv);
     expect(sentTypes(tv)).toEqual(["headline_submission_start", "headline_submission_update"]);
-    expect(sentPayload(tv, "headline_submission_update")).toEqual({ submitted: 1, total: 2 });
+    expect(sentPayload(tv, "headline_submission_update")).toEqual({ submitted: 1, submittedIds: ["p1"], total: 2 });
+    game.teardown();
+  });
+
+  it("tells the TV a refreshed player's new id, so their tile stays turned in", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"], ["tv"]);
+    const game = new NewsBroadcastGame(room) as any;
+    void game.runRound(1);
+    game.handleInput(client(room, "p1"), { action: "nb_submit_headline", text: "Raccoon elected mayor of the city park" });
+
+    const slot = room.state.players.get("p1");
+    room.state.players.delete("p1");
+    slot.id = "p1b";
+    room.state.players.set("p1b", slot);
+    room.clients.push({ sessionId: "p1b", send: vi.fn() });
+    room.broadcast.mockClear();
+    game.onPlayerReconnected("p1", "p1b", client(room, "p1b"));
+
+    const updates = room.broadcast.mock.calls.filter(([type]: [string]) => type === "headline_submission_update");
+    expect(updates.at(-1)?.[1]).toEqual({ submitted: 1, submittedIds: ["p1b"], total: 2 });
     game.teardown();
   });
 

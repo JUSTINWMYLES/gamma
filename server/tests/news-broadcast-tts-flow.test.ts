@@ -436,7 +436,7 @@ describe("NewsBroadcastGame teardown during in-flight TTS job creation (G45-1)",
     const confirmations = () => room.clients[0].send.mock.calls.filter((call: unknown[]) => call[0] === "script_voice_confirmed");
     expect(confirmations()).toHaveLength(1);
     expect(confirmations()[0][1]).toMatchObject({ accepted: true, ttsJobId: null });
-    expect(broadcastPayloads(room, "script_voice_update")).toEqual([{ submitted: 1, total: 2 }]);
+    expect(broadcastPayloads(room, "script_voice_update")).toEqual([{ submitted: 1, submittedIds: [expect.any(String)], total: 2 }]);
 
     resolveJob({ id: "job-1", status: "queued" });
     await flushAsync();

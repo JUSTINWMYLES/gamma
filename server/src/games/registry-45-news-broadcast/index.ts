@@ -494,7 +494,11 @@ export default class NewsBroadcastGame extends BaseGame {
       this.pendingScores.set(newId, (this.pendingScores.get(newId) ?? 0) + points);
     }
     if (this.stageSnapshot) this.stageSnapshot = replaceIdDeep(this.stageSnapshot, oldId, newId);
-    if (this.progressSnapshot) this.progressSnapshot = replaceIdDeep(this.progressSnapshot, oldId, newId);
+    if (this.progressSnapshot) {
+      this.progressSnapshot = replaceIdDeep(this.progressSnapshot, oldId, newId);
+      // The TV marks who has turned in by id: tell it the player's new one.
+      this.broadcast(this.progressSnapshot.type, { ...this.progressSnapshot.payload });
+    }
 
     const session = this.session;
     if (!session) return;
@@ -699,6 +703,7 @@ export default class NewsBroadcastGame extends BaseGame {
     this.send(sessionId, "headline_submission_confirmed", { headline: normalized });
     this._broadcastProgress("headline_submission_update", {
       submitted: session.headlineSubmissions.size,
+      submittedIds: [...session.headlineSubmissions.keys()],
       total: this._activePlayers().length,
     });
   }
@@ -825,6 +830,7 @@ export default class NewsBroadcastGame extends BaseGame {
     this.send(sessionId, "script_voice_confirmed", confirmPayload());
     this._broadcastProgress("script_voice_update", {
       submitted: session.scriptVoiceSubmitted.size,
+      submittedIds: [...session.scriptVoiceSubmitted],
       total: this._activePlayers().length,
     });
 
@@ -878,6 +884,7 @@ export default class NewsBroadcastGame extends BaseGame {
     this.send(sessionId, "gif_select_confirmed", { accepted: true });
     this._broadcastProgress("gif_select_update", {
       selected: session.gifSelectedPlayers.size,
+      submittedIds: [...session.gifSelectedPlayers],
       total: this._activePlayers().length,
     });
   }
@@ -911,6 +918,7 @@ export default class NewsBroadcastGame extends BaseGame {
     this.send(sessionId, "logo_submit_confirmed", { accepted: true });
     this._broadcastProgress("logo_submit_update", {
       submitted: session.logoSubmittedPlayers.size,
+      submittedIds: [...session.logoSubmittedPlayers],
       total: this._activePlayers().length,
     });
   }

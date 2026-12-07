@@ -1282,13 +1282,13 @@
         {#each results?.entries ?? [] as entry, index}
           <div class={`rounded-3xl border p-4 ${entry.isWinner ? "border-amber-400/40 bg-amber-950/20" : "border-app-strong bg-app-overlay"}`}>
             <div class="flex items-start justify-between gap-3">
-              <div>
+              <div class="min-w-0">
                 <p class="text-xs uppercase tracking-[0.25em] text-app-faint">#{index + 1}</p>
-                <p class="text-lg font-black text-app-primary">{entry.playerName}</p>
-                <p class="text-sm font-semibold text-app-secondary">{entry.assignedHeadline}</p>
+                <p class="text-lg font-black text-app-primary break-words">{entry.playerName}</p>
+                <p class="text-sm font-semibold text-app-secondary break-words">{entry.assignedHeadline}</p>
               </div>
-              <div class="text-right text-sm">
-                <p class="font-bold text-app-primary">{entry.voteCount} 🗳️</p>
+              <div class="flex-none text-right text-sm">
+                <p class="whitespace-nowrap font-bold text-app-primary">{entry.voteCount} 🗳️</p>
                 <p class="text-emerald-300">+{results?.scores[entry.playerId] ?? 0}</p>
               </div>
             </div>
