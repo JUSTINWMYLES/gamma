@@ -113,6 +113,46 @@ export async function hostSelectGame(hostPage: Page, gameLabel: string): Promise
 /**
  * Host starts the selected game; asserts the start button is enabled first.
  */
+/**
+ * Wait for the selected game's default round count, then step the lobby's
+ * Rounds / Time-limit steppers to the requested values (the 2026 lobby uses
+ * −/+ steppers instead of number inputs). Each click round-trips through the
+ * server, so wait for the displayed value to change before clicking again.
+ */
+export async function hostConfigureGame(
+  hostPage: Page,
+  opts: { expectDefaultRounds?: number; rounds?: number; timeSecs?: number },
+): Promise<void> {
+  const roundsValue = hostPage.getByTestId("config-rounds");
+  if (opts.expectDefaultRounds !== undefined) {
+    await expect(roundsValue).toHaveText(String(opts.expectDefaultRounds), { timeout: 5000 });
+  }
+  if (opts.rounds !== undefined) {
+    await stepTo(hostPage, roundsValue, opts.rounds, "Fewer rounds", "More rounds", 1);
+  }
+  if (opts.timeSecs !== undefined) {
+    await stepTo(hostPage, hostPage.getByTestId("config-time"), opts.timeSecs, "Less time", "More time", 10);
+  }
+}
+
+async function stepTo(
+  page: Page,
+  value: ReturnType<Page["getByTestId"]>,
+  target: number,
+  lessLabel: string,
+  moreLabel: string,
+  step: number,
+): Promise<void> {
+  for (let i = 0; i < 40; i++) {
+    const current = parseInt((await value.textContent()) ?? "", 10);
+    if (current === target) return;
+    const next = current > target ? Math.max(target, current - step) : Math.min(target, current + step);
+    await page.getByRole("button", { name: current > target ? lessLabel : moreLabel }).click();
+    await expect(value).toHaveText(new RegExp(`^${next}s?$`), { timeout: 5000 });
+  }
+  throw new Error(`stepper never reached ${target}`);
+}
+
 export async function hostStartGame(hostPage: Page): Promise<void> {
   await expect(hostPage.locator('[data-testid="start-btn"]')).not.toBeDisabled();
   await hostPage.click('[data-testid="start-btn"]');

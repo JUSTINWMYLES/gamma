@@ -84,7 +84,10 @@ async function startStack() {
     },
   });
   processes.push(server);
-  await waitForOutput(server, "listening on");
+  // ts-node-dev transpiles every game plugin on boot: ~45 s on a 4-core
+  // machine, so 30 s was flaky on small CI runners. Override with
+  // E2E_SERVER_START_TIMEOUT_MS.
+  await waitForOutput(server, "listening on", Number(process.env.E2E_SERVER_START_TIMEOUT_MS) || 120_000);
 
   // 2. Serve the PROD client build (M32/Q16). The e2e suite previously hit
   // the Vite dev server, so the CI "Build client" step was pure waste and the

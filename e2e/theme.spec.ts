@@ -10,8 +10,8 @@ import { startAsHost, getHostRoomCode, joinAsViewer, joinAsPlayer } from "./help
  * CSS-variable theme, and the dark-on-dark offender classes stay gone.
  */
 
-const DARK_BASE = "rgb(3, 7, 18)"; // --bg-base dark (gray-950)
-const LIGHT_BASE = "rgb(249, 250, 251)"; // --bg-base light (gray-50)
+const DARK_BASE = "rgb(12, 11, 20)"; // --bg-base dark (#0c0b14, 2026 refresh)
+const LIGHT_BASE = "rgb(246, 245, 251)"; // --bg-base light (#f6f5fb)
 
 test.describe("Theme system", () => {
   // theme.ts falls back to prefers-color-scheme; headless Chromium defaults to

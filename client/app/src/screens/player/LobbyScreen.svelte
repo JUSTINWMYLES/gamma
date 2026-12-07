@@ -705,7 +705,7 @@
             <span class="text-sm font-semibold text-app-secondary" id="cfg-rounds">Rounds</span>
             <span class="stepper" role="group" aria-labelledby="cfg-rounds">
               <button type="button" class="icon-btn icon-btn-sm" aria-label="Fewer rounds" on:click={() => stepRounds(-1)} disabled={state.gameConfig.roundCount <= 1}>−</button>
-              <output class="stepper-value" aria-live="polite">{state.gameConfig.roundCount}</output>
+              <output class="stepper-value" aria-live="polite" data-testid="config-rounds">{state.gameConfig.roundCount}</output>
               <button type="button" class="icon-btn icon-btn-sm" aria-label="More rounds" on:click={() => stepRounds(1)} disabled={state.gameConfig.roundCount >= ROUNDS_UI_MAX}>+</button>
             </span>
           </div>
@@ -719,7 +719,7 @@
               <span class="text-sm font-semibold text-app-secondary" id="cfg-time">Time limit</span>
               <span class="stepper" role="group" aria-labelledby="cfg-time">
                 <button type="button" class="icon-btn icon-btn-sm" aria-label="Less time" on:click={() => stepTime(-TIME_STEP_SECS)} disabled={state.gameConfig.timeLimitSecs <= TIME_MIN_SECS}>−</button>
-                <output class="stepper-value" aria-live="polite">{state.gameConfig.timeLimitSecs}s</output>
+                <output class="stepper-value" aria-live="polite" data-testid="config-time">{state.gameConfig.timeLimitSecs}s</output>
                 <button type="button" class="icon-btn icon-btn-sm" aria-label="More time" on:click={() => stepTime(TIME_STEP_SECS)} disabled={state.gameConfig.timeLimitSecs >= TIME_MAX_SECS}>+</button>
               </span>
             </div>

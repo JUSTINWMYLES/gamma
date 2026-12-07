@@ -27,4 +27,57 @@ Severity: 🔴 critical · 🟠 high · 🟡 medium · 🔵 low. Status: ☐ ope
 
 ## Remediation log
 
-Fixes are committed on this branch in themed commits; each registry row's status is updated as it lands. See the per-file tables for status and the final summary at the bottom of this file once complete.
+Fixes are committed on this branch in themed commits; each registry row's status is updated as it lands.
+
+| Commit | Scope |
+|--------|-------|
+| `6b70287` feat(ui): design-system foundation | Tokens, component classes, Modal/Toast/StatusPanel, contrast (UI-01/02/06/07/12/14) |
+| `6c2e8ca` fix(server) | Crash-proof rooms, owned reconnects (reclaim keys), config/CORS (SRV-01 … SRV-24) |
+| `2e0b37a` feat(client) | Connection lifecycle: saved sessions, backoff reconnect, close codes (CLI-01 … CLI-05, CLI-21/23/24/31/32) |
+| `cce5811` fix(games) | BaseGame defers round-state sync until the round is set up; TV mid-round push (GX-03, GX-02 server half) |
+| `c59a48b` fix(operator) | Helm RBAC, safe rollouts, secret-aware reconciles (INF-01 … INF-13) |
+| `2f24748` fix(tts) | Room-scoped dedup, lease-safe cleanup, hardened API (INF-14 … INF-24) |
+| `49f53d4` build | Node 22, pinned actions, CI/release, nginx cache + security headers, compose, mobile (INF-30 … INF-44, CLI-07) |
+| `634ec15` docs | README, onboarding, AGENTS, env docs (DOC-01 … DOC-06) |
+| `6fb7d00` fix(server) | Dev object-store credential warning, frozen shared tilemap, rooms/shared AGENTS.md (SRV-25 … SRV-29, DOC-07) |
+| `0d9c953` `5793ead` `a3d8ce9` `3bec94c` fix(games) | All 18 game plugins, server + phone + TV, with regression tests (G03 … G45, GX-02/05/06/07/08/11) |
+| `6a49e63` build(client) | svelte-check gate, strict icon colours, lint clean (CLI-06/12/14/29, INF-30) |
+| `f1c2d2e` feat(ui) | Phone lobby, game cards, TV join screen with QR (UI-03 … UI-05/08 … UI-11/13, CLI-10/13/16/25/26/27) |
+| `1f6e2bf` feat(ui) | Countdown, round end, scoreboard, game over, instructions (CLI-15/17/18/20, UI-06/07/12) |
+| `acd893b` perf(client) | Lazy TV game chunks, loading/error states, DGC tile layer (CLI-08/09/27/28/29, G14-1) |
+| `71f8700` feat(client) | Installable PWA shell, zoom only locked in-game, steadier music (CLI-19/27/28) |
+| `f3a3d8e` docs | games/client AGENTS.md (DOC-07), registry statuses, `scripts/compress-music.sh` (CLI-30) |
+| *(final)* e2e + perf | e2e specs for the stepper lobby, G11-3 scoring and new theme colours; static ambient backdrop; this summary |
+
+## Final summary
+
+**192 registry rows: 191 fixed, 1 deferred.** The deferred row is CLI-30
+(music bitrate). The lossy re-encode needs ffmpeg and a listening check, so
+it is left to the release owner; `scripts/compress-music.sh` does it (dry run
+by default, `--apply` to re-encode to 128 kbps and keep the originals).
+
+| Check | At audit | Now |
+|-------|----------|-----|
+| Server vitest | 659 / 659 | 917 / 917 (258 new regression tests) |
+| Client vitest | 54 / 54 | 65 / 65 |
+| `tsc -p server/tsconfig.test.json` | 5 errors | 0 |
+| `npm run lint` | 3 errors / 169 warnings | 0 errors / 426 warnings |
+| `svelte-check` (client) | 101 errors | 0 errors, 0 warnings |
+| Client build, main chunk | 741 KB | 381 KB (TV game screens are lazy chunks) |
+| Playwright e2e | never ran in CI (blocked by the red lint/tsc gate) | 15 / 15 |
+
+**Rendering performance:** the ambient backdrop was an 80px-blurred layer
+that drifted forever under `backdrop-filter` panels, so every panel re-blurred
+on every frame. In software-rendered Chromium that cost 56 → 10 fps on the
+landing page, and it stalled the e2e suite. It is now a static radial
+gradient that looks the same, and the e2e suite runs in 4.6 min instead of
+13. Weak smart-TV and budget-phone GPUs benefit the same way.
+
+Lint warnings rose because the new game tests use `any`-typed room stubs
+(`@typescript-eslint/no-explicit-any` is a warning). None block CI.
+
+**Follow-ups for a human:**
+- Run `scripts/compress-music.sh --apply` before the next mobile release (CLI-30).
+- Play through the refreshed lobby and results screens on a real TV and phone. The headless screenshots cover 1280×720 and both themes, but not real devices.
+- Set `AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY` / `_SECRET_KEY` in production; the server now warns at startup if they are missing (SRV-25).
+

@@ -16,6 +16,7 @@ import {
   joinAsPlayer,
   joinAsViewer,
   startAsHost,
+  hostConfigureGame,
 } from "./helpers";
 
 test.describe("Player reconnect flow", () => {
@@ -52,11 +53,7 @@ test.describe("Player reconnect flow", () => {
     // Don't Get Caught with a 30s round so the phase is still in_round
     // after the reload completes.
     await hostSelectGame(hostPage, "Don't Get Caught");
-    await expect(hostPage.locator('input[type="number"][min="1"]')).toHaveValue("3", { timeout: 5000 });
-    await hostPage.locator('input[type="number"][min="1"]').fill("1");
-    await hostPage.locator('input[type="number"][min="1"]').evaluate((el) => el.dispatchEvent(new Event("change", { bubbles: true })));
-    await hostPage.locator('input[type="number"][min="10"]').fill("30");
-    await hostPage.locator('input[type="number"][min="10"]').evaluate((el) => el.dispatchEvent(new Event("change", { bubbles: true })));
+    await hostConfigureGame(hostPage, { expectDefaultRounds: 3, rounds: 1, timeSecs: 30 });
     await hostStartGame(hostPage);
     await confirmInstructions(hostPage, [phone1]);
 

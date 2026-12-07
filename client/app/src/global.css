@@ -228,28 +228,26 @@ body {
   width: 70vmax;
   height: 70vmax;
   border-radius: 9999px;
-  filter: blur(80px);
   opacity: 0.32;
-  animation: aurora-drift 26s ease-in-out infinite alternate;
+  /* Static on purpose (perf): an endlessly drifting, 80px-blurred layer
+   * under the glass panels forced every `backdrop-filter` to re-blur on
+   * every frame. That pinned weak smart-TV / budget-phone GPUs and stalled
+   * software-rendered browsers (e2e). The radial gradients below fade to
+   * transparent, so the glow is just as soft without a blur filter. */
 }
 .app-aurora::before {
   top: -35vmax;
   left: -20vmax;
-  background: radial-gradient(circle at center, #7c5cff 0%, transparent 62%);
+  background: radial-gradient(circle at center, rgba(124, 92, 255, 0.9) 0%, rgba(124, 92, 255, 0.35) 30%, transparent 68%);
 }
 .app-aurora::after {
   bottom: -40vmax;
   right: -25vmax;
-  background: radial-gradient(circle at center, #e45cc0 0%, transparent 60%);
-  animation-delay: -13s;
+  background: radial-gradient(circle at center, rgba(228, 92, 192, 0.9) 0%, rgba(228, 92, 192, 0.35) 30%, transparent 66%);
   opacity: 0.2;
 }
 :root.light .app-aurora::before { opacity: 0.22; }
 :root.light .app-aurora::after  { opacity: 0.14; }
-@keyframes aurora-drift {
-  0%   { transform: translate3d(0, 0, 0) scale(1); }
-  100% { transform: translate3d(6vmax, 4vmax, 0) scale(1.12); }
-}
 
 /* ── Semantic theme utilities (C12) ──────────────────────────────────────────
  * Theme-aware utility classes backed by the semantic CSS variables above.
