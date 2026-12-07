@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   splitWordIntoFragments,
   selectWord,
@@ -14,6 +14,7 @@ import {
   type TeamAssignment,
   type TeamResult,
 } from "../src/games/registry-27-word-build/wordBuildLogic";
+import WordBuildGame from "../src/games/registry-27-word-build";
 
 // ── splitWordIntoFragments ──────────────────────────────────────────────────
 
@@ -371,5 +372,298 @@ describe("integration: full round flow", () => {
     for (const id of teamB.playerIds) {
       expect(scores.get(id)).toBe(SECOND_CORRECT_POINTS);
     }
+  });
+});
+
+// ── Game class (round flow, reconnect sync) ─────────────────────────────────
+
+
+const WB_IDS = ["p1", "p2", "p3", "p4", "p5", "p6"];
+
+function createWbRoom(opts: { tvIds?: string[]; practice?: boolean } = {}) {
+  const players = new Map(
+    WB_IDS.map((id) => [
+      id,
+      {
+        id,
+        name: id.toUpperCase(),
+        score: 0,
+        isReady: false,
+        isEliminated: false,
+        isConnected: true,
+        disconnectedAt: 0,
+      },
+    ]),
+  );
+  const tvIds = opts.tvIds ?? [];
+  const room = {
+    state: {
+      roomCode: "WBXY",
+      phase: "in_round",
+      selectedGame: "registry-27-word-build",
+      currentRound: 1,
+      isPracticeRound: opts.practice ?? false,
+      roundDurationSecs: 60,
+      phaseStartedAt: 0,
+      gameConfig: { roundCount: 3, timeLimitSecs: 60, practiceRoundEnabled: false },
+      players,
+    },
+    broadcast: vi.fn(),
+    clients: [...WB_IDS, ...tvIds].map((id) => ({ sessionId: id, send: vi.fn() })),
+    getViewScreenSessionIds: () => new Set(tvIds),
+  } as any;
+  return room;
+}
+
+function wbClient(room: any, id: string) {
+  return room.clients.find((c: { sessionId: string }) => c.sessionId === id);
+}
+
+function holders(game: any): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const a of game.round.assignments.values()) {
+    if (a.hasDoneButton) out.set(a.teamId, a.sessionId);
+  }
+  return out;
+}
+
+function broadcastsOf(room: any, type: string) {
+  return room.broadcast.mock.calls.filter((c: unknown[]) => c[0] === type);
+}
+
+function sentTypes(client: any): string[] {
+  return client.send.mock.calls.map((c: unknown[]) => c[0] as string);
+}
+
+describe("WordBuildGame round flow", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("G27-1: a fast round's 60 s timer does not end the next round early", async () => {
+    vi.useFakeTimers();
+    const room = createWbRoom();
+    const game = new WordBuildGame(room) as any;
+
+    // Round 1: both teams lock in after 1 s and confirm immediately.
+    const r1 = game.runRound(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    for (const id of holders(game).values()) game.handleInput(wbClient(room, id), { action: "wb_done" });
+    await vi.advanceTimersByTimeAsync(0);
+    for (const id of holders(game).values()) {
+      game.handleInput(wbClient(room, id), { action: "wb_confirm", correct: true });
+    }
+    await vi.advanceTimersByTimeAsync(6_000); // confirm + results display
+    await r1;
+    game.scoreRound(1);
+
+    // Round 2 starts ~7 s after round 1. Run past round 1's original 60 s mark.
+    room.broadcast.mockClear();
+    const r2 = game.runRound(2);
+    await vi.advanceTimersByTimeAsync(57_000);
+    expect(broadcastsOf(room, "wb_round_reveal")).toHaveLength(0);
+
+    // Done is still honoured in round 2.
+    const [holderA] = [...holders(game).values()];
+    game.handleInput(wbClient(room, holderA), { action: "wb_done" });
+    expect(broadcastsOf(room, "wb_team_done")).toHaveLength(1);
+
+    // Round 2 still ends on its own timer (60 s after it started).
+    await vi.advanceTimersByTimeAsync(2_900);
+    expect(broadcastsOf(room, "wb_round_reveal")).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(broadcastsOf(room, "wb_round_reveal")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(15_000 + 5_000);
+    await r2;
+    expect(broadcastsOf(room, "wb_round_result")).toHaveLength(1);
+    game.teardown();
+  });
+
+  it("G27-3: only teams that pressed Done are asked to confirm and can be marked correct", async () => {
+    vi.useFakeTimers();
+    const room = createWbRoom();
+    const game = new WordBuildGame(room) as any;
+
+    const r = game.runRound(1);
+    const h = holders(game);
+    const finishedTeam = "team-a";
+    const unfinishedTeam = "team-b";
+    game.handleInput(wbClient(room, h.get(finishedTeam)!), { action: "wb_done" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(game.round.stage).toBe("confirm");
+
+    // The unfinished team's holder is never prompted and can't claim correct.
+    expect(sentTypes(wbClient(room, h.get(unfinishedTeam)!))).not.toContain("wb_confirm_start");
+    expect(sentTypes(wbClient(room, h.get(finishedTeam)!))).toContain("wb_confirm_start");
+    game.handleInput(wbClient(room, h.get(unfinishedTeam)!), { action: "wb_confirm", correct: true });
+    expect(game.round.teamConfirm.has(unfinishedTeam)).toBe(false);
+
+    // The finished team confirming ends the confirm stage immediately.
+    game.handleInput(wbClient(room, h.get(finishedTeam)!), { action: "wb_confirm", correct: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(game.round.stage).toBe("results");
+
+    const [, result] = broadcastsOf(room, "wb_round_result")[0];
+    const a = result.teamResults.find((t: any) => t.teamId === finishedTeam);
+    const b = result.teamResults.find((t: any) => t.teamId === unfinishedTeam);
+    expect(a).toMatchObject({ finished: true, selfReportCorrect: true, elapsedMs: 0 });
+    expect(b).toMatchObject({ finished: false, selfReportCorrect: null, elapsedMs: null });
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await r;
+    game.teardown();
+  });
+
+  it("G27-3: skips the confirm wait when no team finished", async () => {
+    vi.useFakeTimers();
+    const room = createWbRoom();
+    const game = new WordBuildGame(room) as any;
+    const r = game.runRound(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(game.round.stage).toBe("results");
+    for (const c of room.clients) expect(sentTypes(c)).not.toContain("wb_confirm_start");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await r;
+    game.teardown();
+  });
+
+  it("G27-2: a Done holder refreshing during the confirm stage gets the prompt back", async () => {
+    vi.useFakeTimers();
+    const room = createWbRoom();
+    const game = new WordBuildGame(room) as any;
+    const r = game.runRound(1);
+    const h = holders(game);
+    for (const id of h.values()) game.handleInput(wbClient(room, id), { action: "wb_done" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(game.round.stage).toBe("confirm");
+
+    // Holder of team A refreshes: new session id.
+    const oldId = h.get("team-a")!;
+    const player = room.state.players.get(oldId);
+    room.state.players.delete(oldId);
+    player.id = "p1-new";
+    room.state.players.set("p1-new", player);
+    const newClient = { sessionId: "p1-new", send: vi.fn() };
+    room.clients.push(newClient);
+    game.onPlayerReconnected(oldId, "p1-new", newClient);
+
+    game.sendRoundStateSync(newClient);
+    expect(sentTypes(newClient)).toEqual([
+      "wb_round_setup",
+      "wb_team_done",
+      "wb_team_done",
+      "wb_round_reveal",
+      "wb_confirm_start",
+    ]);
+    const setup = newClient.send.mock.calls[0][1];
+    expect(setup.hasDoneButton).toBe(true);
+    expect(setup.remainingMs).toBe(0);
+
+    // The refreshed holder can confirm; a second sync then acknowledges.
+    game.handleInput(newClient, { action: "wb_confirm", correct: true });
+    expect(game.round.teamConfirm.get("team-a")).toBe(true);
+    newClient.send.mockClear();
+    game.sendRoundStateSync(newClient);
+    expect(sentTypes(newClient)).toContain("wb_confirm_received");
+    expect(sentTypes(newClient)).not.toContain("wb_confirm_start");
+
+    for (const id of h.values()) {
+      if (id !== oldId) game.handleInput(wbClient(room, id), { action: "wb_confirm", correct: false });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(game.round.stage).toBe("results");
+
+    // Results stage: the sync replays the result with migrated score ids.
+    newClient.send.mockClear();
+    game.sendRoundStateSync(newClient);
+    const resultCall = newClient.send.mock.calls.find((c: unknown[]) => c[0] === "wb_round_result");
+    expect(resultCall).toBeTruthy();
+    expect(resultCall[1].scores["p1-new"]).toBe(100);
+    expect(resultCall[1].scores[oldId]).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await r;
+    game.teardown();
+  });
+
+  it("GX-02: a TV gets a display snapshot (go signal with remaining time, done teams, reveal)", async () => {
+    vi.useFakeTimers();
+    const room = createWbRoom({ tvIds: ["tv1"] });
+    const game = new WordBuildGame(room) as any;
+    const r = game.runRound(1);
+    const tv = wbClient(room, "tv1");
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    game.handleInput(wbClient(room, holders(game).get("team-b")!), { action: "wb_done" });
+    game.sendRoundStateSync(tv);
+    expect(sentTypes(tv)).toEqual(["wb_round_go", "wb_team_done"]);
+    const go = tv.send.mock.calls[0][1];
+    expect(go.remainingMs).toBe(40_000);
+    expect(go.teams).toHaveLength(2);
+    expect(tv.send.mock.calls[1][1]).toMatchObject({ teamId: "team-b", elapsedMs: 20_000 });
+
+    await vi.advanceTimersByTimeAsync(40_000);
+    tv.send.mockClear();
+    game.sendRoundStateSync(tv);
+    expect(sentTypes(tv)).toEqual(["wb_round_go", "wb_team_done", "wb_round_reveal"]);
+    expect(sentTypes(tv)).not.toContain("wb_confirm_start");
+
+    await vi.advanceTimersByTimeAsync(15_000 + 5_000);
+    await r;
+    game.teardown();
+  });
+
+  it("GX-05: unscored practice points never reach round 1", async () => {
+    vi.useFakeTimers();
+    const room = createWbRoom({ practice: true });
+    const game = new WordBuildGame(room) as any;
+
+    const practice = game.runRound(1);
+    for (const id of holders(game).values()) game.handleInput(wbClient(room, id), { action: "wb_done" });
+    await vi.advanceTimersByTimeAsync(0);
+    for (const id of holders(game).values()) game.handleInput(wbClient(room, id), { action: "wb_confirm", correct: true });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await practice;
+    expect(game.pendingScores.size).toBeGreaterThan(0); // practice never calls scoreRound
+
+    // Round 1 is skipped (players left) → nothing must be scored.
+    room.state.isPracticeRound = false;
+    for (const id of ["p5", "p6"]) room.state.players.get(id).isEliminated = true;
+    await game.runRound(1);
+    expect(game.pendingScores.size).toBe(0);
+    game.scoreRound(1);
+    for (const p of room.state.players.values()) expect(p.score).toBe(0);
+
+    // A refreshed phone learns the round was skipped.
+    const c = wbClient(room, "p1");
+    c.send.mockClear();
+    game.sendRoundStateSync(c);
+    expect(sentTypes(c)).toEqual(["round_skipped"]);
+    game.teardown();
+  });
+
+  it("re-acknowledges a repeated Done instead of ignoring it", () => {
+    const room = createWbRoom();
+    const game = new WordBuildGame(room) as any;
+    void game.runRound(1);
+    const holder = holders(game).get("team-a")!;
+    game.handleInput(wbClient(room, holder), { action: "wb_done" });
+    const client = wbClient(room, holder);
+    client.send.mockClear();
+    game.handleInput(client, { action: "wb_done" });
+    expect(sentTypes(client)).toEqual(["wb_team_done"]);
+    expect(broadcastsOf(room, "wb_team_done")).toHaveLength(1);
+    game.teardown();
+  });
+
+  it("ignores malformed input payloads", () => {
+    const room = createWbRoom();
+    const game = new WordBuildGame(room) as any;
+    void game.runRound(1);
+    const holder = holders(game).get("team-a")!;
+    expect(() => game.handleInput(wbClient(room, holder), { action: 42 })).not.toThrow();
+    expect(() => game.handleInput(wbClient(room, holder), {})).not.toThrow();
+    expect(game.round.teamDone.size).toBe(0);
+    game.teardown();
   });
 });

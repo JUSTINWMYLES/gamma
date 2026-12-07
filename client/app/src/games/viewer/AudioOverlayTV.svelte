@@ -13,13 +13,15 @@
    *   playback_entry, playback_done,
    *   voting_start, vote_count_update,
    *   round_result, round_skipped
+   *
+   * Display-only (GX-02): never sends. When the TV (re)joins mid-round the
+   * server pushes the current phase snapshot to it via `sendRoundStateSync`.
    */
   import { onMount, onDestroy, createEventDispatcher } from "svelte";
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import { getServerHttpBaseUrl } from "../../../../shared/colyseusClient";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
-  import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
   export let state: RoomState;
@@ -150,8 +152,12 @@
     });
   }
 
-  function playAudio(base64: string) {
-    playAudioSource(`data:audio/webm;base64,${base64}`);
+  /** G26-4: only plain `audio/<subtype>` values reach the data URL. */
+  const SAFE_AUDIO_MIME = /^audio\/[a-z0-9.+-]+$/;
+
+  function playAudio(base64: string, mimeType?: string) {
+    const mime = mimeType && SAFE_AUDIO_MIME.test(mimeType) ? mimeType : "audio/webm";
+    playAudioSource(`data:${mime};base64,${base64}`);
   }
 
   function playAudioClip(path: string) {
@@ -183,6 +189,7 @@
     categoryEndTime = data.serverTimestamp + data.durationMs;
     categoryTimeLeft = Math.max(0, (categoryEndTime - Date.now()) / 1000);
 
+    if (categoryTimer) clearInterval(categoryTimer);
     categoryTimer = setInterval(() => {
       categoryTimeLeft = Math.max(0, (categoryEndTime - Date.now()) / 1000);
     }, 100);
@@ -208,6 +215,7 @@
     selectionsSubmitted = 0;
     selectionsTotal = [...state.players.values()].filter((p) => p.isConnected).length;
 
+    if (selectionTimer) clearInterval(selectionTimer);
     selectionTimer = setInterval(() => {
       selectionTimeLeft = Math.max(0, (selectionEndTime - Date.now()) / 1000);
     }, 100);
@@ -276,11 +284,13 @@
     gifLabel: string;
     audioBase64?: string;
     audioClipPath?: string;
+    audioMimeType?: string;
     audioDurationMs: number;
     introDurationMs: number;
     postDurationMs: number;
   }) {
     subPhase = "playback";
+    stopAudio();
     playbackName = data.playerName;
     playbackGifUrl = data.gifUrl;
     playbackGifLabel = data.gifLabel;
@@ -296,9 +306,9 @@
       }
 
       if (data.audioBase64) {
-        playAudio(data.audioBase64);
+        playAudio(data.audioBase64, data.audioMimeType);
       }
-    }, data.introDurationMs);
+    }, Math.max(0, data.introDurationMs));
   }
 
   function onPlaybackDone() {
@@ -353,9 +363,8 @@
       SERVER_HTTP_BASE_URL = url;
     });
 
-    // M21 (theme #1): a TV that remounted mid-round missed the phase
-    // broadcasts; ask the server to re-send the current phase.
-    requestRoundState(room);
+    // GX-02: no request here — displays never send; the server pushes the
+    // current phase to a TV that joins mid-round (handlers below catch it).
 
     unsubs = [
       room.onMessage("category_selection_start", onCategorySelectionStart),
@@ -512,9 +521,9 @@
 
         <!-- Recording indicator -->
         <div class="flex items-center justify-center gap-2">
-          <div class="px-4 py-2 bg-red-600 rounded-full flex items-center gap-2">
-            <div class="w-3 h-3 rounded-full bg-app-inverse animate-pulse"></div>
-            <span class="text-app-primary text-sm font-bold">
+          <div class="px-4 py-2 rounded-full flex items-center gap-2 {recorderSubmitted ? 'bg-green-600' : 'bg-red-600'}">
+            <div class="w-3 h-3 rounded-full bg-white {recorderSubmitted ? '' : 'animate-pulse'}"></div>
+            <span class="text-white text-sm font-bold">
               {recorderSubmitted ? 'DONE' : 'REC'}
             </span>
           </div>
@@ -593,7 +602,7 @@
 
   {:else if subPhase === "voting"}
     <!-- Voting in progress -->
-    <div class="text-center space-y-6 w-full max-w-2xl">
+    <div class="text-center space-y-6 w-full max-w-5xl">
       <h1 class="text-3xl font-bold text-purple-400">Vote Now!</h1>
       <p class="text-6xl font-mono font-black {votingTimeLeft < 5 ? 'text-red-400' : 'text-app-primary'}">
         {Math.ceil(votingTimeLeft)}
@@ -602,9 +611,9 @@
 
       <!-- Contestants -->
       <div class="flex gap-4 justify-center flex-wrap">
-        {#each votingEntries as entry}
-          <div class="w-52 bg-app-surface-alt rounded-xl overflow-hidden text-center">
-            <img src={entry.gifUrl} alt={entry.gifLabel} class="w-full h-28 object-cover" />
+        {#each votingEntries as entry (entry.playerId)}
+          <div class="{votingEntries.length > 6 ? 'w-40' : 'w-52'} bg-app-surface-alt rounded-xl overflow-hidden text-center">
+            <img src={entry.gifUrl} alt={entry.gifLabel} class="w-full {votingEntries.length > 6 ? 'h-20' : 'h-28'} object-cover" />
             <div class="px-4 py-3">
               <p class="font-bold text-app-primary text-lg">{entry.playerName}</p>
               <p class="text-xs text-app-muted truncate mt-1">{entry.gifLabel}</p>
@@ -638,7 +647,7 @@
         {#if results.winner}
           {@const winnerEntry = results.entries.find((e) => e.playerId === results?.winner)}
           <div class="text-center space-y-4">
-            <div class="bg-yellow-900/40 border-2 border-yellow-500 rounded-2xl p-6 shadow-lg">
+            <div class="bg-yellow-900/60 border-2 border-yellow-500 rounded-2xl p-6 shadow-lg">
               <p class="text-sm text-yellow-400 uppercase tracking-widest mb-2">Best Audio Overlay</p>
               <p class="text-4xl font-black text-yellow-200">{winnerEntry?.playerName ?? "???"}</p>
               <p class="text-lg text-yellow-400 mt-1">{winnerEntry?.voteCount ?? 0} votes</p>

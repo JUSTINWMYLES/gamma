@@ -66,7 +66,11 @@
   // ── Result state ────────────────────────────────────────────────
   interface TeamResultDisplay {
     teamId: string;
+    /** G27-3: whether the team pressed Done before time ran out. */
+    finished?: boolean;
     completionTimeMs: number | null;
+    /** Server-measured time from round start to Done (ms). */
+    elapsedMs?: number | null;
     selfReportCorrect: boolean | null;
     playerNames: string[];
   }
@@ -157,7 +161,10 @@
   }
 
   function onConfirmReceived() {
-    // Confirmation acknowledged
+    // Acknowledged — also replayed by the round-state sync after a refresh,
+    // so move into the confirm view showing "Confirmation sent!".
+    confirmSent = true;
+    if (subPhase === "reveal") subPhase = "confirm";
   }
 
   function onRoundResult(data: {
@@ -219,7 +226,7 @@
 
   {:else if subPhase === "waiting"}
     <div class="text-center space-y-4">
-      <h2 class="text-3xl font-black text-cyan-400">Word Build</h2>
+      <h2 class="text-3xl font-black text-cyan-300">Word Build</h2>
       <p class="text-app-secondary">Arrange your phones to spell the word!</p>
       <p class="text-app-muted text-sm">Waiting for round to start...</p>
     </div>
@@ -234,16 +241,16 @@
 
       <!-- Team indicator -->
       <p class="text-sm font-bold uppercase tracking-widest
-        {myTeamId === 'team-a' ? 'text-cyan-400' : 'text-amber-400'}">
+        {myTeamId === 'team-a' ? 'text-cyan-300' : 'text-amber-400'}">
         {myTeamName}
       </p>
 
       <!-- Letter fragment display -->
       <div class="w-full aspect-[2/1] rounded-2xl flex items-center justify-center
         {myTeamId === 'team-a'
-          ? 'bg-gradient-to-br from-cyan-900 to-cyan-700 border-2 border-cyan-400'
-          : 'bg-gradient-to-br from-amber-900 to-amber-700 border-2 border-amber-400'}">
-        <span class="text-7xl font-black text-app-primary tracking-widest select-none">
+          ? 'bg-gradient-to-br from-cyan-600 to-cyan-800 border-2 border-cyan-400'
+          : 'bg-gradient-to-br from-amber-600 to-amber-800 border-2 border-amber-400'}">
+        <span class="text-7xl font-black text-white tracking-widest select-none">
           {myFragment}
         </span>
       </div>
@@ -259,10 +266,7 @@
       {:else if hasDoneButton}
         <!-- Done button -->
         <button
-          class="w-full py-4 rounded-xl font-black text-xl text-app-primary
-            bg-gradient-to-r from-green-600 to-emerald-600
-            hover:from-green-500 hover:to-emerald-500
-            active:scale-95 transition-transform shadow-lg"
+          class="btn btn-success btn-lg btn-block text-xl font-black"
           on:click={handleDone}
         >
           ✓ DONE — We Got It!
@@ -283,7 +287,7 @@
   {:else if subPhase === "reveal"}
     <div class="text-center space-y-4">
       <p class="text-xs text-app-faint uppercase tracking-widest">The Word Was</p>
-      <h2 class="text-5xl font-black text-cyan-400 tracking-widest">{correctWord}</h2>
+      <h2 class="text-5xl font-black text-cyan-300 tracking-widest">{correctWord}</h2>
       {#if validWords.length > 1}
         <div class="space-y-1">
           <p class="text-xs text-app-faint">Also valid:</p>
@@ -293,7 +297,9 @@
         </div>
       {/if}
 
-      {#if hasDoneButton}
+      {#if !myTeamDone}
+        <p class="text-app-muted text-sm mt-4">Your team didn't lock in before time ran out.</p>
+      {:else if hasDoneButton}
         <p class="text-app-muted text-sm mt-4">Did your team get it right?</p>
       {:else}
         <p class="text-app-muted text-sm mt-4">Waiting for confirmation...</p>
@@ -303,21 +309,19 @@
   {:else if subPhase === "confirm"}
     <div class="text-center space-y-4">
       <p class="text-xs text-app-faint uppercase tracking-widest">The Word Was</p>
-      <h2 class="text-4xl font-black text-cyan-400 tracking-widest">{correctWord}</h2>
+      <h2 class="text-4xl font-black text-cyan-300 tracking-widest">{correctWord}</h2>
 
       {#if hasDoneButton && !confirmSent}
         <p class="text-app-secondary mt-4">Did your team ({myTeamName}) get it right?</p>
         <div class="flex gap-4 justify-center mt-2">
           <button
-            class="px-8 py-3 rounded-xl font-bold text-lg text-app-primary
-              bg-green-600 hover:bg-green-500 active:scale-95 transition-transform"
+            class="btn btn-success btn-lg px-8"
             on:click={() => handleConfirm(true)}
           >
             ✓ Correct
           </button>
           <button
-            class="px-8 py-3 rounded-xl font-bold text-lg text-app-primary
-              bg-red-600 hover:bg-red-500 active:scale-95 transition-transform"
+            class="btn btn-danger btn-lg px-8"
             on:click={() => handleConfirm(false)}
           >
             ✕ Wrong
@@ -343,19 +347,21 @@
               ? 'bg-cyan-900/20 border-cyan-500/30'
               : 'bg-amber-900/20 border-amber-500/30'}">
             <p class="font-bold text-sm
-              {tr.teamId === 'team-a' ? 'text-cyan-400' : 'text-amber-400'}">
+              {tr.teamId === 'team-a' ? 'text-cyan-300' : 'text-amber-400'}">
               {tr.teamId === "team-a" ? "Team A" : "Team B"}
             </p>
             <p class="text-app-secondary text-sm">
-              {#if tr.selfReportCorrect === true}
+              {#if tr.finished === false || (tr.finished === undefined && tr.completionTimeMs === null)}
+                — Did not finish
+              {:else if tr.selfReportCorrect === true}
                 ✓ Correct
-                {#if tr.completionTimeMs}
-                  — {((tr.completionTimeMs - (roundStartedAt || 0)) / 1000).toFixed(1)}s
+                {#if typeof tr.elapsedMs === "number"}
+                  — {(tr.elapsedMs / 1000).toFixed(1)}s
                 {/if}
               {:else if tr.selfReportCorrect === false}
                 ✕ Incorrect
               {:else}
-                — Did not finish
+                — Not confirmed
               {/if}
             </p>
           </div>

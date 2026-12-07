@@ -3,7 +3,6 @@
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
-  import { requestRoundState } from "../roundStateSync";
   import WantedPosterCard, { type WantedPosterViewData } from "../../components/WantedPosterCard.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
 
@@ -149,10 +148,9 @@
   }
 
   onMount(() => {
-    // S52 (theme #1): a refresh mid-round missed the one-shot wa_* broadcast
-    // that opened the current sub-phase; ask the server to replay it.
-    requestRoundState(room);
-
+    // GX-02: displays are read-only. A TV that (re)joins mid-round gets the
+    // current sub-phase (with remaining time and progress counts) pushed by the
+    // server's round-state sync, so it only has to listen.
     unsubs = [
       room.onMessage("wa_character_creation_start", onCharacterCreationStart),
       room.onMessage("wa_character_progress", onCharacterProgress),
@@ -176,7 +174,12 @@
 
   $: timerDisplay = String(Math.max(0, Math.ceil(timeLeft))).padStart(2, "0");
   $: playerCards = [...state.players.values()];
-  $: leaderboard = [...state.players.values()].sort((a, b) => (roundScores[b.id] ?? b.score) - (roundScores[a.id] ?? a.score));
+  // G28-2: round points and running totals are shown separately. Scores are
+  // applied after the result screen, so the projected total is score + round
+  // points (practice rounds award nothing).
+  $: projectedTotal = (player: { id: string; score: number }) =>
+    player.score + (state.isPracticeRound ? 0 : roundScores[player.id] ?? 0);
+  $: leaderboard = [...state.players.values()].sort((a, b) => projectedTotal(b) - projectedTotal(a));
   $: featuredVotingPoster = votingPosters.length > 0 ? votingPosters[Math.min(votingFeaturedIndex, votingPosters.length - 1)] : null;
 </script>
 
@@ -377,13 +380,17 @@
         </div>
 
         <div class="rounded-[28px] border border-white/10 bg-black/25 p-4 min-w-[250px] max-w-[280px] shrink-0">
-          <p class="text-sm uppercase tracking-[0.3em] text-emerald-200/70 mb-3">Scoreboard</p>
+          <div class="flex items-baseline justify-between mb-3">
+            <p class="text-sm uppercase tracking-[0.3em] text-emerald-200/70">Scoreboard</p>
+            <p class="text-[10px] uppercase tracking-[0.2em] text-emerald-200/60">Round · Total</p>
+          </div>
           <div class="space-y-2.5">
             {#each leaderboard.slice(0, 4) as player}
               <div class="flex items-center gap-3">
                 <PlayerIcon {player} size={32} />
                 <span class="flex-1 truncate text-app-primary font-semibold">{player.name}</span>
-                <span class="font-black text-emerald-100">{roundScores[player.id] ?? player.score}</span>
+                <span class="text-sm font-bold text-emerald-300 tabular-nums">+{roundScores[player.id] ?? 0}</span>
+                <span class="min-w-[3ch] text-right font-black text-emerald-100 tabular-nums">{projectedTotal(player)}</span>
               </div>
             {/each}
           </div>

@@ -29,23 +29,28 @@
  *   "category_chosen"          { category, chooserName }
  *   "gif_selection_start"      { gifs, category, searchTerm, durationMs, serverTimestamp, totalSelectors }
  *   "gif_selection_update"     { submitted, total }
- *   "gif_search_results"       { gifs, query }
+ *   "gif_selection_confirmed"  { gifUrl }                                  (to the picker)
+ *   "gif_selection_rejected"   { reason }                                  (to the picker)
+ *   "gif_search_results"       { gifs, query, error? }                     (to the searcher)
  *   "gif_assigned"             { gifUrl, gifLabel, originalPicker, maxClipDurationMs, mode }
  *   "recording_prepare"        { playerId, playerName, durationMs, serverTimestamp }
  *   "recording_turn"           { playerId, playerName, durationMs, serverTimestamp, maxClipDurationMs, mode }
  *   "recording_submitted"      { playerId }
- *   "playback_entry"           { playerId, playerName, gifUrl, gifLabel, audioBase64?, audioClipPath?, audioDurationMs, introDurationMs, postDurationMs }
+ *   "recording_rejected"       { reason }                                  (to the recorder)
+ *   "playback_entry"           { playerId, playerName, gifUrl, gifLabel, audioBase64?, audioClipPath?, audioMimeType?, audioDurationMs, introDurationMs, postDurationMs }
  *   "playback_done"            {}
- *   "voting_start"             { durationMs, entries, serverTimestamp, totalVoters }
- *   "vote_confirmed"           { targetId }
+ *   "voting_start"             { durationMs, entries, serverTimestamp, totalVoters, voterIds }
+ *   "vote_confirmed"           { targetId }                                (to the voter)
+ *   "vote_rejected"            { reason }                                  (to the voter)
  *   "vote_count_update"        { votesIn, totalVoters }
  *   "round_result"             { winner, scores, entries, category }
+ *   "round_skipped"            { reason }
  *
  * Client messages ← players:
  *   { action: "select_category", category }
- *   { action: "select_gif", gifUrl, gifLabel }
+ *   { action: "select_gif", gifUrl }            (label is taken from the server's own search results)
  *   { action: "search_gifs", query }
- *   { action: "submit_recording", audioBase64, durationSecs }
+ *   { action: "submit_recording", audioBase64, durationSecs, mimeType? }
  *   { action: "vote", targetId }
  */
 
@@ -59,6 +64,14 @@ import {
   isAudioOverlayObjectStoreEnabled,
   storeAudioOverlayClip,
 } from "../../utils/audioOverlayObjectStore";
+import {
+  DEFAULT_AUDIO_MIME_TYPE,
+  DEFAULT_GIF_LABEL,
+  isSafeGifUrl,
+  remapSessionId,
+  resolveRecordingMimeType,
+  sanitizeGifLabel,
+} from "./audioOverlayLogic";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -89,6 +102,18 @@ const PLAYBACK_POST_ENTRY_MS = 5_000;
 const VOTING_DURATION_MS = 30_000;
 /** Results display (ms). */
 const RESULTS_DISPLAY_MS = 8_000;
+
+/** G26-3: min spacing between one player's GIF API searches (ms). Requests
+ *  arriving sooner are coalesced — only the latest query runs. */
+const GIF_SEARCH_MIN_INTERVAL_MS = 1_000;
+/** G26-3: hard cap on GIF API searches per player per round. */
+const GIF_SEARCH_MAX_PER_PLAYER = 30;
+/** G26-3: per-round cache of query → results (oldest evicted first). */
+const GIF_SEARCH_CACHE_MAX_ENTRIES = 64;
+/** Max accepted search query length (chars). */
+const GIF_SEARCH_MAX_QUERY_LENGTH = 80;
+/** Max accepted base64 recording payload (chars, ~2 MB of audio). */
+const MAX_RECORDING_BASE64_CHARS = 2_800_000;
 
 /** Points for each vote received. */
 const POINTS_PER_VOTE = 50;
@@ -181,15 +206,22 @@ interface KlipySearchResponse {
   };
 }
 
+/** Outcome of a GIF search: `ok: false` means the API call itself failed. */
+export interface GifSearchResult {
+  ok: boolean;
+  gifs: GifEntry[];
+}
+
 /**
- * Fetch GIFs from the Klipy search API.
- * Returns an empty array on any failure (no hardcoded fallback).
+ * Search the Klipy API. Never throws: any failure (no key, HTTP error, bad
+ * JSON, timeout) resolves to `{ ok: false, gifs: [] }`. Titles and URLs are
+ * sanitised here so nothing untrusted from the API reaches clients (G26-3).
  */
-async function fetchKlipyGifs(query: string): Promise<GifEntry[]> {
+export async function searchKlipyGifs(query: string): Promise<GifSearchResult> {
   const apiKey = process.env.KLIPY_API_KEY;
   if (!apiKey) {
     console.warn(`[AudioOverlay] KLIPY_API_KEY is not set — cannot search GIFs`);
-    return [];
+    return { ok: false, gifs: [] };
   }
 
   try {
@@ -200,25 +232,25 @@ async function fetchKlipyGifs(query: string): Promise<GifEntry[]> {
       `&per_page=${KLIPY_PER_PAGE}` +
       `&customer_id=gamma-game`;
 
-    console.log(`[AudioOverlay] Klipy search: query="${query}" per_page=${KLIPY_PER_PAGE}`);
-
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), KLIPY_FETCH_TIMEOUT_MS);
 
-    const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(timer);
-
-    console.log(`[AudioOverlay] Klipy response: status=${res.status} for query="${query}"`);
-
-    if (!res.ok || res.status === 204) {
-      console.warn(`[AudioOverlay] Klipy API returned ${res.status} for query "${query}"`);
-      return [];
+    let text: string;
+    try {
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok || res.status === 204) {
+        console.warn(`[AudioOverlay] Klipy API returned ${res.status} for query "${query}"`);
+        return { ok: false, gifs: [] };
+      }
+      // GX-10: read the body while the abort timer is still armed.
+      text = await res.text();
+    } finally {
+      clearTimeout(timer);
     }
 
-    const text = await res.text();
     if (!text || text.trim().length === 0) {
       console.warn(`[AudioOverlay] Klipy API returned empty body for query "${query}"`);
-      return [];
+      return { ok: false, gifs: [] };
     }
 
     const json = JSON.parse(text) as KlipySearchResponse;
@@ -227,35 +259,33 @@ async function fetchKlipyGifs(query: string): Promise<GifEntry[]> {
     if (json.result === false) {
       const msg = json.errors?.message?.[0] ?? "unknown error";
       console.warn(`[AudioOverlay] Klipy API error for query "${query}": ${msg}`);
-      return [];
+      return { ok: false, gifs: [] };
     }
 
     const items = json.data?.data;
     if (!items || !Array.isArray(items)) {
       console.warn(`[AudioOverlay] Klipy API returned no data.data[] for query "${query}"`);
-      return [];
+      return { ok: false, gifs: [] };
     }
 
     const gifs: GifEntry[] = [];
+    const seen = new Set<string>();
     for (const item of items) {
       // Prefer small GIF for fast loading; fall back to medium, then webp variants
       const gifUrl =
-        item.file?.sm?.gif?.url ??
-        item.file?.sm?.webp?.url ??
-        item.file?.md?.gif?.url ??
-        item.file?.md?.webp?.url;
-      if (!gifUrl) continue;
-      gifs.push({
-        url: gifUrl,
-        label: item.title ?? "GIF",
-      });
+        item?.file?.sm?.gif?.url ??
+        item?.file?.sm?.webp?.url ??
+        item?.file?.md?.gif?.url ??
+        item?.file?.md?.webp?.url;
+      if (!isSafeGifUrl(gifUrl) || seen.has(gifUrl)) continue;
+      seen.add(gifUrl);
+      gifs.push({ url: gifUrl, label: sanitizeGifLabel(item.title) });
     }
 
-    console.log(`[AudioOverlay] Klipy returned ${gifs.length} GIFs for query "${query}"`);
-    return gifs;
+    return { ok: true, gifs };
   } catch (err) {
     console.warn(`[AudioOverlay] Klipy API fetch failed for query "${query}":`, err);
-    return [];
+    return { ok: false, gifs: [] };
   }
 }
 
@@ -282,6 +312,73 @@ interface GifAssignment {
   audioClipId: string | null;
   /** Client-reported audio duration in seconds, clamped server-side. */
   audioDurationSecs: number;
+  /**
+   * G26-1: true once a recording was accepted. Survives the post-playback
+   * release of `audioBase64`, so voting and scoring still see the entry.
+   */
+  hasAudio?: boolean;
+  /** G26-4: container of the recorded clip (allowlisted), for playback. */
+  audioMimeType?: string;
+}
+
+/** Where the round currently is — gates which inputs are accepted. */
+type SessionStage =
+  | "category"
+  | "gif_selection"
+  | "recording"
+  | "playback"
+  | "voting"
+  | "results";
+
+interface RoundResults {
+  winner: string | null;
+  scores: Record<string, number>;
+  category: string;
+  entries: {
+    playerId: string;
+    playerName: string;
+    gifUrl: string;
+    gifLabel: string;
+    voteCount: number;
+  }[];
+}
+
+/** G26-3: per-player GIF search throttle state. */
+interface GifSearchState {
+  inFlight: boolean;
+  lastStartedAt: number;
+  pending: string | null;
+  timer: ReturnType<typeof setTimeout> | null;
+  count: number;
+}
+
+/** Phone variant of `playback_entry` (no audio bytes). */
+interface PlaybackPlayerPayload {
+  playerId: string;
+  playerName: string;
+  gifUrl: string;
+  gifLabel: string;
+  audioDurationMs: number;
+  introDurationMs: number;
+  postDurationMs: number;
+}
+
+/** Display variant of `playback_entry` (carries the audio). */
+interface PlaybackViewPayload extends PlaybackPlayerPayload {
+  audioBase64?: string;
+  audioClipPath?: string;
+  audioMimeType?: string;
+}
+
+/** Cached one-shot round broadcast replayed by `sendRoundStateSync`. */
+interface RoundSyncSnapshot {
+  type: string;
+  /** Payload phones received. */
+  payload: unknown;
+  /** Payload displays received when it differs (playback audio). */
+  viewPayload?: unknown;
+  /** When it was sent (ms) — lets a late display trim the playback intro. */
+  sentAt: number;
 }
 
 interface RecordingWaitState {
@@ -297,8 +394,18 @@ interface SessionData {
   chosenCategory: GifCategory | null;
   /** Resolve function to unblock category selection wait. */
   categoryResolve: (() => void) | null;
-  /** All GIF URLs that have been shown to players (initial search + player searches). */
-  allowedGifUrls: Set<string>;
+  /** Current stage of the round (input gating). */
+  stage: SessionStage;
+  /**
+   * Every GIF the server has shown to players (initial search + player
+   * searches): URL → sanitised label. Selections must come from here and
+   * always use the server's label, never the client's (G26-3).
+   */
+  allowedGifs: Map<string, string>;
+  /** G26-3: normalised query → results, for repeated searches. */
+  gifSearchCache: Map<string, GifEntry[]>;
+  /** Results broadcast at the end of the round; `scoreRound` applies these. */
+  finalResults: RoundResults | null;
   /** Which GIF each player selected in phase 1. */
   selections: Map<string, GifSelection>;
   /** Shuffled assignments for recording. */
@@ -340,11 +447,15 @@ export default class AudioOverlayGame extends BaseGame {
   private readonly storedClipIds = new Set<string>();
 
   /**
-   * M21 (theme #1): most recent one-shot round broadcast (type + payload) so a
-   * client that refreshed mid-round can be re-sent it via `sendRoundStateSync`
-   * instead of sitting on a blank/waiting screen.
+   * M21 (theme #1): most recent one-shot round broadcast so a client that
+   * refreshed mid-round — or a display that joined late (GX-02) — can be
+   * re-sent it via `sendRoundStateSync` instead of sitting on a blank screen.
    */
-  private roundSync: { type: string; payload: unknown } | null = null;
+  private roundSync: RoundSyncSnapshot | null = null;
+  /** G26-3: per-player GIF search throttle / coalescing state (this round). */
+  private readonly gifSearchStates = new Map<string, GifSearchState>();
+  /** GIF search backend (a field so tests can stub the network). */
+  private gifSearch: (query: string) => Promise<GifSearchResult> = searchKlipyGifs;
   // S16: wait-loop poll intervals + fallback timeouts are not self-guarded against
   // teardown. Once `session` is nulled the interval conditions stay falsy (never
   // resolve) but keep firing every 200-300ms against `_recordingEligiblePlayers()`
@@ -359,6 +470,7 @@ export default class AudioOverlayGame extends BaseGame {
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
+  /** GX-06: never touches `score` — the room keeps playlist totals. */
   protected override async onLoad(): Promise<void> {
     for (const p of this.room.state.players.values()) {
       p.isReady = false;
@@ -370,15 +482,20 @@ export default class AudioOverlayGame extends BaseGame {
    * The entire game runs as a single "round" since the flow
    * (category → select → record → playback → vote) is one continuous session.
    */
-  protected override async runRound(_round: number): Promise<void> {
+  protected override async runRound(round: number): Promise<void> {
+    // GX-03 / GX-05: forget the previous (e.g. practice) round synchronously,
+    // before the first await, so a sync request can't replay it and a skipped
+    // round can't re-score the old session.
+    this._resetRoundState();
+
     const players = this._recordingEligiblePlayers();
     const mode = this.currentMode();
     if (players.length < 2) {
-      this.broadcast("round_skipped", { reason: "Need at least 2 microphone-ready players" });
+      this._skipRound("Need at least 2 microphone-ready players");
       return;
     }
 
-    const rng = this._createSessionRng(_round, players.map((player) => player.id));
+    const rng = this._createSessionRng(round, players.map((player) => player.id));
 
     // Pick a random player to choose the category
     const chooser = players[this._randomIndex(players.length, rng)];
@@ -387,7 +504,10 @@ export default class AudioOverlayGame extends BaseGame {
       categoryChooserId: chooser.id,
       chosenCategory: null,
       categoryResolve: null,
-      allowedGifUrls: new Set(),
+      stage: "category",
+      allowedGifs: new Map(),
+      gifSearchCache: new Map(),
+      finalResults: null,
       selections: new Map(),
       assignments: new Map(),
       votes: new Map(),
@@ -398,65 +518,61 @@ export default class AudioOverlayGame extends BaseGame {
       votingEligibleVoterIds: new Set(),
       rng,
     };
+    const session = this.session;
+    const isLive = () => this.session === session && !this.isCancelled();
 
     // ── Phase 0: Category Selection ─────────────────────────────────────
     // M21: cache every one-shot phase broadcast so a mid-phase refresh gets a
     // re-send instead of sitting on "waiting".
-    this.roundSync = {
-      type: "category_selection_start",
-      payload: {
-        chooserId: chooser.id,
-        chooserName: chooser.name,
-        categories: CATEGORIES,
-        durationMs: CATEGORY_SELECTION_DURATION_MS,
-        serverTimestamp: Date.now(),
-      },
-    };
-    this.broadcast("category_selection_start", this.roundSync.payload);
+    this._broadcastPhase("category_selection_start", {
+      chooserId: chooser.id,
+      chooserName: chooser.name,
+      categories: CATEGORIES,
+      durationMs: CATEGORY_SELECTION_DURATION_MS,
+      serverTimestamp: Date.now(),
+    });
 
     await this._waitForCategoryOrTimeout(CATEGORY_SELECTION_DURATION_MS);
-    if (!this.session) return; // Room disposed during wait
+    if (!isLive()) return; // Room disposed during wait
 
     // Auto-pick random category if chooser didn't pick
-    if (!this.session.chosenCategory) {
+    if (!session.chosenCategory) {
       // Pick a random non-"any" category for variety
       const pickable = CATEGORIES.filter((c) => c.id !== "any");
-      const auto = pickable[this._randomIndex(pickable.length, this.session.rng)];
-      this.session.chosenCategory = auto.id;
+      const auto = pickable[this._randomIndex(pickable.length, session.rng)];
+      session.chosenCategory = auto.id;
     }
 
     const chosenCategoryInfo = CATEGORIES.find(
-      (c) => c.id === this.session!.chosenCategory,
+      (c) => c.id === session.chosenCategory,
     ) ?? CATEGORIES[0];
 
-    const categoryChosenPayload = {
+    this._broadcastPhase("category_chosen", {
       category: chosenCategoryInfo,
       chooserName: chooser.name,
-    };
-    this.roundSync = { type: "category_chosen", payload: categoryChosenPayload };
-    this.broadcast("category_chosen", categoryChosenPayload);
+    });
 
     // Brief reveal delay
     await this.delay(CATEGORY_REVEAL_DELAY_MS);
-    if (!this.session) return; // Room disposed during delay
+    if (!isLive()) return; // Room disposed during delay
 
     // ── Phase 1: GIF Selection ──────────────────────────────────────────
     // Auto-search with the category's search term to give players initial results.
     // M12: retry the initial search so a transient Klipy failure doesn't hand
     // players an empty grid, and short-circuit the wait when nothing loads so
     // the round doesn't dead-wait the full 120s selection window.
-    const searchTerm = CATEGORY_SEARCH_TERMS[this.session.chosenCategory] ?? CATEGORY_SEARCH_TERMS["any"];
+    const searchTerm = CATEGORY_SEARCH_TERMS[session.chosenCategory] ?? CATEGORY_SEARCH_TERMS["any"];
     let initialGifs: GifEntry[] = [];
     for (let attempt = 0; attempt < GIF_INITIAL_SEARCH_RETRIES && initialGifs.length === 0; attempt++) {
-      initialGifs = await fetchKlipyGifs(searchTerm);
-      if (!this.session) return; // Room disposed during API call
+      const result = await this._safeGifSearch(searchTerm);
+      if (!isLive()) return; // Room disposed during API call
+      initialGifs = this._registerAllowedGifs(session, result.gifs);
+      if (result.ok) this._cacheGifSearch(session, searchTerm, initialGifs);
       if (initialGifs.length === 0 && attempt < GIF_INITIAL_SEARCH_RETRIES - 1) {
         await this.delay(GIF_INITIAL_SEARCH_RETRY_DELAY_MS);
+        if (!isLive()) return;
       }
     }
-
-    // Track all initial GIF URLs as valid selections
-    for (const g of initialGifs) this.session.allowedGifUrls.add(g.url);
 
     // When the initial pool is empty, keep the selection phase short so a
     // down GIF API can't stall the round — players still have a few seconds
@@ -464,116 +580,106 @@ export default class AudioOverlayGame extends BaseGame {
     const selectionTimeoutMs =
       initialGifs.length === 0 ? GIF_SELECTION_EMPTY_POOL_GRACE_MS : GIF_SELECTION_DURATION_MS;
 
-    this.roundSync = {
-      type: "gif_selection_start",
-      payload: {
-        gifs: initialGifs,
-        category: chosenCategoryInfo,
-        searchTerm,
-        durationMs: selectionTimeoutMs,
-        serverTimestamp: Date.now(),
-        totalSelectors: players.length,
-      },
-    };
-    this.broadcast("gif_selection_start", this.roundSync.payload);
-
     // Reset ready flags for selection tracking
     for (const p of players) {
       p.isReady = false;
     }
 
+    session.stage = "gif_selection";
+    this._broadcastPhase("gif_selection_start", {
+      gifs: initialGifs,
+      category: chosenCategoryInfo,
+      searchTerm,
+      durationMs: selectionTimeoutMs,
+      serverTimestamp: Date.now(),
+      totalSelectors: players.length,
+    });
+
     await this._waitForAllSelectionsOrTimeout(selectionTimeoutMs);
-    if (!this.session) return; // Room disposed during wait
+    if (!isLive()) return; // Room disposed during wait
+
+    // G26-3: searching / picking is over — stop answering (and paying for)
+    // GIF searches for the rest of the round.
+    session.stage = "recording";
+    this._clearGifSearchStates();
 
     // Auto-assign a random GIF to anyone who didn't pick
     // Use all allowed GIF URLs (initial results + any search results)
-    const allAllowed = [...this.session.allowedGifUrls];
+    const allAllowed = [...session.allowedGifs.keys()];
 
     // M12: with zero GIFs loaded there is nothing to play — skip the round
     // with a clear reason instead of grinding through a GIF-less round.
     if (allAllowed.length === 0) {
-      this.broadcast("round_skipped", {
-        reason: "Couldn't load any GIFs — check the Klipy API key.",
-      });
+      this._skipRound("Couldn't load any GIFs — check the Klipy API key.");
       return;
     }
 
     for (const p of players) {
-      if (!this.session.selections.has(p.id)) {
-        const randomUrl = allAllowed[this._randomIndex(allAllowed.length, this.session.rng)];
-        this.session.selections.set(p.id, {
+      if (!session.selections.has(p.id) && this.isPlayerActive(p)) {
+        const randomUrl = allAllowed[this._randomIndex(allAllowed.length, session.rng)];
+        session.selections.set(p.id, {
           playerId: p.id,
           playerName: p.name,
           gifUrl: randomUrl,
-          gifLabel: "GIF",
+          gifLabel: session.allowedGifs.get(randomUrl) ?? DEFAULT_GIF_LABEL,
         });
       }
     }
 
     // ── Phase 2: Redistribution ─────────────────────────────────────────
     this._redistributeGifs();
-    if (!this.session) return;
+    if (!isLive()) return;
 
     // ── Phase 3: Sequential Recording ───────────────────────────────────
-    const order = this.session.recordingOrder;
-    for (let i = 0; i < order.length; i++) {
-      if (!this.session) return; // Room disposed between recordings
-      this.session.currentRecorderIndex = i;
-      const playerId = order[i];
-      const assignment = this.session.assignments.get(playerId);
+    // Re-read the order each turn: a reconnect re-keys it in place (GX-08).
+    for (let i = 0; i < session.recordingOrder.length; i++) {
+      if (!isLive()) return; // Room disposed between recordings
+      session.currentRecorderIndex = i;
+      const playerId = session.recordingOrder[i];
+      const assignment = session.assignments.get(playerId);
       if (!assignment) continue;
       // A permanently-dropped recorder is gone for good — skip their turn
       // instead of stalling the whole session (onPlayerDropped also resolves
       // the wait if the drop happens DURING their turn).
       if (!this.isPlayerActive(this.room.state.players.get(playerId))) continue;
 
-      this.send(playerId, "gif_assigned", {
-        gifUrl: assignment.gifUrl,
-        gifLabel: assignment.gifLabel,
-        originalPicker: assignment.originalPicker,
-        maxClipDurationMs: MAX_RECORDING_CLIP_MS,
-        mode,
-      });
+      this.send(playerId, "gif_assigned", this._gifAssignedPayload(assignment, mode));
 
-      const preparePayload = {
+      this._broadcastPhase("recording_prepare", {
         playerId: assignment.playerId,
         playerName: assignment.playerName,
         durationMs: RECORDING_PREPARE_MS,
         serverTimestamp: Date.now(),
-      };
-      this.roundSync = { type: "recording_prepare", payload: preparePayload };
-      this.broadcast("recording_prepare", preparePayload);
+      });
 
       await this.delay(RECORDING_PREPARE_MS);
-      if (!this.session) return;
+      if (!isLive()) return;
 
-      this.roundSync = {
-        type: "recording_turn",
-        payload: {
-          playerId: assignment.playerId,
-          playerName: assignment.playerName,
-          durationMs: RECORDING_DURATION_MS,
-          serverTimestamp: Date.now(),
-          maxClipDurationMs: MAX_RECORDING_CLIP_MS,
-          mode,
-        },
-      };
-      this.broadcast("recording_turn", this.roundSync.payload);
+      this._broadcastPhase("recording_turn", {
+        playerId: assignment.playerId,
+        playerName: assignment.playerName,
+        durationMs: RECORDING_DURATION_MS,
+        serverTimestamp: Date.now(),
+        maxClipDurationMs: MAX_RECORDING_CLIP_MS,
+        mode,
+      });
 
-      // Wait for recording submission or timeout
-      await this._waitForRecordingOrTimeout(playerId, RECORDING_DURATION_MS);
-      if (!this.session) return;
+      // Wait for recording submission or timeout. Read the id from the
+      // assignment: a reconnect during the prepare window re-keys it.
+      await this._waitForRecordingOrTimeout(assignment.playerId, RECORDING_DURATION_MS);
+      if (!isLive()) return;
 
       await this.delay(RECORDING_TURN_BREAK_MS);
     }
 
-    if (!this.session) return; // Room disposed during recordings
+    if (!isLive()) return; // Room disposed during recordings
 
     // ── Phase 4: TV Playback ────────────────────────────────────────────
+    session.stage = "playback";
     const assignments = this._playableAssignments();
 
     for (const entry of assignments) {
-      if (!this.session) return;
+      if (!isLive()) return;
       const audioDurationMs = Math.min(
         MAX_RECORDING_CLIP_MS,
         Math.max(250, Math.round((entry.audioDurationSecs || MAX_RECORDING_CLIP_MS / 1000) * 1000)),
@@ -585,94 +691,94 @@ export default class AudioOverlayGame extends BaseGame {
       // the audio-bearing payload to view screens and a lightweight payload
       // (no audio bytes) to the phones.
       const { viewScreen, player } = this._buildPlaybackEntryPayloads(entry, audioDurationMs);
-      this.roundSync = { type: "playback_entry", payload: player };
+      this._setRoundSync("playback_entry", player, viewScreen);
       this.sendToViewScreens("playback_entry", viewScreen);
       this.sendToPlayerClients("playback_entry", player);
       await this.delay(audioDurationMs + viewScreen.introDurationMs + viewScreen.postDurationMs);
     }
-    if (!this.session) return;
-    this.roundSync = { type: "playback_done", payload: {} };
-    this.broadcast("playback_done", {});
+    if (!isLive()) return;
+    this._broadcastPhase("playback_done", {});
 
     // M28: once playback is over the clips aren't needed — drop the in-memory
     // base64 so ~45–90 MB/room isn't held for the rest of the round. (When the
     // object store is on, the store copies are cleaned up at teardown.)
-    for (const assignment of this.session.assignments.values()) {
+    // G26-1: `hasAudio` keeps these entries votable and scoreable.
+    for (const assignment of session.assignments.values()) {
       assignment.audioBase64 = "";
     }
 
     // ── Phase 5: Voting ─────────────────────────────────────────────────
     const eligibleVoters = this._eligibleVotersForEntries(assignments);
-    this.session.votingEligibleVoterIds = new Set(
+    session.votingEligibleVoterIds = new Set(
       eligibleVoters.map((player) => player.id),
     );
 
     if (assignments.length >= 2 && eligibleVoters.length > 0) {
-      this.roundSync = {
-        type: "voting_start",
-        payload: {
-          durationMs: VOTING_DURATION_MS,
-          serverTimestamp: Date.now(),
-          totalVoters: eligibleVoters.length,
-          entries: assignments.map((a) => ({
-            playerId: a.playerId,
-            playerName: a.playerName,
-            gifUrl: a.gifUrl,
-            gifLabel: a.gifLabel,
-          })),
-        },
-      };
-      this.broadcast("voting_start", this.roundSync.payload);
+      session.stage = "voting";
+      this._broadcastPhase("voting_start", {
+        durationMs: VOTING_DURATION_MS,
+        serverTimestamp: Date.now(),
+        totalVoters: eligibleVoters.length,
+        // G26-2: phones not in this list show a spectator view instead of
+        // vote buttons that would be rejected.
+        voterIds: eligibleVoters.map((player) => player.id),
+        entries: assignments.map((a) => ({
+          playerId: a.playerId,
+          playerName: a.playerName,
+          gifUrl: a.gifUrl,
+          gifLabel: a.gifLabel,
+        })),
+      });
 
       await this._waitForAllVotesOrTimeout(VOTING_DURATION_MS);
     }
 
-    if (!this.session) return;
-    this.session.votingEligibleVoterIds.clear();
+    if (!isLive()) return;
+    session.stage = "results";
+    session.votingEligibleVoterIds.clear();
 
     // ── Phase 6: Results ────────────────────────────────────────────────
+    // `scoreRound` applies exactly what is shown here.
     const results = this._computeResults();
-    this.roundSync = { type: "round_result", payload: results };
-    this.broadcast("round_result", results);
+    session.finalResults = results;
+    this._broadcastPhase("round_result", results);
     await this.delay(RESULTS_DISPLAY_MS);
   }
 
   protected override scoreRound(_round: number): void {
-    if (!this.session) return;
-    const results = this._computeResults();
+    const results = this.session?.finalResults;
+    if (!results) return;
     for (const [playerId, points] of Object.entries(results.scores)) {
       const player = this.room.state.players.get(playerId);
-      if (player) {
+      if (player && points > 0) {
         player.score += points;
       }
     }
   }
 
   override handleInput(client: Client, data: unknown): void {
-    const input = data as {
-      action?: string;
-      gifUrl?: string;
-      gifLabel?: string;
-      audioBase64?: string;
-      durationSecs?: number;
-      targetId?: string;
-      category?: string;
-      query?: string;
-    };
-    if (!input || !input.action) return;
+    if (!data || typeof data !== "object") return;
+    const input = data as Record<string, unknown>;
 
     switch (input.action) {
       case "select_category":
         this._handleCategorySelection(client, input.category);
         break;
       case "select_gif":
-        this._handleGifSelection(client, input.gifUrl, input.gifLabel);
+        this._handleGifSelection(client, input.gifUrl);
         break;
       case "search_gifs":
         this._handleGifSearch(client, input.query);
         break;
       case "submit_recording":
-        void this._handleRecordingSubmission(client, input.audioBase64, input.durationSecs);
+        void this._handleRecordingSubmission(
+          client,
+          input.audioBase64,
+          input.durationSecs,
+          input.mimeType,
+        ).catch((error) => {
+          console.warn("[AudioOverlay] recording submission failed:", error);
+        });
         break;
       case "vote":
         this._handleVote(client, input.targetId);
@@ -682,6 +788,7 @@ export default class AudioOverlayGame extends BaseGame {
 
   override async teardown(): Promise<void> {
     super.teardown();
+    this._clearGifSearchStates();
     for (const i of this._extraIntervals) clearInterval(i);
     this._extraIntervals = [];
     for (const t of this._extraTimeouts) clearTimeout(t);
@@ -712,6 +819,22 @@ export default class AudioOverlayGame extends BaseGame {
   }
 
   override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
+    // GX-08: cached broadcasts carry chooser / recorder / voter ids and score
+    // keys — re-key them so a refreshed phone's sync still recognises itself
+    // (e.g. a recorder whose `recording_turn` names the old id can't record).
+    if (this.roundSync) {
+      this.roundSync = {
+        ...this.roundSync,
+        payload: remapSessionId(this.roundSync.payload, oldId, newId),
+        viewPayload:
+          this.roundSync.viewPayload === undefined
+            ? undefined
+            : remapSessionId(this.roundSync.viewPayload, oldId, newId),
+      };
+    }
+    // A refreshed phone starts a fresh search session.
+    this._clearGifSearchState(oldId);
+
     if (!this.session) return;
 
     if (this.session.categoryChooserId === oldId) {
@@ -751,42 +874,77 @@ export default class AudioOverlayGame extends BaseGame {
 
     this._moveSetValue(this.session.votingEligibleVoterIds, oldId, newId);
 
+    if (this.session.finalResults) {
+      this.session.finalResults = remapSessionId(this.session.finalResults, oldId, newId);
+    }
+
     const assignment = this.session.assignments.get(newId);
-    if (assignment && !this._assignmentHasPlayableAudio(assignment)) {
-      this.send(newId, "gif_assigned", {
-        gifUrl: assignment.gifUrl,
-        gifLabel: assignment.gifLabel,
-        originalPicker: assignment.originalPicker,
-        maxClipDurationMs: MAX_RECORDING_CLIP_MS,
-        mode: this.currentMode(),
-      });
+    if (
+      this.session.stage === "recording" &&
+      assignment &&
+      !this._assignmentHasPlayableAudio(assignment)
+    ) {
+      this.send(newId, "gif_assigned", this._gifAssignedPayload(assignment, this.currentMode()));
     }
   }
 
   /**
-   * M21 (theme #1): re-send the most recent one-shot round broadcast so a
-   * client that refreshed mid-round resumes the right phase. For an active
-   * recording turn, the current recorder also gets their `gif_assigned`.
+   * M21 (theme #1) / GX-02: re-send the current phase as an idempotent
+   * snapshot. Phones get the cached phone payload plus their own status
+   * (picked GIF, submitted take, cast vote); displays get the display
+   * payload (playback audio, trimmed to the remaining intro) plus shared
+   * progress counters. Never early-returns for non-players: GammaRoom pushes
+   * this to TVs that join mid-round.
    */
   override sendRoundStateSync(client: Client): void {
     if (this.room.state.phase !== "in_round" || !this.roundSync) return;
 
-    const { type, payload } = this.roundSync;
-    client.send(type, payload);
+    const snapshot = this.roundSync;
+    const session = this.session;
+    const sessionId = client.sessionId;
+    const isDisplay = this.isViewScreenClient(client);
+    const recorderId =
+      snapshot.type === "recording_prepare" || snapshot.type === "recording_turn"
+        ? ((snapshot.payload as { playerId?: string }).playerId ?? null)
+        : null;
 
-    if (type === "recording_turn" || type === "recording_prepare") {
-      const recorderId = (payload as { playerId?: string }).playerId;
-      if (recorderId && client.sessionId === recorderId) {
-        const assignment = this.session?.assignments.get(recorderId);
-        if (assignment && !this._assignmentHasPlayableAudio(assignment)) {
-          client.send("gif_assigned", {
-            gifUrl: assignment.gifUrl,
-            gifLabel: assignment.gifLabel,
-            originalPicker: assignment.originalPicker,
-            maxClipDurationMs: MAX_RECORDING_CLIP_MS,
-            mode: (payload as { mode?: string }).mode ?? this.currentMode(),
-          });
+    // The recorder needs their GIF before the turn screen renders.
+    if (!isDisplay && session && recorderId && recorderId === sessionId) {
+      const assignment = session.assignments.get(recorderId);
+      if (assignment) {
+        const mode = (snapshot.payload as { mode?: AudioOverlayMode }).mode ?? this.currentMode();
+        client.send("gif_assigned", this._gifAssignedPayload(assignment, mode));
+      }
+    }
+
+    client.send(snapshot.type, isDisplay ? this._displaySyncPayload(snapshot) : snapshot.payload);
+
+    if (!session) return;
+    switch (snapshot.type) {
+      case "gif_selection_start": {
+        client.send("gif_selection_update", {
+          submitted: session.selections.size,
+          total: this._recordingEligiblePlayers().length,
+        });
+        const selection = isDisplay ? undefined : session.selections.get(sessionId);
+        if (selection) client.send("gif_selection_confirmed", { gifUrl: selection.gifUrl });
+        break;
+      }
+      case "recording_turn": {
+        const assignment = recorderId ? session.assignments.get(recorderId) : undefined;
+        if (assignment && this._assignmentHasPlayableAudio(assignment)) {
+          client.send("recording_submitted", { playerId: recorderId });
         }
+        break;
+      }
+      case "voting_start": {
+        client.send("vote_count_update", {
+          votesIn: this._votesInCount(),
+          totalVoters: session.votingEligibleVoterIds.size,
+        });
+        const vote = isDisplay ? undefined : session.votes.get(sessionId);
+        if (vote) client.send("vote_confirmed", { targetId: vote });
+        break;
       }
     }
   }
@@ -798,6 +956,7 @@ export default class AudioOverlayGame extends BaseGame {
    * dropped category chooser burned the full 30s window.
    */
   override onPlayerDropped(sessionId: string): void {
+    this._clearGifSearchState(sessionId);
     const session = this.session;
     if (!session) return;
 
@@ -821,7 +980,9 @@ export default class AudioOverlayGame extends BaseGame {
     session.assignments.delete(sessionId);
     session.votes.delete(sessionId);
     session.votingEligibleVoterIds.delete(sessionId);
-    session.recordingOrder = session.recordingOrder.filter((id) => id !== sessionId);
+    // recordingOrder is left intact: removing an entry would shift
+    // `currentRecorderIndex` onto the wrong player. The turn loop skips ids
+    // with no assignment / no longer active.
 
     // Their entry won't be played back, so votes cast against it are void.
     for (const [voterId, targetId] of [...session.votes.entries()]) {
@@ -829,10 +990,76 @@ export default class AudioOverlayGame extends BaseGame {
     }
   }
 
+  // ── Round-state helpers ───────────────────────────────────────────────────
+
+  private _setRoundSync(type: string, payload: unknown, viewPayload?: unknown): void {
+    this.roundSync = { type, payload, viewPayload, sentAt: Date.now() };
+  }
+
+  /** Cache + broadcast a one-shot phase message (same payload for all). */
+  private _broadcastPhase(type: string, payload: unknown): void {
+    this._setRoundSync(type, payload);
+    this.broadcast(type, payload);
+  }
+
+  private _skipRound(reason: string): void {
+    this._broadcastPhase("round_skipped", { reason });
+  }
+
+  /** GX-03 / GX-05: drop all per-round state left by the previous round. */
+  private _resetRoundState(): void {
+    this.session = null;
+    this.roundSync = null;
+    this._clearGifSearchStates();
+    // The previous round has finished, so its wait timers are all stale (a
+    // leftover category fallback used to null the next round's resolver).
+    for (const i of this._extraIntervals) clearInterval(i);
+    this._extraIntervals = [];
+    for (const t of this._extraTimeouts) clearTimeout(t);
+    this._extraTimeouts = [];
+    // Practice-round clips are never played again.
+    const clipIds = [...this.storedClipIds];
+    this.storedClipIds.clear();
+    if (clipIds.length > 0) {
+      void deleteAudioOverlayClips(clipIds).catch((error) => {
+        console.warn("[AudioOverlay] deleteAudioOverlayClips failed:", error);
+      });
+    }
+  }
+
+  private _gifAssignedPayload(assignment: GifAssignment, mode: AudioOverlayMode) {
+    return {
+      gifUrl: assignment.gifUrl,
+      gifLabel: assignment.gifLabel,
+      originalPicker: assignment.originalPicker,
+      maxClipDurationMs: MAX_RECORDING_CLIP_MS,
+      mode,
+    };
+  }
+
+  /**
+   * GX-02: the display variant of the cached broadcast. A display joining
+   * during playback gets the audio-bearing payload with the intro trimmed to
+   * what is left; once the clip has started we show the GIF without
+   * restarting the audio out of sync.
+   */
+  private _displaySyncPayload(snapshot: RoundSyncSnapshot): unknown {
+    if (snapshot.viewPayload === undefined) return snapshot.payload;
+    if (snapshot.type !== "playback_entry") return snapshot.viewPayload;
+    const view = snapshot.viewPayload as PlaybackViewPayload;
+    const elapsedMs = Math.max(0, Date.now() - snapshot.sentAt);
+    if (elapsedMs < view.introDurationMs) {
+      return { ...view, introDurationMs: view.introDurationMs - elapsedMs };
+    }
+    const { audioBase64: _audio, audioClipPath: _clip, audioMimeType: _mime, ...rest } = view;
+    return { ...rest, introDurationMs: 0 };
+  }
+
   // ── Input handlers ────────────────────────────────────────────────────────
 
-  private _handleCategorySelection(client: Client, category?: string): void {
-    if (!this.session || !category) return;
+  private _handleCategorySelection(client: Client, category: unknown): void {
+    if (!this.session || typeof category !== "string") return;
+    if (this.session.stage !== "category") return;
     // Only the chosen player can pick
     if (client.sessionId !== this.session.categoryChooserId) return;
     // Already chosen
@@ -850,78 +1077,245 @@ export default class AudioOverlayGame extends BaseGame {
     }
   }
 
-  private _handleGifSelection(client: Client, gifUrl?: string, gifLabel?: string): void {
-    if (!this.session || !gifUrl) return;
-    const player = this.room.state.players.get(client.sessionId);
+  private _handleGifSelection(client: Client, gifUrl: unknown): void {
+    const sessionId = client.sessionId;
+    const session = this.session;
+    const reject = (reason: string) => this.send(sessionId, "gif_selection_rejected", { reason });
+    if (!session || session.stage !== "gif_selection") {
+      reject("selection_closed");
+      return;
+    }
+    const player = this.room.state.players.get(sessionId);
     if (!player) return;
-    if (!this.hasMicPermission(player)) return;
+    if (!this.hasMicPermission(player)) {
+      reject("mic_required");
+      return;
+    }
 
-    // Validate that the GIF was shown to this player (initial search or player searches)
-    if (!this.session.allowedGifUrls.has(gifUrl)) return;
-
-    const label = gifLabel ?? "GIF";
+    // G26-3: the GIF must be one the server itself handed out, and its label
+    // always comes from that server-side record — never from the client.
+    if (typeof gifUrl !== "string" || !session.allowedGifs.has(gifUrl)) {
+      reject("unknown_gif");
+      return;
+    }
+    const label = session.allowedGifs.get(gifUrl) ?? DEFAULT_GIF_LABEL;
 
     // Already selected? Overwrite (let them change their mind)
-    this.session.selections.set(client.sessionId, {
-      playerId: client.sessionId,
+    session.selections.set(sessionId, {
+      playerId: sessionId,
       playerName: player.name,
       gifUrl,
       gifLabel: label,
     });
     player.isReady = true;
 
-    this.send(client.sessionId, "gif_selection_confirmed", { gifUrl });
+    this.send(sessionId, "gif_selection_confirmed", { gifUrl });
 
     // Broadcast progress
     this.broadcast("gif_selection_update", {
-      submitted: this.session.selections.size,
+      submitted: session.selections.size,
       total: this._recordingEligiblePlayers().length,
     });
   }
 
   /**
-   * Handle a player's GIF search request. Queries the Klipy API and sends
-   * results back to only the requesting player. Also adds the returned URLs
-   * to allowedGifUrls so they can be selected.
+   * Handle a player's GIF search. Every request gets a `gif_search_results`
+   * reply (with `error` on refusal/failure) so the phone's "Searching…"
+   * always clears (G26-2). Searches are phase-gated, cached per round, and
+   * throttled per player: requests inside the min interval are coalesced so
+   * only the latest query hits the API (G26-3).
    */
-  private async _handleGifSearch(client: Client, query?: string): Promise<void> {
-    if (!this.session || !query) return;
-    const player = this.room.state.players.get(client.sessionId);
-    if (!this.hasMicPermission(player)) return;
-    // Sanitize: trim, cap length, must have content
-    const q = query.trim().slice(0, 80);
-    if (q.length < 2) return;
+  private _handleGifSearch(client: Client, query: unknown): void {
+    const sessionId = client.sessionId;
+    const q = typeof query === "string" ? query.trim().slice(0, GIF_SEARCH_MAX_QUERY_LENGTH) : "";
+    const reply = (payload: { gifs: GifEntry[]; query: string; error?: string }) =>
+      this.send(sessionId, "gif_search_results", payload);
 
-    const results = await fetchKlipyGifs(q);
-    if (!this.session) return; // Room may have disposed during fetch
+    if (q.length < 2) {
+      reply({ gifs: [], query: q, error: "invalid_query" });
+      return;
+    }
+    const session = this.session;
+    if (!session || session.stage !== "gif_selection") {
+      reply({ gifs: [], query: q, error: "search_closed" });
+      return;
+    }
+    if (!this.hasMicPermission(this.room.state.players.get(sessionId))) {
+      reply({ gifs: [], query: q, error: "mic_required" });
+      return;
+    }
 
-    // Register these URLs as valid selections
-    for (const g of results) this.session.allowedGifUrls.add(g.url);
-    this.send(client.sessionId, "gif_search_results", { gifs: results, query: q });
+    const state = this._gifSearchState(sessionId);
+    const cached = session.gifSearchCache.get(q.toLowerCase());
+    if (cached) {
+      state.pending = null; // this is now the latest query — answered
+      reply({ gifs: cached, query: q });
+      return;
+    }
+
+    state.pending = q;
+    this._pumpGifSearch(sessionId);
+  }
+
+  private _gifSearchState(sessionId: string): GifSearchState {
+    let state = this.gifSearchStates.get(sessionId);
+    if (!state) {
+      state = { inFlight: false, lastStartedAt: 0, pending: null, timer: null, count: 0 };
+      this.gifSearchStates.set(sessionId, state);
+    }
+    return state;
+  }
+
+  /** Start the player's pending search if the throttle allows, else schedule it. */
+  private _pumpGifSearch(sessionId: string): void {
+    const state = this.gifSearchStates.get(sessionId);
+    if (!state || state.inFlight || state.timer || state.pending === null) return;
+
+    const waitMs = state.lastStartedAt + GIF_SEARCH_MIN_INTERVAL_MS - Date.now();
+    if (waitMs > 0) {
+      state.timer = setTimeout(() => {
+        state.timer = null;
+        if (this.gifSearchStates.get(sessionId) === state) this._pumpGifSearch(sessionId);
+      }, waitMs);
+      this._extraTimeouts.push(state.timer);
+      return;
+    }
+
+    const query = state.pending;
+    state.pending = null;
+    if (state.count >= GIF_SEARCH_MAX_PER_PLAYER) {
+      this.send(sessionId, "gif_search_results", { gifs: [], query, error: "rate_limited" });
+      return;
+    }
+    state.count += 1;
+    state.inFlight = true;
+    state.lastStartedAt = Date.now();
+
+    void this._runGifSearch(sessionId, query, this.session)
+      .catch((error) => {
+        console.warn("[AudioOverlay] GIF search failed:", error);
+      })
+      .finally(() => {
+        state.inFlight = false;
+        if (this.gifSearchStates.get(sessionId) === state) this._pumpGifSearch(sessionId);
+      });
+  }
+
+  private async _runGifSearch(
+    sessionId: string,
+    query: string,
+    session: SessionData | null,
+  ): Promise<void> {
+    const result = await this._safeGifSearch(query);
+    if (this.isCancelled() || !session || this.session !== session) return;
+
+    const gifs = this._registerAllowedGifs(session, result.gifs);
+    if (result.ok) this._cacheGifSearch(session, query, gifs);
+
+    if (session.stage !== "gif_selection") {
+      this.send(sessionId, "gif_search_results", { gifs: [], query, error: "search_closed" });
+      return;
+    }
+    this.send(
+      sessionId,
+      "gif_search_results",
+      result.ok ? { gifs, query } : { gifs: [], query, error: "search_failed" },
+    );
+  }
+
+  /** Run the GIF backend without ever throwing. */
+  private async _safeGifSearch(query: string): Promise<GifSearchResult> {
+    try {
+      const result = await this.gifSearch(query);
+      if (!result || !Array.isArray(result.gifs)) return { ok: false, gifs: [] };
+      return result;
+    } catch (error) {
+      console.warn(`[AudioOverlay] GIF search threw for "${query}":`, error);
+      return { ok: false, gifs: [] };
+    }
+  }
+
+  /**
+   * Record GIFs shown to players as selectable (URL → sanitised label) and
+   * return the sanitised list that is safe to send to clients.
+   */
+  private _registerAllowedGifs(session: SessionData, gifs: GifEntry[]): GifEntry[] {
+    const safe: GifEntry[] = [];
+    for (const gif of gifs) {
+      if (!gif || !isSafeGifUrl(gif.url)) continue;
+      const label = session.allowedGifs.get(gif.url) ?? sanitizeGifLabel(gif.label);
+      session.allowedGifs.set(gif.url, label);
+      safe.push({ url: gif.url, label });
+    }
+    return safe;
+  }
+
+  private _cacheGifSearch(session: SessionData, query: string, gifs: GifEntry[]): void {
+    const key = query.toLowerCase();
+    session.gifSearchCache.delete(key);
+    if (session.gifSearchCache.size >= GIF_SEARCH_CACHE_MAX_ENTRIES) {
+      const oldest = session.gifSearchCache.keys().next().value;
+      if (oldest !== undefined) session.gifSearchCache.delete(oldest);
+    }
+    session.gifSearchCache.set(key, gifs);
+  }
+
+  private _clearGifSearchState(sessionId: string): void {
+    const state = this.gifSearchStates.get(sessionId);
+    if (!state) return;
+    if (state.timer) clearTimeout(state.timer);
+    this.gifSearchStates.delete(sessionId);
+  }
+
+  private _clearGifSearchStates(): void {
+    for (const state of this.gifSearchStates.values()) {
+      if (state.timer) clearTimeout(state.timer);
+    }
+    this.gifSearchStates.clear();
   }
 
   private async _handleRecordingSubmission(
     client: Client,
-    audioBase64?: string,
-    durationSecs?: number,
+    audioBase64: unknown,
+    durationSecs?: unknown,
+    mimeType?: unknown,
   ): Promise<void> {
-    if (!this.session || !audioBase64) return;
-    const player = this.room.state.players.get(client.sessionId);
-    if (!this.hasMicPermission(player)) return;
+    const sessionId = client.sessionId;
+    const session = this.session;
+    if (!session) return;
+    const reject = (reason: string) => this.send(sessionId, "recording_rejected", { reason });
 
-    const recordingWait = this.session.recordingWait;
-    if (!recordingWait || recordingWait.playerId !== client.sessionId) {
+    if (typeof audioBase64 !== "string" || audioBase64.length === 0) {
+      reject("empty_recording");
+      return;
+    }
+    const player = this.room.state.players.get(sessionId);
+    if (!this.hasMicPermission(player)) {
+      reject("mic_required");
+      return;
+    }
+
+    // A phone that refreshed after submitting may resend its take: confirm
+    // instead of rejecting/ignoring it, so it doesn't hang on "Submitting…".
+    const existing = session.assignments.get(sessionId);
+    if (existing && this._assignmentHasPlayableAudio(existing)) {
+      this.send(sessionId, "recording_submitted", { playerId: sessionId });
+      return;
+    }
+
+    const recordingWait = session.recordingWait;
+    if (!recordingWait || recordingWait.playerId !== sessionId) {
       // Late (post grace) or out-of-turn submission: reject explicitly instead
       // of silently dropping it, so the phone doesn't hang on "Submitting…"
       // until the next phase broadcast (M13 pattern).
-      this.send(client.sessionId, "recording_rejected", { reason: "recording_window_closed" });
+      reject("recording_window_closed");
       return;
     }
 
     // Only accept from the current recorder
     const currentId = this._currentRecorderId();
-    if (client.sessionId !== currentId) {
-      this.send(client.sessionId, "recording_rejected", { reason: "not_your_turn" });
+    if (sessionId !== currentId) {
+      reject("not_your_turn");
       return;
     }
 
@@ -929,58 +1323,84 @@ export default class AudioOverlayGame extends BaseGame {
     // on "Submitting..." forever (the "submissions don't register" playtest
     // bug). Send an explicit rejection so the client can surface an error and
     // let the player re-record.
-    if (audioBase64.length > 2_800_000) {
-      this.send(client.sessionId, "recording_rejected", { reason: "clip_too_large" });
+    if (audioBase64.length > MAX_RECORDING_BASE64_CHARS) {
+      reject("clip_too_large");
       return;
     }
 
-    const assignment = this.session.assignments.get(client.sessionId);
-    if (!assignment) return;
-    if (this._assignmentHasPlayableAudio(assignment)) return;
+    const assignment = existing;
+    if (!assignment) {
+      reject("not_your_turn");
+      return;
+    }
 
     let clipBytes: Buffer | null = null;
     try {
       clipBytes = Buffer.from(audioBase64, "base64");
     } catch {
-      this.send(client.sessionId, "recording_rejected", { reason: "invalid_encoding" });
+      reject("invalid_encoding");
       return;
     }
     if (clipBytes.byteLength === 0) {
-      this.send(client.sessionId, "recording_rejected", { reason: "empty_recording" });
+      reject("empty_recording");
       return;
     }
 
     assignment.audioBase64 = audioBase64;
     assignment.audioClipId = null;
+    assignment.hasAudio = true;
+    // G26-4: remember the real container (iOS records MP4, not WebM).
+    assignment.audioMimeType = resolveRecordingMimeType(mimeType, clipBytes);
     assignment.audioDurationSecs =
-      Number.isFinite(durationSecs) && (durationSecs as number) > 0
-        ? Math.min(MAX_RECORDING_CLIP_MS / 1000, durationSecs as number)
+      typeof durationSecs === "number" && Number.isFinite(durationSecs) && durationSecs > 0
+        ? Math.min(MAX_RECORDING_CLIP_MS / 1000, durationSecs)
         : MAX_RECORDING_CLIP_MS / 1000;
 
-    this.broadcast("recording_submitted", { playerId: client.sessionId });
+    this.broadcast("recording_submitted", { playerId: sessionId });
 
-    this._resolveRecordingWait(client.sessionId, recordingWait.turnToken);
+    this._resolveRecordingWait(sessionId, recordingWait.turnToken);
 
     if (isAudioOverlayObjectStoreEnabled()) {
       void this._offloadRecordingAssignment(assignment, clipBytes);
     }
   }
 
-  private _handleVote(client: Client, targetId?: string): void {
-    if (!this.session || !targetId) return;
-    const player = this.room.state.players.get(client.sessionId);
-    if (!this.hasMicPermission(player)) return;
+  private _handleVote(client: Client, targetId: unknown): void {
+    const sessionId = client.sessionId;
+    const session = this.session;
+    if (!session) return;
+    const reject = (reason: string) => this.send(sessionId, "vote_rejected", { reason });
+
+    // A repeat (e.g. after a refresh) re-confirms the recorded vote.
+    const existingVote = session.votes.get(sessionId);
+    if (existingVote !== undefined) {
+      this.send(sessionId, "vote_confirmed", { targetId: existingVote });
+      return;
+    }
+    if (session.stage !== "voting") {
+      reject("voting_closed");
+      return;
+    }
+    const player = this.room.state.players.get(sessionId);
     const eligibleVoterIds = new Set(this._currentVotingEligibleVoterIds());
-    if (eligibleVoterIds.size === 0 || !eligibleVoterIds.has(client.sessionId)) return;
-    if (targetId === client.sessionId) return; // can't vote for self
-    if (this.session.votes.has(client.sessionId)) return; // already voted
+    if (!this.hasMicPermission(player) || !eligibleVoterIds.has(sessionId)) {
+      reject("not_eligible");
+      return;
+    }
+    if (typeof targetId !== "string" || targetId === sessionId) {
+      reject("invalid_target"); // can't vote for self
+      return;
+    }
     const targetAssignment = this._playableAssignments().find(
       (assignment) => assignment.playerId === targetId,
     );
-    if (!targetAssignment) return;
+    if (!targetAssignment) {
+      reject("invalid_target");
+      return;
+    }
 
-    this.session.votes.set(client.sessionId, targetId);
-    this.send(client.sessionId, "vote_confirmed", { targetId });
+    session.votes.set(sessionId, targetId);
+    this.send(sessionId, "vote_confirmed", { targetId });
 
     this.broadcast("vote_count_update", {
       votesIn: this._votesInCount(),
@@ -993,7 +1413,10 @@ export default class AudioOverlayGame extends BaseGame {
     clipBytes: Buffer,
   ): Promise<void> {
     try {
-      const stored = await storeAudioOverlayClip(clipBytes, "audio/webm");
+      const stored = await storeAudioOverlayClip(
+        clipBytes,
+        assignment.audioMimeType ?? DEFAULT_AUDIO_MIME_TYPE,
+      );
       if (!stored) return;
 
       if (!this.session || this.isCancelled()) {
@@ -1053,6 +1476,7 @@ export default class AudioOverlayGame extends BaseGame {
         audioBase64: "",
         audioClipId: null,
         audioDurationSecs: 0,
+        hasAudio: false,
       });
 
       order.push(assigneeId);
@@ -1102,12 +1526,15 @@ export default class AudioOverlayGame extends BaseGame {
         resolve();
         return;
       }
-      if (this.session) {
-        this.session.categoryResolve = resolve;
+      const session = this.session;
+      if (session) {
+        session.categoryResolve = resolve;
       }
       const fallback = setTimeout(() => {
-        if (this.session) {
-          this.session.categoryResolve = null;
+        // GX-05: only clear OUR resolver — a stale fallback must never null
+        // a later round's category wait.
+        if (session && session.categoryResolve === resolve) {
+          session.categoryResolve = null;
         }
         resolve();
       }, timeoutMs);
@@ -1124,6 +1551,7 @@ export default class AudioOverlayGame extends BaseGame {
         );
         if (allSelected) {
           clearInterval(check);
+          clearTimeout(fallback);
           resolve();
         }
       }, 300);
@@ -1190,6 +1618,7 @@ export default class AudioOverlayGame extends BaseGame {
         );
         if (allVoted) {
           clearInterval(check);
+          clearTimeout(fallback);
           resolve();
         }
       }, 200);
@@ -1204,18 +1633,7 @@ export default class AudioOverlayGame extends BaseGame {
 
   // ── Scoring ───────────────────────────────────────────────────────────────
 
-  private _computeResults(): {
-    winner: string | null;
-    scores: Record<string, number>;
-    category: string;
-    entries: {
-      playerId: string;
-      playerName: string;
-      gifUrl: string;
-      gifLabel: string;
-      voteCount: number;
-    }[];
-  } {
+  private _computeResults(): RoundResults {
     if (!this.session)
       return { winner: null, scores: {}, category: "any", entries: [] };
 
@@ -1272,8 +1690,16 @@ export default class AudioOverlayGame extends BaseGame {
     };
   }
 
+  /**
+   * G26-1: `hasAudio` is the source of truth — base64 audio is released
+   * after playback, which used to make every entry unvotable / unscored.
+   */
   private _assignmentHasPlayableAudio(assignment: GifAssignment): boolean {
-    return assignment.audioBase64.length > 0 || assignment.audioClipId !== null;
+    return (
+      assignment.hasAudio === true ||
+      assignment.audioBase64.length > 0 ||
+      assignment.audioClipId !== null
+    );
   }
 
   private _playableAssignments(): GifAssignment[] {
@@ -1291,28 +1717,7 @@ export default class AudioOverlayGame extends BaseGame {
   private _buildPlaybackEntryPayloads(
     entry: GifAssignment,
     audioDurationMs: number,
-  ): {
-    viewScreen: {
-      playerId: string;
-      playerName: string;
-      gifUrl: string;
-      gifLabel: string;
-      audioBase64?: string;
-      audioClipPath?: string;
-      audioDurationMs: number;
-      introDurationMs: number;
-      postDurationMs: number;
-    };
-    player: {
-      playerId: string;
-      playerName: string;
-      gifUrl: string;
-      gifLabel: string;
-      audioDurationMs: number;
-      introDurationMs: number;
-      postDurationMs: number;
-    };
-  } {
+  ): { viewScreen: PlaybackViewPayload; player: PlaybackPlayerPayload } {
     const common = {
       playerId: entry.playerId,
       playerName: entry.playerName,
@@ -1322,16 +1727,17 @@ export default class AudioOverlayGame extends BaseGame {
       introDurationMs: PLAYBACK_INTRO_MS,
       postDurationMs: PLAYBACK_POST_ENTRY_MS,
     };
-    return {
-      viewScreen: {
-        ...common,
-        audioBase64: entry.audioBase64 || undefined,
-        audioClipPath: entry.audioClipId
-          ? buildAudioOverlayClipProxyPath(entry.audioClipId)
-          : undefined,
-      },
-      player: common,
-    };
+    const viewScreen: PlaybackViewPayload = { ...common };
+    if (entry.audioClipId) {
+      viewScreen.audioClipPath = buildAudioOverlayClipProxyPath(entry.audioClipId);
+    } else if (entry.audioBase64) {
+      viewScreen.audioBase64 = entry.audioBase64;
+    }
+    if (viewScreen.audioClipPath || viewScreen.audioBase64) {
+      // G26-4: tell the TV the real container instead of assuming WebM.
+      viewScreen.audioMimeType = entry.audioMimeType ?? DEFAULT_AUDIO_MIME_TYPE;
+    }
+    return { viewScreen, player: common };
   }
 
   private _eligibleVotersForEntries(entries: GifAssignment[]) {
