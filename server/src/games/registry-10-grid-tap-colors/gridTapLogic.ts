@@ -5,6 +5,8 @@
  * Extracted for unit testing — no Colyseus/room dependencies.
  */
 
+import { seededRng, stringSeed } from "../../utils/rng";
+
 // ── Grid colors ──────────────────────────────────────────────────────────────
 
 /** The palette of colors available to assign to phones in the grid. */
@@ -20,6 +22,20 @@ export const GRID_COLORS = [
 ] as const;
 
 export type GridColor = (typeof GRID_COLORS)[number];
+
+/**
+ * G10-1: head-to-head lane colours. With 2/4 racers per turn each racer owns
+ * one lane (a contiguous block of phones, `PhoneAssignment.groupIndex`); the
+ * lane's phones are colour-coded on the TV and every light a racer chases is
+ * shown in their lane colour, so concurrent racers can tell their lights
+ * apart. Four maximally distinct hues from the palette.
+ */
+export const LANE_COLORS: readonly GridColor[] = [
+  "#ef4444", // red
+  "#3b82f6", // blue
+  "#22c55e", // green
+  "#a855f7", // purple
+];
 
 // ── Concurrency grouping ─────────────────────────────────────────────────────
 
@@ -51,6 +67,11 @@ export interface PhoneAssignment {
 /**
  * Assign grid phones across player groups.
  *
+ * With `groupCount > 1` (head-to-head) the phones are split into contiguous
+ * lanes (`groupIndex`), one per concurrent racer, and coloured by lane so the
+ * TV's placement grid shows each racer's block. Solo play keeps one colour
+ * per phone.
+ *
  * @param phoneIds   All phone session IDs that form the grid.
  * @param groupCount How many groups to split into (1, 2, or 4).
  * @returns A flat array of PhoneAssignments.
@@ -60,12 +81,37 @@ export function assignPhones(
   groupCount: number,
 ): PhoneAssignment[] {
   const phonesPerGroup = Math.ceil(phoneIds.length / groupCount);
-  return phoneIds.map((phoneId, idx) => ({
-    phoneId,
-    displayNumber: idx + 1,
-    color: GRID_COLORS[idx % GRID_COLORS.length],
-    groupIndex: Math.floor(idx / phonesPerGroup),
-  }));
+  return phoneIds.map((phoneId, idx) => {
+    const groupIndex = Math.floor(idx / phonesPerGroup);
+    return {
+      phoneId,
+      displayNumber: idx + 1,
+      color: groupCount > 1
+        ? LANE_COLORS[groupIndex % LANE_COLORS.length]
+        : GRID_COLORS[idx % GRID_COLORS.length],
+      groupIndex,
+    };
+  });
+}
+
+/**
+ * Pick the next phone a racer must tap (G10-1 / G10-3). Targets are chosen
+ * one at a time from the phones that are tappable right now, so a phone whose
+ * owner disconnected or dropped is never lit, and concurrent racers are
+ * never sent to the same phone. Avoids repeating `previous` when another
+ * candidate exists.
+ *
+ * @returns The chosen phone index, or -1 when no candidate is available.
+ */
+export function pickNextTarget(
+  candidates: number[],
+  previous: number,
+  rngFn: () => number,
+): number {
+  if (candidates.length === 0) return -1;
+  const pool = candidates.length > 1 ? candidates.filter((c) => c !== previous) : candidates;
+  const choices = pool.length > 0 ? pool : candidates;
+  return choices[Math.min(choices.length - 1, Math.floor(rngFn() * choices.length))];
 }
 
 /**
@@ -195,13 +241,14 @@ export interface ColorSequenceStep {
  *
  * @param phoneCount  Number of phones in the grid.
  * @param length      How many steps in the sequence.
- * @param rngFn       Optional RNG function returning [0,1). Defaults to Math.random.
+ * @param rngFn       Optional RNG function returning [0,1). Defaults to a
+ *                    seeded RNG (convention: never `Math.random`).
  * @returns Array of sequence steps.
  */
 export function generateColorSequence(
   phoneCount: number,
   length: number,
-  rngFn: () => number = Math.random,
+  rngFn: () => number = seededRng(stringSeed(`color-seq:${phoneCount}:${length}`)),
 ): ColorSequenceStep[] {
   const sequence: ColorSequenceStep[] = [];
   for (let i = 0; i < length; i++) {

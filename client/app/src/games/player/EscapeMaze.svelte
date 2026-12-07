@@ -7,18 +7,18 @@
    * - Team: shake phone to move in your assigned direction
    *
    * Server messages listened:
-   *   maze_mode, maze_role, maze_generated, maze_move_ok, maze_wall_bump,
-   *   maze_team_moved, maze_you_escaped, maze_player_escaped,
-   *   maze_team_escaped, maze_positions, maze_team_positions, maze_timer
+   *   maze_mode, maze_role, maze_generated, maze_wall_bump,
+   *   maze_you_escaped, maze_timer
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
-  import type { PlayerState } from "../../../../shared/types";
+  import type { PlayerState, RoomState } from "../../../../shared/types";
   import { isMotionPermissionGrantedThisSession } from "../../lib/permissions";
   import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
   export let me: PlayerState | undefined;
+  export let state: RoomState | undefined = undefined;
 
   type PermissionAwarePlayer = PlayerState & {
     motionPermission?: string;
@@ -47,7 +47,11 @@
 
   // ── Mode state ──────────────────────────────────────────────────
 
-  let gameMode: "individual" | "team" = "individual";
+  // G04-2: start from the replicated resolved mode (the old one-shot
+  // `maze_mode` broadcast fired before this component mounted), then follow
+  // maze_role / maze_mode.
+  let gameMode: "individual" | "team" =
+    state?.resolvedGameMode === "team" ? "team" : "individual";
 
   // ── Team state ──────────────────────────────────────────────────
 
@@ -85,14 +89,9 @@
   }
 
   onMount(() => {
-    // S52 (theme #1): if we (re)joined mid-round the one-shot maze_* broadcasts
-    // already fired, so ask the server to replay the round state or the phone
-    // would sit on "Generating maze..." for the rest of the round.
-    requestRoundState(room);
-
     listen("maze_mode", (msg) => {
-      gameMode = msg.mode;
-      if (msg.mode !== "team") {
+      gameMode = msg?.mode === "team" ? "team" : "individual";
+      if (gameMode !== "team") {
         motionBlockedMsg = "";
       }
     });
@@ -100,10 +99,14 @@
     listen("maze_role", (msg) => {
       if (msg.mode === "team") {
         gameMode = "team";
-        teamId = msg.teamId;
-        myDirection = msg.direction;
-        teamMembers = msg.teamMembers;
-        if (motionGranted) {
+        // G04-2: a sync for a player without a team carries no roster —
+        // never hand `undefined` to the {#each} below.
+        teamId = typeof msg.teamId === "number" ? msg.teamId : -1;
+        myDirection = typeof msg.direction === "string" ? msg.direction : "";
+        teamMembers = Array.isArray(msg.teamMembers) ? msg.teamMembers : [];
+        if (teamId < 0) {
+          stopShakeDetection();
+        } else if (motionGranted) {
           motionBlockedMsg = "";
           startShakeDetection();
         } else {
@@ -111,6 +114,9 @@
         }
       } else {
         gameMode = "individual";
+        teamId = -1;
+        motionBlockedMsg = "";
+        stopShakeDetection();
       }
       subPhase = "playing";
     });
@@ -122,20 +128,12 @@
       subPhase = "playing";
     });
 
-    listen("maze_move_ok", () => {
-      // Position updates are tracked server-side; the client no longer renders them.
-    });
-
     listen("maze_wall_bump", () => {
       wallBumpFeedback = true;
       if (wallBumpTimeout) clearTimeout(wallBumpTimeout);
       wallBumpTimeout = setTimeout(() => {
         wallBumpFeedback = false;
       }, 200);
-    });
-
-    listen("maze_team_moved", () => {
-      // Position updates are tracked server-side; the client no longer renders them.
     });
 
     listen("maze_you_escaped", (msg) => {
@@ -155,6 +153,12 @@
         stopShakeDetection();
       }
     });
+
+    // S52 (theme #1): if we (re)joined mid-round the one-shot maze_* broadcasts
+    // already fired, so ask the server to replay the round state or the phone
+    // would sit on "Generating maze..." for the rest of the round. Sent after
+    // the listeners above are registered.
+    requestRoundState(room);
   });
 
   onDestroy(() => {
@@ -167,6 +171,11 @@
   });
 
   // ── D-pad movement (individual mode) ────────────────────────────
+
+  function sendShake() {
+    if (escaped || subPhase !== "playing" || teamId < 0) return;
+    room.send("game_input", { action: "shake" });
+  }
 
   function sendMove(direction: string) {
     if (escaped || subPhase !== "playing") return;
@@ -247,7 +256,7 @@
 
     // Detect a sharp acceleration spike
     if (magnitude > SHAKE_THRESHOLD && magnitude - lastAccelMagnitude > SHAKE_THRESHOLD * 0.5) {
-      room.send("game_input", { action: "shake" });
+      sendShake();
     }
 
     lastAccelMagnitude = magnitude;
@@ -269,7 +278,7 @@
 
 {:else if subPhase === "escaped"}
   <!-- Escaped! -->
-  <div class="flex-1 flex flex-col items-center justify-center p-6 bg-gradient-to-b from-green-900/30 to-gray-900" style="--game-accent: #10b981; --game-accent-strong: #059669;">
+  <div class="flex-1 flex flex-col items-center justify-center p-6 bg-gradient-to-b from-green-900/30 to-transparent" style="--game-accent: #10b981; --game-accent-strong: #059669;">
     <div class="text-6xl mb-4">&#x1f3c6;</div>
     <h2 class="text-3xl font-black text-green-400 mb-2">ESCAPED!</h2>
     <p class="text-app-secondary text-lg">
@@ -329,6 +338,14 @@
     </div>
   </div>
 
+{:else if subPhase === "playing" && gameMode === "team" && teamId < 0}
+  <!-- Team mode, but this phone has no team this round (G04-2) -->
+  <div class="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center" style="--game-accent: #10b981; --game-accent-strong: #059669;" data-testid="maze-team-spectator">
+    <p class="text-lg font-bold text-app-primary">Watching this round</p>
+    <p class="text-sm text-app-muted">Follow the teams on the big screen.</p>
+    <p class="text-2xl font-mono font-black {timeLeftSecs < 10 ? 'text-red-400' : 'text-app-primary'}">{timeLeftSecs}</p>
+  </div>
+
 {:else if subPhase === "playing" && gameMode === "team"}
   <!-- Team mode: shake controls -->
   <div class="flex-1 flex flex-col select-none" style="--game-accent: #10b981; --game-accent-strong: #059669;" data-testid="maze-team">
@@ -351,8 +368,8 @@
     <!-- Direction role display -->
     <div class="flex-1 flex flex-col items-center justify-center gap-6 p-6">
       <!-- Big direction indicator -->
-      <div class="w-32 h-32 rounded-full bg-indigo-600/30 border-4 border-indigo-500 flex items-center justify-center">
-        <span class="text-5xl font-black text-indigo-300">{directionEmoji}</span>
+      <div class="w-32 h-32 rounded-full bg-app-surface-alt border-4 border-game-accent flex items-center justify-center">
+        <span class="text-5xl font-black text-game-accent">{directionEmoji}</span>
       </div>
 
       <div class="text-center">
@@ -370,13 +387,12 @@
 
       <!-- Manual shake button (fallback / desktop) -->
       <button
-        class="px-8 py-4 rounded-2xl text-lg shadow-lg transition-transform
-          {motionGranted
-            ? 'bg-game-accent hover:bg-game-accent-strong font-bold active:scale-95'
-            : 'bg-app-surface-alt text-app-faint cursor-not-allowed font-semibold'}"
+        class="btn btn-lg px-8 {motionGranted
+            ? 'bg-game-accent hover:bg-game-accent-strong'
+            : 'btn-secondary'}"
         style="touch-action:manipulation"
-        on:touchstart|preventDefault={() => room.send("game_input", { action: "shake" })}
-        on:click={() => room.send("game_input", { action: "shake" })}
+        on:touchstart|preventDefault={sendShake}
+        on:click={sendShake}
         disabled={!motionGranted}
       >
         SHAKE ({directionLabel})

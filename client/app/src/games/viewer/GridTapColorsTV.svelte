@@ -29,6 +29,12 @@
     litColor: string;
   }
 
+  interface Lane {
+    playerId: string;
+    playerName: string;
+    color: string | null;
+  }
+
   interface PlayerProgress {
     playerId: string;
     playerName: string;
@@ -40,6 +46,7 @@
     averageTapTimeMs?: number;
     fastestTapTimeMs?: number;
     timedOut?: boolean;
+    color?: string | null;
   }
 
   let subPhase: SubPhase = "setup";
@@ -47,6 +54,10 @@
   let totalTaps = 10;
   let gridLayout = { cols: 2, rows: 1 };
   let currentRound = 0;
+  /** Racers per turn: 1 = solo, 2/4 = head-to-head lanes (G10-1). */
+  let concurrentPlayers = 1;
+  let isPractice = false;
+  let announceLanes: Lane[] = [];
 
   let announcePlayerNames: string[] = [];
   let announceCountdown = 10;
@@ -76,8 +87,10 @@
       groupIndex: number;
     }>;
     totalTaps: number;
+    concurrentPlayers?: number;
     gridLayout?: { cols: number; rows: number };
   }) {
+    concurrentPlayers = data.concurrentPlayers ?? 1;
     phones = data.phoneAssignments.map((assignment) => ({
       ...assignment,
       lit: false,
@@ -92,8 +105,9 @@
     subPhase = "waiting_admin";
   }
 
-  function onRoundStart(data: { round: number; totalTaps: number }) {
+  function onRoundStart(data: { round: number; totalTaps: number; practice?: boolean }) {
     currentRound = data.round;
+    isPractice = !!data.practice;
     totalTaps = data.totalTaps;
     groupResults = [];
     playerProgressMap = new Map();
@@ -104,10 +118,12 @@
   function onPlayerAnnounce(data: {
     groupIndex: number;
     playerNames: string[];
+    lanes?: Lane[];
     readyDurationMs: number;
     gridLayout?: { cols: number; rows: number };
   }) {
     announcePlayerNames = data.playerNames;
+    announceLanes = data.lanes ?? [];
     if (data.gridLayout) gridLayout = data.gridLayout;
     announceCountdown = Math.ceil(data.readyDurationMs / 1000);
     clearAnnounceTimer();
@@ -120,7 +136,7 @@
     subPhase = "player_announce";
   }
 
-  function onGroupStart(data: { playerIds: string[]; playerNames: string[] }) {
+  function onGroupStart(data: { playerIds: string[]; playerNames: string[]; lanes?: Lane[] }) {
     clearAnnounceTimer();
     activePlayerNames = data.playerNames;
     playerProgressMap = new Map(
@@ -133,6 +149,7 @@
           totalTaps,
           lastTapTimeMs: 0,
           completed: false,
+          color: data.lanes?.find((lane) => lane.playerId === playerId)?.color ?? null,
         },
       ]),
     );
@@ -203,8 +220,9 @@
     subPhase = "group_results";
   }
 
-  function onRoundScores(data: { scores: Record<string, number> }) {
+  function onRoundScores(data: { scores: Record<string, number>; practice?: boolean }) {
     roundScores = data.scores;
+    isPractice = !!data.practice;
     subPhase = "round_scores";
   }
 
@@ -239,7 +257,9 @@
   <div class="mb-4 flex items-center justify-between">
     <div>
       <h1 class="text-2xl font-black text-cyan-400">Grid Tap Colors</h1>
-      <p class="text-sm text-app-faint">Sequential speed round{currentRound > 0 ? ` • Round ${currentRound}` : ""}</p>
+      <p class="text-sm text-app-faint">
+        {concurrentPlayers > 1 ? "Head-to-head speed round" : "Sequential speed round"}{isPractice ? " • Practice" : currentRound > 0 ? ` • Round ${currentRound}` : ""}
+      </p>
     </div>
     {#if musicPlaying}
       <span class="text-xs text-app-dim">♪ Ouroboros</span>
@@ -269,9 +289,20 @@
       {:else if subPhase === "player_announce"}
         <div class="space-y-6 text-center">
           <p class="text-xs uppercase tracking-widest text-app-faint">Up Next</p>
-          {#each announcePlayerNames as name}
-            <div class="rounded-2xl border-2 border-cyan-500/40 bg-cyan-500/20 px-8 py-3 text-3xl font-black text-cyan-400">{name}</div>
+          {#each announcePlayerNames as name, i}
+            {@const laneColor = announceLanes[i]?.color}
+            {#if laneColor}
+              <div class="flex items-center justify-center gap-3 rounded-2xl border-2 bg-app-surface-alt px-8 py-3 text-3xl font-black text-app-primary" style="border-color: {laneColor}">
+                <span class="inline-block h-6 w-6 rounded-full" style="background: {laneColor}"></span>
+                {name}
+              </div>
+            {:else}
+              <div class="rounded-2xl border-2 border-cyan-500/40 bg-cyan-500/20 px-8 py-3 text-3xl font-black text-cyan-400">{name}</div>
+            {/if}
           {/each}
+          {#if announceLanes.some((lane) => lane.color)}
+            <p class="text-app-secondary">Each racer taps only the phones lit in their colour</p>
+          {/if}
           <p class="text-6xl font-black text-app-primary">{announceCountdown}</p>
           <p class="text-app-muted">Get in position at the grid</p>
         </div>
@@ -302,7 +333,7 @@
                 transform: {phone.lit ? 'scale(1.05)' : 'scale(1)'};
               "
             >
-              <span class="text-2xl font-black" style="color: {phone.lit ? 'white' : phone.color}">{phone.displayNumber}</span>
+              <span class="text-2xl font-black" style="color: {phone.lit ? '#0a0a0a' : phone.color}">{phone.displayNumber}</span>
             </div>
           {/each}
         </div>
@@ -316,11 +347,16 @@
           {#each progressEntries as progress}
             <div class="mb-2 rounded-lg bg-app-surface-alt p-3">
               <div class="mb-1 flex items-center justify-between">
-                <span class="text-sm font-bold text-app-primary">{progress.playerName}</span>
+                <span class="flex items-center gap-2 text-sm font-bold text-app-primary">
+                  {#if progress.color}
+                    <span class="inline-block h-3 w-3 rounded-full" style="background: {progress.color}"></span>
+                  {/if}
+                  {progress.playerName}
+                </span>
                 <span class="text-xs text-app-muted">{progress.tapCount}/{progress.totalTaps}</span>
               </div>
               <div class="h-2 overflow-hidden rounded-full bg-app-surface-dim">
-                <div class="h-full rounded-full bg-cyan-500 transition-all duration-150" style="width: {progress.totalTaps > 0 ? (progress.tapCount / progress.totalTaps) * 100 : 0}%"></div>
+                <div class="h-full rounded-full bg-cyan-500 transition-all duration-150" style="width: {progress.totalTaps > 0 ? (progress.tapCount / progress.totalTaps) * 100 : 0}%; {progress.color ? `background: ${progress.color}` : ''}"></div>
               </div>
               {#if progress.lastTapTimeMs > 0}
                 <p class="mt-1 text-xs text-app-faint">Last press: {progress.lastTapTimeMs}ms</p>
@@ -346,7 +382,7 @@
 
       {#if subPhase === "round_scores"}
         <div>
-          <p class="mb-2 text-xs uppercase tracking-widest text-app-faint">Round Scores</p>
+          <p class="mb-2 text-xs uppercase tracking-widest text-app-faint">{isPractice ? "Practice — no points" : "Round Scores"}</p>
           {#each sortedPlayers as player}
             <div class="mb-1 flex items-center justify-between rounded-lg bg-app-surface-alt px-3 py-2">
               <div class="flex items-center gap-2 text-sm text-app-primary">
@@ -354,7 +390,7 @@
                 <span>{player.name}</span>
               </div>
               <div class="text-right">
-                {#if roundScores[player.id] !== undefined}
+                {#if !isPractice && roundScores[player.id] !== undefined}
                   <span class="text-xs font-bold text-cyan-400">+{roundScores[player.id]}</span>
                 {/if}
                 <span class="ml-2 text-xs text-app-muted">{player.score}</span>

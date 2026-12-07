@@ -14,7 +14,7 @@
    *   potato_result, round_skipped
    *
    * Client actions sent:
-   *   { action: "potato_accept" }
+   *   { action: "potato_accept", passNumber }
    *   { action: "potato_vote", targetId }
    */
   import { onMount, onDestroy } from "svelte";
@@ -55,6 +55,24 @@
   let targetName = "";
   let passNumber = 0;
   let lastAcceptorName = "";
+
+  // G07-1: the server ignores an accept within MIN_PASS_INTERVAL_MS of the
+  // target being shown, and one naming a pass that already happened. Mirror
+  // that here so a double-tap can't fire a second accept, and re-enable the
+  // button if the server didn't move the potato on.
+  const MIN_PASS_INTERVAL_MS = 1200;
+  const ACCEPT_RETRY_MS = 2000;
+  let acceptLocked = false;
+  let acceptLockTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function lockAccept(ms: number) {
+    acceptLocked = true;
+    if (acceptLockTimer) clearTimeout(acceptLockTimer);
+    acceptLockTimer = setTimeout(() => {
+      acceptLocked = false;
+      acceptLockTimer = null;
+    }, ms);
+  }
 
   // ── Explosion state ────────────────────────────────────────────
 
@@ -97,13 +115,15 @@
 
   function clearAllTimers() {
     if (votingTimer) { clearInterval(votingTimer); votingTimer = null; }
+    if (acceptLockTimer) { clearTimeout(acceptLockTimer); acceptLockTimer = null; }
   }
 
   // ── Actions ────────────────────────────────────────────────────
 
   function acceptPotato() {
-    if (subPhase !== "i_am_potato") return;
-    room.send("game_input", { action: "potato_accept" });
+    if (subPhase !== "i_am_potato" || acceptLocked) return;
+    lockAccept(ACCEPT_RETRY_MS);
+    room.send("game_input", { action: "potato_accept", passNumber });
   }
 
   function castVote(tid: string) {
@@ -117,7 +137,6 @@
   function onPotatoRoundStart(data: {
     potatoDeviceId: string;
     potatoDeviceName: string;
-    timerDurationMs: number;
   }) {
     // Reset round state
     roundSkipped = false;
@@ -147,6 +166,7 @@
     targetName = data.targetName;
     passNumber = data.passNumber;
     subPhase = "i_am_potato";
+    lockAccept(MIN_PASS_INTERVAL_MS + 100);
   }
 
   function onPotatoAccepted(data: {
@@ -248,11 +268,6 @@
   // ── Lifecycle ──────────────────────────────────────────────────
 
   onMount(() => {
-    // M21 (theme #1): if this phone remounted mid-round (page refresh), the
-    // one-shot broadcasts already fired. Ask the server to re-send the current
-    // sub-phase so we don't sit on "waiting" for the rest of the round.
-    requestRoundState(room);
-
     unsubs = [
       room.onMessage("potato_round_start", onPotatoRoundStart),
       room.onMessage("potato_show_target", onPotatoShowTarget),
@@ -265,6 +280,11 @@
       room.onMessage("potato_result", onPotatoResult),
       room.onMessage("round_skipped", onRoundSkipped),
     ];
+
+    // M21 (theme #1): if this phone remounted mid-round (page refresh), the
+    // one-shot broadcasts already fired. Ask the server to re-send the current
+    // sub-phase so we don't sit on "waiting" for the rest of the round.
+    requestRoundState(room);
   });
 
   onDestroy(() => {
@@ -325,9 +345,10 @@
       {/if}
 
       <button
-        class="w-full py-5 rounded-xl text-xl font-black bg-yellow-500 text-black
-          active:bg-yellow-400 active:scale-95 transition-all shadow-lg shadow-yellow-500/30"
+        class="btn btn-warning btn-lg btn-block py-5 text-xl font-black"
         on:click={acceptPotato}
+        disabled={acceptLocked}
+        data-testid="potato-accept"
       >
         I'M {targetName.toUpperCase()} — I HAVE IT!
       </button>

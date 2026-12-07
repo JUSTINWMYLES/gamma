@@ -8,13 +8,15 @@
    * Server messages listened:
    *   maze_mode, maze_generated, maze_teams, maze_positions,
    *   maze_team_positions, maze_player_escaped, maze_team_escaped, maze_timer
+   *
+   * Display-only: never sends. After a mid-round (re)join the server pushes
+   * the round snapshot to this screen (GX-02).
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
-  import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
   export let state: RoomState;
@@ -43,7 +45,19 @@
 
   // ── State ───────────────────────────────────────────────────────
 
-  let gameMode: "individual" | "team" = "individual";
+  // G04-1: the mode comes from the replicated `resolvedGameMode` (the
+  // one-shot `maze_mode` broadcast fired before this component mounted);
+  // `maze_mode` from the server snapshot is only a fallback.
+  let syncedMode: "individual" | "team" = "individual";
+  $: gameMode = (state.resolvedGameMode === "team" || state.resolvedGameMode === "individual"
+    ? state.resolvedGameMode
+    : syncedMode) as "individual" | "team";
+
+  // One stable colour per player, shared by the canvas avatar and the
+  // sidebar dot (they used to be indexed differently and didn't match).
+  $: playerColorById = new Map(
+    [...state.players.keys()].map((id, i) => [id, PLAYER_COLORS[i % PLAYER_COLORS.length]]),
+  );
   let mazeWidth = 0;
   let mazeHeight = 0;
   let startX = 0;
@@ -151,12 +165,8 @@
     ctx = canvas.getContext("2d")!;
     animFrame = requestAnimationFrame(draw);
 
-    // S52 (theme #1): a TV that refreshes mid-round missed the one-shot maze_*
-    // broadcasts; ask the server to replay the maze so the canvas isn't blank.
-    requestRoundState(room);
-
     unsubs.push(room.onMessage("maze_mode", (msg) => {
-      gameMode = msg.mode;
+      syncedMode = msg?.mode === "team" ? "team" : "individual";
     }));
 
     unsubs.push(room.onMessage("maze_generated", (msg) => {
@@ -171,15 +181,15 @@
     }));
 
     unsubs.push(room.onMessage("maze_teams", (msg) => {
-      teams = msg.teams;
+      teams = Array.isArray(msg?.teams) ? msg.teams : [];
     }));
 
     unsubs.push(room.onMessage("maze_positions", (msg) => {
-      playerPositions = msg.positions;
+      playerPositions = Array.isArray(msg?.positions) ? msg.positions : [];
     }));
 
     unsubs.push(room.onMessage("maze_team_positions", (msg) => {
-      teamPositions = msg.teams;
+      teamPositions = Array.isArray(msg?.teams) ? msg.teams : [];
     }));
 
     unsubs.push(room.onMessage("maze_player_escaped", (msg) => {
@@ -284,7 +294,7 @@
 
         const px = p.x * tileSize + tileSize / 2;
         const py = p.y * tileSize + tileSize / 2;
-        const color = PLAYER_COLORS[i % PLAYER_COLORS.length];
+        const color = playerColorById.get(p.id) ?? PLAYER_COLORS[i % PLAYER_COLORS.length];
         const radius = tileSize * 0.35;
 
         // Player circle
@@ -395,7 +405,7 @@
           <li class="flex items-center gap-2 rounded px-2 py-1">
             <span
               class="w-3 h-3 rounded-full flex-shrink-0"
-              style="background:{PLAYER_COLORS[i % PLAYER_COLORS.length]}"
+              style="background:{playerColorById.get(p.id) ?? PLAYER_COLORS[i % PLAYER_COLORS.length]}"
             ></span>
             <PlayerIcon player={p} size={20} />
             <span class="flex-1 text-sm truncate text-app-primary">{p.name}</span>

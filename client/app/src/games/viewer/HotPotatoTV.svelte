@@ -11,6 +11,9 @@
    *   potato_round_start, potato_accepted,
    *   potato_exploded, potato_vote_start, potato_vote_update,
    *   potato_result, round_skipped
+   *
+   * Display-only: never sends. After a mid-round (re)join the server pushes
+   * the current sub-phase snapshot to this screen (GX-02).
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
@@ -83,7 +86,6 @@
   function onPotatoRoundStart(data: {
     potatoDeviceId: string;
     potatoDeviceName: string;
-    timerDurationMs: number;
   }) {
     subPhase = "active";
     roundSkipped = false;

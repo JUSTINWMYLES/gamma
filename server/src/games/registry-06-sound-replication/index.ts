@@ -5,7 +5,9 @@
  *
  * Game Rules
  * ──────────
- * - The TV plays a short target sound (e.g., whoosh.flac).
+ * - The TV plays a short target sound (e.g., whoosh.flac). Without a TV the
+ *   phones play it themselves (G06-4), and any phone can replay it while
+ *   nobody is recording.
  * - Players take turns listening, then recording their best imitation.
  * - Each player gets a prepare phase, countdown, recording window, and
  *   optional retry before submitting.
@@ -18,8 +20,9 @@
  * Scoring
  * ───────
  * - Similarity score (0–100) mapped to points:  score * 10
- * - Bonus for closest match:                    +200
- * - Participation bonus:                         +50
+ * - Bonus for closest (non-zero) match:         +200
+ * - Participation bonus (valid recording only): +50
+ * - No recording submitted:                       0
  *
  * Audio Analysis (simplified for MVP)
  * ────────────────────────────────────
@@ -82,7 +85,7 @@ const POINTS_PER_SIMILARITY = 10;
 /** Bonus for the closest match. */
 const BEST_MATCH_BONUS = 200;
 
-/** Participation bonus for submitting an attempt. */
+/** Participation bonus for submitting a valid recording (G06-5). */
 const PARTICIPATION_BONUS = 50;
 
 // ── Target sound features (pre-computed characteristics for whoosh.flac) ──────
@@ -115,16 +118,23 @@ const TARGET_FEATURES = {
   energyVariability: 0.45,
 };
 
+/** Id of the target clip (served as `/whoosh.flac` by the client). */
+const TARGET_ID = "whoosh";
+
 // ── Per-round tracking ────────────────────────────────────────────────────────
 
 interface PlayerAttempt {
   playerId: string;
   playerName: string;
-  /** Base64-encoded audio from the player's recording. */
+  /** Base64-encoded audio from the player's recording ("" = no submission). */
   audioBase64: string;
   /** Container mime type reported by the client (webm vs mp4). §8.1. */
   mimeType?: string;
-  /** Duration of the recording in seconds (reported by client). */
+  /**
+   * Recording length in seconds: the client's report, validated (finite) and
+   * clamped to what the server observed — never longer than the recording
+   * window or the time since that window opened (G06-3).
+   */
   durationSecs: number;
   /** Computed similarity score 0–100. */
   similarityScore: number;
@@ -142,29 +152,97 @@ interface PlayerAttempt {
   submittedAt: number;
 }
 
-// ── Input types ───────────────────────────────────────────────────────────────
+/**
+ * Server-side sub-phase of the current round. Drives the mid-round snapshot
+ * (`sound_round_sync`) a refreshed phone or a (re)joining TV receives (GX-02).
+ */
+type RoundStage =
+  | "idle"
+  | "target"
+  | "prepare"
+  | "countdown"
+  | "recording"
+  | "turn_complete"
+  | "scoring"
+  | "reveal"
+  | "leaderboard"
+  | "skipped";
 
-interface SoundReplicationInput {
-  action: "submit_recording" | "retry_recording" | "ready_for_turn";
-  audioBase64?: string;
-  durationSecs?: number;
-  /** Container mime type reported by the client (webm vs mp4). §8.1. */
-  mimeType?: string;
+interface RevealPayload {
+  playerId: string;
+  playerName: string;
+  similarityScore: number;
+  points: number;
+  rank: number;
+  totalPlayers: number;
+  hasAudio: boolean;
+  revealIndex: number;
+  isLast: boolean;
+  targetProfile: number[];
+  recordingProfile: number[];
+  alignmentOffset: number;
 }
+
+interface LeaderboardPayload {
+  round: number;
+  results: Array<{
+    playerId: string;
+    playerName: string;
+    similarityScore: number;
+    points: number;
+    rank: number;
+  }>;
+}
+
+// ── Input validation ──────────────────────────────────────────────────────────
 
 /** Maximum allowed base64-encoded audio size (~375KB decoded, sufficient for 5s Opus). */
 const MAX_AUDIO_BASE64_SIZE = 500_000;
 
+/**
+ * Minimum decoded recording size. A real take (even a 0.3 s "Done early")
+ * is several KB; anything this small is a container header at best, so it
+ * can't be scored and must not earn duration/participation points (G06-3/5).
+ */
+const MIN_AUDIO_BYTES = 256;
+
+/** Standard base64 alphabet with optional padding (what FileReader emits). */
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+
+/** Longest mime type string we keep (e.g. `audio/webm;codecs=opus`). */
+const MAX_MIME_TYPE_LENGTH = 100;
+
+/** Normalise an untrusted mime type: a short string or nothing (G06-1). */
+function sanitizeMimeType(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim().toLowerCase();
+  if (!trimmed || trimmed.length > MAX_MIME_TYPE_LENGTH) return undefined;
+  return trimmed;
+}
+
+/** Approximate decoded byte length of a validated base64 string. */
+function decodedBase64Length(b64: string): number {
+  const padding = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0;
+  return Math.floor((b64.length * 3) / 4) - padding;
+}
+
 // ── Game class ────────────────────────────────────────────────────────────────
 
 export default class SoundReplicationGame extends BaseGame {
-  static override requiresTV = false; // works without TV but better with it
+  // G06-4: playable without a TV — when no display is connected the phones
+  // play the target sound themselves (and every phone can replay it on demand
+  // while nobody is recording). A TV is still the better shared speaker.
+  static override requiresTV = false;
   static override supportsBracket = false;
   static override defaultRoundCount = 2;
   static override minRounds = 1;
   static override maxRounds = 5;
   static override hasInstructionsPhase = true;
   static override instructionsDelivery = "broadcast" as const;
+  // GX-07: mirrors the client catalog (client/shared/types.ts GAME_CATALOG).
+  // Turns are sequential (~20 s each), so 12 keeps a round under ~5 minutes.
+  static override minPlayers = 2;
+  static override maxPlayers = 12;
 
   static override activityLevel: "none" | "some" | "full" = "none";
   // Hearing a shared TV sound is inherently same-room; mirrors GameMeta
@@ -192,11 +270,35 @@ export default class SoundReplicationGame extends BaseGame {
   /** Handle to the current submission wait so a retry can re-arm it (2.7). */
   private submissionTimeout: ReturnType<typeof setTimeout> | null = null;
 
-  /** Player whose turn is active (for mid-round state sync, M21). */
+  /**
+   * Player whose turn is active. The authoritative "whose turn" id: migrated
+   * on reconnect (G06-2) and re-read by `runRound` after every await.
+   */
   private currentPlayerId = "";
 
   /** Absolute deadline (epoch ms) for the current submission (2.7 / M21). */
   private submissionDeadline = 0;
+
+  /** When the current recording window opened (epoch ms; 0 = not open). */
+  private recordStartedAt = 0;
+
+  /** Current server-side sub-phase (GX-02 snapshot). */
+  private stage: RoundStage = "idle";
+
+  /** When the target playback window ends (epoch ms). */
+  private targetEndsAt = 0;
+
+  /** Players whose turn has finished this round, in order. */
+  private completedTurnIds: string[] = [];
+
+  /** Last `sound_result_reveal` payload (for mid-reveal resync). */
+  private lastReveal: RevealPayload | null = null;
+
+  /** Last `sound_round_leaderboard` payload (for mid-leaderboard resync). */
+  private lastLeaderboard: LeaderboardPayload | null = null;
+
+  /** Reason broadcast with `round_skipped` (for resync). */
+  private skipReason = "";
 
   /** Accumulated scores for scoreRound(). */
   private pendingScores: Map<string, number> = new Map();
@@ -207,6 +309,7 @@ export default class SoundReplicationGame extends BaseGame {
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
   protected override async onLoad(): Promise<void> {
+    // GX-06: never touch `score` here — GammaRoom owns cumulative scores.
     for (const p of this.room.state.players.values()) {
       p.isReady = false;
       p.isEliminated = false;
@@ -214,13 +317,19 @@ export default class SoundReplicationGame extends BaseGame {
   }
 
   protected override async runRound(round: number): Promise<void> {
+    // GX-03 / GX-05: reset every per-round field synchronously, before the
+    // first await — a skipped round must not carry the practice round's
+    // pending scores into scoreRound(1), and held sync requests are answered
+    // right after this call returns.
+    this._resetRoundState();
+
     const players = this._recordingEligiblePlayers();
     if (players.length < 1) {
-      this.broadcast("round_skipped", { reason: "No microphone-ready players" });
+      this.stage = "skipped";
+      this.skipReason = "No microphone-ready players";
+      this.broadcast("round_skipped", { reason: this.skipReason });
       return;
     }
-
-    this.attempts.clear();
 
     // ── 1. Determine turn order (shuffle) ──────────────────────────
     this.turnOrder = seededShuffle(
@@ -228,102 +337,100 @@ export default class SoundReplicationGame extends BaseGame {
       stringSeed(`${this.room.state.roomCode}:${round}:shuffle`),
     );
 
-    // ── 2. Play target sound on TV ─────────────────────────────────
+    // ── 2. Play target sound (TV, or the phones when no TV) ────────
+    this.stage = "target";
+    this.targetEndsAt = Date.now() + TARGET_PLAYBACK_MS;
     this.broadcast("sound_target_play", {
       round,
-      targetId: "whoosh",
+      targetId: TARGET_ID,
       durationMs: TARGET_PLAYBACK_MS,
-      turnOrder: this.turnOrder.map((id) => ({
-        id,
-        name: this.room.state.players.get(id)?.name ?? "Unknown",
-      })),
+      turnOrder: this._turnOrderPayload(),
     });
 
-    // Give time for TV to play the sound
+    // Give time for the target sound to play
     await this.delay(TARGET_PLAYBACK_MS + 1000);
+    if (this.isCancelled()) return;
 
     // ── 3. Turn-by-turn recording ──────────────────────────────────
     for (let i = 0; i < this.turnOrder.length; i++) {
       this.currentTurnIndex = i;
-      const playerId = this.turnOrder[i];
-      const player = this.room.state.players.get(playerId);
+      const turnPlayerId = this.turnOrder[i];
+      const player = this.room.state.players.get(turnPlayerId);
       if (!player || !player.isConnected) continue;
 
-      this.currentPlayerId = playerId;
+      this.currentPlayerId = turnPlayerId;
       this.currentRetries = 0;
       this.currentSubmitted = false;
+      this.recordStartedAt = 0;
+      this.submissionDeadline = 0;
+      this.stage = "prepare";
 
       // Announce whose turn it is
       this.broadcast("sound_turn_start", {
-        playerId,
+        playerId: this.currentPlayerId,
         playerName: player.name,
         turnIndex: i,
         totalTurns: this.turnOrder.length,
       });
 
       // Send prepare signal to the active player
-      this.send(playerId, "sound_prepare", {
+      this.send(this.currentPlayerId, "sound_prepare", {
         durationMs: PREPARE_PHASE_MS,
       });
 
       await this.delay(PREPARE_PHASE_MS);
+      if (this.isCancelled()) return;
 
-      // Countdown (handled by BaseGame phase, but we send a specific message too)
-      this.send(playerId, "sound_countdown", { durationMs: 3000 });
+      // G06-2: always address the CURRENT id — the player may have refreshed
+      // (new sessionId) during any await above.
+      if (this._currentTurnPlayerGone()) {
+        this._finishTurn(i);
+        continue;
+      }
+
+      this.stage = "countdown";
+      this.send(this.currentPlayerId, "sound_countdown", { durationMs: 3000 });
       this.broadcast("sound_recording_countdown", {
-        playerId,
-        playerName: player.name,
+        playerId: this.currentPlayerId,
+        playerName: this._playerName(this.currentPlayerId),
       });
       await this.delay(3000);
+      if (this.isCancelled()) return;
+
+      if (this._currentTurnPlayerGone()) {
+        this._finishTurn(i);
+        continue;
+      }
 
       // Recording phase. `endsAt` is the REAL submission deadline
       // (recording + review); the client uses it for its review countdown so
       // hesitating on Submit doesn't silently truncate the window (2.7).
-      const turnDeadline = Date.now() + RECORDING_DURATION_MS + REVIEW_DURATION_MS;
-      this.send(playerId, "sound_record_start", {
-        durationMs: RECORDING_DURATION_MS,
-        maxRetries: MAX_RETRIES,
-        retriesUsed: 0,
-        reviewDurationMs: REVIEW_DURATION_MS,
-        endsAt: turnDeadline,
-      });
+      this.stage = "recording";
+      const submitted = this._waitForSubmission();
+      this._openRecordingWindow();
       this.broadcast("sound_recording_active", {
-        playerId,
-        playerName: player.name,
+        playerId: this.currentPlayerId,
+        playerName: this._playerName(this.currentPlayerId),
         durationMs: RECORDING_DURATION_MS,
       });
 
       // Wait for submission or timeout (recording + review time)
-      await this._waitForSubmission(playerId, RECORDING_DURATION_MS + REVIEW_DURATION_MS);
+      await submitted;
+      if (this.isCancelled()) return;
 
-      // If player didn't submit, create an empty attempt
-      if (!this.attempts.has(playerId)) {
-        this.attempts.set(playerId, {
-          playerId,
-          playerName: player.name,
-          audioBase64: "",
-          durationSecs: 0,
-          similarityScore: 0,
-          energyProfile: [],
-          alignmentOffset: 0,
-          retries: 0,
-          submittedAt: Date.now(),
-        });
-      }
-
-      this.broadcast("sound_turn_complete", {
-        playerId,
-        playerName: player.name,
-        turnIndex: i,
-      });
+      this._finishTurn(i);
 
       // Brief pause between turns
       await this.delay(1500);
+      if (this.isCancelled()) return;
     }
 
     // ── 4. Scoring ─────────────────────────────────────────────────
+    this.stage = "scoring";
+    this.currentPlayerId = "";
     this.broadcast("sound_scoring", { message: "Analyzing recordings..." });
     await this.delay(2000); // Dramatic pause
+    if (this.isCancelled()) return;
 
     this._computeScores();
 
@@ -335,12 +442,13 @@ export default class SoundReplicationGame extends BaseGame {
     const revealOrder = [...sortedAttempts].reverse();
     for (let i = 0; i < revealOrder.length; i++) {
       const attempt = revealOrder[i];
-      this.broadcast("sound_result_reveal", {
+      this.stage = "reveal";
+      this.lastReveal = {
         playerId: attempt.playerId,
         playerName: attempt.playerName,
         similarityScore: attempt.similarityScore,
         points: this.pendingScores.get(attempt.playerId) ?? 0,
-        rank: sortedAttempts.findIndex((a) => a.playerId === attempt.playerId) + 1,
+        rank: sortedAttempts.indexOf(attempt) + 1,
         totalPlayers: sortedAttempts.length,
         hasAudio: attempt.audioBase64.length > 0,
         revealIndex: i,
@@ -350,12 +458,15 @@ export default class SoundReplicationGame extends BaseGame {
         recordingProfile: attempt.energyProfile,
         // Delay compensation info
         alignmentOffset: attempt.alignmentOffset,
-      });
+      };
+      this.broadcast("sound_result_reveal", this.lastReveal);
       await this.delay(RESULT_REVEAL_MS);
+      if (this.isCancelled()) return;
     }
 
     // Final leaderboard
-    this.broadcast("sound_round_leaderboard", {
+    this.stage = "leaderboard";
+    this.lastLeaderboard = {
       round,
       results: sortedAttempts.map((a, idx) => ({
         playerId: a.playerId,
@@ -364,7 +475,8 @@ export default class SoundReplicationGame extends BaseGame {
         points: this.pendingScores.get(a.playerId) ?? 0,
         rank: idx + 1,
       })),
-    });
+    };
+    this.broadcast("sound_round_leaderboard", this.lastLeaderboard);
 
     await this.delay(LEADERBOARD_DISPLAY_MS);
   }
@@ -372,27 +484,46 @@ export default class SoundReplicationGame extends BaseGame {
   protected override scoreRound(_round: number): void {
     for (const [playerId, points] of this.pendingScores.entries()) {
       const player = this.room.state.players.get(playerId);
-      if (player) player.score += points;
+      if (player && Number.isFinite(points)) player.score += points;
     }
     this.pendingScores.clear();
   }
 
   override handleInput(client: Client, data: unknown): void {
-    const input = data as SoundReplicationInput;
-    if (!input || !input.action) return;
-
+    if (!data || typeof data !== "object") return;
+    const input = data as Record<string, unknown>;
     const sessionId = client.sessionId;
-    const currentPlayerId = this.turnOrder[this.currentTurnIndex];
 
     switch (input.action) {
       case "submit_recording": {
-        // Only the current turn player can submit
-        if (sessionId !== currentPlayerId) return;
+        // Only the current turn player, only while their window is open.
+        if (this.stage !== "recording") return;
+        if (sessionId !== this.currentPlayerId) return;
         if (this.currentSubmitted) return;
 
-        const audioBase64 = input.audioBase64 ?? "";
+        // G06-1: validate every field synchronously. A wrong-typed field used
+        // to be accepted here and throw later inside the async runRound,
+        // wedging the room in `in_round`.
+        const audioBase64 = input.audioBase64;
+        if (typeof audioBase64 !== "string" || audioBase64.length === 0) {
+          this._rejectSubmission(sessionId, "No audio recorded");
+          return;
+        }
         if (audioBase64.length > MAX_AUDIO_BASE64_SIZE) {
-          this.send(sessionId, "sound_submit_rejected", { reason: "Audio too large" });
+          this._rejectSubmission(sessionId, "Audio too large");
+          return;
+        }
+        if (!BASE64_RE.test(audioBase64)) {
+          this._rejectSubmission(sessionId, "Invalid audio data");
+          return;
+        }
+        if (decodedBase64Length(audioBase64) < MIN_AUDIO_BYTES) {
+          this._rejectSubmission(sessionId, "Recording too short");
+          return;
+        }
+        const reportedSecs = input.durationSecs;
+        if (typeof reportedSecs !== "number" || !Number.isFinite(reportedSecs)) {
+          this._rejectSubmission(sessionId, "Invalid recording length");
           return;
         }
 
@@ -403,8 +534,8 @@ export default class SoundReplicationGame extends BaseGame {
           playerId: sessionId,
           playerName: player?.name ?? "Unknown",
           audioBase64,
-          mimeType: input.mimeType,
-          durationSecs: input.durationSecs ?? 0,
+          mimeType: sanitizeMimeType(input.mimeType),
+          durationSecs: this._boundedDurationSecs(reportedSecs),
           similarityScore: 0, // computed later
           energyProfile: [], // computed later
           alignmentOffset: 0, // computed later
@@ -422,15 +553,13 @@ export default class SoundReplicationGame extends BaseGame {
         });
 
         // Resolve the turn wait
-        if (this.turnResolve) {
-          this.turnResolve();
-          this.turnResolve = null;
-        }
+        this._resolveTurn();
         break;
       }
 
       case "retry_recording": {
-        if (sessionId !== currentPlayerId) return;
+        if (this.stage !== "recording") return;
+        if (sessionId !== this.currentPlayerId) return;
         if (this.currentSubmitted) return;
         if (this.currentRetries >= MAX_RETRIES) return;
 
@@ -439,22 +568,13 @@ export default class SoundReplicationGame extends BaseGame {
         // 2.7: re-arm the submission wait with a FRESH recording+review
         // deadline. The old one-shot wait otherwise expired mid-retry and
         // truncated (or rejected) the retried take.
-        const retryDeadline = Date.now() + RECORDING_DURATION_MS + REVIEW_DURATION_MS;
-        this._armSubmissionTimeout(sessionId, RECORDING_DURATION_MS + REVIEW_DURATION_MS);
-
-        // Send new recording window with the real deadline
-        this.send(sessionId, "sound_record_start", {
-          durationMs: RECORDING_DURATION_MS,
-          maxRetries: MAX_RETRIES,
-          retriesUsed: this.currentRetries,
-          reviewDurationMs: REVIEW_DURATION_MS,
-          endsAt: retryDeadline,
-        });
+        this._openRecordingWindow();
 
         this.broadcast("sound_player_retry", {
           playerId: sessionId,
-          playerName: this.room.state.players.get(sessionId)?.name ?? "Unknown",
+          playerName: this._playerName(sessionId),
           retriesUsed: this.currentRetries,
+          durationMs: RECORDING_DURATION_MS,
         });
         break;
       }
@@ -463,10 +583,7 @@ export default class SoundReplicationGame extends BaseGame {
 
   override teardown(): void {
     super.teardown();
-    if (this.submissionTimeout) {
-      clearTimeout(this.submissionTimeout);
-      this.submissionTimeout = null;
-    }
+    this._clearSubmissionTimeout();
     for (const t of this._extraTimers) clearTimeout(t);
     this._extraTimers = [];
     this.attempts.clear();
@@ -474,34 +591,30 @@ export default class SoundReplicationGame extends BaseGame {
     this.pendingScores.clear();
     this.currentPlayerId = "";
     this.submissionDeadline = 0;
+    this.recordStartedAt = 0;
+    this.stage = "idle";
+    this.lastReveal = null;
+    this.lastLeaderboard = null;
+    this.completedTurnIds = [];
   }
 
   /**
-   * M21 (theme #1): re-send the target context + the current turn's state so a
-   * client that refreshed mid-turn resumes instead of sitting on "waiting".
+   * M21 / GX-02: send an idempotent snapshot of the round so a phone that
+   * refreshed mid-turn — or a TV that (re)joined mid-round, which the room
+   * pushes this to — resumes the right screen instead of "waiting". The
+   * current recorder additionally gets their recording/review window back.
    */
   override sendRoundStateSync(client: Client): void {
-    if (this.room.state.phase !== "in_round" || !this.currentPlayerId) return;
+    if (this.room.state.phase !== "in_round" || this.stage === "idle") return;
 
-    client.send("sound_target_play", {
-      round: this.room.state.currentRound,
-      targetId: "whoosh",
-      durationMs: TARGET_PLAYBACK_MS,
-      turnOrder: this.turnOrder.map((id) => ({
-        id,
-        name: this.room.state.players.get(id)?.name ?? "Unknown",
-      })),
-    });
+    client.send("sound_round_sync", this._snapshot());
 
-    client.send("sound_turn_start", {
-      playerId: this.currentPlayerId,
-      playerName: this.room.state.players.get(this.currentPlayerId)?.name ?? "Unknown",
-      turnIndex: this.currentTurnIndex,
-      totalTurns: this.turnOrder.length,
-    });
-
-    // Only the current recorder resumes the recording/review window.
-    if (client.sessionId === this.currentPlayerId) {
+    if (
+      !this.isViewScreenClient(client) &&
+      client.sessionId === this.currentPlayerId &&
+      this.stage === "recording" &&
+      !this.currentSubmitted
+    ) {
       const remainingMs = Math.max(0, this.submissionDeadline - Date.now());
       client.send("sound_record_start", {
         durationMs: Math.min(RECORDING_DURATION_MS, remainingMs),
@@ -509,67 +622,217 @@ export default class SoundReplicationGame extends BaseGame {
         retriesUsed: this.currentRetries,
         reviewDurationMs: REVIEW_DURATION_MS,
         endsAt: this.submissionDeadline,
+        remainingMs,
       });
     }
   }
 
   override onPlayerReconnected(oldId: string, newId: string): void {
-    // Migrate turn order, the in-flight attempt, and pending score so a page
-    // refresh mid-round keeps the player's turn instead of rejecting their
-    // submission (turnOrder[currentTurnIndex] was the old id) and auto-scoring
-    // an empty attempt 0 (S52).
-    for (let i = 0; i < this.turnOrder.length; i++) {
-      if (this.turnOrder[i] === oldId) this.turnOrder[i] = newId;
-    }
-    if (this.attempts.has(oldId)) {
-      const attempt = this.attempts.get(oldId)!;
+    // GX-08 / G06-2: migrate EVERY cached session id. `currentPlayerId` was
+    // previously left on the old id, so a mid-turn refresh lost the turn
+    // (submission rejected, no record window resent) and the turn loop then
+    // added a phantom 0% attempt under the dead id.
+    const swap = (id: string) => (id === oldId ? newId : id);
+    this.turnOrder = this.turnOrder.map(swap);
+    this.completedTurnIds = this.completedTurnIds.map(swap);
+    this.currentPlayerId = swap(this.currentPlayerId);
+
+    const attempt = this.attempts.get(oldId);
+    if (attempt) {
       this.attempts.delete(oldId);
-      this.attempts.set(newId, { ...attempt, playerId: newId });
+      // Mutate in place: the reveal loop holds references to these objects.
+      attempt.playerId = newId;
+      this.attempts.set(newId, attempt);
     }
     if (this.pendingScores.has(oldId)) {
       const score = this.pendingScores.get(oldId) ?? 0;
       this.pendingScores.delete(oldId);
       this.pendingScores.set(newId, (this.pendingScores.get(newId) ?? 0) + score);
     }
+    if (this.lastReveal) this.lastReveal.playerId = swap(this.lastReveal.playerId);
+    if (this.lastLeaderboard) {
+      for (const row of this.lastLeaderboard.results) row.playerId = swap(row.playerId);
+    }
+  }
+
+  override onPlayerDropped(sessionId: string): void {
+    // The slot is gone for good: don't keep the round waiting on their turn.
+    if (
+      sessionId === this.currentPlayerId &&
+      (this.stage === "prepare" || this.stage === "countdown" || this.stage === "recording")
+    ) {
+      this._resolveTurn();
+    }
+    // Never score/reveal an empty placeholder for someone who left.
+    const attempt = this.attempts.get(sessionId);
+    if (attempt && attempt.audioBase64.length === 0 && this.stage !== "reveal" && this.stage !== "leaderboard") {
+      this.attempts.delete(sessionId);
+    }
+  }
+
+  // ── Round-state helpers ───────────────────────────────────────────────────
+
+  private _resetRoundState(): void {
+    this._clearSubmissionTimeout();
+    this.turnResolve = null;
+    this.attempts.clear();
+    this.pendingScores.clear();
+    this.turnOrder = [];
+    this.currentTurnIndex = 0;
+    this.currentPlayerId = "";
+    this.currentRetries = 0;
+    this.currentSubmitted = false;
+    this.submissionDeadline = 0;
+    this.recordStartedAt = 0;
+    this.targetEndsAt = 0;
+    this.completedTurnIds = [];
+    this.lastReveal = null;
+    this.lastLeaderboard = null;
+    this.skipReason = "";
+    this.stage = "idle";
+  }
+
+  private _snapshot() {
+    const now = Date.now();
+    const recordingEndsAt = this.recordStartedAt > 0 ? this.recordStartedAt + RECORDING_DURATION_MS : 0;
+    return {
+      round: this.room.state.currentRound,
+      stage: this.stage,
+      targetId: TARGET_ID,
+      targetRemainingMs: Math.max(0, this.targetEndsAt - now),
+      turnOrder: this._turnOrderPayload(),
+      currentPlayerId: this.currentPlayerId,
+      currentPlayerName: this.currentPlayerId ? this._playerName(this.currentPlayerId) : "",
+      turnIndex: this.currentTurnIndex,
+      totalTurns: this.turnOrder.length,
+      completedPlayerIds: [...this.completedTurnIds],
+      recordingRemainingMs: Math.max(0, recordingEndsAt - now),
+      submissionRemainingMs: Math.max(0, this.submissionDeadline - now),
+      submitted: this.currentSubmitted,
+      retriesUsed: this.currentRetries,
+      maxRetries: MAX_RETRIES,
+      reveal: this.lastReveal,
+      leaderboard: this.lastLeaderboard,
+      skipReason: this.skipReason,
+    };
+  }
+
+  private _turnOrderPayload(): Array<{ id: string; name: string }> {
+    return this.turnOrder.map((id) => ({ id, name: this._playerName(id) }));
+  }
+
+  private _playerName(id: string): string {
+    return this.room.state.players.get(id)?.name ?? "Unknown";
+  }
+
+  /** True when the turn's player has left the room entirely (dropped). */
+  private _currentTurnPlayerGone(): boolean {
+    return !this.room.state.players.has(this.currentPlayerId);
+  }
+
+  /** Close the current turn: placeholder attempt for a no-show, then notify. */
+  private _finishTurn(turnIndex: number): void {
+    this.stage = "turn_complete";
+    this._clearSubmissionTimeout();
+    this.turnResolve = null;
+    const playerId = this.currentPlayerId;
+    const player = this.room.state.players.get(playerId);
+    // Only players still in the room get a (0-point) "no recording" row —
+    // never a phantom row under a stale or dropped id (G06-2).
+    if (player && !this.attempts.has(playerId)) {
+      this.attempts.set(playerId, {
+        playerId,
+        playerName: player.name,
+        audioBase64: "",
+        durationSecs: 0,
+        similarityScore: 0,
+        energyProfile: [],
+        alignmentOffset: 0,
+        retries: this.currentRetries,
+        submittedAt: Date.now(),
+      });
+    }
+    if (!this.completedTurnIds.includes(playerId)) this.completedTurnIds.push(playerId);
+    this.broadcast("sound_turn_complete", {
+      playerId,
+      playerName: player?.name ?? "Unknown",
+      turnIndex,
+    });
+  }
+
+  /**
+   * Clamp a validated client-reported duration to what the server observed
+   * (G06-3): never longer than the recording window, nor than the time since
+   * the window opened.
+   */
+  private _boundedDurationSecs(reportedSecs: number): number {
+    const windowSecs = RECORDING_DURATION_MS / 1000;
+    const observedSecs = this.recordStartedAt > 0
+      ? (Date.now() - this.recordStartedAt) / 1000
+      : windowSecs;
+    const cap = Math.max(0, Math.min(windowSecs, observedSecs));
+    return Math.min(Math.max(0, reportedSecs), cap);
+  }
+
+  private _rejectSubmission(sessionId: string, reason: string): void {
+    this.send(sessionId, "sound_submit_rejected", { reason });
   }
 
   // ── Turn waiting ──────────────────────────────────────────────────────────
 
-  private _waitForSubmission(playerId: string, timeoutMs: number): Promise<void> {
+  private _waitForSubmission(): Promise<void> {
     return new Promise((resolve) => {
       this.turnResolve = resolve;
-      this._armSubmissionTimeout(playerId, timeoutMs);
     });
+  }
+
+  private _resolveTurn(): void {
+    this._clearSubmissionTimeout();
+    const resolve = this.turnResolve;
+    this.turnResolve = null;
+    resolve?.();
+  }
+
+  /**
+   * Open (or, on retry, re-open) the current player's recording window: a
+   * fresh recording+review deadline (2.7) and a `sound_record_start` to the
+   * player's CURRENT session id.
+   */
+  private _openRecordingWindow(): void {
+    const timeoutMs = RECORDING_DURATION_MS + REVIEW_DURATION_MS;
+    this.recordStartedAt = Date.now();
+    this._armSubmissionTimeout(timeoutMs);
+    this.send(this.currentPlayerId, "sound_record_start", {
+      durationMs: RECORDING_DURATION_MS,
+      maxRetries: MAX_RETRIES,
+      retriesUsed: this.currentRetries,
+      reviewDurationMs: REVIEW_DURATION_MS,
+      endsAt: this.submissionDeadline,
+      remainingMs: timeoutMs,
+    });
+  }
+
+  private _clearSubmissionTimeout(): void {
+    if (this.submissionTimeout) {
+      clearTimeout(this.submissionTimeout);
+      const i = this._extraTimers.indexOf(this.submissionTimeout);
+      if (i !== -1) this._extraTimers.splice(i, 1);
+      this.submissionTimeout = null;
+    }
   }
 
   /** Clear + re-arm the current submission timeout (2.7: a retried take gets a
    * fresh recording+review deadline instead of being truncated by the stale
-   * one-shot wait). */
-  private _armSubmissionTimeout(playerId: string, timeoutMs: number): void {
-    if (this.submissionTimeout) {
-      clearTimeout(this.submissionTimeout);
-      this.submissionTimeout = null;
-    }
+   * one-shot wait). On expiry the turn simply ends; `_finishTurn` records the
+   * no-show under the player's current id. */
+  private _armSubmissionTimeout(timeoutMs: number): void {
+    this._clearSubmissionTimeout();
     this.submissionDeadline = Date.now() + timeoutMs;
     const timeout = setTimeout(() => {
-      this.submissionTimeout = null;
-      // Auto-submit empty if player didn't submit in time
-      if (!this.attempts.has(playerId)) {
-        const player = this.room.state.players.get(playerId);
-        this.attempts.set(playerId, {
-          playerId,
-          playerName: player?.name ?? "Unknown",
-          audioBase64: "",
-          durationSecs: 0,
-          similarityScore: 0,
-          energyProfile: [],
-          alignmentOffset: 0,
-          retries: this.currentRetries,
-          submittedAt: Date.now(),
-        });
-      }
-      this.turnResolve?.();
-      this.turnResolve = null;
+      if (this.submissionTimeout === timeout) this.submissionTimeout = null;
+      const i = this._extraTimers.indexOf(timeout);
+      if (i !== -1) this._extraTimers.splice(i, 1);
+      this._resolveTurn();
     }, timeoutMs);
     this.submissionTimeout = timeout;
     this._extraTimers.push(timeout);
@@ -604,104 +867,47 @@ export default class SoundReplicationGame extends BaseGame {
    *    score lower even if the shape is somewhat right.
    *
    * Total: 100 points max.
+   *
+   * Never throws (G06-1): a recording that fails analysis scores 0 instead
+   * of rejecting the async `runRound` and wedging the room.
    */
   private _computeScores(): void {
     this.pendingScores.clear();
 
-    let bestScore = -1;
+    let bestScore = 0;
     const bestPlayerIds: string[] = [];
 
     for (const attempt of this.attempts.values()) {
-      let totalScore = 0;
-
-      if (attempt.audioBase64.length === 0) {
-        // No recording — zero score
+      if (typeof attempt.audioBase64 !== "string" || attempt.audioBase64.length === 0) {
+        // G06-5: no recording → no similarity and no participation bonus.
         attempt.similarityScore = 0;
         attempt.energyProfile = [];
-        this.pendingScores.set(attempt.playerId, PARTICIPATION_BONUS);
+        attempt.alignmentOffset = 0;
+        this.pendingScores.set(attempt.playerId, 0);
         continue;
       }
 
-      // Decode base64 and extract frame-level energy proxy
-      const audioBytes = Buffer.from(attempt.audioBase64, "base64");
-      const frameSizes = this._extractFrameSizes(audioBytes, attempt.mimeType);
-
-      // Build a 20-window energy profile from the frame sizes
-      const rawRecordingProfile = this._buildEnergyProfile(frameSizes, 20);
-
-      // ── 0. Delay compensation (auto-alignment) ───────────────
-      // The user's recording may not start at the same instant as
-      // the target. We slide the recording profile ±MAX_ALIGN_SHIFT
-      // windows along the target and pick the offset that maximizes
-      // cosine similarity. This corrects for reaction-time delays
-      // or early starts without requiring manual user adjustment.
-      const alignResult = this._findBestAlignment(
-        TARGET_FEATURES.energyProfile,
-        rawRecordingProfile,
-      );
-      const alignedProfile = alignResult.alignedProfile;
-      attempt.energyProfile = alignedProfile;
-      attempt.alignmentOffset = alignResult.offset;
-
-      // ── 1. Duration similarity (20 pts) ──────────────────────
-      const durationDiff = Math.abs(attempt.durationSecs - TARGET_FEATURES.durationSecs);
-      const durationRatio = durationDiff / TARGET_FEATURES.durationSecs;
-      // Perfect match = 20, off by 100%+ = 0
-      const durationScore = Math.max(0, 20 * (1 - durationRatio));
-      totalScore += durationScore;
-
-      // ── 2. Energy envelope shape (35 pts) ────────────────────
-      // Uses the delay-compensated (aligned) profile
-      if (alignedProfile.length >= 5) {
-        const cosSim = this._cosineSimilarity(
-          TARGET_FEATURES.energyProfile,
-          alignedProfile,
-        );
-        // cosSim ranges -1 to 1, practically 0 to 1 for audio
-        // Map: 1.0 → 35 pts, 0.0 → 0 pts
-        const envelopeScore = Math.max(0, cosSim * 35);
-        totalScore += envelopeScore;
+      let similarity = 0;
+      try {
+        similarity = this._analyzeAttempt(attempt);
+      } catch (err) {
+        console.error("[SoundReplication] audio analysis failed:", err);
+        similarity = 0;
+        attempt.energyProfile = [];
+        attempt.alignmentOffset = 0;
       }
-
-      // ── 3. Energy dynamics / variability (20 pts) ────────────
-      if (frameSizes.length > 2) {
-        const mean = frameSizes.reduce((a, b) => a + b, 0) / frameSizes.length;
-        const variance = frameSizes.reduce((a, b) => a + (b - mean) ** 2, 0) / frameSizes.length;
-        const coeffVar = mean > 0 ? Math.sqrt(variance) / mean : 0;
-        // Target has ~0.45 variability. Score based on how close.
-        const varDiff = Math.abs(coeffVar - TARGET_FEATURES.energyVariability);
-        // 0 diff → 20 pts, >0.5 diff → 0 pts
-        const dynamicsScore = Math.max(0, 20 * (1 - varDiff / 0.5));
-        totalScore += dynamicsScore;
-      }
-
-      // ── 4. Attack-decay shape (15 pts) ────────────────────────
-      // Uses the delay-compensated (aligned) profile
-      if (alignedProfile.length >= 5) {
-        const shapeScore = this._scoreAttackDecay(alignedProfile);
-        totalScore += shapeScore; // 0–15
-      }
-
-      // ── 5. Average level match (10 pts) ───────────────────────
-      if (alignedProfile.length > 0) {
-        const recMean = alignedProfile.reduce((a, b) => a + b, 0) / alignedProfile.length;
-        const targetMean = TARGET_FEATURES.energyProfile.reduce((a, b) => a + b, 0) / TARGET_FEATURES.energyProfile.length;
-        const levelDiff = Math.abs(recMean - targetMean);
-        // 0 diff → 10 pts, >0.5 diff → 0 pts
-        const levelScore = Math.max(0, 10 * (1 - levelDiff / 0.5));
-        totalScore += levelScore;
-      }
+      if (!Number.isFinite(similarity)) similarity = 0;
 
       // Clamp to 0–100
-      attempt.similarityScore = Math.round(Math.min(100, Math.max(0, totalScore)));
+      attempt.similarityScore = Math.round(Math.min(100, Math.max(0, similarity)));
 
-      // Track best — every player tied at the top score is tracked so the
-      // bonus isn't first-wins-by-iteration-order on exact ties.
+      // Track best — every player tied at the top (non-zero) score is tracked
+      // so the bonus isn't first-wins-by-iteration-order on exact ties.
       if (attempt.similarityScore > bestScore) {
         bestScore = attempt.similarityScore;
         bestPlayerIds.length = 0;
         bestPlayerIds.push(attempt.playerId);
-      } else if (attempt.similarityScore === bestScore && attempt.similarityScore >= 0) {
+      } else if (attempt.similarityScore > 0 && attempt.similarityScore === bestScore) {
         bestPlayerIds.push(attempt.playerId);
       }
 
@@ -718,6 +924,97 @@ export default class SoundReplicationGame extends BaseGame {
       const current = this.pendingScores.get(pid) ?? 0;
       this.pendingScores.set(pid, current + BEST_MATCH_BONUS);
     }
+  }
+
+  /**
+   * Analyse one submitted recording; returns the raw (unclamped) 0–100
+   * similarity and fills in the attempt's profile/alignment.
+   */
+  private _analyzeAttempt(attempt: PlayerAttempt): number {
+    attempt.energyProfile = [];
+    attempt.alignmentOffset = 0;
+
+    // Decode base64 and extract frame-level energy proxy
+    const audioBytes = Buffer.from(attempt.audioBase64, "base64");
+    // G06-3: a header-sized blob carries no audio — it must not collect the
+    // duration/level points a well-formed claim would otherwise earn.
+    if (audioBytes.length < MIN_AUDIO_BYTES) return 0;
+
+    const frameSizes = this._extractFrameSizes(audioBytes, attempt.mimeType);
+    let peakFrame = 0;
+    for (const size of frameSizes) if (size > peakFrame) peakFrame = size;
+    if (!(peakFrame > 0)) return 0; // no measurable energy at all
+
+    let totalScore = 0;
+
+    // Build a 20-window energy profile from the frame sizes
+    const rawRecordingProfile = this._buildEnergyProfile(frameSizes, 20);
+
+    // ── 0. Delay compensation (auto-alignment) ───────────────
+    // The user's recording may not start at the same instant as
+    // the target. We slide the recording profile ±MAX_ALIGN_SHIFT
+    // windows along the target and pick the offset that maximizes
+    // cosine similarity. This corrects for reaction-time delays
+    // or early starts without requiring manual user adjustment.
+    const alignResult = this._findBestAlignment(
+      TARGET_FEATURES.energyProfile,
+      rawRecordingProfile,
+    );
+    const alignedProfile = alignResult.alignedProfile;
+    attempt.energyProfile = alignedProfile;
+    attempt.alignmentOffset = alignResult.offset;
+
+    // ── 1. Duration similarity (20 pts) ──────────────────────
+    const durationSecs = Number.isFinite(attempt.durationSecs) ? Math.max(0, attempt.durationSecs) : 0;
+    const durationDiff = Math.abs(durationSecs - TARGET_FEATURES.durationSecs);
+    const durationRatio = durationDiff / TARGET_FEATURES.durationSecs;
+    // Perfect match = 20, off by 100%+ = 0
+    const durationScore = Math.max(0, 20 * (1 - durationRatio));
+    totalScore += durationScore;
+
+    // ── 2. Energy envelope shape (35 pts) ────────────────────
+    // Uses the delay-compensated (aligned) profile
+    if (alignedProfile.length >= 5) {
+      const cosSim = this._cosineSimilarity(
+        TARGET_FEATURES.energyProfile,
+        alignedProfile,
+      );
+      // cosSim ranges -1 to 1, practically 0 to 1 for audio
+      // Map: 1.0 → 35 pts, 0.0 → 0 pts
+      const envelopeScore = Math.max(0, cosSim * 35);
+      totalScore += envelopeScore;
+    }
+
+    // ── 3. Energy dynamics / variability (20 pts) ────────────
+    if (frameSizes.length > 2) {
+      const mean = frameSizes.reduce((a, b) => a + b, 0) / frameSizes.length;
+      const variance = frameSizes.reduce((a, b) => a + (b - mean) ** 2, 0) / frameSizes.length;
+      const coeffVar = mean > 0 ? Math.sqrt(variance) / mean : 0;
+      // Target has ~0.45 variability. Score based on how close.
+      const varDiff = Math.abs(coeffVar - TARGET_FEATURES.energyVariability);
+      // 0 diff → 20 pts, >0.5 diff → 0 pts
+      const dynamicsScore = Math.max(0, 20 * (1 - varDiff / 0.5));
+      totalScore += dynamicsScore;
+    }
+
+    // ── 4. Attack-decay shape (15 pts) ────────────────────────
+    // Uses the delay-compensated (aligned) profile
+    if (alignedProfile.length >= 5) {
+      const shapeScore = this._scoreAttackDecay(alignedProfile);
+      totalScore += shapeScore; // 0–15
+    }
+
+    // ── 5. Average level match (10 pts) ───────────────────────
+    if (alignedProfile.length > 0) {
+      const recMean = alignedProfile.reduce((a, b) => a + b, 0) / alignedProfile.length;
+      const targetMean = TARGET_FEATURES.energyProfile.reduce((a, b) => a + b, 0) / TARGET_FEATURES.energyProfile.length;
+      const levelDiff = Math.abs(recMean - targetMean);
+      // 0 diff → 10 pts, >0.5 diff → 0 pts
+      const levelScore = Math.max(0, 10 * (1 - levelDiff / 0.5));
+      totalScore += levelScore;
+    }
+
+    return totalScore;
   }
 
   /**

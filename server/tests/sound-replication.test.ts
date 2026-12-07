@@ -15,6 +15,11 @@
  *     recording flow, timeout auto-submit, reveal + leaderboard order
  *   - round skipped when no microphone-ready players
  *   - onPlayerReconnected migrates turn order, attempts, pending scores
+ *   - audit regressions: G06-1 (malformed submissions can't wedge the room),
+ *     G06-2 (mid-turn refresh keeps the turn, no phantom row), G06-3
+ *     (duration validated + clamped, header-sized audio rejected), G06-5 (no
+ *     participation bonus without a recording), GX-02 (display snapshot),
+ *     GX-05 (practice scores never leak into round 1), GX-07 (player caps)
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -42,6 +47,7 @@ function createRoomStub(
     ["p1", "Alice"],
     ["p2", "Bob"],
   ],
+  viewScreenIds: string[] = [],
 ) {
   const players = new Map(
     playerSpecs.map(([id, name, mic]) => [id, createPlayer(id, name, mic ?? "granted")]),
@@ -67,8 +73,24 @@ function createRoomStub(
       players,
     },
     broadcast: vi.fn(),
-    clients: playerSpecs.map(([id]) => ({ sessionId: id, send: vi.fn() })),
+    clients: [...playerSpecs.map(([id]) => id), ...viewScreenIds].map((id) => ({ sessionId: id, send: vi.fn() })),
+    getViewScreenSessionIds: () => new Set(viewScreenIds),
   } as any;
+}
+
+/** What GammaRoom does on a name-reclaim: move the slot + swap the client. */
+function reclaimSlot(room: ReturnType<typeof createRoomStub>, oldId: string, newId: string) {
+  const slot = room.state.players.get(oldId);
+  room.state.players.delete(oldId);
+  slot.id = newId;
+  room.state.players.set(newId, slot);
+  const client = { sessionId: newId, send: vi.fn() };
+  room.clients = room.clients.filter((c: { sessionId: string }) => c.sessionId !== oldId).concat(client);
+  return client;
+}
+
+function sentTypes(client: { send: { mock: { calls: unknown[][] } } }): string[] {
+  return client.send.mock.calls.map((call) => call[0] as string);
 }
 
 function getClient(room: ReturnType<typeof createRoomStub>, sessionId: string) {
@@ -94,8 +116,13 @@ afterEach(() => {
 // ── Metadata ─────────────────────────────────────────────────────────────────
 
 describe("SoundReplicationGame metadata", () => {
-  it("requiresTV is false", () => {
+  it("requiresTV is false (phones play the target when no TV — G06-4)", () => {
     expect(SoundReplicationGame.requiresTV).toBe(false);
+  });
+
+  it("declares 2..12 players to match the client catalog (GX-07)", () => {
+    expect(SoundReplicationGame.minPlayers).toBe(2);
+    expect(SoundReplicationGame.maxPlayers).toBe(12);
   });
 
   it("supportsBracket is false", () => {
@@ -122,16 +149,21 @@ describe("handleInput gating", () => {
     const game = new SoundReplicationGame(room) as any;
     game.turnOrder = [...playerIds];
     game.currentTurnIndex = turnIndex;
+    game.currentPlayerId = playerIds[turnIndex];
+    game.stage = "recording";
+    game.recordStartedAt = Date.now() - 2_000;
     game.currentRetries = 0;
     game.currentSubmitted = false;
     return { room, game };
   }
 
+  const AUDIO = fakeAudioBase64();
+
   it("ignores submissions from players whose turn it is not", () => {
     const { room, game } = gameAtTurn();
     const bystander = getClient(room, "p2");
 
-    game.handleInput(bystander, { action: "submit_recording", audioBase64: "AAAA", durationSecs: 1 });
+    game.handleInput(bystander, { action: "submit_recording", audioBase64: AUDIO, durationSecs: 1 });
 
     expect(game.attempts.has("p2")).toBe(false);
     expect(bystander.send).not.toHaveBeenCalledWith("sound_submit_confirmed", expect.anything());
@@ -141,7 +173,7 @@ describe("handleInput gating", () => {
     const { room, game } = gameAtTurn();
     const current = getClient(room, "p1");
 
-    game.handleInput(current, { action: "submit_recording", audioBase64: "AAAA", durationSecs: 1.2 });
+    game.handleInput(current, { action: "submit_recording", audioBase64: AUDIO, durationSecs: 1.2 });
 
     expect(game.attempts.has("p1")).toBe(true);
     expect(game.attempts.get("p1").durationSecs).toBe(1.2);
@@ -156,11 +188,11 @@ describe("handleInput gating", () => {
     const { room, game } = gameAtTurn();
     const current = getClient(room, "p1");
 
-    game.handleInput(current, { action: "submit_recording", audioBase64: "AAAA", durationSecs: 1 });
+    game.handleInput(current, { action: "submit_recording", audioBase64: AUDIO, durationSecs: 1 });
     const firstSubmittedAt = game.attempts.get("p1").submittedAt;
-    game.handleInput(current, { action: "submit_recording", audioBase64: "BBBB", durationSecs: 2 });
+    game.handleInput(current, { action: "submit_recording", audioBase64: fakeAudioBase64(3_000), durationSecs: 2 });
 
-    expect(game.attempts.get("p1").audioBase64).toBe("AAAA");
+    expect(game.attempts.get("p1").audioBase64).toBe(AUDIO);
     expect(game.attempts.get("p1").submittedAt).toBe(firstSubmittedAt);
   });
 
@@ -191,10 +223,76 @@ describe("handleInput gating", () => {
     const { room, game } = gameAtTurn();
     const current = getClient(room, "p1");
 
-    game.handleInput(current, { action: "submit_recording", audioBase64: "AAAA", durationSecs: 1 });
+    game.handleInput(current, { action: "submit_recording", audioBase64: AUDIO, durationSecs: 1 });
     game.handleInput(current, { action: "retry_recording" });
 
     expect(game.currentRetries).toBe(0);
+  });
+
+  it("ignores submissions outside the recording window (prepare/countdown/after timeout)", () => {
+    const { room, game } = gameAtTurn();
+    const current = getClient(room, "p1");
+    for (const stage of ["prepare", "countdown", "turn_complete", "scoring"]) {
+      game.stage = stage;
+      game.handleInput(current, { action: "submit_recording", audioBase64: AUDIO, durationSecs: 1 });
+      game.handleInput(current, { action: "retry_recording" });
+    }
+    expect(game.attempts.size).toBe(0);
+    expect(game.currentRetries).toBe(0);
+  });
+
+  // G06-1: wrong-typed fields used to be accepted and throw later inside the
+  // async runRound (Buffer.from(1) / mimeType.includes), wedging the room.
+  it.each([
+    [{ audioBase64: 1, durationSecs: 1 }, "No audio recorded"],
+    [{ audioBase64: "", durationSecs: 1 }, "No audio recorded"],
+    [{ audioBase64: { length: 5 }, durationSecs: 1 }, "No audio recorded"],
+    [{ audioBase64: "not base64 at all!", durationSecs: 1 }, "Invalid audio data"],
+    [{ audioBase64: "AAAA", durationSecs: 1 }, "Recording too short"],
+    [{ audioBase64: fakeAudioBase64(), durationSecs: "1.5" }, "Invalid recording length"],
+    [{ audioBase64: fakeAudioBase64(), durationSecs: null }, "Invalid recording length"],
+    [{ audioBase64: fakeAudioBase64() }, "Invalid recording length"],
+  ])("rejects malformed submission %j synchronously (G06-1/G06-3)", (fields, reason) => {
+    const { room, game } = gameAtTurn();
+    const current = getClient(room, "p1");
+
+    expect(() => game.handleInput(current, { action: "submit_recording", ...fields })).not.toThrow();
+
+    expect(game.attempts.has("p1")).toBe(false);
+    expect(game.currentSubmitted).toBe(false);
+    expect(current.send).toHaveBeenCalledWith("sound_submit_rejected", { reason });
+  });
+
+  it("drops a non-string mimeType instead of storing it (G06-1)", () => {
+    const { room, game } = gameAtTurn();
+    game.handleInput(getClient(room, "p1"), {
+      action: "submit_recording",
+      audioBase64: AUDIO,
+      durationSecs: 1,
+      mimeType: 1,
+    });
+    expect(game.attempts.get("p1").mimeType).toBeUndefined();
+    expect(() => game._computeScores()).not.toThrow();
+  });
+
+  it("clamps the reported duration to the observed recording window (G06-3)", () => {
+    const { room, game } = gameAtTurn(["p1", "p2", "p3"]);
+    game.recordStartedAt = Date.now() - 1_000; // window opened 1 s ago
+    game.handleInput(getClient(room, "p1"), { action: "submit_recording", audioBase64: AUDIO, durationSecs: 999 });
+    expect(game.attempts.get("p1").durationSecs).toBeLessThanOrEqual(1.1);
+
+    game.currentTurnIndex = 1;
+    game.currentPlayerId = "p2";
+    game.currentSubmitted = false;
+    game.recordStartedAt = Date.now() - 60_000;
+    game.handleInput(getClient(room, "p2"), { action: "submit_recording", audioBase64: AUDIO, durationSecs: 999 });
+    expect(game.attempts.get("p2").durationSecs).toBe(5); // RECORDING_DURATION_MS
+
+    game.currentTurnIndex = 2;
+    game.currentPlayerId = "p3";
+    game.currentSubmitted = false;
+    game.handleInput(getClient(room, "p3"), { action: "submit_recording", audioBase64: AUDIO, durationSecs: -4 });
+    expect(game.attempts.get("p3").durationSecs).toBe(0);
   });
 
   it("ignores malformed input without throwing", () => {
@@ -228,12 +326,12 @@ describe("_computeScores", () => {
     return { room, game };
   }
 
-  it("empty submissions score 0 and earn only the participation bonus", () => {
+  it("empty attempts (no recording) score 0 and earn no participation bonus (G06-5)", () => {
     const { game } = gameWithAttempts([{ playerId: "p1" }]);
     game._computeScores();
 
     expect(game.attempts.get("p1").similarityScore).toBe(0);
-    expect(game.pendingScores.get("p1")).toBe(50); // PARTICIPATION_BONUS only, no best-match bonus
+    expect(game.pendingScores.get("p1")).toBe(0);
   });
 
   it("a real submission earns participation + similarity points and the best-match bonus", () => {
@@ -246,9 +344,36 @@ describe("_computeScores", () => {
     const similarity = game.attempts.get("p1").similarityScore;
     expect(similarity).toBeGreaterThanOrEqual(0);
     expect(similarity).toBeLessThanOrEqual(100);
+    expect(similarity).toBeGreaterThan(0);
     expect(game.pendingScores.get("p1")).toBe(50 + similarity * 10 + 200);
-    // p2 (empty) still gets participation but never the best-match bonus.
+    // p2 (no recording) gets nothing — no participation, no best-match bonus.
+    expect(game.pendingScores.get("p2")).toBe(0);
+  });
+
+  it("header-sized or silent audio scores 0 similarity, even with a perfect duration claim (G06-3)", () => {
+    const { game } = gameWithAttempts([
+      { playerId: "p1", audioBase64: Buffer.alloc(10).toString("base64"), durationSecs: 1.5 },
+      { playerId: "p2", audioBase64: Buffer.alloc(4_000).toString("base64"), durationSecs: 1.5 },
+    ]);
+    game._computeScores();
+
+    expect(game.attempts.get("p1").similarityScore).toBe(0);
+    expect(game.attempts.get("p2").similarityScore).toBe(0);
+    // A 0% "match" is not a closest match: participation only, no +200.
+    expect(game.pendingScores.get("p1")).toBe(50);
     expect(game.pendingScores.get("p2")).toBe(50);
+  });
+
+  it("never throws or produces NaN on corrupt stored attempts (G06-1)", () => {
+    const { game } = gameWithAttempts([
+      { playerId: "p1", audioBase64: fakeAudioBase64(), durationSecs: Number.NaN },
+      { playerId: "p2", audioBase64: 1 as unknown as string, durationSecs: 1.5 },
+    ]);
+    game.attempts.get("p1").mimeType = 7; // would throw in `.includes`
+
+    expect(() => game._computeScores()).not.toThrow();
+    for (const [, points] of game.pendingScores) expect(Number.isFinite(points)).toBe(true);
+    for (const attempt of game.attempts.values()) expect(Number.isFinite(attempt.similarityScore)).toBe(true);
   });
 
   it("similarity scores stay clamped to 0–100 for arbitrary audio", () => {
@@ -287,8 +412,10 @@ function buildFakeMP4(sampleSizes: number[]): Buffer {
   const mdia = buildBox("mdia", minf);
   const trak = buildBox("trak", mdia);
   const moov = buildBox("moov", trak);
-  const ftyp = buildBox("ftyp", Buffer.from("M4A     ", "latin1"));
-  return Buffer.concat([ftyp, moov]);
+  const ftyp = buildBox("ftyp", Buffer.from("M4A \0\0\0\0", "latin1"));
+  // Real files carry the encoded samples in an mdat box.
+  const mdat = buildBox("mdat", Buffer.alloc(sampleSizes.reduce((a, b) => a + b, 0), 0x55));
+  return Buffer.concat([ftyp, moov, mdat]);
 }
 
 describe("mp4 container parsing (§8.2)", () => {
@@ -505,9 +632,13 @@ describe("onPlayerReconnected", () => {
     });
     game.pendingScores.set("p1", 470);
 
+    game.currentPlayerId = "p1";
+    game.completedTurnIds = ["p1"];
     game.onPlayerReconnected("p1", "p1-new");
 
     expect(game.turnOrder).toEqual(["p1-new", "p2"]);
+    expect(game.currentPlayerId).toBe("p1-new");
+    expect(game.completedTurnIds).toEqual(["p1-new"]);
     expect(game.attempts.has("p1")).toBe(false);
     expect(game.attempts.get("p1-new").playerId).toBe("p1-new");
     expect(game.pendingScores.has("p1")).toBe(false);
@@ -524,6 +655,217 @@ describe("onPlayerReconnected", () => {
     game.onPlayerReconnected("p1", "p1-new");
 
     expect(game.pendingScores.get("p1-new")).toBe(150);
+  });
+});
+
+// ── Audit regressions: mid-round reconnect / display sync / drops ───────────
+
+/** Step fake time until `pred` holds (fails loudly if it never does). */
+async function advanceUntil(pred: () => boolean, maxMs = 120_000, stepMs = 100) {
+  for (let t = 0; t < maxMs && !pred(); t += stepMs) await vi.advanceTimersByTimeAsync(stepMs);
+  if (!pred()) throw new Error("condition not reached");
+}
+
+describe("mid-turn reconnect (G06-2 / GX-08)", () => {
+  it("a refresh mid-recording keeps the turn, resumes the window, and adds no phantom row", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub();
+    const game = new SoundReplicationGame(room) as any;
+    const roundPromise = game.runRound(1);
+
+    await advanceUntil(() => game.stage === "recording");
+    const oldId = game.currentPlayerId;
+    const otherId = oldId === "p1" ? "p2" : "p1";
+    const newId = `${oldId}-new`;
+    const client = reclaimSlot(room, oldId, newId);
+    game.onPlayerReconnected(oldId, newId, client);
+    expect(game.currentPlayerId).toBe(newId);
+
+    // The remounted phone asks for state and gets its recording window back.
+    game.sendRoundStateSync(client);
+    expect(sentTypes(client)).toEqual(["sound_round_sync", "sound_record_start"]);
+    const snapshot = client.send.mock.calls[0][1];
+    expect(snapshot).toMatchObject({ stage: "recording", currentPlayerId: newId, submitted: false });
+    expect(client.send.mock.calls[1][1].endsAt).toBe(game.submissionDeadline);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    game.handleInput(client, { action: "submit_recording", audioBase64: fakeAudioBase64(), durationSecs: 1.4 });
+    expect(client.send).toHaveBeenCalledWith("sound_submit_confirmed", {});
+
+    await vi.advanceTimersByTimeAsync(300_000);
+    await roundPromise;
+
+    expect(game.attempts.has(oldId)).toBe(false);
+    expect(game.attempts.get(newId).audioBase64.length).toBeGreaterThan(0);
+    const leaderboard = broadcastCalls(room, "sound_round_leaderboard")[0][1];
+    expect(leaderboard.results.map((r: { playerId: string }) => r.playerId).sort()).toEqual([newId, otherId].sort());
+    const turnCompletes = broadcastCalls(room, "sound_turn_complete").map((c: unknown[]) => (c[1] as { playerId: string }).playerId);
+    expect(turnCompletes).not.toContain(oldId);
+    game.teardown();
+  });
+
+  it("a refresh during the prepare phase still delivers countdown + record window to the new id", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub();
+    const game = new SoundReplicationGame(room) as any;
+    const roundPromise = game.runRound(1);
+
+    await advanceUntil(() => game.stage === "prepare");
+    const oldId = game.currentPlayerId;
+    const newId = `${oldId}-new`;
+    const client = reclaimSlot(room, oldId, newId);
+    game.onPlayerReconnected(oldId, newId, client);
+
+    game.sendRoundStateSync(client);
+    expect(client.send.mock.calls[0][1]).toMatchObject({ stage: "prepare", currentPlayerId: newId });
+
+    await advanceUntil(() => game.stage === "recording");
+    expect(sentTypes(client)).toEqual(
+      expect.arrayContaining(["sound_round_sync", "sound_countdown", "sound_record_start"]),
+    );
+
+    await vi.advanceTimersByTimeAsync(300_000);
+    await roundPromise;
+    game.teardown();
+  });
+});
+
+describe("display snapshot (GX-02)", () => {
+  it("sends a TV the shared round snapshot at every stage — never the recorder's private window", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub([["p1", "Alice"], ["p2", "Bob"]], ["tv"]);
+    const game = new SoundReplicationGame(room) as any;
+    const tv = getClient(room, "tv");
+    const roundPromise = game.runRound(1);
+
+    const syncAt = () => {
+      tv.send.mockClear();
+      game.sendRoundStateSync(tv);
+      expect(sentTypes(tv)).toEqual(["sound_round_sync"]);
+      return tv.send.mock.calls[0][1];
+    };
+
+    // Target playback (no TV was mounted when sound_target_play went out).
+    const target = syncAt();
+    expect(target).toMatchObject({ stage: "target", targetId: "whoosh", totalTurns: 2 });
+    expect(target.turnOrder.map((t: { id: string }) => t.id).sort()).toEqual(["p1", "p2"]);
+    expect(target.targetRemainingMs).toBeGreaterThan(0);
+
+    await advanceUntil(() => game.stage === "recording");
+    const recording = syncAt();
+    expect(recording).toMatchObject({ stage: "recording", currentPlayerId: game.currentPlayerId, submitted: false });
+    expect(recording.recordingRemainingMs).toBeGreaterThan(0);
+    // Idempotent: the same moment yields the same snapshot.
+    expect(syncAt()).toEqual(recording);
+
+    await advanceUntil(() => game.stage === "turn_complete");
+    expect(syncAt().completedPlayerIds).toHaveLength(1);
+
+    await advanceUntil(() => game.stage === "reveal");
+    const reveal = syncAt();
+    expect(reveal.reveal).toMatchObject({ revealIndex: 0, totalPlayers: 2 });
+
+    await advanceUntil(() => game.stage === "leaderboard");
+    expect(syncAt().leaderboard.results).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await roundPromise;
+    game.teardown();
+  });
+
+  it("sends a non-recording phone only the shared snapshot", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub();
+    const game = new SoundReplicationGame(room) as any;
+    const roundPromise = game.runRound(1);
+    await advanceUntil(() => game.stage === "recording");
+    const bystanderId = game.currentPlayerId === "p1" ? "p2" : "p1";
+    const bystander = getClient(room, bystanderId);
+    bystander.send.mockClear();
+
+    game.sendRoundStateSync(bystander);
+    expect(sentTypes(bystander)).toEqual(["sound_round_sync"]);
+
+    await vi.advanceTimersByTimeAsync(300_000);
+    await roundPromise;
+    game.teardown();
+  });
+
+  it("reports a skipped round in the snapshot", async () => {
+    const room = createRoomStub([["p1", "Alice", "denied"], ["p2", "Bob", "denied"]], ["tv"]);
+    const game = new SoundReplicationGame(room) as any;
+    await game.runRound(1);
+    const tv = getClient(room, "tv");
+    game.sendRoundStateSync(tv);
+    expect(tv.send.mock.calls[0][1]).toMatchObject({ stage: "skipped", skipReason: "No microphone-ready players" });
+  });
+});
+
+describe("round robustness (G06-1 / G06-5 / GX-05)", () => {
+  it("a malformed submission mid-round is rejected and the round still completes", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub();
+    const game = new SoundReplicationGame(room) as any;
+    const roundPromise = game.runRound(1);
+
+    await advanceUntil(() => game.stage === "recording");
+    const current = getClient(room, game.currentPlayerId);
+    game.handleInput(current, { action: "submit_recording", audioBase64: 1, mimeType: 1, durationSecs: 1 });
+    expect(current.send).toHaveBeenCalledWith("sound_submit_rejected", { reason: "No audio recorded" });
+
+    await vi.advanceTimersByTimeAsync(300_000);
+    await expect(roundPromise).resolves.toBeUndefined();
+    expect(broadcastCalls(room, "sound_round_leaderboard")).toHaveLength(1);
+    game.teardown();
+  });
+
+  it("players who never submit score 0 points (no participation bonus)", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub();
+    const game = new SoundReplicationGame(room) as any;
+    const roundPromise = game.runRound(1);
+    await vi.advanceTimersByTimeAsync(120_000);
+    await roundPromise;
+
+    const leaderboard = broadcastCalls(room, "sound_round_leaderboard")[0][1];
+    for (const row of leaderboard.results) expect(row.points).toBe(0);
+    game.scoreRound(1);
+    expect(room.state.players.get("p1").score).toBe(0);
+    expect(room.state.players.get("p2").score).toBe(0);
+    game.teardown();
+  });
+
+  it("practice-round pending scores never reach round 1, even when round 1 is skipped", async () => {
+    const room = createRoomStub([["p1", "Alice", "denied"], ["p2", "Bob", "denied"]]);
+    const game = new SoundReplicationGame(room) as any;
+    game.pendingScores.set("p1", 999); // left over from the unscored practice round
+
+    await game.runRound(1);
+    game.scoreRound(1);
+
+    expect(room.state.players.get("p1").score).toBe(0);
+  });
+
+  it("a current player who drops for good ends their turn without a placeholder row", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub();
+    const game = new SoundReplicationGame(room) as any;
+    const roundPromise = game.runRound(1);
+
+    await advanceUntil(() => game.stage === "recording");
+    const goneId = game.currentPlayerId;
+    // GammaRoom: onPlayerDropped, then the slot is deleted.
+    game.onPlayerDropped(goneId);
+    room.state.players.delete(goneId);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(game.stage).toBe("turn_complete");
+
+    await vi.advanceTimersByTimeAsync(300_000);
+    await roundPromise;
+    expect(game.attempts.has(goneId)).toBe(false);
+    const leaderboard = broadcastCalls(room, "sound_round_leaderboard")[0][1];
+    expect(leaderboard.results.map((r: { playerId: string }) => r.playerId)).not.toContain(goneId);
+    game.teardown();
   });
 });
 
