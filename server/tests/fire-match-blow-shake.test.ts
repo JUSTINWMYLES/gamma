@@ -365,3 +365,150 @@ describe("FireMatchBlowShakeGame round-state sync (theme #1)", () => {
     expect(client.send).not.toHaveBeenCalled();
   });
 });
+
+describe("FireMatchBlowShakeGame audit fixes", () => {
+  it("GX-05: the practice round's safety net does not end the real round 1 early", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-04-27T00:00:00.000Z"));
+    const room = createRoomStub(["p1"]);
+    room.state.gameConfig.timeLimitSecs = 10;
+    const game = new FireMatchBlowShakeGame(room) as any;
+
+    // Practice round (runs as runRound(1)) ends early: everyone finished.
+    room.state.isPracticeRound = true;
+    const practice = game.runRound(1);
+    game.playerProgress.get("p1").finished = true;
+    await vi.advanceTimersByTimeAsync(250 + 2_000);
+    await practice;
+
+    // round_end (4 s) + countdown (3 s) + mount grace (0.5 s), then the real
+    // round 1 (t ≈ 9.75 s → ends ≈ 19.75 s). The practice safety net fires at
+    // practice-start + 12 s — mid-way through this round.
+    await vi.advanceTimersByTimeAsync(7_500);
+    room.state.isPracticeRound = false;
+    let resolved = false;
+    const round1 = game.runRound(1).then(() => {
+      resolved = true;
+    });
+    await vi.advanceTimersByTimeAsync(5_000); // t ≈ 14.75 s
+    expect(resolved).toBe(false);
+    expect(game.roundResults.has(1)).toBe(false);
+    await vi.advanceTimersByTimeAsync(8_000);
+    await round1;
+    expect(resolved).toBe(true);
+  });
+
+  it("GX-05: a stale practice result is never scored as round 1", async () => {
+    const room = createRoomStub(["p1"]);
+    const game = new FireMatchBlowShakeGame(room) as any;
+    game.roundResults.set(1, {
+      playerResults: [{ playerId: "p1", finished: true, stagesCompleted: 4, totalContribution: 9, finishedAt: 1 }],
+    });
+    // Round 1 has nobody active → returns early, must not leave practice data.
+    room.state.players.get("p1").isEliminated = true;
+    await game.runRound(1);
+    game.scoreRound(1);
+    expect(room.state.players.get("p1").score).toBe(0);
+  });
+
+  it("G17-1: a phone reporting motion unavailable is auto-skipped past the shake stage", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-04-27T00:00:00.000Z"));
+    const room = createRoomStub(["p1"]);
+    const game = new FireMatchBlowShakeGame(room) as any;
+    const client = getClient(room, "p1");
+    setPlayerProgress(game, "p1", { stageIndex: 2, target: 50 });
+    game.playerProgress.get("p1").stageEnteredAt = Date.now();
+    game.roundEndAt = Date.now() + 60_000;
+
+    // PlayerState still says "granted" (lobby answer); the phone reports the
+    // sensor dead after a refresh.
+    game.handleInput(client, { action: "fire_sensor_status", sensor: "motion", available: false });
+    vi.advanceTimersByTime(10_000);
+    game._broadcastUpdate(true);
+    expect(game.playerProgress.get("p1").stageIndex).toBe(3);
+  });
+
+  it("G17-1: re-granting motion cancels the skip; malformed reports are ignored", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-04-27T00:00:00.000Z"));
+    const room = createRoomStub(["p1"]);
+    const game = new FireMatchBlowShakeGame(room) as any;
+    const client = getClient(room, "p1");
+    setPlayerProgress(game, "p1", { stageIndex: 2, target: 50 });
+    game.playerProgress.get("p1").stageEnteredAt = Date.now();
+    game.roundEndAt = Date.now() + 60_000;
+
+    game.handleInput(client, { action: "fire_sensor_status", sensor: "motion", available: false });
+    game.handleInput(client, { action: "fire_sensor_status", sensor: "motion", available: true });
+    expect(() => game.handleInput(client, { action: "fire_sensor_status", sensor: 5, available: "no" })).not.toThrow();
+    vi.advanceTimersByTime(10_000);
+    game._broadcastUpdate(true);
+    expect(game.playerProgress.get("p1").stageIndex).toBe(2);
+  });
+
+  it("G17-2: bracket waves only include the wave's heat players (waveless players don't score)", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-04-27T00:00:00.000Z"));
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    room.state.gameConfig.timeLimitSecs = 1;
+    const game = new FireMatchBlowShakeGame(room) as any;
+
+    game.waveParticipants = new Set(["p1", "p2"]);
+    const roundPromise = game.runRound(1);
+    expect([...game.playerProgress.keys()].sort()).toEqual(["p1", "p2"]);
+    const start = room.broadcast.mock.calls.find((c: unknown[]) => c[0] === "fire_round_start")[1];
+    expect(start.players.map((p: { playerId: string }) => p.playerId).sort()).toEqual(["p1", "p2"]);
+    game.handleInput(getClient(room, "p3"), { action: "fire_strike" });
+    await vi.runAllTimersAsync();
+    await roundPromise;
+    game.scoreRound(1);
+    expect(room.state.players.get("p3").score).toBe(0);
+    expect(room.state.players.get("p1").score).toBeGreaterThan(0);
+  });
+
+  it("GX-08: a reconnect after the round ended keeps the player's round result", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new FireMatchBlowShakeGame(room) as any;
+    game.roundResults.set(1, {
+      playerResults: [
+        { playerId: "p1", finished: true, stagesCompleted: 4, totalContribution: 10, finishedAt: 1 },
+        { playerId: "p2", finished: false, stagesCompleted: 1, totalContribution: 3, finishedAt: 0 },
+      ],
+    });
+    const ps = room.state.players.get("p1");
+    room.state.players.delete("p1");
+    ps.id = "p1b";
+    room.state.players.set("p1b", ps);
+    game.onPlayerReconnected("p1", "p1b", { sessionId: "p1b" });
+    game.scoreRound(1);
+    expect(ps.score).toBeGreaterThan(0);
+  });
+
+  it("GX-11: stage completion no longer broadcasts the unused fire_player_* events", () => {
+    const room = createRoomStub(["p1"]);
+    const game = new FireMatchBlowShakeGame(room) as any;
+    setPlayerProgress(game, "p1", { stageIndex: 0, current: 11, target: 12 });
+    game.handleInput(getClient(room, "p1"), { action: "fire_strike" });
+    const types = room.broadcast.mock.calls.map((c: unknown[]) => c[0]);
+    expect(types).not.toContain("fire_player_advanced");
+    expect(game.playerProgress.get("p1").stageIndex).toBe(1);
+    expect(getClient(room, "p1").send).toHaveBeenCalledWith(
+      "fire_player_stage_complete",
+      expect.objectContaining({ stage: "strike" }),
+    );
+  });
+
+  it("resync after the round ended also sends fire_round_end", () => {
+    const room = createRoomStub(["p1"]);
+    const game = new FireMatchBlowShakeGame(room) as any;
+    setPlayerProgress(game, "p1", { stageIndex: 1, current: 2, target: 18, totalContribution: 14 });
+    game.lastRoundStart = { round: 1, totalDurationMs: 60_000, serverTimestamp: 0, stageTargets: [12, 18, 50, 30] };
+    game.roundResolve = vi.fn();
+    game._endRound(1, false);
+    const client = getClient(room, "p1");
+    client.send.mockClear();
+    game.sendRoundStateSync(client);
+    expect(client.send.mock.calls.map((c: unknown[]) => c[0])).toEqual(["fire_round_start", "fire_round_end"]);
+  });
+});

@@ -100,6 +100,18 @@ export function createYakMask(width: number, height: number, shapeRle?: string):
   return { width, height, cells, totalFurCells };
 }
 
+/**
+ * A mask that is fur everywhere. The phone renders fur over the WHOLE UV
+ * texture of each fur shell (sphere UVs cover the full rectangle), so the
+ * game uses full masks to keep the server's model identical to what players
+ * can see and shave (G19-3) — the inscribed-ellipse default left the corners
+ * shaveable on the phone but worth nothing on the server.
+ */
+export function createFullMask(width: number, height: number): YakMask {
+  const cells = new Uint8Array(width * height).fill(1);
+  return { width, height, cells, totalFurCells: cells.length };
+}
+
 // ── Shave application ────────────────────────────────────────────────────────
 
 /**

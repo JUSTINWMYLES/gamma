@@ -188,13 +188,38 @@ export function aggregateVotes(
 // ── Scoring ───────────────────────────────────────────────────────────────────
 
 /**
+ * G11-3: the tier(s) one player is scored against for one item — the most
+ * voted tier(s) among the OTHER players' votes.
+ *
+ * A player's own vote never counts toward the consensus they are judged by
+ * (otherwise, in a 2–3 player room, voting S on everything won every 1–1 tie
+ * because ties were broken upward), and ties are not broken toward the higher
+ * tier: every tied top tier counts as a match.
+ *
+ * `voteCounts` are the item's full counts (including `ownVote`); returns an
+ * empty array when nobody else voted on the item.
+ */
+export function othersConsensusTiers(voteCounts: VoteCounts, ownVote: Tier | undefined | null): Tier[] {
+  const others: VoteCounts = { ...voteCounts };
+  if (ownVote && (TIERS as readonly string[]).includes(ownVote) && others[ownVote] > 0) {
+    others[ownVote]--;
+  }
+  let best = 0;
+  for (const tier of TIERS) best = Math.max(best, others[tier] ?? 0);
+  if (best <= 0) return [];
+  return TIERS.filter((tier) => others[tier] === best);
+}
+
+/**
  * Compute per-player scores for a round.
  *
- * For each item, a player earns TIER_POINTS[consensusTier] if their vote
- * matches the consensus tier, otherwise 0.
+ * For each item, a player earns TIER_POINTS[theirVote] when their vote is one
+ * of the most popular tiers among the other players' votes (see
+ * {@link othersConsensusTiers}), otherwise 0.
  *
  * @param playerVotes  Map of playerId → (Map of item → tier submitted by player)
- * @param results      Consensus results from aggregateVotes()
+ * @param results      Results from aggregateVotes() (their voteCounts include
+ *                     every player's vote)
  * @returns            Map of playerId → total points earned this round
  */
 export function scoreRound(
@@ -205,9 +230,10 @@ export function scoreRound(
 
   for (const [playerId, votes] of playerVotes.entries()) {
     let total = 0;
-    for (const { item, tier: consensusTier } of results) {
-      if (votes.get(item) === consensusTier) {
-        total += TIER_POINTS[consensusTier];
+    for (const { item, voteCounts } of results) {
+      const own = votes.get(item);
+      if (own && othersConsensusTiers(voteCounts, own).includes(own)) {
+        total += TIER_POINTS[own];
       }
     }
     scores.set(playerId, total);

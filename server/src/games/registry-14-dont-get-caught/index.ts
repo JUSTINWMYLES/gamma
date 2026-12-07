@@ -14,7 +14,10 @@
  *   vision cone (direct line of sight boost).
  *   At 100 the player is caught: respawned and a catch is charged.
  * • After CATCH_LIMIT catches the player is eliminated.
- * • Survivors score SURVIVAL_POINTS at round end.
+ * • Survivors score SURVIVAL_POINTS at round end, scaled by the share of the
+ *   round they were actually connected (G14-2: a disconnected avatar can't
+ *   be seen by guards, so it must not bank a full survival bonus or win a
+ *   bracket heat by idling offline).
  *
  * Guard behaviour
  * ───────────────
@@ -220,6 +223,9 @@ export default class DontGetCaughtGame extends BaseGame {
   /** Total update ticks elapsed this round — used to timestamp guard memory. */
   private tickCount = 0;
 
+  /** G14-2: ticks each player spent connected (and in play) this round. */
+  private connectedTicks = new Map<string, number>();
+
   /**
    * Tick each tile was last occupied by any guard (global coverage memory).
    * Wander targets avoid recently-occupied tiles so the pack spreads out.
@@ -340,12 +346,15 @@ export default class DontGetCaughtGame extends BaseGame {
           // Composite score folds the multi-key ordering (non-eliminated →
           // fewest catches → lowest detection) into one numeric key so
           // `resolveHeatFixed` reproduces `_pickHeatAdvancers`. Higher is better.
+          // G14-2: a player who sat the heat out disconnected (guards can't
+          // see them) ranks with the eliminated instead of winning it.
           const finishers: Finisher[] = heatPlayerIds.map((pid) => {
             const catches = this.caughtThisRound.get(pid) ?? 0;
             const player = this.room.state.players.get(pid);
             const meter = this.room.state.dgcPlayers.get(pid)?.detectionMeter ?? 100;
             const eliminated = player?.isEliminated ?? true;
-            const score = (eliminated ? 0 : 1e12) - catches * 1e6 - meter;
+            const absent = !this._wasPresentForRound(pid);
+            const score = (eliminated || absent ? 0 : 1e12) - catches * 1e6 - meter;
             return { playerId: pid, score };
           });
           finishersByHeat.set(h.id, finishers);
@@ -362,6 +371,12 @@ export default class DontGetCaughtGame extends BaseGame {
   protected override async runRound(round: number): Promise<void> {
     this.currentRound = round;
     this.caughtThisRound.clear();
+    this.connectedTicks.clear();
+    const isPractice = this.isPracticeRoundNow();
+    // G14-3: the clients' round timer reads state.roundDurationSecs. The
+    // bracket runner never set it, so bracket waves showed a stale value (60)
+    // while the server ran gameConfig.timeLimitSecs.
+    this.room.state.roundDurationSecs = this.room.state.gameConfig.timeLimitSecs;
 
     if (this.roundTimeout) {
       clearTimeout(this.roundTimeout);
@@ -410,12 +425,47 @@ export default class DontGetCaughtGame extends BaseGame {
       this.tickInterval = setInterval(() => this._tick(), TICK_RATE_MS);
       this.roundTimeout = setTimeout(() => this._endRound(), roundDurationMs);
     });
+
+    // GX-05: practice-round catches/eliminations must not carry into round 1
+    // (runRound only resets players who are still in play).
+    if (isPractice) this._resetPracticeOutcome();
+  }
+
+  /** GX-05: clear everything the unscored practice round did to players. */
+  private _resetPracticeOutcome(): void {
+    for (const p of this.room.state.players.values()) {
+      p.isEliminated = false;
+      const dgc = this.room.state.dgcPlayers.get(p.id);
+      if (dgc) {
+        dgc.isDetected = false;
+        dgc.detectionMeter = 0;
+        dgc.timesCaught = 0;
+      }
+    }
+    this.caughtThisRound.clear();
+    this.connectedTicks.clear();
+  }
+
+  /** G14-2: share of this round's ticks the player was connected (0–1). */
+  private _connectedFraction(sessionId: string): number {
+    if (this.tickCount <= 0) {
+      return this.room.state.players.get(sessionId)?.isConnected ? 1 : 0;
+    }
+    return Math.min(1, (this.connectedTicks.get(sessionId) ?? 0) / this.tickCount);
+  }
+
+  /** G14-2: connected at round end and for at least half of the round. */
+  private _wasPresentForRound(sessionId: string): boolean {
+    const player = this.room.state.players.get(sessionId);
+    if (!player?.isConnected) return false;
+    return this._connectedFraction(sessionId) >= 0.5;
   }
 
   protected override scoreRound(_round: number): void {
     for (const p of this.room.state.players.values()) {
       if (!p.isEliminated) {
-        p.score += SURVIVAL_POINTS;
+        // G14-2: scale the survival bonus by time actually connected.
+        p.score += Math.round(SURVIVAL_POINTS * this._connectedFraction(p.id));
       }
       const caught = this.caughtThisRound.get(p.id) ?? 0;
       p.score = Math.max(0, p.score - caught * CAUGHT_PENALTY);
@@ -433,6 +483,7 @@ export default class DontGetCaughtGame extends BaseGame {
 
   override handleInput(client: Client, data: unknown): void {
     if (this.room.state.phase !== "in_round") return;
+    if (!data || typeof data !== "object") return;
     const player = this.room.state.players.get(client.sessionId);
     if (!player || player.isEliminated) return;
 
@@ -468,6 +519,16 @@ export default class DontGetCaughtGame extends BaseGame {
       this.caughtThisRound.delete(oldId);
       this.caughtThisRound.set(newId, (this.caughtThisRound.get(newId) ?? 0) + catches);
     }
+    if (this.connectedTicks.has(oldId)) {
+      const ticks = this.connectedTicks.get(oldId)!;
+      this.connectedTicks.delete(oldId);
+      this.connectedTicks.set(newId, (this.connectedTicks.get(newId) ?? 0) + ticks);
+    }
+    const lastMove = this.lastMoveAt.get(oldId);
+    if (lastMove !== undefined) {
+      this.lastMoveAt.delete(oldId);
+      this.lastMoveAt.set(newId, lastMove);
+    }
     // Migrate the replicated per-player game state to the new sessionId.
     const dgc = this.room.state.dgcPlayers.get(oldId);
     if (dgc) {
@@ -486,6 +547,7 @@ export default class DontGetCaughtGame extends BaseGame {
     this.room.state.dgcPlayers.delete(sessionId);
     this.lastMoveAt.delete(sessionId);
     this.caughtThisRound.delete(sessionId);
+    this.connectedTicks.delete(sessionId);
   }
 
   /** Remap a player's sessionId across all bracket heats/advancers. */
@@ -563,6 +625,12 @@ export default class DontGetCaughtGame extends BaseGame {
 
   private _tick(): void {
     this.tickCount++;
+    // G14-2: track who is actually connected and in play this tick.
+    for (const p of this.room.state.players.values()) {
+      if (p.isConnected && !p.isEliminated) {
+        this.connectedTicks.set(p.id, (this.connectedTicks.get(p.id) ?? 0) + 1);
+      }
+    }
     this._moveAllGuards();
     this._checkDetections();
     this._applyPlayerCollisions();
@@ -1163,11 +1231,13 @@ export default class DontGetCaughtGame extends BaseGame {
     dgc.x = bestSpawn.x + 0.5;
     dgc.y = bestSpawn.y + 0.5;
 
+    // GX-11: elimination is replicated via PlayerState.isEliminated (the old
+    // `player_eliminated` broadcast had no listener anywhere). The catch notice
+    // goes only to the caught phone, which flashes it.
     if (dgc.timesCaught >= CATCH_LIMIT) {
       player.isEliminated = true;
-      this.broadcast("player_eliminated", { playerId: sessionId, name: player.name });
     } else {
-      this.broadcast("player_caught", {
+      this.send(sessionId, "player_caught", {
         playerId: sessionId,
         name: player.name,
         timesCaught: dgc.timesCaught,

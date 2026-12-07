@@ -222,3 +222,101 @@ describe("DontGetCaughtGame round timing", () => {
     expect(game._guardPositionWalkable(4.25, 2.561)).toBe(false);
   });
 });
+
+describe("DontGetCaughtGame audit fixes", () => {
+  it("G14-3: runRound mirrors timeLimitSecs into roundDurationSecs (bracket waves bypass BaseGame)", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub();
+    room.state.roundDurationSecs = 60; // stale value from a previous game
+    room.state.gameConfig.timeLimitSecs = 45;
+    const game = new DontGetCaughtGame(room) as any;
+    game._tick = vi.fn();
+    const round = game.runRound(1);
+    expect(room.state.roundDurationSecs).toBe(45);
+    game._endRound();
+    await round;
+    game.teardown();
+  });
+
+  it("G14-2: survival points scale with time connected; an absent player can't win the heat", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new DontGetCaughtGame(room) as any;
+    game.tickCount = 100;
+    game.connectedTicks.set("p1", 100);
+    game.connectedTicks.set("p2", 20); // offline (uncatchable) for most of the round
+
+    game.scoreRound(1);
+    expect(room.state.players.get("p1").score).toBe(100);
+    expect(room.state.players.get("p2").score).toBe(20);
+
+    expect(game._wasPresentForRound("p1")).toBe(true);
+    expect(game._wasPresentForRound("p2")).toBe(false);
+    room.state.players.get("p1").isConnected = false;
+    expect(game._wasPresentForRound("p1")).toBe(false);
+  });
+
+  it("G14-2: ticks only count connected, in-play players", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new DontGetCaughtGame(room) as any;
+    game._moveAllGuards = vi.fn();
+    game._checkDetections = vi.fn();
+    game._applyPlayerCollisions = vi.fn();
+    game._checkRoundEnd = vi.fn();
+    room.state.players.get("p2").isConnected = false;
+    game._tick();
+    game._tick();
+    expect(game.connectedTicks.get("p1")).toBe(2);
+    expect(game.connectedTicks.get("p2")).toBeUndefined();
+  });
+
+  it("GX-05: practice-round eliminations and catches do not carry into round 1", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    room.state.isPracticeRound = true;
+    const game = new DontGetCaughtGame(room) as any;
+    game._tick = vi.fn();
+    const practice = game.runRound(1);
+    room.state.players.get("p1").isEliminated = true;
+    room.state.dgcPlayers.get("p1").timesCaught = 3;
+    game.caughtThisRound.set("p1", 3);
+    game._endRound();
+    await practice;
+    expect(room.state.players.get("p1").isEliminated).toBe(false);
+    expect(room.state.dgcPlayers.get("p1").timesCaught).toBe(0);
+    expect(game.caughtThisRound.size).toBe(0);
+    game.teardown();
+  });
+
+  it("GX-11: a catch notifies only the caught phone; elimination is state-only", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new DontGetCaughtGame(room) as any;
+    game._spawnGuards(1);
+    game._dgc("p1");
+    game._catchPlayer("p1");
+    const p1 = room.clients.find((c: { sessionId: string }) => c.sessionId === "p1");
+    expect(p1.send).toHaveBeenCalledWith("player_caught", expect.objectContaining({ playerId: "p1", catchesRemaining: 2 }));
+    expect(room.broadcast).not.toHaveBeenCalledWith("player_caught", expect.anything());
+
+    game._catchPlayer("p1");
+    game._catchPlayer("p1");
+    expect(room.state.players.get("p1").isEliminated).toBe(true);
+    expect(room.broadcast).not.toHaveBeenCalledWith("player_eliminated", expect.anything());
+  });
+
+  it("GX-08: reconnect migrates connected-time tracking", () => {
+    const room = createRoomStub(["p1"]);
+    const game = new DontGetCaughtGame(room) as any;
+    game.connectedTicks.set("p1", 40);
+    game.onPlayerReconnected("p1", "p1b");
+    expect(game.connectedTicks.get("p1b")).toBe(40);
+    expect(game.connectedTicks.has("p1")).toBe(false);
+  });
+
+  it("GX-01: non-object input is ignored", () => {
+    const room = createRoomStub(["p1"]);
+    const game = new DontGetCaughtGame(room) as any;
+    const client = room.clients[0];
+    expect(() => game.handleInput(client, null)).not.toThrow();
+    expect(() => game.handleInput(client, { action: "move", dx: "1", dy: 2 })).not.toThrow();
+  });
+});

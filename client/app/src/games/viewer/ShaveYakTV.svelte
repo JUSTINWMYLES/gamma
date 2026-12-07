@@ -9,7 +9,10 @@
    *   - Current score
    *   - Combo indicator
    *
-   * Listens to "shave_progress_all" broadcasts from the server (every 500ms).
+   * Listens to "shave_progress_all" broadcasts from the server (every 500ms)
+   * and "yak_round_start" (round line-up + bracket wave). Display-only: after
+   * a TV refresh the server pushes the same snapshot (GX-02), so this
+   * component never calls room.send().
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
@@ -27,6 +30,8 @@
   interface PlayerProgress {
     playerId: string;
     playerName: string;
+    /** Stable colour slot from the server (roster position). */
+    slot?: number;
     shavedPercent: number;
     score: number;
     combo: number;
@@ -34,6 +39,7 @@
   }
 
   let players: PlayerProgress[] = [];
+  let bracketInfo: { wave: number; totalWaves: number } | null = null;
 
   // ── Timer ─────────────────────────────────────────────────────────
   let timeLeft = 0;
@@ -79,13 +85,24 @@
 
   // ── Message handlers ──────────────────────────────────────────────
   function onProgressAll(data: { players: PlayerProgress[] }) {
-    players = data.players.sort((a, b) => b.shavedPercent - a.shavedPercent);
+    if (!data || !Array.isArray(data.players)) return;
+    players = [...data.players].sort((a, b) => b.shavedPercent - a.shavedPercent);
+  }
+
+  function onRoundStart(data: { bracket?: { wave: number; totalWaves: number } | null }) {
+    bracketInfo = data?.bracket ?? null;
+  }
+
+  /** G19-3: colour follows the player, not their current position in the sort. */
+  function colorSlot(p: PlayerProgress, index: number): number {
+    return typeof p.slot === "number" && p.slot >= 0 ? p.slot : index;
   }
 
   // ── Lifecycle ─────────────────────────────────────────────────────
   onMount(() => {
     unsubs = [
       room.onMessage("shave_progress_all", onProgressAll),
+      room.onMessage("yak_round_start", onRoundStart),
     ];
 
     timerInterval = setInterval(() => {
@@ -103,12 +120,14 @@
   $: urgentTimer = timeLeft < 6;
 </script>
 
-<div class="flex-1 flex flex-col gap-6 p-8 bg-gradient-to-b from-sky-950 via-sky-900 to-emerald-950" data-testid="shave-yak-tv" style="--game-accent: #f43f5e; --game-accent-strong: #e11d48;">
+<div class="flex-1 flex flex-col gap-6 p-8 bg-gradient-to-b from-sky-950 via-sky-900 to-emerald-900" data-testid="shave-yak-tv" style="--game-accent: #f43f5e; --game-accent-strong: #e11d48;">
   <!-- Header -->
   <div class="flex items-center justify-between">
     <div>
       <h1 class="text-3xl font-black text-app-primary">Shave the Yak</h1>
-      <p class="text-sm text-sky-300">{getRoundProgressLabel(state)}</p>
+      <p class="text-sm text-sky-300">
+        {#if bracketInfo}Bracket wave {bracketInfo.wave} of {bracketInfo.totalWaves}{:else}{getRoundProgressLabel(state)}{/if}
+      </p>
     </div>
 
     <div class="text-right">
@@ -127,10 +146,10 @@
     </div>
   {:else}
     <div class="flex-1 grid gap-4" style="grid-template-columns: repeat({Math.min(players.length, 8)}, 1fr);">
-      {#each players as p, i}
+      {#each players as p, i (p.playerId)}
         {@const player = state.players.get(p.playerId)}
-        {@const color = PLAYER_COLORS[i % PLAYER_COLORS.length]}
-        {@const bgColor = PLAYER_BG_COLORS[i % PLAYER_BG_COLORS.length]}
+        {@const color = PLAYER_COLORS[colorSlot(p, i) % PLAYER_COLORS.length]}
+        {@const bgColor = PLAYER_BG_COLORS[colorSlot(p, i) % PLAYER_BG_COLORS.length]}
         <div
           class="flex flex-col items-center rounded-2xl p-4 transition-all"
           style="background:{bgColor}; border: 2px solid {color}33;"
@@ -172,7 +191,7 @@
           <!-- Combo -->
           {#if p.combo > 0}
             <div
-              class="mt-1 px-2 py-0.5 rounded-full text-xs font-black text-app-primary animate-bounce"
+              class="mt-1 px-2 py-0.5 rounded-full text-xs font-black text-white animate-bounce"
               style="background:{comboColor(p.combo)};"
             >
               x{p.combo}

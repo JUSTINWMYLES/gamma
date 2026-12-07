@@ -27,6 +27,12 @@
  * ───────
  * Roles and prompts are sent via room.send() (private messages), never placed
  * in the public schema, to prevent leaking who is "odd".
+ *
+ * Reveal integrity (G20-1)
+ * ────────────────────────
+ * Voting closes the moment results are computed; the revealed results are
+ * frozen and are exactly what scoreRound applies (late votes used to change
+ * the applied scores after the TV had already shown them).
  */
 
 import { Client } from "@colyseus/core";
@@ -80,6 +86,15 @@ const PROMPT_PAIRS: { normal: string; odd: string }[] = [
 
 // ── Per-round tracking (not in schema) ────────────────────────────────────────
 
+interface RoundResults {
+  oddPlayerIds: string[];
+  votes: Record<string, string>;
+  scores: Record<string, number>;
+  promptPair: { normal: string; odd: string };
+}
+
+type OddSubPhase = "idle" | "prompt" | "observing" | "paused" | "voting_final" | "results" | "skipped";
+
 interface RoundData {
   /** Session IDs of the "odd" players this round. */
   oddPlayerIds: Set<string>;
@@ -91,6 +106,12 @@ interface RoundData {
   votingStartedAt: number;
   /** Which prompt pair index was used this round. */
   promptPairIndex: number;
+  /** Vote targets announced in `voting_open` (re-sent on resync). */
+  voteTargets: { id: string; name: string }[];
+  /** G20-1: true once results are computed — later votes are rejected. */
+  votingClosed: boolean;
+  /** G20-1: the revealed results; scoreRound applies exactly these. */
+  results: RoundResults | null;
 }
 
 // ── Game class ────────────────────────────────────────────────────────────────
@@ -117,6 +138,10 @@ export default class OddOneOutGame extends BaseGame {
 
   /** Current observation window (0 = not in observation) for round-state sync. */
   private currentWindow = 0;
+  /** G20-2: current sub-phase + its absolute end time, for round-state sync. */
+  private subPhase: OddSubPhase = "idle";
+  private subPhaseEndsAt = 0;
+  private skipReason = "";
   // S15: the final-voting-window poll interval + fallback timeout are not
   // self-guarded against teardown — register them so teardown clears them
   // instead of letting them tick against `roundData = null` forever.
@@ -136,12 +161,23 @@ export default class OddOneOutGame extends BaseGame {
   protected override async runRound(round: number): Promise<void> {
     // Null the previous round's results FIRST so a skipped round (players < 2)
     // can't re-apply the prior round's scores via scoreRound's _computeResults.
+    // G20-2: also reset the window/sub-phase synchronously (before any await)
+    // — a resync during the next round's prompt used to replay the previous
+    // round's last `window_start`, skipping the "Got it!" acknowledgement.
     this.roundData = null;
+    this.currentWindow = 0;
+    this.subPhase = "idle";
+    this.subPhaseEndsAt = 0;
+    this.skipReason = "";
+    this.roundResolve = null;
+    this._clearExtraTimers();
 
     const players = this._activePlayers();
     if (players.length < 2) {
       // Need at least 2 players for any deduction
-      this.broadcast("round_skipped", { reason: "Not enough players (need 2+)" });
+      this.subPhase = "skipped";
+      this.skipReason = "Not enough players (need 2+)";
+      this.broadcast("round_skipped", { reason: this.skipReason });
       return;
     }
 
@@ -154,18 +190,24 @@ export default class OddOneOutGame extends BaseGame {
     const promptPairIndex = this._pickPromptPairIndex(round);
     const promptPair = PROMPT_PAIRS[promptPairIndex];
 
-    this.roundData = {
+    const rd: RoundData = {
       oddPlayerIds,
       votes: new Map(),
       voteTimestamps: new Map(),
       votingStartedAt: 0,
       promptPairIndex,
+      voteTargets: players.map((p) => ({ id: p.id, name: p.name })),
+      votingClosed: false,
+      results: null,
     };
+    this.roundData = rd;
+    this.subPhase = "prompt";
 
     // 3. Send private prompts to each player
     //    Brief delay to ensure clients have mounted the in_round component
     //    after the phase state change (Colyseus patches at ~50ms intervals).
     await this.delay(200);
+    if (this.isCancelled() || this.roundData !== rd) return;
 
     // Normal players: role "normal", NO prompt (just told they're normal)
     // Odd players: role "odd", get the odd prompt
@@ -176,6 +218,7 @@ export default class OddOneOutGame extends BaseGame {
         prompt: isOdd ? promptPair.odd : "",
         windowCount: OBSERVATION_WINDOWS,
         windowDurationMs: WINDOW_DURATION_MS,
+        acknowledged: false,
       });
     }
 
@@ -187,17 +230,18 @@ export default class OddOneOutGame extends BaseGame {
     // 4. Wait for all players to acknowledge their prompt (with timeout)
     this.broadcast("phase_info", { subPhase: "prompt_acknowledge" });
     await this.waitForAllReady(15_000);
+    if (this.isCancelled() || this.roundData !== rd) return;
 
     // 5. Open voting at the start of observation — players can vote ANY TIME
     //    from now until the final voting window closes.
     //    Odd players are excluded from voting — only normal players vote.
-    const voters = players.filter((p) => !oddPlayerIds.has(p.id));
-    this.roundData.votingStartedAt = Date.now();
+    const voters = players.filter((p) => !rd.oddPlayerIds.has(p.id));
+    rd.votingStartedAt = Date.now();
     this.broadcast("voting_open", {
       serverTimestamp: Date.now(),
       // Send ALL player IDs as vote targets (so normals can vote for anyone
       // including other normals), but mark who the voters are
-      playerIds: players.map((p) => ({ id: p.id, name: p.name })),
+      playerIds: rd.voteTargets,
       voterCount: voters.length,
     });
 
@@ -208,6 +252,8 @@ export default class OddOneOutGame extends BaseGame {
       // deduction loop in both directions. The odd player already received it
       // privately via `assign_prompt`.
       this.currentWindow = w;
+      this.subPhase = "observing";
+      this.subPhaseEndsAt = Date.now() + WINDOW_DURATION_MS;
       this.broadcast("window_start", {
         windowNumber: w,
         totalWindows: OBSERVATION_WINDOWS,
@@ -215,16 +261,20 @@ export default class OddOneOutGame extends BaseGame {
         serverTimestamp: Date.now(),
       });
       await this.delay(WINDOW_DURATION_MS);
+      if (this.isCancelled() || this.roundData !== rd) return;
 
       // Check if all votes are already in — can skip remaining windows
       if (this._allVotesIn()) break;
 
       if (w < OBSERVATION_WINDOWS) {
+        this.subPhase = "paused";
+        this.subPhaseEndsAt = Date.now() + INTER_WINDOW_PAUSE_MS;
         this.broadcast("window_pause", {
           nextWindowIn: INTER_WINDOW_PAUSE_MS,
           serverTimestamp: Date.now(),
         });
         await this.delay(INTER_WINDOW_PAUSE_MS);
+        if (this.isCancelled() || this.roundData !== rd) return;
 
         if (this._allVotesIn()) break;
       }
@@ -232,36 +282,48 @@ export default class OddOneOutGame extends BaseGame {
 
     // 7. Final voting window — "last chance" for anyone who hasn't voted
     if (!this._allVotesIn()) {
+      this.subPhase = "voting_final";
+      this.subPhaseEndsAt = Date.now() + VOTING_DURATION_MS;
       this.broadcast("voting_final", {
         durationMs: VOTING_DURATION_MS,
         serverTimestamp: Date.now(),
-        playerIds: players.map((p) => ({ id: p.id, name: p.name })),
+        playerIds: rd.voteTargets,
       });
 
       // Wait for all votes or timeout
       await new Promise<void>((resolve) => {
-        this.roundResolve = resolve;
+        let settled = false;
+        let checkVotes: ReturnType<typeof setInterval> | null = null;
+        let votingTimeout: ReturnType<typeof setTimeout> | null = null;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (checkVotes) clearInterval(checkVotes);
+          if (votingTimeout) clearTimeout(votingTimeout);
+          if (this.roundResolve === finish) this.roundResolve = null;
+          resolve();
+        };
+        this.roundResolve = finish;
 
-        const checkVotes = setInterval(() => {
-          if (this._allVotesIn()) {
-            clearInterval(checkVotes);
-            resolve();
-          }
+        checkVotes = setInterval(() => {
+          if (this._allVotesIn()) finish();
         }, 200);
         this._extraIntervals.push(checkVotes);
 
-        const votingTimeout = setTimeout(() => {
-          clearInterval(checkVotes);
-          resolve();
-        }, VOTING_DURATION_MS);
+        votingTimeout = setTimeout(finish, VOTING_DURATION_MS);
         this._extraTimeouts.push(votingTimeout);
       });
-
-      this.roundResolve = null;
+      if (this.isCancelled() || this.roundData !== rd) return;
     }
 
-    // 8. Reveal results
+    // 8. Reveal results. G20-1: close voting and freeze what is revealed —
+    // scoreRound applies exactly this snapshot.
+    rd.votingClosed = true;
     const results = this._computeResults();
+    rd.results = results;
+    this.currentWindow = 0;
+    this.subPhase = "results";
+    this.subPhaseEndsAt = Date.now() + RESULTS_DISPLAY_MS;
     this.broadcast("round_result", results);
     await this.delay(RESULTS_DISPLAY_MS);
   }
@@ -269,7 +331,8 @@ export default class OddOneOutGame extends BaseGame {
   protected override scoreRound(_round: number): void {
     if (!this.roundData) return;
 
-    const results = this._computeResults();
+    // G20-1: apply the revealed (frozen) results, never a recomputation.
+    const results = this.roundData.results ?? this._computeResults();
 
     // Apply scores
     for (const [playerId, points] of Object.entries(results.scores)) {
@@ -281,8 +344,9 @@ export default class OddOneOutGame extends BaseGame {
   }
 
   override handleInput(client: Client, data: unknown): void {
-    const input = data as { action?: string; suspectId?: string };
-    if (!input || !input.action) return;
+    if (!data || typeof data !== "object") return;
+    const input = data as { action?: unknown; suspectId?: unknown };
+    if (typeof input.action !== "string") return;
 
     switch (input.action) {
       case "acknowledge_prompt":
@@ -296,13 +360,19 @@ export default class OddOneOutGame extends BaseGame {
 
   override teardown(): void {
     super.teardown();
+    this._clearExtraTimers();
+    this.roundData = null;
+    this.roundResolve = null;
+    this.currentWindow = 0;
+    this.subPhase = "idle";
+    this.subPhaseEndsAt = 0;
+  }
+
+  private _clearExtraTimers(): void {
     for (const i of this._extraIntervals) clearInterval(i);
     this._extraIntervals = [];
     for (const t of this._extraTimeouts) clearTimeout(t);
     this._extraTimeouts = [];
-    this.roundData = null;
-    this.roundResolve = null;
-    this.currentWindow = 0;
   }
 
   override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
@@ -326,51 +396,115 @@ export default class OddOneOutGame extends BaseGame {
         this.roundData.votes.set(voterId, newId);
       }
     }
+    for (const target of this.roundData.voteTargets) {
+      if (target.id === oldId) target.id = newId;
+    }
+    // GX-08: the frozen (revealed) results are what scoreRound applies — a
+    // refresh during the results screen must not cost the player their points.
+    const res = this.roundData.results;
+    if (res) {
+      res.oddPlayerIds = res.oddPlayerIds.map((id) => (id === oldId ? newId : id));
+      const votes: Record<string, string> = {};
+      for (const [voter, target] of Object.entries(res.votes)) {
+        votes[voter === oldId ? newId : voter] = target === oldId ? newId : target;
+      }
+      res.votes = votes;
+      if (oldId in res.scores) {
+        res.scores[newId] = (res.scores[newId] ?? 0) + res.scores[oldId];
+        delete res.scores[oldId];
+      }
+    }
   }
 
   /**
-   * M21 (theme #1): re-send the player's private role + the current observation
-   * window so a refresh mid-round resumes instead of sitting on "waiting".
+   * M21 (theme #1) / G20-2 / GX-02: re-send an idempotent snapshot of the
+   * current sub-phase so a refreshed phone (or a TV that joined mid-round)
+   * resumes where the room is — prompt acknowledgement, the current window
+   * with its true remaining time, the final vote, or the frozen results.
+   * Displays get only the shared messages (never a role/prompt).
    */
   override sendRoundStateSync(client: Client): void {
-    if (this.room.state.phase !== "in_round" || !this.roundData) return;
+    if (this.room.state.phase !== "in_round") return;
 
-    const { oddPlayerIds, promptPairIndex } = this.roundData;
-    const isOdd = oddPlayerIds.has(client.sessionId);
-    const promptPair = PROMPT_PAIRS[promptPairIndex];
+    if (this.subPhase === "skipped") {
+      client.send("round_skipped", { reason: this.skipReason });
+      return;
+    }
 
-    client.send("assign_prompt", {
-      role: isOdd ? "odd" : "normal",
-      prompt: isOdd ? promptPair.odd : "",
-      windowCount: OBSERVATION_WINDOWS,
-      windowDurationMs: WINDOW_DURATION_MS,
-    });
+    const rd = this.roundData;
+    if (!rd) return;
 
-    if (this.currentWindow > 0) {
-      client.send("window_start", {
-        windowNumber: this.currentWindow,
-        totalWindows: OBSERVATION_WINDOWS,
-        durationMs: WINDOW_DURATION_MS,
-        serverTimestamp: Date.now(),
+    const now = Date.now();
+    const remainingMs = Math.max(0, this.subPhaseEndsAt - now);
+    const isDisplay = this.isViewScreenClient(client);
+    const player = isDisplay ? undefined : this.room.state.players.get(client.sessionId);
+
+    if (this.subPhase === "results" && rd.results) {
+      client.send("round_result", rd.results);
+      return;
+    }
+
+    if (player) {
+      const isOdd = rd.oddPlayerIds.has(client.sessionId);
+      const promptPair = PROMPT_PAIRS[rd.promptPairIndex];
+      client.send("assign_prompt", {
+        role: isOdd ? "odd" : "normal",
+        prompt: isOdd ? promptPair.odd : "",
+        windowCount: OBSERVATION_WINDOWS,
+        windowDurationMs: WINDOW_DURATION_MS,
+        // G20-3: a phone that already tapped "Got it!" shows "waiting".
+        acknowledged: this.subPhase === "prompt" && player.isReady,
       });
     }
 
-    // Re-open voting so a refreshed normal player can actually cast a vote.
-    // voting_open/voting_final are one-shot broadcasts; without a replay the
-    // client's votablePlayers stays empty, so it can't vote and the round
-    // stalls to the full final-voting timeout.
-    const voters = this._activePlayers().filter(
-      (p) => this.isPlayerBlockingWait(p) && !oddPlayerIds.has(p.id),
-    );
-    client.send("voting_open", {
-      serverTimestamp: Date.now(),
-      playerIds: [...this.room.state.players.values()].map((p) => ({ id: p.id, name: p.name })),
-      voterCount: voters.length,
-    });
+    if (this.subPhase === "prompt") {
+      client.send("phase_info", { subPhase: "prompt_acknowledge" });
+      return;
+    }
+
+    // Voting has started (observation / pause / final): replay voting_open
+    // first (it resets the client's vote state), then the current sub-phase,
+    // then this player's own vote and the live count.
+    if (rd.votingStartedAt > 0 && !rd.votingClosed) {
+      client.send("voting_open", {
+        serverTimestamp: now,
+        playerIds: rd.voteTargets,
+        voterCount: this._eligibleVoterCount(),
+      });
+    }
+
+    if (this.subPhase === "observing" && this.currentWindow > 0) {
+      client.send("window_start", {
+        windowNumber: this.currentWindow,
+        totalWindows: OBSERVATION_WINDOWS,
+        durationMs: remainingMs,
+        serverTimestamp: now,
+      });
+    } else if (this.subPhase === "paused") {
+      client.send("window_pause", { nextWindowIn: remainingMs, serverTimestamp: now });
+    } else if (this.subPhase === "voting_final") {
+      client.send("voting_final", {
+        durationMs: remainingMs,
+        serverTimestamp: now,
+        playerIds: rd.voteTargets,
+      });
+    }
+
+    if (player) {
+      const suspectId = rd.votes.get(client.sessionId);
+      if (suspectId) client.send("vote_confirmed", { suspectId });
+    }
+    if (rd.votingStartedAt > 0) {
+      client.send("vote_count_update", {
+        votesIn: this._votesInCount(),
+        totalVoters: this._eligibleVoterCount(),
+      });
+    }
   }
 
   override onPlayerDropped(sessionId: string): void {
-    if (!this.roundData) return;
+    // G20-1: once results are revealed they are frozen — a drop can't edit them.
+    if (!this.roundData || this.roundData.votingClosed) return;
 
     this.roundData.oddPlayerIds.delete(sessionId);
     this.roundData.votes.delete(sessionId);
@@ -386,14 +520,11 @@ export default class OddOneOutGame extends BaseGame {
     // anonymous count so the clients' "x/y voted" doesn't go stale.
     this.broadcast("vote_count_update", {
       votesIn: this._votesInCount(),
-      totalVoters: this._activePlayers().filter(
-        (p) => this.isPlayerBlockingWait(p) && !this.roundData!.oddPlayerIds.has(p.id),
-      ).length,
+      totalVoters: this._eligibleVoterCount(),
     });
 
     if (this._allVotesIn()) {
       this.roundResolve?.();
-      this.roundResolve = null;
     }
   }
 
@@ -406,9 +537,11 @@ export default class OddOneOutGame extends BaseGame {
     }
   }
 
-  private _handleVote(client: Client, suspectId: string | undefined): void {
-    if (!this.roundData || !suspectId) return;
+  private _handleVote(client: Client, suspectId: unknown): void {
+    if (!this.roundData || typeof suspectId !== "string" || !suspectId) return;
     if (this.roundData.votingStartedAt === 0) return; // voting hasn't started
+    // G20-1: voting closes when the results are computed/revealed.
+    if (this.roundData.votingClosed) return;
 
     const voterId = client.sessionId;
 
@@ -431,13 +564,19 @@ export default class OddOneOutGame extends BaseGame {
     this.send(voterId, "vote_confirmed", { suspectId });
 
     // Broadcast anonymous vote count update — only normal players count as voters
-    const normalVoters = this._activePlayers().filter(
-      (p) => this.isPlayerBlockingWait(p) && !this.roundData!.oddPlayerIds.has(p.id),
-    );
     this.broadcast("vote_count_update", {
       votesIn: this._votesInCount(),
-      totalVoters: normalVoters.length,
+      totalVoters: this._eligibleVoterCount(),
     });
+  }
+
+  /** Normal (non-odd) players the vote currently waits on. */
+  private _eligibleVoterCount(): number {
+    const rd = this.roundData;
+    if (!rd) return 0;
+    return this._activePlayers().filter(
+      (p) => this.isPlayerBlockingWait(p) && !rd.oddPlayerIds.has(p.id),
+    ).length;
   }
 
   // ── Helpers ───────────────────────────────────────────────────────────────
@@ -497,12 +636,7 @@ export default class OddOneOutGame extends BaseGame {
   }
 
   /** Compute results and per-player scores for the current round. */
-  private _computeResults(): {
-    oddPlayerIds: string[];
-    votes: Record<string, string>;
-    scores: Record<string, number>;
-    promptPair: { normal: string; odd: string };
-  } {
+  private _computeResults(): RoundResults {
     if (!this.roundData) {
       return { oddPlayerIds: [], votes: {}, scores: {}, promptPair: PROMPT_PAIRS[0] };
     }

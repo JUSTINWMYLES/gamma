@@ -8,12 +8,14 @@
    * Server messages listened:
    *   phase_info, voting_open, window_start, window_pause,
    *   voting_final, vote_count_update, round_result, round_skipped
+   *
+   * Display-only (GX-02): never sends. A TV that joins/refreshes mid-round is
+   * re-synced by the server pushing the current sub-phase snapshot.
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
-  import { requestRoundState } from "../roundStateSync";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
 
   export let room: Room;
@@ -150,9 +152,6 @@
   // ── Lifecycle ─────────────────────────────────────────────────────
 
   onMount(() => {
-    // M21 (theme #1): a TV that remounted mid-round missed `window_start`.
-    requestRoundState(room);
-
     unsubs = [
       room.onMessage("phase_info", onPhaseInfo),
       room.onMessage("voting_open", onVotingOpen),

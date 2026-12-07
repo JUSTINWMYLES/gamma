@@ -39,6 +39,8 @@
 
   // Prompt / role
   let myRole: "odd" | "normal" | "" = "";
+  /** G20-3: "Got it!" tapped (or restored by a resync) → show "waiting". */
+  let acknowledged = false;
   let myPrompt = "";
   let windowCount = 0;
   let windowDurationMs = 10_000;
@@ -60,6 +62,8 @@
   // Voting (available during observation for normal players)
   let votablePlayers: { id: string; name: string }[] = [];
   let votingOpen = false;
+  /** G20-3: tap a name to select it, then lock it in (accidental taps are no longer final). */
+  let selectedSuspect: string | null = null;
   let myVote: string | null = null;
   let voteConfirmed = false;
   let votesIn = 0;
@@ -84,11 +88,18 @@
 
   // ── Message handlers ──────────────────────────────────────────────
 
-  function onAssignPrompt(data: { role: string; prompt: string; windowCount: number; windowDurationMs: number }) {
+  function onAssignPrompt(data: {
+    role: string;
+    prompt: string;
+    windowCount: number;
+    windowDurationMs: number;
+    acknowledged?: boolean;
+  }) {
     myRole = data.role as "odd" | "normal";
     myPrompt = data.prompt;
     windowCount = data.windowCount;
     windowDurationMs = data.windowDurationMs;
+    acknowledged = !!data.acknowledged;
     subPhase = "prompt";
   }
 
@@ -108,6 +119,7 @@
     // Filter out self from votable list
     votablePlayers = data.playerIds.filter((p) => p.id !== me?.id);
     myVote = null;
+    selectedSuspect = null;
     voteConfirmed = false;
     votesIn = 0;
     totalVoters = data.voterCount;
@@ -158,8 +170,9 @@
     }, 200);
   }
 
-  function onVoteConfirmed() {
+  function onVoteConfirmed(data: { suspectId?: string } | undefined) {
     voteConfirmed = true;
+    if (data && typeof data.suspectId === "string") myVote = data.suspectId;
   }
 
   function onVoteCountUpdate(data: { votesIn: number; totalVoters: number }) {
@@ -190,14 +203,21 @@
   }
 
   function acknowledgePrompt() {
+    if (acknowledged) return;
+    acknowledged = true;
     room.send("game_input", { action: "acknowledge_prompt" });
   }
 
-  function castVote(suspectId: string) {
-    if (myVote || voteConfirmed) return;
+  function selectSuspect(suspectId: string) {
+    if (myVote || voteConfirmed || myRole === "odd") return;
+    selectedSuspect = selectedSuspect === suspectId ? null : suspectId;
+  }
+
+  function castVote() {
+    if (myVote || voteConfirmed || !selectedSuspect) return;
     if (myRole === "odd") return; // odd players can't vote
-    myVote = suspectId;
-    room.send("game_input", { action: "vote", suspectId });
+    myVote = selectedSuspect;
+    room.send("game_input", { action: "vote", suspectId: selectedSuspect });
   }
 
   // ── Lifecycle ─────────────────────────────────────────────────────
@@ -236,6 +256,9 @@
   $: wasOdd = results?.oddPlayerIds.includes(me?.id ?? "") ?? false;
   $: isOdd = myRole === "odd";
   $: canVote = myRole === "normal" && votingOpen && !voteConfirmed;
+  $: readyCount = [...state.players.values()].filter((p) => p.isConnected && p.isReady).length;
+  $: connectedCount = [...state.players.values()].filter((p) => p.isConnected).length;
+  $: selectedName = votablePlayers.find((p) => p.id === selectedSuspect)?.name ?? "";
 </script>
 
 <div class="flex-1 flex flex-col items-center justify-center gap-6 p-6" style="--game-accent: #d946ef; --game-accent-strong: #c026d3;" data-testid="odd-one-out">
@@ -281,10 +304,17 @@
       <p class="text-xs text-app-faint">
         There will be {windowCount} observation windows of {windowDurationMs / 1000}s each.
       </p>
-      <button
-        class="w-full py-4 rounded-xl text-lg font-bold bg-game-accent transition-all active:scale-95"
-        on:click={acknowledgePrompt}
-      >Got it!</button>
+      {#if acknowledged}
+        <div class="rounded-xl border border-app bg-app-surface-alt p-4" data-testid="odd-one-out-ack-waiting">
+          <p class="font-bold text-app-primary">Waiting for others...</p>
+          <p class="text-sm text-app-muted mt-1">{readyCount}/{connectedCount} ready</p>
+        </div>
+      {:else}
+        <button
+          class="btn btn-lg btn-block bg-game-accent"
+          on:click={acknowledgePrompt}
+        >Got it!</button>
+      {/if}
     </div>
 
   {:else if subPhase === "observing"}
@@ -317,17 +347,23 @@
             <div class="space-y-2">
               {#each votablePlayers as player}
                 <button
-                  class="w-full text-left px-4 py-2 rounded-lg border transition-colors text-sm
-                    {myVote === player.id
+                  class="w-full min-h-[48px] text-left px-4 py-3 rounded-xl border-2 transition-colors
+                    {selectedSuspect === player.id
                       ? 'border-game-accent bg-indigo-900 text-app-primary'
                       : 'border-app bg-app-surface-alt text-app-secondary active:border-indigo-500'}"
-                  on:click={() => castVote(player.id)}
+                  aria-pressed={selectedSuspect === player.id}
+                  on:click={() => selectSuspect(player.id)}
                   disabled={!!myVote}
                 >
                   <p class="font-semibold">{player.name}</p>
                 </button>
               {/each}
             </div>
+            <button
+              class="btn btn-block bg-game-accent mt-3"
+              disabled={!selectedSuspect || !!myVote}
+              on:click={castVote}
+            >{selectedSuspect ? `Lock in vote: ${selectedName}` : "Tap a player to vote"}</button>
           </div>
         {:else if voteConfirmed}
           <div class="bg-green-900/50 border border-green-600 rounded-xl p-3 text-center">
@@ -357,14 +393,22 @@
         <div class="space-y-2 max-w-xs mx-auto">
           {#each votablePlayers as player}
             <button
-              class="w-full text-left px-4 py-2 rounded-lg border transition-colors text-sm
-                border-app bg-app-surface-alt text-app-secondary active:border-indigo-500"
-              on:click={() => castVote(player.id)}
+              class="w-full min-h-[48px] text-left px-4 py-3 rounded-xl border-2 transition-colors
+                {selectedSuspect === player.id
+                  ? 'border-game-accent bg-indigo-900 text-app-primary'
+                  : 'border-app bg-app-surface-alt text-app-secondary active:border-indigo-500'}"
+              aria-pressed={selectedSuspect === player.id}
+              on:click={() => selectSuspect(player.id)}
               disabled={!!myVote}
             >
               <p class="font-semibold">{player.name}</p>
             </button>
           {/each}
+          <button
+            class="btn btn-block bg-game-accent"
+            disabled={!selectedSuspect || !!myVote}
+            on:click={castVote}
+          >{selectedSuspect ? `Lock in vote: ${selectedName}` : "Tap a player to vote"}</button>
         </div>
       {:else if voteConfirmed}
         <div class="bg-green-900/50 border border-green-600 rounded-xl p-3 text-center max-w-xs mx-auto">
@@ -405,16 +449,22 @@
         <div class="space-y-2">
           {#each votablePlayers as player}
             <button
-              class="w-full text-left px-4 py-3 rounded-lg border transition-colors
-                {myVote === player.id
+              class="w-full min-h-[48px] text-left px-4 py-3 rounded-xl border-2 transition-colors
+                {selectedSuspect === player.id
                   ? 'border-game-accent bg-indigo-900 text-app-primary'
                   : 'border-app bg-app-surface-alt text-app-secondary active:border-indigo-500'}"
-              on:click={() => castVote(player.id)}
+              aria-pressed={selectedSuspect === player.id}
+              on:click={() => selectSuspect(player.id)}
               disabled={!!myVote}
             >
               <p class="font-semibold">{player.name}</p>
             </button>
           {/each}
+          <button
+            class="btn btn-block bg-game-accent"
+            disabled={!selectedSuspect || !!myVote}
+            on:click={castVote}
+          >{selectedSuspect ? `Lock in vote: ${selectedName}` : "Tap a player to vote"}</button>
         </div>
       {/if}
     </div>

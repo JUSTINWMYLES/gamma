@@ -1,4 +1,5 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import TierRankingGame from "../src/games/registry-11-tier-ranking";
 import {
   TIERS,
   TIER_POINTS,
@@ -13,6 +14,7 @@ import {
   orderResultsForReveal,
   RESULT_REVEAL_STEP_MS,
   scoreRound,
+  othersConsensusTiers,
   CATEGORY_PICK_DURATION_SECS,
   ENTRY_SUBMIT_DURATION_SECS,
   TIER_RANK_DURATION_SECS,
@@ -286,10 +288,11 @@ describe("scoreRound", () => {
   });
 
   it("totals points across multiple items", () => {
+    // Counts include p1's own vote plus one other player agreeing on each.
     const results: ItemResult[] = [
-      { item: "item1", tier: "S", voteCounts: { S: 1, A: 0, B: 0, C: 0, D: 0 } },
-      { item: "item2", tier: "A", voteCounts: { S: 0, A: 1, B: 0, C: 0, D: 0 } },
-      { item: "item3", tier: "D", voteCounts: { S: 0, A: 0, B: 0, C: 0, D: 1 } },
+      { item: "item1", tier: "S", voteCounts: { S: 2, A: 0, B: 0, C: 0, D: 0 } },
+      { item: "item2", tier: "A", voteCounts: { S: 0, A: 2, B: 0, C: 0, D: 0 } },
+      { item: "item3", tier: "D", voteCounts: { S: 0, A: 0, B: 0, C: 0, D: 2 } },
     ];
     const playerVotes = new Map<string, Map<string, Tier>>([
       [
@@ -456,5 +459,315 @@ describe("integration: full round flow", () => {
     expect(scores.get("p3")).toBe(4);
     // p4: S(5) + A(4) + C(2) + B(3) = 14
     expect(scores.get("p4")).toBe(14);
+  });
+});
+
+// ── G11-3: own vote excluded, no upward tie-break ───────────────────────────
+
+describe("othersConsensusTiers (G11-3)", () => {
+  it("excludes the player's own vote from the consensus", () => {
+    // 2-player room: me S, other B → the other player's pick is the consensus.
+    expect(othersConsensusTiers({ S: 1, A: 0, B: 1, C: 0, D: 0 }, "S")).toEqual(["B"]);
+  });
+
+  it("returns every tied top tier instead of breaking ties upward", () => {
+    expect(othersConsensusTiers({ S: 1, A: 0, B: 2, C: 0, D: 0 }, "B")).toEqual(["S", "B"]);
+  });
+
+  it("returns nothing when no one else voted", () => {
+    expect(othersConsensusTiers({ S: 1, A: 0, B: 0, C: 0, D: 0 }, "S")).toEqual([]);
+  });
+});
+
+describe("scoreRound — S-everything is no longer dominant (G11-3)", () => {
+  it("2 players who disagree both score 0 (S no longer wins the 1–1 tie)", () => {
+    const votes = new Map<string, Map<string, Tier>>([
+      ["spammer", new Map<string, Tier>([["x", "S"], ["y", "S"]])],
+      ["honest", new Map<string, Tier>([["x", "B"], ["y", "S"]])],
+    ]);
+    const scores = scoreRound(votes, aggregateVotes(votes, ["x", "y"]));
+    // x: S vs B → nobody matches the other; y: both S → both match (5).
+    expect(scores.get("spammer")).toBe(5);
+    expect(scores.get("honest")).toBe(5);
+  });
+
+  it("matching the other players beats voting S on everything", () => {
+    const votes = new Map<string, Map<string, Tier>>([
+      ["spammer", new Map<string, Tier>([["x", "S"]])],
+      ["a", new Map<string, Tier>([["x", "C"]])],
+      ["b", new Map<string, Tier>([["x", "C"]])],
+    ]);
+    const scores = scoreRound(votes, aggregateVotes(votes, ["x"]));
+    expect(scores.get("spammer")).toBe(0);
+    expect(scores.get("a")).toBe(TIER_POINTS.C);
+    expect(scores.get("b")).toBe(TIER_POINTS.C);
+  });
+});
+
+// ── Game-class behaviour ────────────────────────────────────────────────────
+
+function createTrRoom(ids: string[] = ["p1", "p2", "p3"], tvIds: string[] = []) {
+  const players = new Map(
+    ids.map((id, i) => [
+      id,
+      { id, name: `P${i + 1}`, score: 0, isReady: false, isEliminated: false, isConnected: true, disconnectedAt: 0 },
+    ]),
+  );
+  const tv = new Set(tvIds);
+  return {
+    state: {
+      roomCode: "TRTEST",
+      phase: "in_round",
+      selectedGame: "registry-11-tier-ranking",
+      currentRound: 1,
+      isPracticeRound: false,
+      roundDurationSecs: 60,
+      phaseStartedAt: 0,
+      gameConfig: { roundCount: 3, timeLimitSecs: 60, practiceRoundEnabled: false },
+      players,
+    },
+    broadcast: vi.fn(),
+    clients: [...ids, ...tvIds].map((id) => ({ sessionId: id, send: vi.fn() })),
+    getViewScreenSessionIds: () => tv,
+  } as any;
+}
+
+function clientOf(room: any, id: string) {
+  return room.clients.find((c: { sessionId: string }) => c.sessionId === id);
+}
+
+function lastBroadcast(room: any, type: string): any {
+  const calls = room.broadcast.mock.calls.filter((c: unknown[]) => c[0] === type);
+  return calls.length ? calls[calls.length - 1][1] : undefined;
+}
+
+function sentTo(room: any, id: string, type: string): any[] {
+  return clientOf(room, id)
+    .send.mock.calls.filter((c: unknown[]) => c[0] === type)
+    .map((c: unknown[]) => c[1]);
+}
+
+/** Drive a round to the ranking phase. Returns the round promise + token. */
+async function driveToRanking(game: any, room: any, entries: Record<string, string>, roundNum = 1) {
+  room.broadcast.mockClear();
+  const roundPromise = game.runRound(roundNum);
+  await vi.advanceTimersByTimeAsync(0);
+  const cat = lastBroadcast(room, "tr_category_phase");
+  game.handleInput(clientOf(room, cat.chooserId), { action: "tr_set_category", category: "Snacks" });
+  await vi.advanceTimersByTimeAsync(0);
+  const entryPhase = lastBroadcast(room, "tr_entry_phase");
+  for (const [id, entry] of Object.entries(entries)) {
+    game.handleInput(clientOf(room, id), { action: "tr_submit_entry", entry, roundToken: entryPhase.roundToken });
+  }
+  await vi.advanceTimersByTimeAsync(0);
+  return { roundPromise, roundToken: entryPhase.roundToken as number, cat };
+}
+
+describe("TierRankingGame", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("G11-1: practice round accepts entries (server-issued roundToken, not state.currentRound=0)", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2"]);
+    room.state.isPracticeRound = true;
+    room.state.currentRound = 0;
+    const game = new TierRankingGame(room) as any;
+
+    const { roundToken } = await driveToRanking(game, room, { p1: "Chips", p2: "Pretzels" }, 1);
+    expect(typeof roundToken).toBe("number");
+    // Both entries accepted → the entry phase ended early and ranking began.
+    expect(lastBroadcast(room, "tr_ranking_phase")).toMatchObject({ items: ["Chips", "Pretzels"], roundToken });
+    // A submission echoing the old client value (state.currentRound = 0) is stale.
+    expect(roundToken).not.toBe(0);
+    game.teardown();
+  });
+
+  it("GX-05: practice-round points are never staged for round 1", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2"]);
+    room.state.isPracticeRound = true;
+    const game = new TierRankingGame(room) as any;
+
+    const { roundPromise, roundToken } = await driveToRanking(game, room, { p1: "Chips", p2: "Pretzels" });
+    for (const id of ["p1", "p2"]) {
+      game.handleInput(clientOf(room, id), {
+        action: "tr_submit_rankings",
+        roundToken,
+        rankings: [{ item: "Chips", tier: "S" }, { item: "Pretzels", tier: "S" }],
+      });
+    }
+    await vi.advanceTimersByTimeAsync(60_000);
+    await roundPromise;
+    // Practice results still show the per-round points on screen…
+    expect(lastBroadcast(room, "tr_round_result").scores).toEqual({ p1: 10, p2: 10 });
+    // …but nothing is staged for scoring.
+    room.state.isPracticeRound = false;
+    game.scoreRound(1);
+    expect(room.state.players.get("p1").score).toBe(0);
+    expect(room.state.players.get("p2").score).toBe(0);
+    game.teardown();
+  });
+
+  it("G11-2: every accepted entry broadcasts the progress count", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2", "p3"]);
+    const game = new TierRankingGame(room) as any;
+    room.broadcast.mockClear();
+    void game.runRound(1);
+    await vi.advanceTimersByTimeAsync(0);
+    const cat = lastBroadcast(room, "tr_category_phase");
+    game.handleInput(clientOf(room, cat.chooserId), { action: "tr_set_category", category: "Snacks" });
+    await vi.advanceTimersByTimeAsync(0);
+    const entryPhase = lastBroadcast(room, "tr_entry_phase");
+    expect(entryPhase).toMatchObject({ currentEntryCount: 0, expectedCount: 3 });
+
+    game.handleInput(clientOf(room, "p2"), { action: "tr_submit_entry", entry: "Chips", roundToken: entryPhase.roundToken });
+    expect(lastBroadcast(room, "tr_entry_progress")).toEqual({ currentEntryCount: 1, expectedCount: 3 });
+    game.teardown();
+  });
+
+  it("a previous round's early-resolved phase timeout does not hijack the next round", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2"]);
+    const game = new TierRankingGame(room) as any;
+
+    // Round 1 finishes every phase early.
+    const r1 = await driveToRanking(game, room, { p1: "Chips", p2: "Pretzels" }, 1);
+    for (const id of ["p1", "p2"]) {
+      game.handleInput(clientOf(room, id), {
+        action: "tr_submit_rankings",
+        roundToken: r1.roundToken,
+        rankings: [{ item: "Chips", tier: "A" }, { item: "Pretzels", tier: "B" }],
+      });
+    }
+    await vi.advanceTimersByTimeAsync(15_000); // results display (2 items)
+    await r1.roundPromise;
+
+    // Round 2 starts immediately; round 1's 30 s entry / 90 s ranking
+    // timeouts would previously still fire and null round 2's resolvers.
+    room.broadcast.mockClear();
+    void game.runRound(2);
+    await vi.advanceTimersByTimeAsync(0);
+    const cat = lastBroadcast(room, "tr_category_phase");
+    game.handleInput(clientOf(room, cat.chooserId), { action: "tr_set_category", category: "Drinks" });
+    await vi.advanceTimersByTimeAsync(20_000); // past round 1's entry timeout
+    const entryPhase = lastBroadcast(room, "tr_entry_phase");
+    game.handleInput(clientOf(room, "p1"), { action: "tr_submit_entry", entry: "Tea", roundToken: entryPhase.roundToken });
+    expect(sentTo(room, "p1", "tr_entry_ack").pop()).toMatchObject({ accepted: true, entry: "Tea" });
+    game.teardown();
+  });
+
+  it("G11-4: resync restores the accepted entry and the submitted rankings", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2", "p3"]);
+    const game = new TierRankingGame(room) as any;
+    room.broadcast.mockClear();
+    void game.runRound(1);
+    await vi.advanceTimersByTimeAsync(0);
+    const cat = lastBroadcast(room, "tr_category_phase");
+    game.handleInput(clientOf(room, cat.chooserId), { action: "tr_set_category", category: "Snacks" });
+    await vi.advanceTimersByTimeAsync(0);
+    const { roundToken } = lastBroadcast(room, "tr_entry_phase");
+    game.handleInput(clientOf(room, "p1"), { action: "tr_submit_entry", entry: "Chips", roundToken });
+
+    clientOf(room, "p1").send.mockClear();
+    game.sendRoundStateSync(clientOf(room, "p1"));
+    expect(sentTo(room, "p1", "tr_entry_ack")).toEqual([{ accepted: true, currentEntryCount: 1, entry: "Chips" }]);
+    expect(sentTo(room, "p1", "tr_entry_phase")[0]).toMatchObject({ roundToken, currentEntryCount: 1, expectedCount: 3 });
+
+    game.handleInput(clientOf(room, "p2"), { action: "tr_submit_entry", entry: "Nuts", roundToken });
+    game.handleInput(clientOf(room, "p3"), { action: "tr_submit_entry", entry: "Fruit", roundToken });
+    await vi.advanceTimersByTimeAsync(0);
+    game.handleInput(clientOf(room, "p1"), {
+      action: "tr_submit_rankings",
+      roundToken,
+      rankings: [{ item: "Chips", tier: "S" }, { item: "Nuts", tier: "B" }, { item: "Fruit", tier: "D" }],
+    });
+
+    clientOf(room, "p1").send.mockClear();
+    game.sendRoundStateSync(clientOf(room, "p1"));
+    expect(sentTo(room, "p1", "tr_ranking_phase")).toHaveLength(1);
+    expect(sentTo(room, "p1", "tr_rankings_ack")[0].rankings).toEqual([
+      { item: "Chips", tier: "S" },
+      { item: "Nuts", tier: "B" },
+      { item: "Fruit", tier: "D" },
+    ]);
+    game.teardown();
+  });
+
+  it("GX-02: a TV gets the shared entry snapshot (no per-player acks)", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2"], ["tv"]);
+    const game = new TierRankingGame(room) as any;
+    room.broadcast.mockClear();
+    void game.runRound(1);
+    await vi.advanceTimersByTimeAsync(0);
+    const cat = lastBroadcast(room, "tr_category_phase");
+    game.handleInput(clientOf(room, cat.chooserId), { action: "tr_set_category", category: "Snacks" });
+    await vi.advanceTimersByTimeAsync(0);
+    const { roundToken } = lastBroadcast(room, "tr_entry_phase");
+    game.handleInput(clientOf(room, "p1"), { action: "tr_submit_entry", entry: "Chips", roundToken });
+
+    game.sendRoundStateSync(clientOf(room, "tv"));
+    expect(sentTo(room, "tv", "tr_entry_phase")[0]).toMatchObject({
+      category: "Snacks",
+      currentEntryCount: 1,
+      expectedCount: 2,
+    });
+    expect(sentTo(room, "tv", "tr_entry_ack")).toEqual([]);
+    game.teardown();
+  });
+
+  it("a skipped round is replayed as round_skipped on resync, not the previous round", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1"]);
+    const game = new TierRankingGame(room) as any;
+    await game.runRound(1);
+    game.sendRoundStateSync(clientOf(room, "p1"));
+    expect(sentTo(room, "p1", "round_skipped")).toHaveLength(1);
+    expect(sentTo(room, "p1", "tr_round_result")).toEqual([]);
+  });
+
+  it("GX-01: malformed inputs are ignored without throwing", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2"]);
+    const game = new TierRankingGame(room) as any;
+    void game.runRound(1);
+    await vi.advanceTimersByTimeAsync(0);
+    const cat = lastBroadcast(room, "tr_category_phase");
+    const chooser = clientOf(room, cat.chooserId);
+    expect(() => game.handleInput(chooser, { action: "tr_set_category", category: 5 })).not.toThrow();
+    expect(() => game.handleInput(chooser, { action: 7 })).not.toThrow();
+    game.handleInput(chooser, { action: "tr_set_category", category: "Snacks" });
+    await vi.advanceTimersByTimeAsync(0);
+    const { roundToken } = lastBroadcast(room, "tr_entry_phase");
+    expect(() => game.handleInput(chooser, { action: "tr_submit_entry", entry: { x: 1 }, roundToken })).not.toThrow();
+    game.handleInput(clientOf(room, "p1"), { action: "tr_submit_entry", entry: "A", roundToken });
+    game.handleInput(clientOf(room, "p2"), { action: "tr_submit_entry", entry: "B", roundToken });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(() =>
+      game.handleInput(clientOf(room, "p1"), { action: "tr_submit_rankings", roundToken, rankings: [null, 3, { item: 1, tier: "S" }] }),
+    ).not.toThrow();
+    game.teardown();
+  });
+
+  it("GX-08: reconnect migrates the stored entry and round scores", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2"]);
+    const game = new TierRankingGame(room) as any;
+    void game.runRound(1);
+    await vi.advanceTimersByTimeAsync(0);
+    const cat = lastBroadcast(room, "tr_category_phase");
+    game.handleInput(clientOf(room, cat.chooserId), { action: "tr_set_category", category: "Snacks" });
+    await vi.advanceTimersByTimeAsync(0);
+    const { roundToken } = lastBroadcast(room, "tr_entry_phase");
+    game.handleInput(clientOf(room, "p1"), { action: "tr_submit_entry", entry: "Chips", roundToken });
+
+    game.onPlayerReconnected("p1", "p1b");
+    expect(game.round.entryByPlayer.get("p1b")).toBe("Chips");
+    expect(game.round.entryPlayersSubmitted.has("p1b")).toBe(true);
+    game.teardown();
   });
 });
