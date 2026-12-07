@@ -221,6 +221,12 @@ export default class TapSpeedGame extends BaseGame {
 
   /** Interval for disconnect / timeout checks during a live match. */
   private matchMonitorInterval: ReturnType<typeof setInterval> | null = null;
+  /**
+   * The current match's end-of-time fallback. Cleared whenever a match ends:
+   * left armed after an early end (forfeit, a player leaving, a decided
+   * heat) it fired during the NEXT match and ended that one after seconds.
+   */
+  private matchEndTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Interval for coalesced live tap-count broadcasts. */
   private liveCountInterval: ReturnType<typeof setInterval> | null = null;
@@ -683,8 +689,7 @@ export default class TapSpeedGame extends BaseGame {
 
     await new Promise<void>((resolve) => {
       this.matchResolve = resolve;
-      const timeout = setTimeout(() => this._endMultiMatch(), durationMs);
-      this._extraTimers.push(timeout);
+      this.matchEndTimer = setTimeout(() => this._endMultiMatch(), durationMs);
     });
   }
 
@@ -1009,10 +1014,7 @@ export default class TapSpeedGame extends BaseGame {
       this.matchResolve = resolve;
 
       // Set the main timeout
-      const timeout = setTimeout(() => {
-        this._endMatch();
-      }, durationMs);
-      this._extraTimers.push(timeout);
+      this.matchEndTimer = setTimeout(() => this._endMatch(), durationMs);
     });
   }
 
@@ -1274,6 +1276,10 @@ export default class TapSpeedGame extends BaseGame {
 
   /** Clear all live-match intervals. */
   private _clearMatchIntervals(): void {
+    if (this.matchEndTimer) {
+      clearTimeout(this.matchEndTimer);
+      this.matchEndTimer = null;
+    }
     if (this.matchMonitorInterval) {
       clearInterval(this.matchMonitorInterval);
       this.matchMonitorInterval = null;

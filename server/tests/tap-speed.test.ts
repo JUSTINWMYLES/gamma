@@ -338,6 +338,27 @@ describe("TapSpeedGame audit fixes", () => {
     expect(game.lastResult.payload).toMatchObject({ winnerId: b, loserId: a, forfeitedPlayerId: a });
   });
 
+  it("a match that ends early doesn't leave its timer to cut the next match short", async () => {
+    vi.useFakeTimers();
+    const { game } = await loaded(["p1", "p2"]);
+    // Durations are seeded per match id: m-a runs 13.2 s, m-c 17.9 s.
+    const first = game._runMatch("m-a", "p1", "p2");
+    await vi.advanceTimersByTimeAsync(1_000);
+    game._endMatch(); // e.g. a forfeit
+    await first;
+
+    const second = game._runMatch("m-c", "p1", "p2");
+    await vi.advanceTimersByTimeAsync(0);
+    const match = game.currentMatch;
+    expect(match.durationMs).toBeGreaterThan(15_000);
+    // m-a's stale timer would have fired ~12.2 s into this match.
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(match.ended).toBe(false);
+    await vi.advanceTimersByTimeAsync(match.durationMs);
+    await second;
+    expect(match.ended).toBe(true);
+  });
+
   it("G03-4: a dropped entrant forfeits immediately, and a later heat with an absent entrant is a walkover", async () => {
     vi.useFakeTimers();
     const { game, room } = await loaded(["p1", "p2"]);
