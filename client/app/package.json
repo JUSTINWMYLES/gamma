@@ -8,7 +8,8 @@
     "dev": "vite --port 5173 --host",
     "build": "vite build",
     "preview": "vite preview --port 5173",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check": "svelte-check --tsconfig ./tsconfig.json --threshold error"
   },
   "dependencies": {
     "@capacitor-community/keep-awake": "^8.0.1",

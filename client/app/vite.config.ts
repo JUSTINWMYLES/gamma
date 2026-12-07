@@ -120,9 +120,8 @@ export default defineConfig({
   root: ".",
   publicDir: "public",
   plugins: [
-    svelte({
-      preprocess: (await import("svelte-preprocess")).default(),
-    }),
+    // Preprocessing comes from svelte.config.js (shared with svelte-check).
+    svelte(),
     extraStaticDir("../../audio", (name) => AUDIO_ALLOWLIST.has(name)),
     extraStaticDir("../../models"),
     svelteStyleCacheFallback(),

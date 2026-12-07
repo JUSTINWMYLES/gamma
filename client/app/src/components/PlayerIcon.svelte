@@ -1,21 +1,29 @@
 <script lang="ts">
   import type { PlayerState } from "../../../shared/types";
   import {
+    DEFAULT_BRUSH_COLOR,
+    DEFAULT_ICON_BG,
     DEFAULT_TEXT_COLOR,
     designFromPlayer,
+    isSafeIconColor,
     getIconStrokeRenderWidth,
     ICON_VIEWBOX_SIZE,
     iconDesignHasVisibleContent,
     type IconDesign,
   } from "../../../shared/playerIconDesign";
 
-  export let player: PlayerState;
+  /** May be missing briefly (e.g. a bracket slot whose player just left). */
+  export let player: Pick<PlayerState, "name" | "iconDesign" | "iconEmoji" | "iconText" | "iconBgColor"> | null | undefined;
   export let size: number = 28;
   export let designOverride: IconDesign | null = null;
 
   $: design = designOverride ?? designFromPlayer(player);
   $: hasVisibleDesign = iconDesignHasVisibleContent(design);
-  $: fallbackText = player.name?.charAt(0)?.toUpperCase() || "?";
+  $: fallbackText = Array.from(player?.name ?? "")[0]?.toUpperCase() || "?";
+  // CLI-06: colours end up in inline styles — only strict hex gets through.
+  $: bgColor = isSafeIconColor(design.bgColor) ? design.bgColor : DEFAULT_ICON_BG;
+  $: textColor = isSafeIconColor(design.text?.color) ? design.text!.color : DEFAULT_TEXT_COLOR;
+  const strokeColor = (c: string) => (isSafeIconColor(c) ? c : DEFAULT_BRUSH_COLOR);
   $: fontSize = Math.round(size * 0.4);
 
   function pointsToPath(points: Array<{ x: number; y: number }>): string {
@@ -27,25 +35,25 @@
 
 <span
   class="relative inline-flex items-center justify-center rounded-full flex-shrink-0 overflow-hidden select-none border border-white/10 bg-app-surface-dim"
-  style="width:{size}px;height:{size}px;background-color:{design.bgColor};"
-  title={player.name}
+  style="width:{size}px;height:{size}px;background-color:{bgColor};"
+  title={player?.name ?? ""}
 >
   {#if hasVisibleDesign}
     <svg class="absolute inset-0 w-full h-full" viewBox={`0 0 ${ICON_VIEWBOX_SIZE} ${ICON_VIEWBOX_SIZE}`} aria-hidden="true">
-      <circle cx={ICON_VIEWBOX_SIZE / 2} cy={ICON_VIEWBOX_SIZE / 2} r={ICON_VIEWBOX_SIZE / 2} fill={design.bgColor} />
+      <circle cx={ICON_VIEWBOX_SIZE / 2} cy={ICON_VIEWBOX_SIZE / 2} r={ICON_VIEWBOX_SIZE / 2} fill={bgColor} />
       {#each design.strokes as stroke}
         {#if stroke.points.length === 1}
           <circle
             cx={stroke.points[0].x}
             cy={stroke.points[0].y}
             r={getIconStrokeRenderWidth(stroke.size) / 2}
-            fill={stroke.color}
+            fill={strokeColor(stroke.color)}
           />
         {:else}
           <path
             d={pointsToPath(stroke.points)}
             fill="none"
-            stroke={stroke.color}
+            stroke={strokeColor(stroke.color)}
             stroke-width={getIconStrokeRenderWidth(stroke.size)}
             stroke-linecap="round"
             stroke-linejoin="round"
@@ -64,7 +72,7 @@
     {#if design.text?.value}
       <span
         class="absolute font-black leading-none tracking-tight pointer-events-none whitespace-nowrap"
-        style="left:{design.text.x}%;top:{design.text.y}%;transform:translate(-50%, -50%);font-size:{(design.text.size / 100) * size}px;color:{design.text.color || DEFAULT_TEXT_COLOR};text-shadow:0 1px 2px rgba(0,0,0,0.45);"
+        style="left:{design.text.x}%;top:{design.text.y}%;transform:translate(-50%, -50%);font-size:{(design.text.size / 100) * size}px;color:{textColor};text-shadow:0 1px 2px rgba(0,0,0,0.45);"
       >{design.text.value}</span>
     {/if}
   {:else}

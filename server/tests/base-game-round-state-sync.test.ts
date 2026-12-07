@@ -30,7 +30,7 @@ function makeRoom() {
   return { state, clients: [client], broadcast: vi.fn() } as any;
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); });
 
 describe("BaseGame.requestRoundStateSync (GX-03)", () => {
   it("holds requests made during countdown and answers once runRound has started", async () => {

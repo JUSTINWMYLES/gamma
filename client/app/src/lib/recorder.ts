@@ -42,9 +42,3 @@ export function createMediaRecorder(stream: MediaStream): MediaRecorder {
     return new MediaRecorder(stream);
   }
 }
-
-/** Human-readable label for the picked type (used in error messages). */
-export function describeRecorderMimeType(mimeType: string | undefined): string {
-  if (!mimeType) return "default";
-  return mimeType;
-}
