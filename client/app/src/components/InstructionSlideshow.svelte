@@ -134,8 +134,11 @@
   });
 </script>
 
+<!-- The dots and the button sit in the flow under the slide rather than
+     floating over it: on a landscape phone (~330 px tall) the floating
+     controls covered the heading and the body text. -->
 <div
-  class="flex-1 flex flex-col items-center justify-center relative overflow-hidden transition-colors"
+  class="flex-1 min-h-0 flex flex-col items-center relative overflow-hidden transition-colors"
   style="transition-duration: {SLIDE_TRANSITION_MS}ms"
 >
   <!-- Background layer with gradient -->
@@ -148,7 +151,7 @@
 
   <!-- Content layer -->
   <div
-    class="relative z-10 flex flex-col items-center justify-center gap-4 px-6 py-8 w-full max-w-2xl mx-auto text-center
+    class="slide-content relative z-10 flex flex-1 min-h-0 flex-col items-center justify-center gap-4 px-6 py-8 w-full max-w-2xl mx-auto text-center
       transition-all"
     class:opacity-0={isTransitioning}
     class:translate-y-2={isTransitioning}
@@ -157,17 +160,17 @@
     style="transition-duration: {SLIDE_TRANSITION_MS}ms"
   >
     <!-- Icon -->
-    <div class="{iconSize} mb-2 drop-shadow-lg">
+    <div class="slide-icon {iconSize} mb-2 drop-shadow-lg">
       {slide.icon}
     </div>
 
     <!-- Heading -->
-    <h1 class="{headingSize} {slide.headingColor} {slide.fontClass} leading-tight drop-shadow-md">
+    <h1 class="slide-heading {headingSize} {slide.headingColor} {slide.fontClass} leading-tight drop-shadow-md">
       {slide.heading}
     </h1>
 
     <!-- Body -->
-    <p class="{bodySize} {slide.bodyColor} max-w-lg leading-relaxed">
+    <p class="slide-body {bodySize} {slide.bodyColor} max-w-lg leading-relaxed">
       {slide.body}
     </p>
   </div>
@@ -203,7 +206,7 @@
   {/if}
 
   <!-- Bottom area: dots + button/counter -->
-  <div class="absolute bottom-0 inset-x-0 z-20 flex flex-col items-center gap-3 px-6 pb-[calc(env(safe-area-inset-bottom)+1.5rem)]">
+  <div class="slide-controls relative z-20 w-full flex-none flex flex-col items-center gap-3 px-6 pb-[calc(env(safe-area-inset-bottom)+1.5rem)]">
     <!-- Progress dots -->
     {#if slides.length > 1}
       <div class="flex items-center">
@@ -282,3 +285,14 @@
     {/if}
   </div>
 </div>
+
+<style>
+  /* Short screens (a phone on its side, a small TV): tighter slide. */
+  @media (max-height: 500px) {
+    .slide-content { gap: 0.375rem; padding-top: 0.5rem; padding-bottom: 0.25rem; }
+    .slide-icon { font-size: 2.5rem; line-height: 1; margin-bottom: 0; }
+    .slide-heading { font-size: 1.5rem; }
+    .slide-body { font-size: 1rem; line-height: 1.4; }
+    .slide-controls { gap: 0.25rem; padding-bottom: calc(env(safe-area-inset-bottom) + 0.5rem); }
+  }
+</style>
