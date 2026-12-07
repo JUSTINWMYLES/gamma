@@ -1,82 +1,49 @@
 /**
  * client/app/src/games/viewer/registry.ts
  *
- * Component registry for viewer (TV) game screens.
- * Replaces the if/else chain in GameScreen.svelte (M2).
+ * Lazy component registry for viewer (TV) game screens (CLI-09). Each TV
+ * component is its own chunk, loaded when its game starts, so the TV's main
+ * bundle no longer carries all 18 game screens.
  *
  * Add a new entry here when creating a new game TV component — no changes
- * needed in GameScreen.svelte.
+ * needed in screens/viewer/GameScreen.svelte. Every TV component receives
+ * `room` and `state`; some dispatch `musictrackchange`. TV components are
+ * display-only and must never call `room.send`.
  */
-import type { SvelteComponent } from "svelte";
-import type { Room } from "colyseus.js";
-import type { RoomState } from "../../../../shared/types";
+import type { ComponentType } from "svelte";
 
-import OddOneOutTV from "./OddOneOutTV.svelte";
-import ShaveYakTV from "./ShaveYakTV.svelte";
-import AudioOverlayTV from "./AudioOverlayTV.svelte";
-import LowballMarketplaceTV from "./LowballMarketplaceTV.svelte";
-import FireMatchBlowShakeTV from "./FireMatchBlowShakeTV.svelte";
-import HotPotatoTV from "./HotPotatoTV.svelte";
-import TapSpeedTV from "./TapSpeedTV.svelte";
-import SoundReplicationTV from "./SoundReplicationTV.svelte";
-import EscapeMazeTV from "./EscapeMazeTV.svelte";
-import PaintMatchTV from "./PaintMatchTV.svelte";
-import GridTapColorsTV from "./GridTapColorsTV.svelte";
-import WordBuildTV from "./WordBuildTV.svelte";
-import TierRankingTV from "./TierRankingTV.svelte";
-import MedicalStoryTV from "./MedicalStoryTV.svelte";
-import WantedAdTV from "./WantedAdTV.svelte";
-import WesternStandoffTV from "./WesternStandoffTV.svelte";
-import NewsBroadcastTV from "./NewsBroadcastTV.svelte";
-import BracketTV from "./BracketTV.svelte";
+export type ViewerGameComponent = ComponentType;
+type ViewerGameLoader = () => Promise<ViewerGameComponent>;
 
-interface ViewerGameComponentProps {
-  room: Room;
-  state: RoomState;
-}
-
-export type ViewerGameComponent = typeof SvelteComponent<ViewerGameComponentProps>;
-
-interface ViewerGameEntry {
-  component: ViewerGameComponent;
-}
-
-const REGISTRY: Record<string, ViewerGameEntry> = {
-  "registry-20-odd-one-out":          { component: OddOneOutTV },
-  "registry-19-shave-the-yak":        { component: ShaveYakTV },
-  "registry-26-audio-overlay":        { component: AudioOverlayTV },
-  "registry-25-lowball-marketplace":  { component: LowballMarketplaceTV },
-  "registry-17-fire-match-blow-shake": { component: FireMatchBlowShakeTV },
-  "registry-07-hot-potato":           { component: HotPotatoTV },
-  "registry-03-tap-speed":            { component: TapSpeedTV },
-  "registry-06-sound-replication":    { component: SoundReplicationTV },
-  "registry-04-escape-maze":          { component: EscapeMazeTV },
-  "registry-40-paint-match":          { component: PaintMatchTV },
-  "registry-10-grid-tap-colors":      { component: GridTapColorsTV },
-  "registry-27-word-build":           { component: WordBuildTV },
-  "registry-11-tier-ranking":         { component: TierRankingTV },
-  "registry-43-medical-story":        { component: MedicalStoryTV },
-  "registry-28-wanted-ad":            { component: WantedAdTV },
-  "registry-44-western-standoff":     { component: WesternStandoffTV },
-  "registry-45-news-broadcast":       { component: NewsBroadcastTV },
+const REGISTRY: Record<string, ViewerGameLoader> = {
+  "registry-20-odd-one-out":           () => import("./OddOneOutTV.svelte").then((m) => m.default),
+  "registry-19-shave-the-yak":         () => import("./ShaveYakTV.svelte").then((m) => m.default),
+  "registry-26-audio-overlay":         () => import("./AudioOverlayTV.svelte").then((m) => m.default),
+  "registry-25-lowball-marketplace":   () => import("./LowballMarketplaceTV.svelte").then((m) => m.default),
+  "registry-17-fire-match-blow-shake": () => import("./FireMatchBlowShakeTV.svelte").then((m) => m.default),
+  "registry-07-hot-potato":            () => import("./HotPotatoTV.svelte").then((m) => m.default),
+  "registry-03-tap-speed":             () => import("./TapSpeedTV.svelte").then((m) => m.default),
+  "registry-06-sound-replication":     () => import("./SoundReplicationTV.svelte").then((m) => m.default),
+  "registry-04-escape-maze":           () => import("./EscapeMazeTV.svelte").then((m) => m.default),
+  "registry-40-paint-match":           () => import("./PaintMatchTV.svelte").then((m) => m.default),
+  "registry-10-grid-tap-colors":       () => import("./GridTapColorsTV.svelte").then((m) => m.default),
+  "registry-27-word-build":            () => import("./WordBuildTV.svelte").then((m) => m.default),
+  "registry-11-tier-ranking":          () => import("./TierRankingTV.svelte").then((m) => m.default),
+  "registry-43-medical-story":         () => import("./MedicalStoryTV.svelte").then((m) => m.default),
+  "registry-28-wanted-ad":             () => import("./WantedAdTV.svelte").then((m) => m.default),
+  "registry-44-western-standoff":      () => import("./WesternStandoffTV.svelte").then((m) => m.default),
+  "registry-45-news-broadcast":        () => import("./NewsBroadcastTV.svelte").then((m) => m.default),
 };
 
-/**
- * Shared bracket-tree component (§3.6). Not a standalone game; embeddable by
- * the bracket-capable games' TV components via `getBracketTVComponent()`.
- */
-const BRACKET_TV_COMPONENT = BracketTV;
-
-/** Return the shared BracketTV component for embedding by bracket-capable
- * games, or null. (Not keyed by game id — it is game-agnostic.) */
-export function getBracketTVComponent(): ViewerGameComponent {
-  return BRACKET_TV_COMPONENT;
-}
-
-export function getViewerGameComponent(gameId: string): ViewerGameComponent | null {
-  return REGISTRY[gameId]?.component ?? null;
+export function getViewerGameLoader(gameId: string): ViewerGameLoader | null {
+  return REGISTRY[gameId] ?? null;
 }
 
 export function hasViewerGameComponent(gameId: string): boolean {
   return gameId in REGISTRY;
+}
+
+/** Warm the chunk for the selected game while the lobby/instructions show. */
+export function prefetchViewerGame(gameId: string): void {
+  void REGISTRY[gameId]?.().catch(() => { /* retried on mount */ });
 }
