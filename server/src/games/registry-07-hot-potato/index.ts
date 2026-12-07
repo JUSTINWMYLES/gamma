@@ -239,7 +239,7 @@ export default class HotPotatoGame extends BaseGame {
       return;
     }
 
-    const seedKey = `${this.room.state.roomCode}:${this.gameNonce}:${roundNum}:${
+    const seedKey = `${this.seedPrefix}:${this.gameNonce}:${roundNum}:${
       this.isPracticeRoundNow() ? "practice" : "scored"
     }`;
 

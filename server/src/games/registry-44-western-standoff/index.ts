@@ -158,7 +158,7 @@ export default class WesternStandoffGame extends BaseGame {
 
     const playerIds = this._activePlayers().map((player) => player.id);
     // G44-4: seeded from the room, not Date.now(), so a draw is reproducible.
-    this.bracketSeed = stringSeed(`${this.room.state.roomCode ?? ""}:standoff:${playerIds.join(",")}`);
+    this.bracketSeed = stringSeed(`${this.seedPrefix}:standoff:${playerIds.join(",")}`);
     this.room.state.bracket = buildBracket(playerIds, this.bracketSeed);
   }
 

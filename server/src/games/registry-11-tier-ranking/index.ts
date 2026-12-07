@@ -185,8 +185,8 @@ export default class TierRankingGame extends BaseGame {
     const playerIds = players.map((p) => p.id);
 
     // ── 1. Select category chooser ─────────────────────────────────────────
-    const seedKey = this.isPracticeRoundNow() ? "practice" : String(roundNum);
-    const chooserRng = seededRng(stringSeed(`${this.room.state.roomCode}:${seedKey}:chooser`));
+    const seedKey = this.roundSeedKey(roundNum);
+    const chooserRng = seededRng(stringSeed(`${this.seedPrefix}:${seedKey}:chooser`));
     const chooserId = playerIds.length > 0 ? selectCategoryChooser(playerIds, chooserRng) : "";
     const chooserName = this.room.state.players.get(chooserId)?.name ?? "Unknown";
 
@@ -503,7 +503,7 @@ export default class TierRankingGame extends BaseGame {
     // If the chooser drops mid-category-pick, resolve immediately with a seeded
     // fallback instead of making everyone wait out the full timeout.
     if (this.round?.chooserId === sessionId && this.categoryResolve) {
-      const suggestionRng = seededRng(stringSeed(`${this.room.state.roomCode}:${this.round.seedKey}:suggestion`));
+      const suggestionRng = seededRng(stringSeed(`${this.seedPrefix}:${this.round.seedKey}:suggestion`));
       this.categoryResolve(pickRandomSuggestion(suggestionRng));
     }
     const entryCountBefore = this.expectedEntryPlayerIds.length;
@@ -570,7 +570,7 @@ export default class TierRankingGame extends BaseGame {
         resolve,
         CATEGORY_PICK_DURATION_SECS * 1000,
         (done) => {
-          const suggestionRng = seededRng(stringSeed(`${this.room.state.roomCode}:${seedKey}:suggestion`));
+          const suggestionRng = seededRng(stringSeed(`${this.seedPrefix}:${seedKey}:suggestion`));
           done(pickRandomSuggestion(suggestionRng));
         },
         (done) => {

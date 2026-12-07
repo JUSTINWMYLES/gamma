@@ -159,7 +159,7 @@ export default class WordBuildGame extends BaseGame {
     // M35: pass a seeded RNG so team assignment is deterministic per
     // (roomCode, round) instead of Math.random. The practice round gets its
     // own seed so it doesn't preview round 1's teams.
-    const seedBase = `${this.room.state.roomCode}:${this.isPracticeRoundNow() ? "practice" : roundNum}`;
+    const seedBase = `${this.seedPrefix}:${this.roundSeedKey(roundNum)}`;
     const teamRng = seededRng(stringSeed(`${seedBase}:teams`));
     const [teamA, teamB] = assignTeams(playerIds, teamRng);
     const teams = [teamA, teamB];

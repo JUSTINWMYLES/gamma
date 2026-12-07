@@ -236,8 +236,8 @@ export default class EscapeMazeGame extends BaseGame {
       p.isEliminated = false;
     }
 
-    this.mazeSeed = stringSeed(`${this.room.state.roomCode}:maze`);
-    this.bracketSeed = stringSeed(`${this.room.state.roomCode}:bracket`);
+    this.mazeSeed = stringSeed(`${this.seedPrefix}:maze`);
+    this.bracketSeed = stringSeed(`${this.seedPrefix}:bracket`);
 
     const isBracket = this.room.state.gameConfig.matchMode === "1v1_bracket";
     const desiredMode = this.configuredMode();

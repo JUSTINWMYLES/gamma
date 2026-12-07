@@ -97,6 +97,11 @@ All available in game plugin via `this.*`:
 - Always clear timers in `teardown()` — use `this.delay()` / `this._timers` not raw `setTimeout`.
 - Implement `onPlayerReconnected(oldId, newId, client)` if you keep any `Map<sessionId, ...>` state.
 - Do not call `Math.random()` — use `server/src/utils/rng.ts` seeded RNG.
+- Build seed strings from `this.seedPrefix` (room code + how many games the
+  room has started) and `this.roundSeedKey(round)` (`"practice"` in the
+  practice round), e.g. `stringSeed(`${this.seedPrefix}:${this.roundSeedKey(round)}:roles`)`.
+  Never seed from the room code alone: Play Again keeps the code and the
+  session ids, and the practice round runs as round 1, so such seeds repeat.
 - Do not push round state from `onJoin`/`onPlayerReconnected`: the client has not registered its handlers yet. Implement `sendRoundStateSync`; the room and phones trigger it through `requestRoundStateSync`.
 - Validate every `handleInput` field (type, range, finite numbers, enum membership; never use a client string as an object key without an own-property check).
 - Declare `minPlayers`/`maxPlayers` when a game needs them — the room enforces them at start.

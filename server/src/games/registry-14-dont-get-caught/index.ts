@@ -283,7 +283,7 @@ export default class DontGetCaughtGame extends BaseGame {
       dgc.timesCaught = 0;
     }
 
-    this.bracketSeed = stringSeed(`${this.room.state.roomCode}:bracket`);
+    this.bracketSeed = stringSeed(`${this.seedPrefix}:bracket`);
 
     // If bracket mode, build the fixed-tree bracket (§3.5)
     if (this.room.state.gameConfig.matchMode === "1v1_bracket") {
@@ -393,7 +393,7 @@ export default class DontGetCaughtGame extends BaseGame {
     }
 
     // Refresh the fixed map exports each round so all clients receive the same layout
-    const seed = stringSeed(`${this.room.state.roomCode}:${round}:map`);
+    const seed = stringSeed(`${this.seedPrefix}:${this.roundSeedKey(round)}:map`);
     this.guardPatrolSeed = seed ^ 0x9e3779b9;
     this.guardDecisionRng = seededRng(this.guardPatrolSeed);
     resetMap(seed);

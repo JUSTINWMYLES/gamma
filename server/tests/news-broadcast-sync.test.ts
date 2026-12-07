@@ -111,8 +111,21 @@ describe("NewsBroadcastGame practice isolation (GX-05)", () => {
     room.state.isPracticeRound = true;
     const game = new NewsBroadcastGame(room) as any;
     void game.runRound(1);
-    expect(game.session.roundId).toBe("practice-1");
+    expect(game.session.roundId).toBe("run1-practice-1");
     game.teardown();
+  });
+
+  it("Play Again in the same room gets new TTS round ids (no reused idempotency keys)", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const first = new NewsBroadcastGame(room) as any;
+    void first.runRound(1);
+    expect(first.session.roundId).toBe("run1-round-1");
+    first.teardown();
+    const again = new NewsBroadcastGame(room) as any;
+    void again.runRound(1);
+    expect(again.session.roundId).toBe("run2-round-1");
+    again.teardown();
   });
 });
 

@@ -153,7 +153,7 @@ export default class WantedAdGame extends BaseGame {
     // instead of Math.random (AGENTS.md ban). The practice round gets its own
     // seed so it doesn't preview round 1's pairings.
     const seedRound = this.isPracticeRoundNow() ? "practice" : String(roundNum);
-    const assignmentRng = seededRng(stringSeed(`${this.room.state.roomCode}:${seedRound}:wa-assign`));
+    const assignmentRng = seededRng(stringSeed(`${this.seedPrefix}:${seedRound}:wa-assign`));
     this.round.characterAssignments = buildCharacterAssignments(createdCharacters, assignmentRng);
 
     const posterAuthorIds = [...this.round.characterAssignments.keys()];

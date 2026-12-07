@@ -183,7 +183,7 @@ export default class OddOneOutGame extends BaseGame {
 
     // 1. Assign roles
     const oddCount = this._oddCountForPlayerCount(players.length);
-    const shuffled = seededShuffle(players, stringSeed(`${this.room.state.roomCode}:${round}:roles`));
+    const shuffled = seededShuffle(players, stringSeed(`${this.seedPrefix}:${this.roundSeedKey(round)}:roles`));
     const oddPlayerIds = new Set(shuffled.slice(0, oddCount).map((p) => p.id));
 
     // 2. Pick a prompt pair (avoid repeats across rounds)
@@ -603,7 +603,7 @@ export default class OddOneOutGame extends BaseGame {
     const available = PROMPT_PAIRS.map((_, i) => i).filter(
       (i) => !this.usedPromptIndices.has(i),
     );
-    const rng = seededRng(stringSeed(`${this.room.state.roomCode}:${round}:prompt`));
+    const rng = seededRng(stringSeed(`${this.seedPrefix}:${this.roundSeedKey(round)}:prompt`));
     const idx = available[Math.floor(rng() * available.length)];
     this.usedPromptIndices.add(idx);
     return idx;

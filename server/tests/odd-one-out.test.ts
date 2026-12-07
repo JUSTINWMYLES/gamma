@@ -164,6 +164,38 @@ describe("OddOneOutGame", () => {
     game.teardown();
   });
 
+  it("the practice round and a Play Again don't repeat round 1's odd player", async () => {
+    vi.useFakeTimers();
+    const oddFor = async (room: any, practice: boolean) => {
+      room.state.isPracticeRound = practice;
+      room.broadcast.mockClear();
+      const game = new OddOneOutGame(room) as any;
+      void game.runRound(1);
+      await vi.advanceTimersByTimeAsync(0);
+      const odd = [...game.roundData.oddPlayerIds].join(",");
+      game.teardown();
+      return odd;
+    };
+    let practiceDiffers = 0;
+    let playAgainDiffers = 0;
+    const ids = ["p1", "p2", "p3", "p4", "p5", "p6"];
+    for (const code of ["AAAA", "BBBB", "CCCC", "DDDD", "EEEE", "FFFF", "GGGG", "HHHH"]) {
+      const room = createRoom(ids);
+      room.state.roomCode = code;
+      const practice = await oddFor(room, true); // run 1, practice
+      // Same game instance numbering: practice + round 1 of one game share a run.
+      const sameRun = createRoom(ids);
+      sameRun.state.roomCode = code;
+      const round1 = await oddFor(sameRun, false); // run 1, round 1
+      const nextGame = await oddFor(sameRun, false); // run 2 (Play Again), round 1
+      if (practice !== round1) practiceDiffers++;
+      if (nextGame !== round1) playAgainDiffers++;
+    }
+    // With seeds keyed on room code + round number alone, both were 0.
+    expect(practiceDiffers).toBeGreaterThan(0);
+    expect(playAgainDiffers).toBeGreaterThan(0);
+  });
+
   it("GX-01: malformed inputs are ignored without throwing", async () => {
     vi.useFakeTimers();
     const room = createRoom();

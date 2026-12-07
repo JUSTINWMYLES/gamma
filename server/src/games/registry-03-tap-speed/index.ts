@@ -267,7 +267,7 @@ export default class TapSpeedGame extends BaseGame {
 
     // S2/S36: deterministic per-session bracket seed (room code) instead of
     // Date.now(), so bracket draws are reproducible/auditable.
-    this.bracketSeed = stringSeed(`${this.room.state.roomCode}:bracket`);
+    this.bracketSeed = stringSeed(`${this.seedPrefix}:bracket`);
 
     // Build the fixed-tree bracket from active player IDs (§3.5). The fixed
     // tree supports 2-20 entrants and emits 3p→2/3p→1 opening heats in the
@@ -646,7 +646,7 @@ export default class TapSpeedGame extends BaseGame {
    * forfeits leave no more than `advancerCount` contenders.
    */
   private async _runMultiMatch(heatId: string, playerIds: string[], advancerCount = 1): Promise<void> {
-    const durationRng = seededRng(stringSeed(`${this.room.state.roomCode}:${heatId}:duration`));
+    const durationRng = seededRng(stringSeed(`${this.seedPrefix}:${heatId}:duration`));
     const durationMs =
       MIN_MATCH_DURATION_MS +
       Math.floor(durationRng() * (MAX_MATCH_DURATION_MS - MIN_MATCH_DURATION_MS + 1));
@@ -958,7 +958,7 @@ export default class TapSpeedGame extends BaseGame {
     player2Id: string,
   ): Promise<void> {
     // Random duration between 5–20 seconds
-    const durationRng = seededRng(stringSeed(`${this.room.state.roomCode}:${matchId}:duration`));
+    const durationRng = seededRng(stringSeed(`${this.seedPrefix}:${matchId}:duration`));
     const durationMs =
       MIN_MATCH_DURATION_MS +
       Math.floor(durationRng() * (MAX_MATCH_DURATION_MS - MIN_MATCH_DURATION_MS + 1));
@@ -1159,7 +1159,7 @@ export default class TapSpeedGame extends BaseGame {
       };
     }
 
-    const tiebreakRng = seededRng(stringSeed(`${this.room.state.roomCode}:${cm.matchId}:tiebreak`));
+    const tiebreakRng = seededRng(stringSeed(`${this.seedPrefix}:${cm.matchId}:tiebreak`));
     const winnerId = tiebreakRng() < 0.5 ? cm.player1Id : cm.player2Id;
     const loserId = winnerId === cm.player1Id ? cm.player2Id : cm.player1Id;
 

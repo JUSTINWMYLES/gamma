@@ -334,7 +334,7 @@ export default class SoundReplicationGame extends BaseGame {
     // ── 1. Determine turn order (shuffle) ──────────────────────────
     this.turnOrder = seededShuffle(
       players.map((p) => p.id),
-      stringSeed(`${this.room.state.roomCode}:${round}:shuffle`),
+      stringSeed(`${this.seedPrefix}:${this.roundSeedKey(round)}:shuffle`),
     );
 
     // ── 2. Play target sound (TV, or the phones when no TV) ────────

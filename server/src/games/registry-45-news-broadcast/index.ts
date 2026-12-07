@@ -208,10 +208,11 @@ export default class NewsBroadcastGame extends BaseGame {
     }
 
     // A practice round must not share TTS idempotency keys with round 1,
-    // or round 1 would be served the practice round's audio (GX-05).
-    const roundId = this.isPracticeRoundNow() ? `practice-${round}` : `round-${round}`;
+    // or round 1 would be served the practice round's audio (GX-05) — and
+    // neither may a Play Again, which keeps the room id and session ids.
+    const roundId = `run${this.runIndex}-${this.isPracticeRoundNow() ? `practice-${round}` : `round-${round}`}`;
     const playerIds = players.map((player) => player.id);
-    const roundSeed = stringSeed(`${this.room.state.roomCode}:${roundId}:news:${playerIds.join(",")}`);
+    const roundSeed = stringSeed(`${this.seedPrefix}:${roundId}:news:${playerIds.join(",")}`);
     // Voices are only needed at the script stage; fetch them in the
     // background instead of delaying the headline stage (and round-state
     // syncs) behind an up-to-8s API call.

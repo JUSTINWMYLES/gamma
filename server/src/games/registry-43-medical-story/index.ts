@@ -252,7 +252,7 @@ export default class MedicalStoryGame extends BaseGame {
     // Tally or assign randomly if not enough votes
     let roles: Map<string, Role>;
     const roleVotePlayerIds = this._currentRoundPlayerIds();
-    const rolesRng = seededRng(stringSeed(`${this.room.state.roomCode}:${roundNum}:roles`));
+    const rolesRng = seededRng(stringSeed(`${this.seedPrefix}:${this.roundSeedKey(roundNum)}:roles`));
     if (this.round.roleVotes.size > 0) {
       roles = tallyRoleVotes(this.round.roleVotes, roleVotePlayerIds, rolesRng);
     } else {

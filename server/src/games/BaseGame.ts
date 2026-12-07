@@ -35,6 +35,9 @@ import { meter, tracer } from "../telemetry";
 import { RECONNECT_GRACE_MS, ACTIVE_WAIT_TOLERANCE_MS } from "../config";
 
 // ── OTEL metrics (shared across all game plugin instances) ────────────────────
+/** Games constructed per room, held weakly so it goes away with the room. */
+const gamesStartedInRoom = new WeakMap<object, number>();
+
 const phaseTransitions = meter.createCounter("gamma.game.phase_transitions", {
   description: "Count of phase transitions during games",
 });
@@ -169,8 +172,32 @@ export abstract class BaseGame {
   private _roundStateReady = true;
   private _pendingRoundStateSync = new Set<string>();
 
+  /** 1 for the room's first game, 2 after one Play Again, and so on. */
+  protected readonly runIndex: number;
+
   constructor(room: Room<RoomState>) {
     this.room = room;
+    this.runIndex = (gamesStartedInRoom.get(room) ?? 0) + 1;
+    gamesStartedInRoom.set(room, this.runIndex);
+  }
+
+  /**
+   * Start every seed string with this: the room code plus the run index.
+   * Play Again keeps both the room code and the players' session ids, so
+   * seeds built from the code alone replayed the previous game's roles,
+   * prompts, maps and brackets.
+   */
+  protected get seedPrefix(): string {
+    return `${this.room.state.roomCode ?? ""}#${this.runIndex}`;
+  }
+
+  /**
+   * The round part of a seed string. The practice round runs as round 1, so
+   * a seed keyed on the number alone made round 1 repeat the practice round
+   * (and, e.g. in Odd One Out, gave away who the odd player would be).
+   */
+  protected roundSeedKey(round: number): string {
+    return this.isPracticeRoundNow() ? "practice" : String(round);
   }
 
   // ── Public entry point ────────────────────────────────────────────────────

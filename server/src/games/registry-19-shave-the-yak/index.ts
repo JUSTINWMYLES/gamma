@@ -183,7 +183,7 @@ export default class ShaveYakGame extends BaseGame {
 
     // S53: deterministic per-session bracket seed (room code) instead of
     // Date.now(), so bracket draws are reproducible/auditable.
-    this.bracketSeed = stringSeed(`${this.room.state.roomCode}:bracket`);
+    this.bracketSeed = stringSeed(`${this.seedPrefix}:bracket`);
 
     // If bracket mode, build the fixed-tree bracket (§3.5)
     if (this.room.state.gameConfig.matchMode === "1v1_bracket") {

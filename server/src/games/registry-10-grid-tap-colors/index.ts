@@ -526,7 +526,7 @@ export default class GridTapColorsGame extends BaseGame {
         previousPhoneIndex: -1,
         // Practice and round 1 share `round`; keep their target orders apart.
         rng: seededRng(
-          stringSeed(`${this.room.state.roomCode}:${practice ? "practice" : round}:seq:${playerId}`),
+          stringSeed(`${this.seedPrefix}:${practice ? "practice" : round}:seq:${playerId}`),
         ),
         litAt: now,
         tapTimesMs: [],

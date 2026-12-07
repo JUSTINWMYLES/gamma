@@ -159,7 +159,7 @@ export default class FireMatchBlowShakeGame extends BaseGame {
       p.isEliminated = false;
     }
 
-    this.bracketSeed = stringSeed(`${this.room.state.roomCode}:bracket`);
+    this.bracketSeed = stringSeed(`${this.seedPrefix}:bracket`);
 
     // If bracket mode, build the fixed-tree bracket (§3.5)
     if (this.room.state.gameConfig.matchMode === "1v1_bracket") {

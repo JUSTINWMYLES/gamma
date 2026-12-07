@@ -131,7 +131,7 @@ export default class PaintMatchGame extends BaseGame {
     if (players.length === 0) return;
 
     // 1. Generate target colour (distinct from previous rounds)
-    const targetRng = seededRng(stringSeed(`${this.room.state.roomCode}:${round}:target`));
+    const targetRng = seededRng(stringSeed(`${this.seedPrefix}:${this.roundSeedKey(round)}:target`));
     const targetRGB = generateTargetColor(this.previousTargets, targetRng);
     this.previousTargets.push(targetRGB);
 
