@@ -51,6 +51,7 @@ Fixes are committed on this branch in themed commits; each registry row's status
 | `ff12064` fix(ui) | Visual pass: TV podium layout, TV chrome fades during a round, readable icon initials |
 | `8ef26d4` … `a1f070d` fix(games) | Independent review of the four game commits — 17 findings, see below |
 | `ec6bd0a` `cbd58ed` fix(ui) | Game details sheet and dialogs render above the app chrome (`use:portal`); Wanted Ad portrait fits a phone |
+| `a109f7b` … `6596e8f` fix(games, tv, ui) | Deep play, full-room sweep and device matrix — 15 commits, see below |
 
 ## Independent review of the game fixes
 
@@ -90,24 +91,81 @@ indigo in light mode; and the game details sheet opened under the phone's
 floating chrome; and the Wanted Ad poster portrait overflowed its frame on a
 phone. All fixed (`ff12064`, `ec6bd0a`, `cbd58ed`).
 
+## Deep play, full-room sweep and device matrix
+
+The first visual pass only started each game. Three further headless runs
+went deeper:
+
+- **Deep play.** Browser phones play the five games that need a microphone,
+  motion or many players to the game-over screen: Sound Replication, Audio
+  Overlay, Camp Fire, Western Standoff, and Word Build with six phones.
+  Chromium's fake microphone and generated input stand in for real sensors.
+  All five finished with no page errors and a clean server log.
+- **Full room.** Every game is filled to its player limit (12–16, with
+  extra players as plain Colyseus clients) on a 1280×720 TV. Each TV snapshot
+  is checked for text past the screen edges, under the music credit,
+  covered by another element, or hidden in a scroll box (a TV can't scroll).
+  News Broadcast was also played to the results screen with all twelve
+  players submitting.
+- **Devices.** The host phone uses Chromium's emulation of a real device
+  (iPhone SE, Galaxy S8, Pixel 7 on its side, iPad Mini), each paired with a
+  different TV (960×540, 1920×1080, 1366×768, 1024×768). Every game is
+  started and checked on both screens. Word Build needs more than the run's
+  three players and was covered by deep play instead. There were no page
+  errors on any device.
+
+A TV can't scroll, so the fixes follow one rule: lists stop at what fits
+(measured, or capped) and end in "+N more", and spacing scales with the
+screen height.
+
+| Game | Finding | Fix |
+|------|---------|-----|
+| Instructions | Pausing during a slide change left the slide faded and the arrows dead (a regression from the C27 fix) | `a109f7b` |
+| All games | Game over repeated the podium's top three in a list below it; at 720p its fourth row and the host hint sat under the music credit, and more players ran off the screen | `34bba78` |
+| Camp Fire | With four players the second row of fires ran off a 720p TV and the timer was clipped; fire sizes ignored the screen | `a4c956c` |
+| Western Standoff | At 720p the leaderboard's fourth row was under the credit, and the champion screen listed up to 16 duelists in one column; a timeout showed "Reaction 12.00s" | `d1f61d7` |
+| Paint Match | A player who never touched a slider scored over half marks: an empty mix renders white and was scored like any colour. It now scores 0 and ranks last | `c3c79dd` |
+| Tap Speed, DGC | The bracket panel floated over the Tap Speed timer and the DGC HUD; it is now a sidebar, starting below the TV's floating buttons | `b2171c0` `0e2acd1` |
+| Don't Get Caught | HUD list was a scroll box; its colour dots followed score rank, not the player's map colour | `b2171c0` |
+| Audio Overlay, Lowball | Results ran off the TV and ended with "Top 5 Overall" built from totals that didn't yet include the round shown | `691f6da` |
+| Hot Potato, Odd One Out, Shave the Yak, Escape Maze, Paint Match, Grid Tap | Results, bars or sidebars ran off the TV with a full room | `1dd8eae` |
+| Wanted Ad | Twelve players pushed the timer off the top and tiles under the credit; every tile said "Sketching" until the phase ended. A drop re-sent the wrong phase's count, which overwrote the TV's poster count | `9e179eb` |
+| Medical Story | The complaint screen spilled both ways; every phase showed the server's design notes for future 3D scenes as captions; twelve voting cards ran far off the screen | `f606333` |
+| News Broadcast | Same tile problems as Wanted Ad; voting (12 media cards) and results (a full card per entry) ran several screens deep; the sidebar leaderboard ran under the credit | `cb19b10` |
+| Instructions | On a phone on its side, the dots and "Got it!" floated over every game's heading and text | `b691052` |
+| Phone shell | Scrolled content showed between the floating leave/room/theme buttons | `e90cdd9` |
+| TV lobby | On a 4:3 screen the panels stacked and three players overflowed; with 16 players the list hid the last few in a scroll box at every size | `6596e8f` |
+| Paint Match, Lowball | The timer and prompt sat under the music credit on a 540p TV | `6596e8f` |
+
+**Music (CLI-30).** The 13 re-encoded tracks were decoded and compared with
+the originals sample by sample. Lengths are identical with no offset;
+loudness is 0.4–0.5 dB lower; below 5 kHz the waveform SNR is 20–26 dB,
+normal for 128 kbps MP3. Three bright, loud tracks (Cloud Dancer,
+Ouroboros, Pinball Spring) lose some high-frequency detail (11.6–16.4 dB
+full-band). Re-encoding Cloud Dancer at 160 and 192 kbps only reached 14.0
+and 15.5 dB, for 25–50% more size, so 128 kbps stays. The music plays at
+35–42% volume under game sound, where that detail is least audible.
+
 ## Final summary
 
 **192 registry rows: all fixed**, plus 16 findings from the independent
-review and 5 from the visual pass (above). The last one, CLI-30 (music bitrate), was
-done with `scripts/compress-music.sh`: 13 background tracks re-encoded from
-256–320 kbps to 128 kbps, so audio/ (and the client image and mobile bundle)
-dropped from 91 MB to 45 MB. Decoded lengths are identical, so loops and cues
-keep their timing.
+review, 5 from the first visual pass and 16 from deep play, the full-room
+sweep and the device matrix (above). The last registry row, CLI-30 (music
+bitrate), was done with `scripts/compress-music.sh`: 13 background tracks
+re-encoded from 256–320 kbps to 128 kbps, so audio/ (and the client image and
+mobile bundle) dropped from 91 MB to 45 MB, with the measurements above.
 
 | Check | At audit | Now |
 |-------|----------|-----|
-| Server vitest | 659 / 659 | 935 / 935 (276 new regression tests) |
-| Client vitest | 54 / 54 | 69 / 69 |
+| Server vitest | 659 / 659 | 939 / 939 (280 new regression tests) |
+| Client vitest | 54 / 54 | 79 / 79 |
 | `tsc -p server/tsconfig.test.json` | 5 errors | 0 |
-| `npm run lint` | 3 errors / 169 warnings | 0 errors / 445 warnings |
+| `npm run lint` | 3 errors / 169 warnings | 0 errors / 452 warnings |
 | `svelte-check` (client) | 101 errors | 0 errors, 0 warnings |
-| Client build, main chunk | 741 KB | 382 KB (TV game screens are lazy chunks) |
+| Client build, main chunk | 741 KB | 388 KB (TV game screens are lazy chunks) |
 | Playwright e2e | never ran in CI (blocked by the red lint/tsc gate) | 15 / 15 |
+| Full-room sweep, 1280×720 | — | 18 games at their player limit; 0 open TV findings, 0 page errors, clean server log |
+| Device matrix | — | 4 phone/TV pairs × 18 games; 0 page errors |
 
 **Rendering performance:** the ambient backdrop was an 80px-blurred layer
 that drifted forever under `backdrop-filter` panels, so every panel re-blurred
@@ -119,9 +177,21 @@ gradient that looks the same, and the e2e suite runs in 4.6 min instead of
 Lint warnings rose because the new game tests use `any`-typed room stubs
 (`@typescript-eslint/no-explicit-any` is a warning). None block CI.
 
+Remaining layout-check hits are known false positives, each checked by eye
+in the screenshots: text under the phone's top scrim when a page is scrolled,
+decorative SVG text in a game card's art, Hot Potato's pulse ring passing
+over its label, Camp Fire's fire canvases where they are transparent, and the landing page scrolling on a 540p screen (it is the
+same page phones see, before the device has a role).
+
 **Follow-ups for a human:**
-- Have a listen to a couple of the re-encoded tracks on the TV (CLI-30). The originals are in git history if any track sounds worse.
-- Play a session on a real TV and real phones. The headless runs cover 1280×720 and 390×844 in both themes and start every game, but headless phones have no microphone or motion sensors, so Audio Overlay, Sound Replication, Camp Fire, Western Standoff and Word Build (6+ players) were only checked as far as their first screens.
+- Play a session on a real TV and real phones. Everything here ran in
+  headless Chromium, which has a fake microphone and no motion sensors: the
+  sensor games were played to the end with generated input, but Camp Fire's
+  blow detection and Sound Replication's microphone scoring need a real
+  microphone in a real room to judge. Safari/WebKit was not available on the
+  test machine.
+- Have a listen to a couple of the re-encoded tracks on the TV (CLI-30). The
+  measurements above say they match, but a waveform can't judge taste; the
+  originals are in git history.
 - Try Hot Potato's new "Not me" button (`165966a`) with a group: it is a small rule change, so check it feels fair in play.
 - Set `AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY` / `_SECRET_KEY` in production; the server now warns at startup if they are missing (SRV-25).
-
