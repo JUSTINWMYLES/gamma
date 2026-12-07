@@ -175,7 +175,7 @@
   $: sortedPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" data-testid="odd-one-out-tv" style="--game-accent: #d946ef; --game-accent-strong: #c026d3;">
+<div class="flex-1 min-h-0 flex flex-col items-center justify-center gap-[3vh] px-10 py-[4vh]" data-testid="odd-one-out-tv" style="--game-accent: #d946ef; --game-accent-strong: #c026d3;">
 
   <!-- Round header -->
   <p class="text-sm text-app-muted uppercase tracking-widest">
@@ -286,10 +286,14 @@
 
   {:else if subPhase === "results"}
     <!-- Results -->
-    <div class="w-full max-w-2xl space-y-6">
+    <!-- A TV can't scroll: the reveal sits beside the round scores, which go
+         to two columns past six players (up to 12). -->
+    <div class="flex w-full max-w-6xl flex-col gap-[2.5vh]">
       <h1 class="text-3xl font-bold text-center text-game-accent">Results</h1>
 
       {#if results}
+        <div class="grid grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] items-start gap-6">
+        <div class="space-y-[2.5vh]">
         <!-- Who was odd -->
         <div class="text-center">
           <p class="text-sm text-app-muted uppercase tracking-widest mb-3">The odd one(s) out:</p>
@@ -316,15 +320,17 @@
           </div>
         </div>
 
+        </div>
+
         <!-- Scores this round -->
         <div class="bg-app-surface-alt rounded-xl p-4">
           <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">Round Scores</p>
-          <div class="space-y-2">
+          <div class="grid gap-y-[1vh] {sortedPlayers.length > 6 ? 'grid-cols-2 gap-x-6' : ''}">
             {#each sortedPlayers as p}
               {@const roundScore = results.scores[p.id] ?? 0}
               {@const isOdd = results.oddPlayerIds.includes(p.id)}
-              <div class="flex items-center gap-3">
-                <div class="flex w-36 items-center gap-2 truncate font-semibold text-app-primary">
+              <div class="flex min-w-0 items-center gap-3">
+                <div class="flex w-36 min-w-0 items-center gap-2 truncate font-semibold text-app-primary">
                   <PlayerIcon player={p} size={24} />
                   <span class="truncate">{p.name}</span>
                   {#if isOdd}
@@ -343,6 +349,7 @@
               </div>
             {/each}
           </div>
+        </div>
         </div>
       {/if}
     </div>

@@ -71,6 +71,7 @@
   $: gridCols = gridLayout.cols;
   $: progressEntries = [...playerProgressMap.values()];
   $: sortedPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);
+  const ROUND_SCORES_SHOWN = 10;
 
   function clearAnnounceTimer() {
     if (announceTimer) {
@@ -253,7 +254,7 @@
   });
 </script>
 
-<div class="flex flex-1 flex-col bg-app-base p-6 pt-16 pl-28 text-app-primary" data-testid="grid-tap-colors-tv" style="--game-accent: #06b6d4; --game-accent-strong: #0891b2;">
+<div class="flex min-h-0 flex-1 flex-col bg-app-base p-6 pt-16 pl-28 text-app-primary" data-testid="grid-tap-colors-tv" style="--game-accent: #06b6d4; --game-accent-strong: #0891b2;">
   <div class="mb-4 flex items-center justify-between">
     <div>
       <h1 class="text-2xl font-black text-cyan-400">Grid Tap Colors</h1>
@@ -266,7 +267,7 @@
     {/if}
   </div>
 
-  <div class="flex flex-1 gap-6">
+  <div class="flex min-h-0 flex-1 gap-6">
     <div class="flex flex-1 items-center justify-center">
       {#if subPhase === "setup" || subPhase === "waiting_admin"}
         <div class="space-y-6 text-center">
@@ -340,7 +341,10 @@
       {/if}
     </div>
 
-    <div class="flex w-72 flex-shrink-0 flex-col gap-4">
+    <!-- A TV can't scroll: turn results are one line each, round scores stop
+         at ten (and replace the leaderboard, which would repeat them), and
+         the leaderboard shortens to five beside the turn results. -->
+    <div class="flex min-h-0 w-72 flex-shrink-0 flex-col gap-4 overflow-hidden">
       {#if subPhase === "playing"}
         <div>
           <p class="mb-2 text-xs uppercase tracking-widest text-app-faint">Now Playing</p>
@@ -370,11 +374,12 @@
         <div>
           <p class="mb-2 text-xs uppercase tracking-widest text-app-faint">Turn Results</p>
           {#each groupResults as result}
-            <div class="mb-2 rounded-lg bg-app-surface-alt p-3">
-              <p class="text-sm font-bold text-app-primary">{result.playerName}</p>
-              <p class="text-xs text-app-muted">Overall: {result.completed ? `${(Number(result.completionTimeMs) / 1000).toFixed(2)}s` : "Timed out"}</p>
-              <p class="text-xs text-app-muted">Average press: {result.averageTapTimeMs ?? "-"}ms</p>
-              <p class="text-xs text-app-muted">Fastest press: {result.fastestTapTimeMs ?? "-"}ms</p>
+            <div class="mb-1.5 rounded-lg bg-app-surface-alt px-3 py-1.5">
+              <div class="flex items-baseline justify-between gap-2">
+                <p class="truncate text-sm font-bold text-app-primary">{result.playerName}</p>
+                <p class="flex-none text-sm font-bold {result.completed ? 'text-cyan-400' : 'text-app-muted'}">{result.completed ? `${(Number(result.completionTimeMs) / 1000).toFixed(2)}s` : "Timed out"}</p>
+              </div>
+              <p class="text-xs text-app-muted">Avg {result.averageTapTimeMs ?? "-"} ms · best {result.fastestTapTimeMs ?? "-"} ms</p>
             </div>
           {/each}
         </div>
@@ -383,11 +388,11 @@
       {#if subPhase === "round_scores"}
         <div>
           <p class="mb-2 text-xs uppercase tracking-widest text-app-faint">{isPractice ? "Practice — no points" : "Round Scores"}</p>
-          {#each sortedPlayers as player}
-            <div class="mb-1 flex items-center justify-between rounded-lg bg-app-surface-alt px-3 py-2">
-              <div class="flex items-center gap-2 text-sm text-app-primary">
+          {#each sortedPlayers.slice(0, ROUND_SCORES_SHOWN) as player}
+            <div class="mb-1 flex items-center justify-between rounded-lg bg-app-surface-alt px-3 py-1">
+              <div class="flex min-w-0 items-center gap-2 text-sm text-app-primary">
                 <PlayerIcon player={player} size={22} />
-                <span>{player.name}</span>
+                <span class="truncate">{player.name}</span>
               </div>
               <div class="text-right">
                 {#if !isPractice && roundScores[player.id] !== undefined}
@@ -397,12 +402,16 @@
               </div>
             </div>
           {/each}
+          {#if sortedPlayers.length > ROUND_SCORES_SHOWN}
+            <p class="px-3 text-xs text-app-muted">+{sortedPlayers.length - ROUND_SCORES_SHOWN} more</p>
+          {/if}
         </div>
       {/if}
 
+      {#if subPhase !== "round_scores"}
       <div class="mt-auto">
         <p class="mb-2 text-xs uppercase tracking-widest text-app-faint">Leaderboard</p>
-        {#each sortedPlayers.slice(0, 8) as player, index}
+        {#each sortedPlayers.slice(0, subPhase === "group_results" ? 5 : 8) as player, index}
           <div class="flex items-center gap-2 px-2 py-1">
             <span class="w-4 font-mono text-xs text-app-faint">{index + 1}.</span>
             <PlayerIcon player={player} size={20} />
@@ -411,6 +420,7 @@
           </div>
         {/each}
       </div>
+      {/if}
     </div>
   </div>
 </div>

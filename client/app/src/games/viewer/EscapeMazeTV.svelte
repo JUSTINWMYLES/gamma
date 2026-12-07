@@ -98,6 +98,17 @@
   // Timer
   let timeRemaining = 60000;
 
+  // A TV can't scroll, so the sidebar shows as many score rows as fit in the
+  // space left and ends with "+N more" (it was a scroll box: with 16 players
+  // nine of them were simply hidden). The escape log shows the first five.
+  const ESCAPES_SHOWN = 5;
+  const SCORE_ROW_H = 32; // 28 px row + 4 px gap
+  let scoresBoxH = 0;
+  $: sortedScores = [...state.players.values()].sort((a, b) => b.score - a.score);
+  $: scoreCapacity = scoresBoxH > 0 ? Math.max(1, Math.floor((scoresBoxH + 4) / SCORE_ROW_H)) : sortedScores.length;
+  $: scoresShown = sortedScores.length > scoreCapacity ? sortedScores.slice(0, scoreCapacity - 1) : sortedScores;
+  $: scoresHidden = sortedScores.length - scoresShown.length;
+
   // Canvas
   let canvas: HTMLCanvasElement;
   let ctx: CanvasRenderingContext2D;
@@ -357,7 +368,7 @@
   </div>
 
   <!-- Sidebar -->
-  <div class="w-56 bg-app-surface-alt p-4 flex flex-col gap-4 flex-shrink-0">
+  <div class="w-56 min-h-0 bg-app-surface-alt p-4 flex flex-col gap-4 flex-shrink-0">
     <!-- Timer -->
     <div class="text-center">
       <p class="text-xs text-app-muted uppercase tracking-widest">Time</p>
@@ -384,25 +395,26 @@
         <p class="text-app-dim text-xs italic">No one yet...</p>
       {:else}
         <ul class="space-y-1">
-          {#each escapeEvents as evt}
+          {#each escapeEvents.slice(0, ESCAPES_SHOWN) as evt}
             <li class="flex items-center gap-2 text-sm">
               <span class="w-5 text-center font-mono font-bold text-green-400">#{evt.order}</span>
               <span class="flex-1 truncate text-app-primary">{evt.name}</span>
               <span class="text-xs text-app-muted font-mono">{(evt.timeMs / 1000).toFixed(1)}s</span>
             </li>
           {/each}
+          {#if escapeEvents.length > ESCAPES_SHOWN}
+            <li class="text-xs text-app-muted">+{escapeEvents.length - ESCAPES_SHOWN} more escaped</li>
+          {/if}
         </ul>
       {/if}
     </div>
 
     <!-- Player scores -->
-    <div class="mt-auto">
+    <div class="flex min-h-[4.5rem] flex-1 flex-col">
       <p class="text-xs text-app-muted uppercase tracking-widest mb-2">Scores</p>
-      <!-- Bound the list height so 16-player rosters scroll instead of
-           overflowing the sidebar off-screen. -->
-      <ul class="space-y-1 max-h-[30vh] overflow-y-auto pr-1">
-        {#each [...state.players.values()].sort((a, b) => b.score - a.score) as p, i}
-          <li class="flex items-center gap-2 rounded px-2 py-1">
+      <ul class="min-h-0 flex-1 space-y-1 overflow-hidden" bind:clientHeight={scoresBoxH}>
+        {#each scoresShown as p, i (p.id)}
+          <li class="flex h-7 items-center gap-2 rounded px-2">
             <span
               class="w-3 h-3 rounded-full flex-shrink-0"
               style="background:{playerColorById.get(p.id) ?? PLAYER_COLORS[i % PLAYER_COLORS.length]}"
@@ -412,6 +424,9 @@
             <span class="text-xs font-mono text-app-secondary">{p.score}</span>
           </li>
         {/each}
+        {#if scoresHidden > 0}
+          <li class="flex h-7 items-center px-2 text-xs text-app-muted">+{scoresHidden} more</li>
+        {/if}
       </ul>
     </div>
 
@@ -420,16 +435,10 @@
       <div>
         <p class="text-xs text-app-muted uppercase tracking-widest mb-2">Teams</p>
         {#each teams as team}
-          <div class="mb-2">
-            <p class="text-xs font-bold" style="color:{TEAM_COLORS[team.teamId % TEAM_COLORS.length]}">
-              Team {team.teamId + 1}
-            </p>
-            {#each team.members as m}
-              <p class="text-xs text-app-muted pl-2">
-                {m.name} ({m.direction})
-              </p>
-            {/each}
-          </div>
+          <p class="truncate text-xs text-app-muted">
+            <span class="font-bold" style="color:{TEAM_COLORS[team.teamId % TEAM_COLORS.length]}">Team {team.teamId + 1}</span>
+            {team.members.map((m) => `${m.name} (${m.direction})`).join(" · ")}
+          </p>
         {/each}
       </div>
     {/if}

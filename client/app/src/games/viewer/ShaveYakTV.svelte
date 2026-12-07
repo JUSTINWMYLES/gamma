@@ -39,6 +39,8 @@
   }
 
   let players: PlayerProgress[] = [];
+  // Past eight players the cards sit in two rows and go compact.
+  $: compact = players.length > 8;
   let bracketInfo: { wave: number; totalWaves: number } | null = null;
 
   // ── Timer ─────────────────────────────────────────────────────────
@@ -120,7 +122,7 @@
   $: urgentTimer = timeLeft < 6;
 </script>
 
-<div class="flex-1 flex flex-col gap-6 p-8 bg-gradient-to-b from-sky-950 via-sky-900 to-emerald-900" data-testid="shave-yak-tv" style="--game-accent: #f43f5e; --game-accent-strong: #e11d48;">
+<div class="flex-1 min-h-0 flex flex-col gap-[2.5vh] px-8 py-[3vh] bg-gradient-to-b from-sky-950 via-sky-900 to-emerald-900" data-testid="shave-yak-tv" style="--game-accent: #f43f5e; --game-accent-strong: #e11d48;">
   <!-- Header -->
   <div class="flex items-center justify-between">
     <div>
@@ -145,23 +147,26 @@
       <p class="text-xl text-sky-400 animate-pulse">Waiting for players to start shaving...</p>
     </div>
   {:else}
-    <div class="flex-1 grid gap-4" style="grid-template-columns: repeat({Math.min(players.length, 8)}, 1fr);">
+    <!-- A TV can't scroll: rows share the height that's there (a 180 px bar
+         minimum pushed the second row of a 16-player room off the screen),
+         and past eight players the cards go compact. -->
+    <div class="flex-1 min-h-0 grid gap-4" style="grid-template-columns: repeat({Math.min(players.length, 8)}, minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr);">
       {#each players as p, i (p.playerId)}
         {@const player = state.players.get(p.playerId)}
         {@const color = PLAYER_COLORS[colorSlot(p, i) % PLAYER_COLORS.length]}
         {@const bgColor = PLAYER_BG_COLORS[colorSlot(p, i) % PLAYER_BG_COLORS.length]}
         <div
-          class="flex flex-col items-center rounded-2xl p-4 transition-all"
+          class="flex min-h-0 min-w-0 flex-col items-center rounded-2xl transition-all {compact ? 'p-2.5' : 'p-4'}"
           style="background:{bgColor}; border: 2px solid {color}33;"
         >
           <!-- Player name -->
-          <div class="mb-3 flex w-full items-center justify-center gap-2 text-center">
-            {#if player}<PlayerIcon player={player} size={28} />{/if}
-            <p class="text-lg font-bold text-app-primary truncate">{p.playerName}</p>
+          <div class="flex w-full min-w-0 items-center justify-center gap-2 text-center {compact ? 'mb-1.5' : 'mb-3'}">
+            {#if player}<PlayerIcon player={player} size={compact ? 22 : 28} />{/if}
+            <p class="font-bold text-app-primary truncate {compact ? 'text-base' : 'text-lg'}">{p.playerName}</p>
           </div>
 
           <!-- Vertical progress bar -->
-          <div class="flex-1 w-full flex flex-col items-center justify-end relative mb-3" style="min-height:180px;">
+          <div class="flex-1 min-h-0 w-full flex flex-col items-center justify-end relative {compact ? 'mb-1.5' : 'mb-3'}" style="min-height:{compact ? 40 : 120}px;">
             <div class="w-full rounded-xl overflow-hidden bg-app-overlay relative" style="height:100%;">
               <!-- Fill from bottom -->
               <div
@@ -179,7 +184,7 @@
 
           <!-- Rank badge -->
           <div
-            class="w-12 h-12 rounded-full flex items-center justify-center text-xl font-black mb-2"
+            class="flex-none rounded-full flex items-center justify-center font-black {compact ? 'w-9 h-9 text-base mb-1' : 'w-12 h-12 text-xl mb-2'}"
             style="background:{rankColor(p.shavedPercent)}22; border: 2px solid {rankColor(p.shavedPercent)}; color:{rankColor(p.shavedPercent)};"
           >
             {rankLabel(p.shavedPercent)}

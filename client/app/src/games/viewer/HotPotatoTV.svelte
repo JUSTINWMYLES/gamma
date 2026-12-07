@@ -211,7 +211,7 @@
   $: sortedPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" data-testid="hot-potato-tv" style="--game-accent: #f97316; --game-accent-strong: #ea580c;">
+<div class="flex-1 min-h-0 flex flex-col items-center justify-center gap-[3vh] px-10 py-[4vh]" data-testid="hot-potato-tv" style="--game-accent: #f97316; --game-accent-strong: #ea580c;">
 
   <!-- Round header -->
   <p class="text-sm text-app-muted uppercase tracking-widest">
@@ -349,11 +349,15 @@
 
   {:else if subPhase === "results"}
     <!-- Results -->
-    <div class="w-full max-w-2xl space-y-6">
+    <!-- A TV can't scroll: the verdict sits beside the standings, which go
+         to two columns past six players (up to 12). -->
+    <div class="flex w-full max-w-5xl flex-col gap-[2.5vh]">
       <h1 class="text-3xl font-bold text-center text-orange-400">Round Results</h1>
 
+      <div class="grid grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] items-start gap-6">
+      <div class="space-y-[2vh]">
       <!-- Voted loser -->
-      <div class="text-center bg-red-900/30 border-2 border-red-600 rounded-2xl p-6 shadow-lg">
+      <div class="text-center bg-red-900/30 border-2 border-red-600 rounded-2xl p-[2.5vh] shadow-lg">
         <p class="text-sm text-red-400 uppercase tracking-widest mb-2">Voted Out</p>
         <p class="text-4xl font-black text-red-200">{resultLoserName}</p>
         <p class="text-red-400 font-bold text-xl mt-2">-{resultLoserPenalty}</p>
@@ -376,12 +380,14 @@
         {/if}
       </div>
 
+      </div>
+
       <!-- Standings -->
       <div class="bg-app-surface-alt rounded-xl p-4">
         <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">Standings</p>
-        <div class="space-y-1">
+        <div class="grid gap-y-[0.8vh] {sortedPlayers.length > 6 ? 'grid-cols-2 gap-x-5' : ''}">
           {#each sortedPlayers as p, i}
-            <div class="flex items-center gap-3">
+            <div class="flex min-w-0 items-center gap-2">
               <span class="w-6 text-center text-app-faint font-mono text-sm">{i + 1}.</span>
               <PlayerIcon player={p} size={24} />
               <span class="flex-1 truncate font-semibold text-app-primary
@@ -398,6 +404,7 @@
             </div>
           {/each}
         </div>
+      </div>
       </div>
     </div>
   {/if}
