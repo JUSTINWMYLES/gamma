@@ -318,6 +318,8 @@
       if (!p.isConnected && p.isEliminated) return;
 
       const dgc = state.dgcPlayers?.get(p.id);
+      // Benched for this bracket wave (not in any of its heats).
+      if (dgc && dgc.x < 0) return;
 
       // Player positions already include +0.5 offset (center of tile),
       // so multiply directly — no extra half-tile offset needed.
