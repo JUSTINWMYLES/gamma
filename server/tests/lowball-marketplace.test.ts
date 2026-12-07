@@ -163,6 +163,27 @@ describe("Lowball item selection (G25-1)", () => {
     expect(() => game._pickItem()).not.toThrow();
     expect(game._pickItem().name).toEqual(expect.any(String));
   });
+
+  it("a pool that spans a catalogue reset never lists an item twice", () => {
+    const game = new LowballGame(createRoomStub()) as any;
+    // Leave 4 unseen items, then draw a 16-item Funny Messages pool.
+    for (let i = 0; i < ITEM_CATALOGUE.length - 4; i++) game._pickItem();
+    const pool = new Set<number>();
+    const names = Array.from({ length: 16 }, () => game._pickItem(pool).name);
+    expect(new Set(names).size).toBe(16);
+    // The four pre-reset draws stay marked as used after the reset (the old
+    // reset emptied the set, so later draws could repeat them).
+    for (const name of names) expect(game.itemMemory.usedItemIndices.has(catalogueIndex(name))).toBe(true);
+  });
+
+  it("the item drawn just before a reset isn't the first one after it", () => {
+    const game = new LowballGame(createRoomStub()) as any;
+    let last = "";
+    for (let i = 0; i < ITEM_CATALOGUE.length; i++) last = game._pickItem().name;
+    expect(game.itemMemory.lastItemIndex).toBe(catalogueIndex(last));
+    expect(game._pickItem().name).not.toBe(last);
+    expect(game.itemMemory.usedItemIndices.size).toBe(2); // last + the new draw
+  });
 });
 
 // ── G25-2: repeat inputs + resync ────────────────────────────────────────────

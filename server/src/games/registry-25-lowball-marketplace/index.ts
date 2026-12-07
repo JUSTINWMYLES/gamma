@@ -1807,13 +1807,15 @@ export const ITEM_CATALOGUE: MarketItem[] = [
 interface RoomItemMemory {
   sessions: number;
   usedItemIndices: Set<number>;
+  /** The most recent draw, kept out of the first draws after a reset. */
+  lastItemIndex: number;
 }
 const roomItemMemory = new WeakMap<object, RoomItemMemory>();
 
 function claimRoomItemMemory(room: object): { memory: RoomItemMemory; sessionIndex: number } {
   let memory = roomItemMemory.get(room);
   if (!memory) {
-    memory = { sessions: 0, usedItemIndices: new Set() };
+    memory = { sessions: 0, usedItemIndices: new Set(), lastItemIndex: -1 };
     roomItemMemory.set(room, memory);
   }
   memory.sessions += 1;
@@ -2438,8 +2440,9 @@ export default class LowballMarketplaceGame extends BaseGame {
     // Pick items for this round (G25-1: independent seeded draws, not a
     // contiguous catalogue slice).
     const itemPool: FmItem[] = [];
+    const drawn = new Set<number>();
     for (let i = 0; i < FM_ITEMS_PER_ROUND; i++) {
-      const mi = this._pickItem();
+      const mi = this._pickItem(drawn);
       itemPool.push({
         name: mi.name,
         description: mi.description,
@@ -2853,16 +2856,30 @@ export default class LowballMarketplaceGame extends BaseGame {
    * are remembered per room, so Play Again doesn't replay the same listings;
    * once the catalogue is exhausted the memory resets.
    */
-  private _pickItem(): MarketItem {
-    const used = this.itemMemory.usedItemIndices;
-    let available: number[] = [];
-    for (let i = 0; i < ITEM_CATALOGUE.length; i++) if (!used.has(i)) available.push(i);
+  /**
+   * Draw a catalogue item nobody in this room has seen yet. `pool` collects
+   * the round's draws so far: when the catalogue runs out mid-pool, the
+   * reset used to empty the used set entirely, so a 16-item Funny Messages
+   * grid could list the same item twice, and the item drawn just before a
+   * reset could come straight back. Those stay excluded across the reset.
+   */
+  private _pickItem(pool: Set<number> = new Set()): MarketItem {
+    const memory = this.itemMemory;
+    const used = memory.usedItemIndices;
+    const free = () => ITEM_CATALOGUE.map((_, i) => i).filter((i) => !used.has(i) && !pool.has(i));
+    let available = free();
     if (available.length === 0) {
       used.clear();
-      available = ITEM_CATALOGUE.map((_, i) => i);
+      for (const i of pool) used.add(i);
+      if (memory.lastItemIndex >= 0) used.add(memory.lastItemIndex);
+      available = free();
+      // Only reachable with a catalogue smaller than one round's pool.
+      if (available.length === 0) available = ITEM_CATALOGUE.map((_, i) => i);
     }
     const index = available[Math.floor(this.itemRng() * available.length)];
     used.add(index);
+    pool.add(index);
+    memory.lastItemIndex = index;
     return ITEM_CATALOGUE[index];
   }
 
