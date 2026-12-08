@@ -1,5 +1,9 @@
 .env
 .env.local
+# INF-39: any env variant (.env.production, .env.staging, ...) except the
+# committed template.
+.env.*
+!.env.example
 node_modules/
 dist/
 *.tsbuildinfo
@@ -18,3 +22,16 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 *.egg-info/
+
+# INF-38: mobile signing outputs/material anywhere in the tree (belt and
+# braces for mobile/*/.gitignore). The release AAB is staged in dist/.
+*.ipa
+*.aab
+*.apk
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+
+# scripts/compress-music.sh backups
+audio/.orig/

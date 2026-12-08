@@ -9,7 +9,6 @@
    *   wb_round_go, wb_team_done, wb_round_reveal, wb_round_result, round_skipped
    */
   import { onMount, onDestroy } from "svelte";
-  import { requestRoundState } from "../roundStateSync";
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
@@ -54,7 +53,11 @@
   // ── Result state ────────────────────────────────────────────────
   interface TeamResultDisplay {
     teamId: string;
+    /** G27-3: whether the team pressed Done before time ran out. */
+    finished?: boolean;
     completionTimeMs: number | null;
+    /** Server-measured time from round start to Done (ms). */
+    elapsedMs?: number | null;
     selfReportCorrect: boolean | null;
     playerNames: string[];
   }
@@ -65,12 +68,16 @@
   let skipReason = "";
 
   // ── Timer ───────────────────────────────────────────────────────
-  function startTimer() {
+  // `initialRemainingMs` comes from the server's state push when the TV
+  // (re)joins mid-round, so the countdown resumes instead of restarting.
+  function startTimer(initialRemainingMs?: number) {
     clearTimer();
     roundStartedAt = Date.now();
+    const baseMs = initialRemainingMs ?? roundDurationMs;
+    timeLeft = Math.max(0, baseMs / 1000);
     timerInterval = setInterval(() => {
       const elapsed = Date.now() - roundStartedAt;
-      timeLeft = Math.max(0, (roundDurationMs - elapsed) / 1000);
+      timeLeft = Math.max(0, (baseMs - elapsed) / 1000);
     }, 100);
   }
 
@@ -92,6 +99,7 @@
   function onRoundGo(data: {
     serverTimestamp: number;
     roundDurationMs: number;
+    remainingMs?: number;
     teams: TeamInfo[];
   }) {
     subPhase = "playing";
@@ -99,7 +107,7 @@
     roundDurationMs = data.roundDurationMs;
     teamsDone = new Set();
     roundSkipped = false;
-    startTimer();
+    startTimer(data.remainingMs);
   }
 
   function onTeamDone(data: { teamId: string }) {
@@ -131,10 +139,9 @@
 
   // ── Lifecycle ───────────────────────────────────────────────────
   onMount(() => {
-    // S52 (theme #1): a TV that refreshes mid-round missed the one-shot
-    // wb_round_go; ask the server to replay it so the round isn't blank.
-    requestRoundState(room);
-
+    // GX-02: displays are read-only. A TV that (re)joins mid-round gets the
+    // round replayed by the server's state push (wb_round_go + team status +
+    // reveal/result), so it only has to listen.
     unsubs = [
       room.onMessage("wb_round_go", onRoundGo),
       room.onMessage("wb_team_done", onTeamDone),
@@ -160,7 +167,7 @@
     <p class="text-xl text-app-secondary">{skipReason}</p>
 
   {:else if subPhase === "waiting"}
-    <h2 class="text-5xl font-black text-cyan-400">Word Build</h2>
+    <h2 class="text-5xl font-black text-cyan-300">Word Build</h2>
     <p class="text-xl text-app-secondary">Arrange your phones to spell the word!</p>
     <p class="text-app-muted">Waiting for round to start...</p>
 
@@ -177,7 +184,7 @@
       {#each teams as team}
         <div class="text-center space-y-2">
           <p class="text-lg font-bold uppercase tracking-widest
-            {team.teamId === 'team-a' ? 'text-cyan-400' : 'text-amber-400'}">
+            {team.teamId === 'team-a' ? 'text-cyan-300' : 'text-amber-400'}">
             {team.teamId === "team-a" ? "Team A" : "Team B"}
           </p>
           <div class="flex flex-wrap gap-1 justify-center">
@@ -201,7 +208,7 @@
   {:else if subPhase === "reveal"}
     <!-- Word reveal -->
     <p class="text-xl text-app-muted uppercase tracking-widest">The Word Was</p>
-    <h2 class="text-8xl font-black text-cyan-400 tracking-[0.2em]">{correctWord}</h2>
+    <h2 class="text-8xl font-black text-cyan-300 tracking-[0.2em]">{correctWord}</h2>
     {#if validWords.length > 1}
       <div class="text-center space-y-2 mt-4">
         <p class="text-sm text-app-faint">Also valid:</p>
@@ -221,19 +228,24 @@
       {#each teamResults as tr}
         <div class="text-center space-y-3 min-w-[200px]">
           <p class="text-2xl font-bold
-            {tr.teamId === 'team-a' ? 'text-cyan-400' : 'text-amber-400'}">
+            {tr.teamId === 'team-a' ? 'text-cyan-300' : 'text-amber-400'}">
             {tr.teamId === "team-a" ? "Team A" : "Team B"}
           </p>
           <div class="rounded-xl p-4 border
             {tr.teamId === 'team-a'
               ? 'bg-cyan-900/20 border-cyan-500/30'
               : 'bg-amber-900/20 border-amber-500/30'}">
-            {#if tr.selfReportCorrect === true}
+            {#if tr.finished === false || (tr.finished === undefined && tr.completionTimeMs === null)}
+              <p class="text-2xl text-app-faint font-bold">— DNF</p>
+            {:else if tr.selfReportCorrect === true}
               <p class="text-3xl text-green-400 font-black">✓ Correct</p>
+              {#if typeof tr.elapsedMs === "number"}
+                <p class="text-lg text-app-secondary font-bold font-mono">{(tr.elapsedMs / 1000).toFixed(1)}s</p>
+              {/if}
             {:else if tr.selfReportCorrect === false}
               <p class="text-3xl text-red-400 font-black">✕ Wrong</p>
             {:else}
-              <p class="text-2xl text-app-faint font-bold">— DNF</p>
+              <p class="text-2xl text-app-faint font-bold">Not confirmed</p>
             {/if}
           </div>
           <div class="flex flex-wrap gap-1 justify-center">

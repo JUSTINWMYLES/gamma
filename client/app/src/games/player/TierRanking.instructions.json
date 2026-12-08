@@ -40,7 +40,7 @@
       },
       {
         "heading": "Consensus Wins!",
-        "body": "The group decides the final tier for every item. Match them to score big.",
+        "body": "Score when your tier matches the most popular pick among the other players. Higher tiers are worth more points.",
         "bgClass": "bg-gradient-to-br from-amber-900 via-yellow-900 to-lime-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",

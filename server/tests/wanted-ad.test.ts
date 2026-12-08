@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import WantedAdGame from "../src/games/registry-28-wanted-ad";
 import {
   buildCharacterAssignments,
   CHARACTER_CREATION_DURATION_SECS,
@@ -166,5 +167,263 @@ describe("computeRoundPoints", () => {
 
     expect(scores.get("p1")).toBe(PARTICIPATION_POINTS + 2 * VOTE_RECEIVED_POINTS + WINNER_BONUS);
     expect(scores.get("p2")).toBe(PARTICIPATION_POINTS + VOTE_RECEIVED_POINTS);
+  });
+});
+
+// ── Game class: refresh/resync, practice leakage, score policy ─────────────
+
+function createWaRoom(ids: string[] = ["p1", "p2", "p3"], opts: { tvIds?: string[]; practice?: boolean } = {}) {
+  const players = new Map(
+    ids.map((id) => [
+      id,
+      { id, name: id.toUpperCase(), score: 10, isReady: true, isEliminated: false, isConnected: true, disconnectedAt: 0 },
+    ]),
+  );
+  const tvIds = opts.tvIds ?? [];
+  return {
+    state: {
+      roomCode: "WANT",
+      phase: "in_round",
+      selectedGame: "registry-28-wanted-ad",
+      currentRound: 1,
+      isPracticeRound: opts.practice ?? false,
+      roundDurationSecs: 60,
+      phaseStartedAt: 0,
+      gameConfig: { roundCount: 3, timeLimitSecs: 60, practiceRoundEnabled: false },
+      players,
+    },
+    broadcast: vi.fn(),
+    clients: [...ids, ...tvIds].map((id) => ({ sessionId: id, send: vi.fn() })),
+    getViewScreenSessionIds: () => new Set(tvIds),
+  } as any;
+}
+
+const waClient = (room: any, id: string) => room.clients.find((c: { sessionId: string }) => c.sessionId === id);
+const waTypes = (client: any): string[] => client.send.mock.calls.map((c: unknown[]) => c[0] as string);
+const waLast = (client: any, type: string) =>
+  [...client.send.mock.calls].reverse().find((c: unknown[]) => c[0] === type)?.[1];
+
+function submitCharacter(game: any, room: any, id: string) {
+  game.handleInput(waClient(room, id), {
+    action: "wa_submit_character",
+    characterName: `Outlaw ${id}`,
+    characterDescription: "Pie thief",
+    portraitDesign: "{\"strokes\":[]}",
+  });
+}
+
+function submitPoster(game: any, room: any, id: string) {
+  game.handleInput(waClient(room, id), {
+    action: "wa_submit_poster",
+    condition: "Alive",
+    bounty: "Ten pies",
+    reason: "Being too fast",
+  });
+}
+
+describe("WantedAdGame", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("GX-06: onLoad keeps cumulative playlist scores", async () => {
+    const room = createWaRoom();
+    const game = new WantedAdGame(room) as any;
+    await game.onLoad();
+    for (const p of room.state.players.values()) expect(p.score).toBe(10);
+  });
+
+  it("G28-1: a refreshed phone gets its submission status back in every phase", async () => {
+    vi.useFakeTimers();
+    const room = createWaRoom();
+    const game = new WantedAdGame(room) as any;
+    const run = game.runRound(1);
+
+    // Character phase: p1 submits, then refreshes.
+    submitCharacter(game, room, "p1");
+    const c1 = waClient(room, "p1");
+    c1.send.mockClear();
+    game.sendRoundStateSync(c1);
+    expect(waTypes(c1)).toEqual(["wa_character_creation_start", "wa_character_progress", "wa_character_ack"]);
+    expect(waLast(c1, "wa_character_ack")).toMatchObject({ accepted: true, alreadySubmitted: true });
+    expect(waLast(c1, "wa_character_progress")).toEqual({ submittedCount: 1, submittedIds: ["p1"], totalPlayers: 3 });
+
+    // A repeat submit is re-confirmed, not rejected.
+    c1.send.mockClear();
+    submitCharacter(game, room, "p1");
+    expect(waLast(c1, "wa_character_ack")).toMatchObject({ accepted: true, alreadySubmitted: true });
+
+    // p3 never submits a character → no assignment in the poster phase.
+    submitCharacter(game, room, "p2");
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(game.round.phase).toBe("poster");
+    expect(waTypes(waClient(room, "p3"))).toContain("wa_no_assignment"); // G28-2
+
+    submitPoster(game, room, "p1");
+    c1.send.mockClear();
+    game.sendRoundStateSync(c1);
+    expect(waTypes(c1)).toEqual(["wa_submission_start", "wa_submission_progress", "wa_assignment", "wa_submit_ack"]);
+    expect(waLast(c1, "wa_submit_ack")).toMatchObject({ accepted: true, alreadySubmitted: true });
+    c1.send.mockClear();
+    submitPoster(game, room, "p1");
+    expect(waLast(c1, "wa_submit_ack")).toMatchObject({ accepted: true });
+
+    const c3 = waClient(room, "p3");
+    c3.send.mockClear();
+    game.sendRoundStateSync(c3);
+    expect(waTypes(c3)).toEqual(["wa_submission_start", "wa_submission_progress", "wa_no_assignment"]);
+
+    // Both posters in → reveal (2 × 15 s) → voting.
+    submitPoster(game, room, "p2");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(game.round.phase).toBe("voting");
+
+    game.handleInput(c3, { action: "wa_vote", targetAuthorId: "p1" });
+    c3.send.mockClear();
+    game.sendRoundStateSync(c3);
+    expect(waTypes(c3)).toEqual(["wa_voting_start", "wa_vote_update", "wa_vote_ack"]);
+    expect(waLast(c3, "wa_vote_ack")).toMatchObject({ accepted: true, targetAuthorId: "p1", alreadyVoted: true });
+    c3.send.mockClear();
+    game.handleInput(c3, { action: "wa_vote", targetAuthorId: "p2" });
+    expect(waLast(c3, "wa_vote_ack")).toMatchObject({ accepted: true, targetAuthorId: "p1" });
+    expect(game.round.votes.get("p3")).toBe("p1");
+
+    game.handleInput(c1, { action: "wa_vote", targetAuthorId: "p2" });
+    game.handleInput(waClient(room, "p2"), { action: "wa_vote", targetAuthorId: "p1" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(game.round.phase).toBe("result");
+    await vi.advanceTimersByTimeAsync(15_000);
+    await run;
+    game.teardown();
+  });
+
+  it("GX-02: a TV gets the shared snapshot without phone-private messages", async () => {
+    vi.useFakeTimers();
+    const room = createWaRoom(["p1", "p2"], { tvIds: ["tv"] });
+    const game = new WantedAdGame(room) as any;
+    const run = game.runRound(1);
+    submitCharacter(game, room, "p1");
+    const tv = waClient(room, "tv");
+    game.sendRoundStateSync(tv);
+    expect(waTypes(tv)).toEqual(["wa_character_creation_start", "wa_character_progress"]);
+
+    submitCharacter(game, room, "p2");
+    await vi.advanceTimersByTimeAsync(0);
+    tv.send.mockClear();
+    game.sendRoundStateSync(tv);
+    expect(waTypes(tv)).toEqual(["wa_submission_start", "wa_submission_progress"]);
+    game.teardown();
+    void run;
+  });
+
+  it("GX-05: practice points and stale results never reach a skipped round 1", async () => {
+    vi.useFakeTimers();
+    const room = createWaRoom(["p1", "p2"], { practice: true });
+    const game = new WantedAdGame(room) as any;
+    const practice = game.runRound(1);
+    submitCharacter(game, room, "p1");
+    submitCharacter(game, room, "p2");
+    await vi.advanceTimersByTimeAsync(0);
+    submitPoster(game, room, "p1");
+    submitPoster(game, room, "p2");
+    await vi.advanceTimersByTimeAsync(30_000 + 20_000 + 15_000);
+    await practice;
+    expect(game.pendingScores.size).toBeGreaterThan(0); // practice never scores
+
+    room.state.isPracticeRound = false;
+    room.state.players.get("p2").isEliminated = true;
+    await game.runRound(1); // skipped: only one active player
+    game.scoreRound(1);
+    for (const p of room.state.players.values()) expect(p.score).toBe(10);
+
+    const c1 = waClient(room, "p1");
+    c1.send.mockClear();
+    game.sendRoundStateSync(c1);
+    expect(waTypes(c1)).toEqual(["round_skipped"]);
+    game.teardown();
+  });
+
+  it("GX-08: reconnect keeps round scores replayed by the result sync", async () => {
+    vi.useFakeTimers();
+    const room = createWaRoom(["p1", "p2"]);
+    const game = new WantedAdGame(room) as any;
+    const run = game.runRound(1);
+    submitCharacter(game, room, "p1");
+    submitCharacter(game, room, "p2");
+    await vi.advanceTimersByTimeAsync(0);
+    submitPoster(game, room, "p1");
+    submitPoster(game, room, "p2");
+    await vi.advanceTimersByTimeAsync(30_000);
+    game.handleInput(waClient(room, "p1"), { action: "wa_vote", targetAuthorId: "p2" });
+    game.handleInput(waClient(room, "p2"), { action: "wa_vote", targetAuthorId: "p1" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(game.round.phase).toBe("result");
+
+    const p1 = room.state.players.get("p1");
+    room.state.players.delete("p1");
+    p1.id = "p1b";
+    room.state.players.set("p1b", p1);
+    const fresh = { sessionId: "p1b", send: vi.fn() };
+    room.clients.push(fresh);
+    game.onPlayerReconnected("p1", "p1b", fresh);
+
+    game.sendRoundStateSync(fresh);
+    const result = waLast(fresh, "wa_round_result");
+    expect(result.scores.p1b).toBeGreaterThan(0);
+    expect(result.scores.p1).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(15_000);
+    await run;
+    game.scoreRound(1);
+    expect(p1.score).toBeGreaterThan(10);
+    game.teardown();
+  });
+
+  it("tells the TV who has turned in, keeping it right across a refresh and a drop", async () => {
+    vi.useFakeTimers();
+    const room = createWaRoom(["p1", "p2", "p3", "p4"]);
+    const game = new WantedAdGame(room) as any;
+    const run = game.runRound(1);
+    const progress = (type: string) => room.broadcast.mock.calls.filter(([t]: [string]) => t === type).map(([, d]: [string, any]) => d);
+
+    submitCharacter(game, room, "p1");
+    expect(progress("wa_character_progress").at(-1)).toMatchObject({ submittedCount: 1, submittedIds: ["p1"] });
+
+    // p1 refreshes: the TV is told the new id, not left holding the old one.
+    const p1 = room.state.players.get("p1");
+    room.state.players.delete("p1");
+    p1.id = "p1b";
+    room.state.players.set("p1b", p1);
+    const fresh = { sessionId: "p1b", send: vi.fn() };
+    room.clients.push(fresh);
+    game.onPlayerReconnected("p1", "p1b", fresh);
+    expect(progress("wa_character_progress").at(-1)).toMatchObject({ submittedIds: ["p1b"] });
+
+    submitCharacter(game, room, "p2");
+    submitCharacter(game, room, "p3");
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(game.round.phase).toBe("poster");
+
+    // A drop in the poster phase re-sends poster progress only: a character
+    // count sent then would overwrite the poster count on the TV.
+    room.broadcast.mockClear();
+    game.onPlayerDropped("p4");
+    expect(progress("wa_character_progress")).toHaveLength(0);
+    expect(progress("wa_submission_progress").at(-1)).toMatchObject({ submittedCount: 0, submittedIds: [] });
+    game.teardown();
+    void run;
+  });
+
+  it("type-checks untrusted input fields", async () => {
+    const room = createWaRoom(["p1", "p2"]);
+    const game = new WantedAdGame(room) as any;
+    void game.runRound(1);
+    const c1 = waClient(room, "p1");
+    expect(() =>
+      game.handleInput(c1, { action: "wa_submit_character", characterName: 42, characterDescription: {}, portraitDesign: [] }),
+    ).not.toThrow();
+    expect(waLast(c1, "wa_character_ack")).toMatchObject({ accepted: false });
+    expect(() => game.handleInput(c1, { action: 7 })).not.toThrow();
+    expect(() => game.handleInput(c1, { action: "wa_vote", targetAuthorId: { x: 1 } })).not.toThrow();
+    game.teardown();
   });
 });

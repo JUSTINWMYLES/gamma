@@ -20,6 +20,7 @@ import {
   joinAsPlayer,
   joinAsViewer,
   startAsHost,
+  hostConfigureGame,
 } from "./helpers";
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -126,13 +127,8 @@ test.describe("Registry-14 full game flow", () => {
     // Select game, set short time limit (10s), start
     await hostSelectGame(hostPage, "Don't Get Caught");
 
-    // Wait for the server to set the default rounds for the selected game
-    await expect(hostPage.locator('input[type="number"][min="1"]')).toHaveValue("3", { timeout: 5000 });
-
-    await hostPage.locator('input[type="number"][min="1"]').fill("1");
-    await hostPage.locator('input[type="number"][min="1"]').evaluate((el) => el.dispatchEvent(new Event("change", { bubbles: true })));
-    await hostPage.locator('input[type="number"][min="10"]').fill("10");
-    await hostPage.locator('input[type="number"][min="10"]').evaluate((el) => el.dispatchEvent(new Event("change", { bubbles: true })));
+    // Wait for the server to set the default rounds, then 1 round of 10 s.
+    await hostConfigureGame(hostPage, { expectDefaultRounds: 3, rounds: 1, timeSecs: 10 });
     await hostStartGame(hostPage);
 
     await confirmInstructions(hostPage, [phone1]);
@@ -160,13 +156,8 @@ test.describe("Registry-14 full game flow", () => {
 
     await hostSelectGame(hostPage, "Don't Get Caught");
 
-    // Wait for the server to set the default rounds for the selected game
-    await expect(hostPage.locator('input[type="number"][min="1"]')).toHaveValue("3", { timeout: 5000 });
-
-    await hostPage.locator('input[type="number"][min="1"]').fill("1");
-    await hostPage.locator('input[type="number"][min="1"]').evaluate((el) => el.dispatchEvent(new Event("change", { bubbles: true })));
-    await hostPage.locator('input[type="number"][min="10"]').fill("10");
-    await hostPage.locator('input[type="number"][min="10"]').evaluate((el) => el.dispatchEvent(new Event("change", { bubbles: true })));
+    // Wait for the server to set the default rounds, then 1 round of 10 s.
+    await hostConfigureGame(hostPage, { expectDefaultRounds: 3, rounds: 1, timeSecs: 10 });
     await hostStartGame(hostPage);
 
     await confirmInstructions(hostPage, [phone1]);
@@ -190,9 +181,7 @@ test.describe("Registry-14 full game flow", () => {
     await joinAsPlayer(phone1, code, "Alice");
 
     await hostSelectGame(hostPage, "Don't Get Caught");
-    await expect(hostPage.locator('input[type="number"][min="1"]')).toHaveValue("3", { timeout: 5000 });
-    await hostPage.fill('input[type="number"][min="10"]', "30");
-    await hostPage.locator('input[type="number"][min="10"]').evaluate((el) => el.dispatchEvent(new Event("change", { bubbles: true })));
+    await hostConfigureGame(hostPage, { expectDefaultRounds: 3, timeSecs: 30 });
     await hostStartGame(hostPage);
 
     // Confirm instructions (state-based wait, not a best-effort click — Q5)

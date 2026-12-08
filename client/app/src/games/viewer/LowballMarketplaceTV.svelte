@@ -20,15 +20,19 @@
    * Server messages listened:
    *   Classic: item_listing, bid_count_update, reveal_start,
    *            round_result, round_skipped
-   *   Funny:   fm_browse_start, fm_pick_update, fm_write_phase,
-   *            fm_write_update, fm_reveal_entry, fm_reveal_done,
-   *            fm_voting_start, fm_vote_update, fm_result, round_skipped
+   *   Funny:   fm_browse_start, fm_player_status, fm_write_update,
+   *            fm_reveal_entry, fm_voting_start, fm_vote_update,
+   *            fm_result, round_skipped
+   *
+   * Display-only (GX-02): this component never sends. When the TV joins or
+   * refreshes mid-round the server pushes the current phase snapshot
+   * (`fm_browse_start` then carries `statuses` for the dashboard), so every
+   * handler must be safe to re-run.
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
-  import { requestRoundState } from "../roundStateSync";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
 
   export let room: Room;
@@ -126,7 +130,9 @@
   let fmRevealPlayerName = "";
   let fmRevealItem: FmItem | null = null;
   let fmRevealMessage = "";
-  let fmRevealHistory: { playerName: string; item: FmItem; message: string }[] = [];
+  /** 0-based position of the current reveal and the number of entries. */
+  let fmRevealIndex = 0;
+  let fmRevealTotal = 0;
   /** Animation step for current reveal: 0=intro, 1=listing, 2=message */
   let fmRevealStep = 0;
   let fmRevealStepTimer: ReturnType<typeof setTimeout> | null = null;
@@ -138,6 +144,8 @@
   let fmVotingTimer: ReturnType<typeof setInterval> | null = null;
   let fmVotesIn = 0;
   let fmTotalVoters = 0;
+  /** G25-4: compact grid once the ballot would overflow a single column. */
+  $: fmVotingColumns = fmVotingEntries.length > 8 ? 3 : fmVotingEntries.length > 4 ? 2 : 1;
 
   // Results
   let fmResults: {
@@ -298,6 +306,11 @@
     return "$" + n.toLocaleString();
   }
 
+  /** Delay (ms) between revealed bids — mirrored by the phone's reserve reveal. */
+  const REVEAL_STEP_MS = 800;
+  /** FM reveal: the ad shows first, the message pops in after this long. */
+  const FM_MESSAGE_DELAY_MS = 5000;
+
   // ── Classic message handlers ─────────────────────────────────────
 
   function onItemListing(data: {
@@ -342,11 +355,13 @@
     askingPrice = data.askingPrice;
     revealReserve = data.reserve;
     revealBids = data.bids; // sorted lowest to highest from server
-    revealedCount = 0;
-    reserveRevealed = false;
 
-    // Animate reveal: show one bid every 800ms, then reserve
-    let step = 0;
+    // Animate reveal: show one bid every 800ms, then reserve. Resume from the
+    // elapsed step when this is a mid-reveal resync (TV refresh/late join).
+    let step = Math.max(0, Math.floor((Date.now() - data.serverTimestamp) / REVEAL_STEP_MS));
+    revealedCount = Math.min(step, revealBids.length);
+    reserveRevealed = step > revealBids.length;
+    if (reserveRevealed) return;
     revealInterval = setInterval(() => {
       step++;
       if (step <= revealBids.length) {
@@ -355,7 +370,7 @@
         reserveRevealed = true;
         if (revealInterval) { clearInterval(revealInterval); revealInterval = null; }
       }
-    }, 800);
+    }, REVEAL_STEP_MS);
   }
 
   function onRoundResult(data: {
@@ -381,12 +396,13 @@
     items: FmItem[];
     durationMs: number;
     serverTimestamp: number;
+    /** Present only on a resync snapshot (GX-02). */
+    statuses?: { playerId: string; playerName: string; status: FmPlayerStatus["status"] }[];
   }) {
     subPhase = "fm_browsing";
     fmItems = data.items;
     fmWrittenIn = 0;
     fmTotalWriters = 0;
-    fmRevealHistory = [];
 
     // Initialize all players as "browsing"
     fmPlayerStatuses = new Map();
@@ -399,6 +415,9 @@
         });
       }
     }
+    for (const st of data.statuses ?? []) {
+      fmPlayerStatuses.set(st.playerId, { ...st });
+    }
     fmPlayerStatuses = fmPlayerStatuses; // trigger reactivity
 
     fmBrowseEndTime = data.serverTimestamp + data.durationMs;
@@ -408,10 +427,6 @@
     fmBrowseTimer = setInterval(() => {
       fmBrowseTimeLeft = Math.max(0, (fmBrowseEndTime - Date.now()) / 1000);
     }, 100);
-  }
-
-  function onFmPickUpdate() {
-    // Pick counts are no longer surfaced on the TV; nothing to do here.
   }
 
   function onFmPlayerStatus(data: { playerId: string; playerName: string; status: string }) {
@@ -444,30 +459,30 @@
     playerName: string;
     item: FmItem;
     message: string;
+    index?: number;
+    total?: number;
+    serverTimestamp?: number;
   }) {
     subPhase = "fm_reveal";
-    if (fmBrowseTimer) { clearInterval(fmBrowseTimer); fmBrowseTimer = null; }
-    if (fmRevealStepTimer) { clearTimeout(fmRevealStepTimer); fmRevealStepTimer = null; }
+    clearAllTimers();
 
     fmRevealPlayerName = data.playerName;
     fmRevealItem = data.item;
     fmRevealMessage = data.message;
-    fmRevealHistory = [...fmRevealHistory, {
-      playerName: data.playerName,
-      item: data.item,
-      message: data.message,
-    }];
+    fmRevealIndex = typeof data.index === "number" ? data.index : fmRevealIndex + 1;
+    fmRevealTotal = typeof data.total === "number" ? data.total : 0;
 
-    // Show the ad immediately, then reveal the message after 5 seconds.
-    fmRevealStep = 1;
-    fmRevealStepTimer = setTimeout(() => {
-      fmRevealStep = 2;
-      fmRevealStepTimer = null;
-    }, 5000);
-  }
-
-  function onFmRevealDone() {
-    // Brief transition — voting_start will follow immediately
+    // Show the ad immediately, then reveal the message after 5 seconds
+    // (or straight away when resyncing past that point).
+    const elapsed = typeof data.serverTimestamp === "number" ? Date.now() - data.serverTimestamp : 0;
+    const waitMs = Math.max(0, FM_MESSAGE_DELAY_MS - elapsed);
+    fmRevealStep = waitMs === 0 ? 2 : 1;
+    if (waitMs > 0) {
+      fmRevealStepTimer = setTimeout(() => {
+        fmRevealStep = 2;
+        fmRevealStepTimer = null;
+      }, waitMs);
+    }
   }
 
   function onFmVotingStart(data: {
@@ -509,12 +524,11 @@
   // ── Lifecycle ────────────────────────────────────────────────────
 
   onMount(() => {
-    // M21 (theme #1): a TV that remounted mid-round missed the one-shot phase
-    // broadcasts; ask the server to re-send the current phase.
-    requestRoundState(room);
+    // GX-02: display-only — a TV that (re)joins mid-round is pushed the
+    // current phase by the server; it never asks for it.
 
     // Initialize disco clap sound effect
-    discoClap = new Audio("/audio/disco_clap.wav");
+    discoClap = new Audio("/disco_clap.wav");
     discoClap.volume = 0.6;
 
     unsubs = [
@@ -525,11 +539,9 @@
       room.onMessage("round_result", onRoundResult),
       // Funny Messages listeners
       room.onMessage("fm_browse_start", onFmBrowseStart),
-      room.onMessage("fm_pick_update", onFmPickUpdate),
       room.onMessage("fm_player_status", onFmPlayerStatus),
       room.onMessage("fm_write_update", onFmWriteUpdate),
       room.onMessage("fm_reveal_entry", onFmRevealEntry),
-      room.onMessage("fm_reveal_done", onFmRevealDone),
       room.onMessage("fm_voting_start", onFmVotingStart),
       room.onMessage("fm_vote_update", onFmVoteUpdate),
       room.onMessage("fm_result", onFmResult),
@@ -546,7 +558,6 @@
 
   // ── Derived values ──────────────────────────────────────────────
 
-  $: sortedPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);
   $: itemEmoji = item ? (IMAGE_EMOJI[item.imageHint] ?? "🏷️") : "🏷️";
   $: acceptedRankings = rankings.filter((r) => r.accepted);
   $: rejectedRankings = rankings.filter((r) => !r.accepted);
@@ -557,10 +568,15 @@
     ? fmResults.entries.find((e) => e.playerId === fmResults?.winner)
     : null;
   $: fmStatusList = [...fmPlayerStatuses.values()];
-  $: topFivePlayers = sortedPlayers.slice(0, 5);
+  // Results views stop at ten bids / six messages: a TV can't scroll.
+  const BIDS_SHOWN = 10;
+  const FM_SHOWN = 6;
+  $: acceptedShown = acceptedRankings.slice(0, BIDS_SHOWN);
+  $: rejectedShown = rejectedRankings.slice(0, Math.max(0, BIDS_SHOWN - acceptedShown.length));
+  $: bidsHidden = acceptedRankings.length + rejectedRankings.length - acceptedShown.length - rejectedShown.length;
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" style="--game-accent: #22c55e; --game-accent-strong: #16a34a;" data-testid="lowball-marketplace-tv">
+<div class="flex-1 min-h-0 flex flex-col items-center justify-center gap-[3vh] px-10 py-[4vh]" style="--game-accent: #22c55e; --game-accent-strong: #16a34a;" data-testid="lowball-marketplace-tv">
 
   <!-- Round header -->
   <p class="text-sm text-app-muted uppercase tracking-widest">
@@ -587,18 +603,20 @@
     <!-- Item listing — fake marketplace ad -->
     <div class="w-full max-w-3xl">
       <!-- Marketplace header bar -->
-      <div class="bg-emerald-900/40 border-b border-emerald-700 rounded-t-2xl px-6 py-3 flex items-center gap-3">
+      <div class="bg-emerald-500/15 border-b border-emerald-600 rounded-t-2xl px-6 py-3 flex items-center gap-3">
         <span class="text-2xl">🏪</span>
-        <span class="text-emerald-300 font-bold uppercase tracking-widest text-sm">Lowball Marketplace</span>
+        <span class="text-emerald-400 font-bold uppercase tracking-widest text-sm">Lowball Marketplace</span>
         <span class="ml-auto text-xs text-app-faint">Listed just now</span>
       </div>
 
       <!-- Item card -->
-      <div class="bg-app-surface-alt border-x border-b border-app rounded-b-2xl p-8 space-y-6">
+      <!-- Sized to the screen height; on a 540p TV the card, timer and
+           prompt ran under the music credit. -->
+      <div class="bg-app-surface-alt border-x border-b border-app rounded-b-2xl px-8 py-[3vh] space-y-[2.5vh]">
         <div class="flex gap-8 items-start">
           <!-- Image placeholder -->
-          <div class="w-40 h-40 bg-app-surface-dim rounded-xl flex items-center justify-center flex-shrink-0 border border-app">
-            <span class="text-7xl">{itemEmoji}</span>
+          <div class="h-[min(10rem,20vh)] w-[min(10rem,20vh)] bg-app-surface-dim rounded-xl flex items-center justify-center flex-shrink-0 border border-app">
+            <span class="text-[clamp(2.75rem,9vh,4.5rem)] leading-none">{itemEmoji}</span>
           </div>
 
           <!-- Item details -->
@@ -628,8 +646,8 @@
           </div>
         </div>
 
-        <!-- Fake seller info -->
-        <div class="border-t border-app pt-4 flex items-center gap-4">
+        <!-- Fake seller info (flavour: left out on short screens) -->
+        <div class="border-t border-app pt-[2vh] flex items-center gap-4 [@media(max-height:600px)]:hidden">
           <div class="w-10 h-10 bg-app-surface-dim rounded-full flex items-center justify-center">
             <span class="text-lg">🤷</span>
           </div>
@@ -637,30 +655,28 @@
             <p class="text-sm font-semibold text-app-secondary">Definitely_Legit_Seller_42</p>
             <p class="text-xs text-app-faint">Member since yesterday &bull; 0 reviews</p>
           </div>
-          <div class="ml-auto text-right">
-            {#if characteristics.length > 0}
-              {#each characteristics.slice(0, 2) as c}
-                <p class="text-xs text-app-faint">{c.label}: <span class="text-yellow-400">{c.value}</span></p>
-              {/each}
-            {:else}
+          <!-- With characteristics, the chips above already show them. -->
+          {#if characteristics.length === 0}
+            <div class="ml-auto text-right">
               <p class="text-xs text-app-faint">Condition: <span class="text-yellow-400">It exists</span></p>
               <p class="text-xs text-app-faint">Shipping: <span class="text-app-muted">Your problem</span></p>
-            {/if}
-          </div>
+            </div>
+          {/if}
         </div>
       </div>
     </div>
 
-    <!-- Timer + bid progress -->
-    <div class="text-center space-y-3">
-      <p class="text-6xl font-mono font-black {biddingTimeLeft < 5 ? 'text-red-400 animate-pulse' : 'text-app-primary'}">
+    <!-- Timer beside the prompt and bid progress: one row instead of three. -->
+    <div class="flex items-center justify-center gap-8">
+      <p class="text-[clamp(2.75rem,9vh,3.75rem)] leading-none font-mono font-black {biddingTimeLeft < 5 ? 'text-red-400 animate-pulse' : 'text-app-primary'}">
         {Math.ceil(biddingTimeLeft)}
       </p>
+      <div class="space-y-2 text-left">
       <p class="text-xl text-app-secondary">Place your lowball offers on your phones!</p>
 
       <!-- Bid progress -->
       {#if totalBidders > 0}
-        <div class="w-64 mx-auto">
+        <div class="w-64">
           <div class="flex justify-between text-sm text-app-muted mb-1">
             <span>Bids placed</span>
             <span>{bidsIn} / {totalBidders}</span>
@@ -673,6 +689,7 @@
           </div>
         </div>
       {/if}
+      </div>
     </div>
 
   {:else if subPhase === "reveal"}
@@ -697,8 +714,8 @@
               class="flex items-center gap-4 px-5 py-3 rounded-xl border transition-all
                 {reserveRevealed
                   ? isAboveReserve
-                    ? 'bg-emerald-900/30 border-emerald-600'
-                    : 'bg-red-900/30 border-red-600'
+                    ? 'bg-emerald-500/10 border-emerald-600'
+                    : 'bg-red-500/10 border-red-600'
                   : 'bg-app-surface-alt border-app'}"
             >
               <span class="w-8 text-center text-app-muted font-mono text-sm">{i + 1}.</span>
@@ -732,9 +749,9 @@
       <!-- Reserve reveal -->
       {#if reserveRevealed}
         <div class="text-center mt-4">
-          <div class="inline-block bg-yellow-900/50 border-2 border-yellow-500 rounded-2xl px-8 py-4">
+          <div class="inline-block bg-yellow-500/15 border-2 border-yellow-500 rounded-2xl px-8 py-4">
             <p class="text-xs text-yellow-400 uppercase tracking-widest mb-1">Seller's Reserve Price</p>
-            <p class="text-4xl font-black text-yellow-200">{formatPrice(revealReserve)}</p>
+            <p class="text-4xl font-black text-yellow-400">{formatPrice(revealReserve)}</p>
             <p class="text-xs text-yellow-400 mt-1">Bids below this amount are REJECTED</p>
           </div>
         </div>
@@ -742,10 +759,15 @@
     </div>
 
   {:else if subPhase === "results"}
-    <!-- Classic Results -->
-    <div class="w-full max-w-2xl space-y-6">
+    <!-- Classic Results. A TV can't scroll: the deal sits beside the bids,
+         which stop at ten rows. The overall standings follow on the round-end
+         screen (with this round's points, which the totals here don't include
+         yet). -->
+    <div class="flex w-full max-w-6xl flex-col gap-[2.5vh]">
       <h1 class="text-3xl font-bold text-center text-emerald-400">Round Results</h1>
 
+      <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-start gap-6">
+      <div class="space-y-[2.5vh]">
       <!-- Item details card -->
       {#if resultItemName}
         <div class="bg-app-overlay border border-app rounded-xl p-4 flex items-center gap-4">
@@ -769,24 +791,26 @@
       <!-- Winner -->
       {#if acceptedRankings.length > 0}
         {@const winner = acceptedRankings[0]}
-        <div class="text-center bg-emerald-900/30 border-2 border-emerald-500 rounded-2xl p-6 shadow-lg">
+        <div class="text-center bg-emerald-500/10 border-2 border-emerald-500 rounded-2xl p-[2.5vh] shadow-lg">
           <p class="text-sm text-emerald-400 uppercase tracking-widest mb-2">Best Deal</p>
-          <p class="text-4xl font-black text-emerald-200">{winner.playerName}</p>
+          <p class="text-4xl font-black text-app-primary">{winner.playerName}</p>
           <p class="text-lg text-emerald-400 mt-1">
             Snagged {resultItemName} for {formatPrice(winner.amount)}!
           </p>
           <p class="text-xs text-app-muted mt-2">
-            Reserve was {formatPrice(resultReserve)} — saved {formatPrice(askingPrice - winner.amount)} off asking!
+            Reserve was {formatPrice(resultReserve)} — saved {formatPrice((resultItemAskingPrice || askingPrice) - winner.amount)} off asking!
           </p>
         </div>
       {/if}
 
+      </div>
+
       <!-- Rankings table -->
       <div class="bg-app-surface-alt rounded-xl p-4">
         <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">All Bids</p>
-        <div class="space-y-2">
+        <div class="space-y-[0.9vh]">
           <!-- Accepted bids -->
-          {#each acceptedRankings as entry}
+          {#each acceptedShown as entry}
             {@const isWinner = entry.rank === 1}
             <div class="flex items-center gap-3">
               <span class="w-6 text-center font-mono text-sm {isWinner ? 'text-emerald-400' : 'text-app-muted'}">
@@ -807,7 +831,7 @@
           {/each}
 
           <!-- Reserve line -->
-          {#if rejectedRankings.length > 0}
+          {#if rejectedShown.length > 0}
             <div class="flex items-center gap-3 py-1">
               <div class="flex-1 border-t border-dashed border-yellow-600"></div>
               <span class="text-xs text-yellow-400 font-bold">RESERVE: {formatPrice(resultReserve)}</span>
@@ -816,7 +840,7 @@
           {/if}
 
           <!-- Rejected bids -->
-          {#each rejectedRankings as entry}
+          {#each rejectedShown as entry}
             <div class="flex items-center gap-3 opacity-50">
               <span class="w-6 text-center font-mono text-sm text-red-400">✕</span>
               <span class="w-28 truncate font-semibold text-app-muted">{entry.playerName}</span>
@@ -825,22 +849,12 @@
               <span class="text-sm font-mono text-app-faint">+0</span>
             </div>
           {/each}
+          {#if bidsHidden > 0}
+            <p class="text-center text-sm text-app-muted">+{bidsHidden} more</p>
+          {/if}
         </div>
       </div>
 
-      <!-- Overall standings -->
-      <div class="bg-app-surface-alt rounded-xl p-4">
-        <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">Top 5 Overall Standings</p>
-        <div class="space-y-1">
-          {#each topFivePlayers as p, i}
-            <div class="flex items-center gap-3">
-              <span class="w-6 text-center text-app-faint font-mono text-sm">{i + 1}.</span>
-              <PlayerIcon player={p} size={24} />
-              <span class="flex-1 truncate font-semibold text-app-primary">{p.name}</span>
-              <span class="font-mono text-lg font-bold text-app-primary">{p.score}</span>
-            </div>
-          {/each}
-        </div>
       </div>
     </div>
 
@@ -881,6 +895,7 @@
           <p class="text-xs text-app-muted uppercase tracking-widest text-center">Player Status</p>
           <div class="space-y-2">
             {#each fmStatusList as ps}
+              {@const statusPlayer = state.players.get(ps.playerId)}
               <div class="bg-app-surface-alt border rounded-lg px-3 py-2 flex items-center gap-2
                 {ps.status === 'submitted'
                   ? 'border-emerald-600'
@@ -893,8 +908,8 @@
                     : ps.status === 'writing'
                       ? 'bg-yellow-400 animate-pulse'
                       : 'bg-app-surface-dim'}"></div>
-                {#if state.players.get(ps.playerId)}
-                  <PlayerIcon player={state.players.get(ps.playerId)} size={22} />
+                {#if statusPlayer}
+                  <PlayerIcon player={statusPlayer} size={22} />
                 {/if}
                 <span class="flex-1 text-sm font-semibold text-app-primary truncate">{ps.playerName}</span>
                 <span class="text-xs flex-shrink-0
@@ -938,7 +953,9 @@
     <!-- Structured Reveal — animated step-by-step -->
     <div class="w-full max-w-6xl space-y-6">
       <div class="text-center">
-        <p class="text-sm text-app-faint uppercase tracking-widest">Message {fmRevealHistory.length}</p>
+        <p class="text-sm text-app-faint uppercase tracking-widest">
+          Message {fmRevealIndex + 1}{#if fmRevealTotal > 0} of {fmRevealTotal}{/if}
+        </p>
       </div>
 
       <!-- Step 0: "Player X commented on..." intro -->
@@ -955,9 +972,9 @@
         <div class={`grid gap-6 items-start ${fmRevealStep >= 2 ? "xl:grid-cols-[1.1fr_0.9fr]" : "max-w-3xl mx-auto"}`}>
           <!-- Step 1: Full listing card slides in -->
           <div class="bg-app-surface-alt border-2 border-emerald-600 rounded-2xl overflow-hidden animate-slide-up shadow-2xl">
-            <div class="bg-emerald-900/40 border-b border-emerald-700 px-6 py-3 flex items-center gap-3">
+            <div class="bg-emerald-500/15 border-b border-emerald-600 px-6 py-3 flex items-center gap-3">
               <span class="text-2xl">🏪</span>
-              <span class="text-emerald-300 font-bold uppercase tracking-widest text-sm">Lowball Marketplace</span>
+              <span class="text-emerald-400 font-bold uppercase tracking-widest text-sm">Lowball Marketplace</span>
               <span class="ml-auto text-xs text-app-faint">{fakeTimeAgo(fmRevealItem.imageHint)}</span>
             </div>
 
@@ -1021,28 +1038,38 @@
 
   {:else if subPhase === "fm_voting"}
     <!-- Voting phase -->
-    <div class="w-full max-w-2xl space-y-6 text-center">
+    {@const compact = fmVotingColumns > 1}
+    <div class="w-full space-y-6 text-center {fmVotingColumns === 3 ? 'max-w-7xl' : fmVotingColumns === 2 ? 'max-w-5xl' : 'max-w-2xl'}">
       <div>
         <h1 class="text-3xl font-black text-emerald-400">Vote for the Funniest!</h1>
         <p class="text-lg text-app-muted mt-2">Players are voting on their phones</p>
       </div>
 
-      <!-- Candidates list -->
-      <div class="space-y-3 max-w-2xl mx-auto">
+      <!-- Candidates: one column up to 4, then a compact 2/3-column grid so
+           6+ entries still fit on the TV without scrolling (G25-4). -->
+      <div
+        class="grid gap-3 mx-auto"
+        style="grid-template-columns: repeat({fmVotingColumns}, minmax(0, 1fr));"
+      >
         {#each fmVotingEntries as entry}
-          <div class="bg-app-surface-alt border border-app rounded-2xl px-6 py-4 flex items-start gap-4">
-            <PlayerIcon player={state.players.get(entry.playerId)} size={36} />
-            <div class="w-20 h-20 rounded-xl bg-app-surface-dim border border-app flex items-center justify-center flex-shrink-0">
-              <span class="text-5xl">{emojiFor(entry.item.imageHint)}</span>
+          {@const entryPlayer = state.players.get(entry.playerId)}
+          <div class="bg-app-surface-alt border border-app rounded-2xl flex items-start {compact ? 'px-4 py-3 gap-3' : 'px-6 py-4 gap-4'}">
+            {#if entryPlayer}
+              <PlayerIcon player={entryPlayer} size={compact ? 28 : 36} />
+            {/if}
+            <div class="rounded-xl bg-app-surface-dim border border-app flex items-center justify-center flex-shrink-0 {compact ? 'w-12 h-12' : 'w-20 h-20'}">
+              <span class={compact ? "text-3xl" : "text-5xl"}>{emojiFor(entry.item.imageHint)}</span>
             </div>
             <div class="flex-1 text-left space-y-1 min-w-0">
-              <div class="flex items-center gap-3">
-                <span class="text-lg font-semibold text-app-primary">{entry.playerName}</span>
-                <span class="text-[10px] uppercase tracking-widest text-emerald-400">{entry.item.category}</span>
+              <div class="flex items-center gap-3 min-w-0">
+                <span class="font-semibold text-app-primary truncate {compact ? 'text-base' : 'text-lg'}">{entry.playerName}</span>
+                <span class="text-[10px] uppercase tracking-widest text-emerald-400 flex-shrink-0">{entry.item.category}</span>
               </div>
-              <p class="text-xl font-black text-app-primary">{entry.item.name}</p>
-              <p class="text-sm text-app-muted line-clamp-2">{entry.item.description}</p>
-              <p class="text-lg text-app-primary italic line-clamp-3">"{entry.message}"</p>
+              <p class="font-black text-app-primary {compact ? 'text-base truncate' : 'text-xl'}">{entry.item.name}</p>
+              {#if !compact}
+                <p class="text-sm text-app-muted line-clamp-2">{entry.item.description}</p>
+              {/if}
+              <p class="text-app-primary italic {compact ? 'text-base line-clamp-2' : 'text-lg line-clamp-3'}">"{entry.message}"</p>
             </div>
           </div>
         {/each}
@@ -1071,16 +1098,18 @@
     </div>
 
   {:else if subPhase === "fm_results"}
-    <!-- Funny Messages Results -->
-    <div class="w-full max-w-3xl space-y-6">
+    <!-- Funny Messages Results: the winner beside the messages, which stop
+         at six (one line each) since a TV can't scroll. -->
+    <div class="flex w-full max-w-6xl flex-col gap-[2.5vh]">
       <h1 class="text-3xl font-bold text-center text-emerald-400">Round Results</h1>
 
       {#if fmResults}
+        <div class="grid {fmWinnerEntry ? 'grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]' : ''} items-start gap-6">
         <!-- Winner highlight -->
         {#if fmWinnerEntry}
-          <div class="text-center bg-yellow-900/40 border-2 border-yellow-500 rounded-2xl p-6 shadow-lg max-w-2xl mx-auto">
+          <div class="text-center bg-yellow-500/15 border-2 border-yellow-500 rounded-2xl p-[2.5vh] shadow-lg">
             <p class="text-sm text-yellow-400 uppercase tracking-widest mb-2">Funniest Message</p>
-            <p class="text-4xl font-black text-yellow-200">{fmWinnerEntry.playerName}</p>
+            <p class="text-4xl font-black text-app-primary">{fmWinnerEntry.playerName}</p>
             <p class="text-lg text-yellow-400 mt-2">
               {fmWinnerEntry.voteCount} vote{fmWinnerEntry.voteCount !== 1 ? "s" : ""}
             </p>
@@ -1096,11 +1125,11 @@
         <!-- All entries ranked -->
         <div class="bg-app-surface-alt rounded-xl p-4">
           <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">All Messages</p>
-          <div class="space-y-3">
-            {#each fmSortedEntries as entry, i}
+          <div class="space-y-[1.2vh]">
+            {#each fmSortedEntries.slice(0, FM_SHOWN) as entry, i}
               {@const isWinner = entry.playerId === fmResults?.winner}
               {@const points = fmResults?.scores[entry.playerId] ?? 0}
-              <div class="flex items-start gap-3 {isWinner ? '' : ''}">
+              <div class="flex items-start gap-3">
                 <span class="w-6 text-center font-mono text-sm mt-1 {isWinner ? 'text-yellow-400' : 'text-app-faint'}">
                   {i + 1}.
                 </span>
@@ -1113,30 +1142,20 @@
                     <span class="ml-auto text-sm text-app-faint">{entry.voteCount} vote{entry.voteCount !== 1 ? "s" : ""}</span>
                     <span class="text-sm font-mono {points > 0 ? 'text-green-400' : 'text-app-faint'}">+{points}</span>
                   </div>
-                  <p class="text-sm text-app-muted mt-1">
+                  <p class="text-sm text-app-muted mt-0.5 truncate">
                     <span class="text-emerald-400">{entry.itemName}</span>:
                     <span class="italic text-app-secondary">"{entry.message}"</span>
                   </p>
                 </div>
               </div>
             {/each}
+            {#if fmSortedEntries.length > FM_SHOWN}
+              <p class="text-center text-sm text-app-muted">+{fmSortedEntries.length - FM_SHOWN} more</p>
+            {/if}
           </div>
+        </div>
         </div>
 
-        <!-- Overall standings -->
-        <div class="bg-app-surface-alt rounded-xl p-4">
-          <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">Top 5 Overall Standings</p>
-          <div class="space-y-1">
-            {#each topFivePlayers as p, i}
-              <div class="flex items-center gap-3">
-                <span class="w-6 text-center text-app-faint font-mono text-sm">{i + 1}.</span>
-                <PlayerIcon player={p} size={24} />
-                <span class="flex-1 truncate font-semibold text-app-primary">{p.name}</span>
-                <span class="font-mono text-lg font-bold text-app-primary">{p.score}</span>
-              </div>
-            {/each}
-          </div>
-        </div>
       {/if}
     </div>
   {/if}

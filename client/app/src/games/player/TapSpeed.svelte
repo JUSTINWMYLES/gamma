@@ -19,6 +19,7 @@
     resolveTapSpeedEndsAt,
   } from "../tapSpeedRealtime";
   import type { TapSpeedCountsPayload } from "../tapSpeedRealtime";
+  import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
   export let state: RoomState;
@@ -82,6 +83,7 @@
   let resultWinnerTaps = 0;
   let resultLoserTaps = 0;
   let resultDurationMs = 0;
+  let resultForfeit = false;
   let iWon = false;
 
   // ── Tournament result ────────────────────────────────────────────
@@ -239,6 +241,7 @@
     subPhase = "match_result";
     isInMatch = false;
     clearTimer();
+    resultForfeit = false;
 
     const mySessionId = me?.id ?? "";
     iWon = data.advancingIds.includes(mySessionId);
@@ -272,8 +275,12 @@
     winnerTaps: number;
     loserTaps: number;
     durationMs: number;
+    forfeitedPlayerId?: string;
   }) {
     subPhase = "match_result";
+    isInMatch = false;
+    clearTimer();
+    resultForfeit = !!data.forfeitedPlayerId;
     resultWinnerName = data.winnerName;
     resultLoserName = data.loserName;
     resultWinnerTaps = Math.max(0, data.winnerTaps);
@@ -356,6 +363,9 @@
       room.onMessage("tap_tournament_complete", onTournamentComplete),
       room.onMessage("round_skipped", onRoundSkipped),
     ];
+    // G03-1: after a refresh/reconnect the component remounts mid-bracket;
+    // ask for the current heat (preview, countdown, live tapping, result…).
+    requestRoundState(room);
   });
 
   onDestroy(() => {
@@ -485,8 +495,8 @@
         on:mousedown={handleTap}
       >
         <div class="text-center pointer-events-none">
-          <p class="text-6xl font-black text-app-primary">{myTaps}</p>
-          <p class="text-sm font-bold text-cyan-100 uppercase tracking-widest mt-2">TAP!</p>
+          <p class="text-6xl font-black text-white">{myTaps}</p>
+          <p class="text-sm font-bold text-white/85 uppercase tracking-widest mt-2">TAP!</p>
         </div>
       </div>
     </div>
@@ -515,7 +525,11 @@
       </div>
 
       <p class="text-sm text-app-faint">
-        {(resultDurationMs / 1000).toFixed(1)}s match
+        {#if resultForfeit}
+          Decided by forfeit
+        {:else}
+          {(resultDurationMs / 1000).toFixed(1)}s match
+        {/if}
       </p>
     </div>
 

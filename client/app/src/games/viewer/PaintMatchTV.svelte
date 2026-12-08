@@ -15,7 +15,6 @@
   import type { RoomState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
-  import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
   export let state: RoomState;
@@ -34,7 +33,11 @@
     distance: number;
     score: number;
     rank: number;
+    noPaint?: boolean;
   }> = [];
+
+  $: resultsCompact = rankings.length > 8;
+  $: resultsCols = rankings.length <= 4 ? Math.max(1, rankings.length) : resultsCompact ? 8 : 4;
 
   // ── Timer ──────────────────────────────────────────────────────
   let timeLeft = 0;
@@ -51,10 +54,9 @@
       timeLeft = Math.max(0, state.roundDurationSecs - elapsed);
     }, 200);
 
-    // M21 (theme #1): if this TV remounted mid-round (page refresh), the one-shot
-    // `color_target` broadcast has already fired. Ask the server to re-send it
-    // so the target doesn't sit blank.
-    requestRoundState(room);
+    // GX-02: displays never send messages. If this TV (re)joined mid-round,
+    // the server pushes the round snapshot (target colour, submit count,
+    // results) to it shortly after it joins — handled by the listeners below.
 
     unsubs.push(room.onMessage("color_target", (msg: { roundId: number; targetRGB: [number, number, number] }) => {
       targetRGB = msg.targetRGB;
@@ -74,6 +76,7 @@
       rankings: typeof rankings;
     }) => {
       rankings = msg.rankings;
+      if (msg.targetRGB) targetRGB = msg.targetRGB;
       showResults = true;
     }));
 
@@ -89,35 +92,36 @@
   });
 </script>
 
-<div class="flex-1 flex flex-col bg-app-base" data-testid="paint-match-tv" style="--game-accent: #f472b6; --game-accent-strong: #ec4899;">
+<div class="flex-1 min-h-0 overflow-hidden flex flex-col bg-app-base" data-testid="paint-match-tv" style="--game-accent: #f472b6; --game-accent-strong: #ec4899;">
   {#if showResults && rankings.length > 0}
     <!-- ── Results reveal ───────────────────────────────────────── -->
-    <div class="flex-1 flex flex-col items-center justify-center gap-8 p-8">
+    <!-- A TV can't scroll: the target sits beside the cards, which go four
+         across up to eight players and eight across (compact) beyond that.
+         Flex-wrapped 140 px cards ran to four rows for 16 players. -->
+    <div class="flex-1 min-h-0 flex items-center justify-center gap-[4vw] px-8 py-[4vh]">
       <!-- Target colour reference -->
-      <div class="text-center">
-        <p class="text-sm text-app-muted uppercase tracking-widest mb-2">Target Colour</p>
+      <div class="flex flex-none flex-col items-center gap-[2vh] text-center">
+        <p class="text-sm text-app-muted uppercase tracking-widest">Target Colour</p>
         <div
-          class="w-32 h-32 rounded-2xl border-4 border-amber-500 mx-auto shadow-2xl"
+          class="h-[22vh] w-[22vh] rounded-2xl border-4 border-amber-500 shadow-2xl"
           style="background:rgb({targetRGB?.[0] ?? 0},{targetRGB?.[1] ?? 0},{targetRGB?.[2] ?? 0})"
         ></div>
+        <p class="text-2xl font-black text-app-primary">Round {state.currentRound} Results</p>
       </div>
 
-      <p class="text-2xl font-black text-app-primary">Round {state.currentRound} Results</p>
-
       <!-- Rankings grid -->
-      <div class="flex flex-wrap justify-center gap-4 max-w-4xl">
+      <div class="grid min-w-0 max-w-5xl flex-1 {resultsCompact ? 'gap-2' : 'gap-4'}" style="grid-template-columns: repeat({resultsCols}, minmax(0, 1fr));">
         {#each rankings as result}
           {@const player = state.players.get(result.playerId)}
           <div
-            class="flex flex-col items-center gap-2 p-4 rounded-xl bg-app-surface border
+            class="flex min-w-0 flex-col items-center rounded-xl bg-app-surface border {resultsCompact ? 'gap-1 p-2' : 'gap-2 p-4'}
               {result.rank === 1 ? 'border-amber-500 ring-2 ring-amber-500/30' :
                result.rank === 2 ? 'border-app' :
                result.rank === 3 ? 'border-amber-800' : 'border-app'}"
-            style="min-width: 140px"
           >
             <!-- Rank badge -->
             <span
-              class="text-2xl font-black
+              class="font-black {resultsCompact ? 'text-lg' : 'text-2xl'}
                 {result.rank === 1 ? 'text-amber-400' :
                  result.rank === 2 ? 'text-app-secondary' :
                  result.rank === 3 ? 'text-amber-700' : 'text-app-faint'}"
@@ -126,22 +130,22 @@
             </span>
 
             <!-- Player name -->
-            <div class="flex items-center gap-2 max-w-[120px]">
-              {#if player}<PlayerIcon player={player} size={24} />{/if}
-              <p class="text-sm font-bold text-app-primary truncate">
+            <div class="flex w-full min-w-0 items-center justify-center gap-1.5">
+              {#if player}<PlayerIcon player={player} size={resultsCompact ? 18 : 24} />{/if}
+              <p class="min-w-0 truncate font-bold text-app-primary {resultsCompact ? 'text-xs' : 'text-sm'}">
                 {getPlayerName(result.playerId)}
               </p>
             </div>
 
             <!-- Colour swatch -->
             <div
-              class="w-16 h-16 rounded-lg border-2 border-app"
+              class="rounded-lg border-2 border-app {resultsCompact ? 'h-11 w-11' : 'h-16 w-16'}"
               style="background:rgb({result.mixRGB[0]},{result.mixRGB[1]},{result.mixRGB[2]})"
             ></div>
 
             <!-- Score & distance -->
-            <p class="text-xl font-black text-amber-400">+{result.score}</p>
-            <p class="text-xs text-app-faint">distance: {Math.round(result.distance * 10) / 10}</p>
+            <p class="font-black text-amber-400 {resultsCompact ? 'text-base' : 'text-xl'}">+{result.score}</p>
+            <p class="truncate text-xs text-app-faint">{result.noPaint ? "no paint" : `${resultsCompact ? "Δ" : "distance: "}${Math.round(result.distance * 10) / 10}`}</p>
           </div>
         {/each}
       </div>
@@ -149,12 +153,14 @@
 
   {:else if targetRGB}
     <!-- ── Target colour display ────────────────────────────────── -->
-    <div class="flex-1 flex flex-col items-center justify-center gap-6 p-8">
+    <!-- Sized to the screen height: a fixed 320 px swatch pushed the timer
+         under the music credit on a 540p TV. -->
+    <div class="flex-1 min-h-0 flex flex-col items-center justify-center gap-[2.5vh] px-8 py-[4vh]">
       <p class="text-sm text-app-muted uppercase tracking-widest">Match This Colour</p>
 
       <!-- Giant target swatch -->
       <div
-        class="w-80 h-80 rounded-3xl border-4 border-white/20 shadow-2xl transition-colors"
+        class="h-[min(20rem,42vh)] w-[min(20rem,42vh)] rounded-3xl border-4 border-white/20 shadow-2xl transition-colors"
         style="background:rgb({targetRGB[0]},{targetRGB[1]},{targetRGB[2]})"
         data-testid="tv-target-swatch"
       ></div>
@@ -166,7 +172,7 @@
 
       <!-- Timer -->
       <p
-        class="text-6xl font-black font-mono {timeLeft < 10 ? 'text-red-400' : 'text-app-primary'}"
+        class="text-[clamp(2.5rem,9vh,3.75rem)] leading-none font-black font-mono {timeLeft < 10 ? 'text-red-400' : 'text-app-primary'}"
         data-testid="tv-timer"
       >{Math.ceil(timeLeft)}</p>
 

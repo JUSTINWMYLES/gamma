@@ -43,13 +43,23 @@
  *   → "fm_write_start"     { item: FmItem, durationMs, serverTimestamp }
  *   → "fm_write_confirmed" {}
  *   → "fm_write_update"    { writtenIn, totalWriters }
- *   → "fm_reveal_entry"    { playerName, item: FmItem, message }
- *   → "fm_reveal_done"     {}
+ *   → "fm_player_status"   { playerId, playerName, status }  (TV dashboard)
+ *   → "fm_reveal_entry"    { playerId, playerName, item: FmItem, message, index, total, serverTimestamp }
  *   → "fm_voting_start"    { entries: { playerId, playerName, item: FmItem, message }[], durationMs, serverTimestamp, totalVoters }
  *   → "fm_vote_confirmed"  { targetId }
+ *   → "fm_vote_rejected"   {}  (target no longer votable — phone unlocks its ballot)
  *   → "fm_vote_update"     { votesIn, totalVoters }
  *   → "fm_result"          { winner, scores, entries: { playerId, playerName, itemName, message, voteCount }[] }
  *   → "round_skipped"      { reason }
+ *
+ * Only players who actually submitted a message get an FM entry (G25-3):
+ * non-submitters are not revealed, not votable and score 0.
+ *
+ * Mid-round (re)joins (GX-02 / G25-2): `sendRoundStateSync` replays the current
+ * phase broadcast plus the caller's own status (bid placed, item picked,
+ * message sent, vote cast) to phones, and a display snapshot (progress counts,
+ * FM player statuses) to TVs. Repeat inputs are acknowledged with the stored
+ * value instead of being silently dropped.
  *
  * Client messages (Classic):
  *   ← { action: "place_bid", amount: number }
@@ -60,8 +70,9 @@
  *   ← { action: "fm_vote", targetId: string }
  */
 
-import { Client } from "@colyseus/core";
+import { Client, Room } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
+import type { RoomState } from "../../schema/RoomState";
 import { topTied } from "../../utils/ranking";
 import { seededRng, seededShuffle, stringSeed } from "../../utils/rng";
 
@@ -115,7 +126,7 @@ const FM_PARTICIPATION_POINTS = 25;
 
 // ── Item catalogue ────────────────────────────────────────────────────────────
 
-interface ItemCharacteristic {
+export interface ItemCharacteristic {
   /** Display label, e.g. "Condition", "Brand", "Rarity". */
   label: string;
   /** Display value, e.g. "Mint", "Generic", "Common". */
@@ -124,7 +135,7 @@ interface ItemCharacteristic {
   priceMultiplier: number;
 }
 
-interface MarketItem {
+export interface MarketItem {
   name: string;
   description: string;
   category: string;
@@ -280,7 +291,7 @@ function getCharacteristics(item: MarketItem): ItemCharacteristic[] {
  * Curated list of fake marketplace items. All items are family-friendly
  * and intentionally absurd to be humorous.
  */
-const ITEM_CATALOGUE: MarketItem[] = [
+export const ITEM_CATALOGUE: MarketItem[] = [
   {
     name: "Slightly Haunted Toaster",
     description: "Makes toast AND mysterious tapping sounds. Previous owner moved out suddenly.",
@@ -1782,6 +1793,54 @@ const ITEM_CATALOGUE: MarketItem[] = [
   },
 ];
 
+// ── Per-room session memory (G25-1) ──────────────────────────────────────────
+
+/**
+ * G25-1: items used to be seeded by room code + round only, so Play Again in
+ * the same room replayed the exact same listings (and therefore the same
+ * reserves). Each Lowball session in a room now gets its own deterministic
+ * seed (room code + session ordinal), and the set of already-listed catalogue
+ * items is remembered per room so later sessions draw fresh listings until
+ * the catalogue is exhausted. Keyed weakly by the room so it is collected
+ * with it.
+ */
+interface RoomItemMemory {
+  sessions: number;
+  usedItemIndices: Set<number>;
+  /** The most recent draw, kept out of the first draws after a reset. */
+  lastItemIndex: number;
+}
+const roomItemMemory = new WeakMap<object, RoomItemMemory>();
+
+function claimRoomItemMemory(room: object): { memory: RoomItemMemory; sessionIndex: number } {
+  let memory = roomItemMemory.get(room);
+  if (!memory) {
+    memory = { sessions: 0, usedItemIndices: new Set(), lastItemIndex: -1 };
+    roomItemMemory.set(room, memory);
+  }
+  memory.sessions += 1;
+  return { memory, sessionIndex: memory.sessions };
+}
+
+/**
+ * GX-08: deep-copy `value`, replacing every string equal to `oldId` (and every
+ * object key equal to it) with `newId`. Used to keep cached sync payloads
+ * (bids, FM entries, scores, winner ids) pointing at a reconnected player's
+ * new sessionId.
+ */
+function remapSessionId(value: unknown, oldId: string, newId: string): unknown {
+  if (typeof value === "string") return value === oldId ? newId : value;
+  if (Array.isArray(value)) return value.map((v) => remapSessionId(v, oldId, newId));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k === oldId ? newId : k] = remapSessionId(v, oldId, newId);
+    }
+    return out;
+  }
+  return value;
+}
+
 // ── Per-round tracking ────────────────────────────────────────────────────────
 
 interface BidEntry {
@@ -1832,14 +1891,21 @@ interface FmRoundData {
   entries: Map<string, FmEntry>;
   /** Votes: voterId → targetId. */
   votes: Map<string, string>;
-  /** Resolve function to unblock voting wait. */
-  votingResolve: (() => void) | null;
   /** Timestamp when the combined browse+write phase started. */
   browseWriteStartedAt: number;
   /** M5/S46: true only while the FM voting phase is active. A vote that
    * arrives before `fm_voting_start` (e.g. a delayed replay from a previous
    * round) is rejected so it can't resolve the voting wait prematurely. */
   votingOpen: boolean;
+  /**
+   * G25-3: picks/messages are only accepted while "writing". Without this a
+   * non-submitter could post a message during the reveal/vote and become a
+   * scored (but never revealed) entry, or change scores after the results
+   * screen was shown.
+   */
+  phase: "writing" | "reveal" | "voting" | "results";
+  /** Reveal/voting order (entry owner ids). Migrated on reconnect (GX-08). */
+  revealOrder: string[];
 }
 
 // ── Game class ────────────────────────────────────────────────────────────────
@@ -1862,13 +1928,25 @@ export default class LowballMarketplaceGame extends BaseGame {
 
   private roundData: RoundData | null = null;
   private fmRoundData: FmRoundData | null = null;
-  /** Items already used this session to avoid repeats. */
-  private usedItemIndices: Set<number> = new Set();
+  /**
+   * G25-1: catalogue items already listed in this ROOM (shared across Play
+   * Again sessions) plus a per-session seeded RNG that persists across picks,
+   * so successive picks are independent (the old per-call reseed produced a
+   * contiguous catalogue slice for the FM pool).
+   */
+  private readonly itemMemory: RoomItemMemory;
+  private readonly itemRng: () => number;
   /**
    * M21 (theme #1): most recent one-shot round-phase broadcast so a client
    * that refreshed mid-round can be re-sent it via `sendRoundStateSync`.
    */
   private lastSync: { type: string; payload: unknown } | null = null;
+  /**
+   * GX-08: oldId → newId for players who reconnected this round. Phones that
+   * did not refresh still hold the old id in their FM ballot, so vote
+   * targets are resolved through this map.
+   */
+  private idAliases = new Map<string, string>();
   // S44: wait-loop poll intervals + fallback timeouts must be cleared on
   // teardown; otherwise they keep ticking against nulled roundData/fmRoundData
   // (the interval condition goes falsy but never resolves → bounded leak up
@@ -1876,9 +1954,17 @@ export default class LowballMarketplaceGame extends BaseGame {
   private _extraIntervals: ReturnType<typeof setInterval>[] = [];
   private _extraTimeouts: ReturnType<typeof setTimeout>[] = [];
 
+  constructor(room: Room<RoomState>) {
+    super(room);
+    const { memory, sessionIndex } = claimRoomItemMemory(room);
+    this.itemMemory = memory;
+    this.itemRng = seededRng(stringSeed(`${room.state.roomCode}:lowball:${sessionIndex}`));
+  }
+
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
   protected override async onLoad(): Promise<void> {
+    // GX-06: scores are NOT reset here — GammaRoom owns cumulative scoring.
     for (const p of this.room.state.players.values()) {
       p.isReady = false;
       p.isEliminated = false;
@@ -1890,6 +1976,15 @@ export default class LowballMarketplaceGame extends BaseGame {
   }
 
   protected override async runRound(round: number): Promise<void> {
+    // GX-03/GX-05: reset every per-round field synchronously, before the first
+    // await. A skipped round (<2 players) used to keep the previous round's
+    // (or the practice round's) data, which `scoreRound` then scored again and
+    // `sendRoundStateSync` replayed.
+    this.roundData = null;
+    this.fmRoundData = null;
+    this.lastSync = null;
+    this.idAliases.clear();
+
     if (this._isFunnyMessagesMode()) {
       await this._runFunnyMessagesRound(round);
     } else {
@@ -1906,27 +2001,25 @@ export default class LowballMarketplaceGame extends BaseGame {
   }
 
   override handleInput(client: Client, data: unknown): void {
-    const input = data as {
-      action?: string;
-      amount?: number;
-      itemIndex?: number;
-      message?: string;
-      targetId?: string;
-    };
-    if (!input || !input.action) return;
+    // Untrusted payload: GammaRoom guarantees a plain object, but field types
+    // are unchecked — narrow each one before it reaches a handler.
+    const input = data as Record<string, unknown> | null;
+    if (!input || typeof input.action !== "string") return;
+    const num = (v: unknown): number | undefined => (typeof v === "number" ? v : undefined);
+    const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 
     switch (input.action) {
       case "place_bid":
-        this._handleBid(client, input.amount);
+        this._handleBid(client, num(input.amount));
         break;
       case "fm_pick_item":
-        this._handleFmPick(client, input.itemIndex);
+        this._handleFmPick(client, num(input.itemIndex));
         break;
       case "fm_submit_message":
-        this._handleFmMessage(client, input.message);
+        this._handleFmMessage(client, str(input.message));
         break;
       case "fm_vote":
-        this._handleFmVote(client, input.targetId);
+        this._handleFmVote(client, str(input.targetId));
         break;
     }
   }
@@ -1938,50 +2031,110 @@ export default class LowballMarketplaceGame extends BaseGame {
     for (const t of this._extraTimeouts) clearTimeout(t);
     this._extraTimeouts = [];
     this.roundData = null;
-    if (this.fmRoundData?.votingResolve) {
-      this.fmRoundData.votingResolve();
-    }
     this.fmRoundData = null;
     this.lastSync = null;
+    this.idAliases.clear();
   }
 
   /**
-   * M21 (theme #1): re-send the most recent round-phase broadcast so a client
-   * that refreshed mid-round resumes the right phase (bidding, FM browse, or
-   * FM voting) instead of sitting on "waiting".
+   * M21 / G25-2 / GX-02: re-send the current round phase to a client that
+   * (re)joined mid-round. Phones also get their own status (bid placed, item
+   * picked, message sent, vote cast) so they don't land back on an input
+   * screen whose buttons the server would ignore. Displays get the shared
+   * snapshot (progress counts, FM player-status dashboard). Every message is
+   * an idempotent snapshot, so repeated pushes are harmless.
    */
   override sendRoundStateSync(client: Client): void {
     if (this.room.state.phase !== "in_round" || !this.lastSync) return;
-    client.send(this.lastSync.type, this.lastSync.payload);
+    const isDisplay = this.isViewScreenClient(client);
+    const { type, payload } = this.lastSync;
+    const id = client.sessionId;
+
+    if (type === "fm_browse_start" && this.fmRoundData) {
+      const rd = this.fmRoundData;
+      if (isDisplay) {
+        // TV dashboard: statuses ride along in the browse snapshot so the TV
+        // doesn't replay its "submitted" clap once per player.
+        client.send(type, { ...(payload as object), statuses: this._fmPlayerStatuses() });
+      } else {
+        client.send(type, payload);
+        const pick = rd.picks.get(id);
+        if (pick !== undefined && rd.itemPool[pick]) {
+          client.send("fm_write_start", this._fmWriteStartPayload(pick));
+        }
+        if (rd.entries.has(id)) client.send("fm_write_confirmed", {});
+        client.send("fm_pick_update", {
+          picksIn: rd.picks.size,
+          totalPickers: this.getWaitBlockingPlayers().length,
+        });
+      }
+      client.send("fm_write_update", {
+        writtenIn: rd.entries.size,
+        totalWriters: this.getWaitBlockingPlayers().length,
+      });
+      return;
+    }
+
+    client.send(type, payload);
+
+    if (type === "item_listing" && this.roundData) {
+      const bid = this.roundData.bids.get(id);
+      if (!isDisplay && bid) client.send("bid_confirmed", { amount: bid.amount });
+      client.send("bid_count_update", {
+        bidsIn: this.roundData.bids.size,
+        totalBidders: this.getWaitBlockingPlayers().length,
+      });
+      return;
+    }
+
+    if (type === "fm_voting_start" && this.fmRoundData) {
+      const vote = this.fmRoundData.votes.get(id);
+      if (!isDisplay && vote) client.send("fm_vote_confirmed", { targetId: vote });
+      client.send("fm_vote_update", {
+        votesIn: this.fmRoundData.votes.size,
+        totalVoters: this.getWaitBlockingPlayers().length,
+      });
+    }
   }
 
   override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
-    if (this.roundData?.bids.has(oldId)) {
-      const bid = this.roundData.bids.get(oldId);
-      this.roundData.bids.delete(oldId);
-      if (bid) {
-        this.roundData.bids.set(newId, {
-          ...bid,
-          playerId: newId,
-          playerName: this.room.state.players.get(newId)?.name ?? bid.playerName,
-        });
-      }
+    const newName = this.room.state.players.get(newId)?.name;
+    this.idAliases.set(oldId, newId);
+    for (const [from, to] of this.idAliases) {
+      if (to === oldId) this.idAliases.set(from, newId);
     }
 
-    if (!this.fmRoundData) return;
+    if (this.roundData) {
+      this._moveMapKey(this.roundData.bids, oldId, newId, (bid) => ({
+        ...bid,
+        playerId: newId,
+        playerName: newName ?? bid.playerName,
+      }));
+    }
 
-    this._moveMapKey(this.fmRoundData.picks, oldId, newId);
-    this._moveMapKey(this.fmRoundData.entries, oldId, newId, (entry) => ({
-      ...entry,
-      playerId: newId,
-      playerName: this.room.state.players.get(newId)?.name ?? entry.playerName,
-    }));
-    this._moveMapKey(this.fmRoundData.votes, oldId, newId, (targetId) => targetId === oldId ? newId : targetId);
-
-    for (const [voterId, targetId] of [...this.fmRoundData.votes.entries()]) {
-      if (targetId === oldId) {
-        this.fmRoundData.votes.set(voterId, newId);
+    if (this.fmRoundData) {
+      const rd = this.fmRoundData;
+      this._moveMapKey(rd.picks, oldId, newId);
+      this._moveMapKey(rd.entries, oldId, newId, (entry) => ({
+        ...entry,
+        playerId: newId,
+        playerName: newName ?? entry.playerName,
+      }));
+      this._moveMapKey(rd.votes, oldId, newId);
+      for (const [voterId, targetId] of [...rd.votes.entries()]) {
+        if (targetId === oldId) rd.votes.set(voterId, newId);
       }
+      rd.revealOrder = rd.revealOrder.map((pid) => (pid === oldId ? newId : pid));
+    }
+
+    // GX-08: cached sync payloads (bids, FM entries, scores, winner) must
+    // point at the new id or the refreshed phone can vote for itself / read
+    // its score under the old key.
+    if (this.lastSync) {
+      this.lastSync = {
+        type: this.lastSync.type,
+        payload: remapSessionId(this.lastSync.payload, oldId, newId),
+      };
     }
   }
 
@@ -2004,15 +2157,15 @@ export default class LowballMarketplaceGame extends BaseGame {
   // MODE 1: CLASSIC BIDDING
   // ═══════════════════════════════════════════════════════════════════════════
 
-  private async _runClassicRound(round: number): Promise<void> {
+  private async _runClassicRound(_round: number): Promise<void> {
     const players = this._activePlayers();
     if (players.length < 2) {
-      this.broadcast("round_skipped", { reason: "Need at least 2 players" });
+      this._skipRound("Need at least 2 players");
       return;
     }
 
     // Pick a random unused item
-    const item = this._pickItem(round);
+    const item = this._pickItem();
     const characteristics = getCharacteristics(item);
     const reserve = computeReserve(item);
 
@@ -2123,8 +2276,14 @@ export default class LowballMarketplaceGame extends BaseGame {
     const player = this.room.state.players.get(client.sessionId);
     if (!player) return;
 
-    // Already bid
-    if (this.roundData.bids.has(client.sessionId)) return;
+    // G25-2: already bid — echo the stored bid so a phone that refreshed back
+    // onto the bidding screen unsticks instead of "Offer" silently doing
+    // nothing until the timer runs out.
+    const existing = this.roundData.bids.get(client.sessionId);
+    if (existing) {
+      this.send(client.sessionId, "bid_confirmed", { amount: existing.amount });
+      return;
+    }
 
     // Bid must be a positive integer not exceeding asking price. Number.isInteger
     // also rejects NaN (Math.round(NaN) === NaN, which slipped past < and >).
@@ -2271,17 +2430,19 @@ export default class LowballMarketplaceGame extends BaseGame {
   // MODE 2: FUNNY MESSAGES
   // ═══════════════════════════════════════════════════════════════════════════
 
-  private async _runFunnyMessagesRound(round: number): Promise<void> {
+  private async _runFunnyMessagesRound(_round: number): Promise<void> {
     const players = this._activePlayers();
     if (players.length < 2) {
-      this.broadcast("round_skipped", { reason: "Need at least 2 players" });
+      this._skipRound("Need at least 2 players");
       return;
     }
 
-    // Pick items for this round
+    // Pick items for this round (G25-1: independent seeded draws, not a
+    // contiguous catalogue slice).
     const itemPool: FmItem[] = [];
+    const drawn = new Set<number>();
     for (let i = 0; i < FM_ITEMS_PER_ROUND; i++) {
-      const mi = this._pickItem(round);
+      const mi = this._pickItem(drawn);
       itemPool.push({
         name: mi.name,
         description: mi.description,
@@ -2298,9 +2459,10 @@ export default class LowballMarketplaceGame extends BaseGame {
       picks: new Map(),
       entries: new Map(),
       votes: new Map(),
-      votingResolve: null,
       browseWriteStartedAt,
       votingOpen: false,
+      phase: "writing",
+      revealOrder: [],
     };
 
     // Reset ready flags
@@ -2332,57 +2494,56 @@ export default class LowballMarketplaceGame extends BaseGame {
       FM_BROWSE_WRITE_DURATION_MS + 2000,
     );
 
-    // Auto-assign random item + blank message for non-submitters
     const rd = this.fmRoundData;
-    if (!rd) return;
+    if (!rd || this.isCancelled()) return;
 
-    const autoPickRng = seededRng(stringSeed(`${this.room.state.roomCode}:${round}:autopick`));
-    for (const p of this._activePlayers()) {
-      if (!rd.picks.has(p.id)) {
-        rd.picks.set(p.id, Math.floor(autoPickRng() * itemPool.length));
-      }
-      if (!rd.entries.has(p.id)) {
-        const itemIndex = rd.picks.get(p.id) ?? 0;
-        const selectedItem = itemPool[itemIndex];
-        rd.entries.set(p.id, {
-          playerId: p.id,
-          playerName: p.name,
-          itemIndex,
-          item: selectedItem,
-          message: "(no message submitted)",
-        });
-      }
-    }
+    // G25-3: writing is closed. Players who never submitted get NO entry —
+    // the old "(no message submitted)" filler earned participation points,
+    // burned 15 s of reveal time each and showed up on the ballot.
+    rd.phase = "reveal";
 
     // ── Phase 3: Reveal Messages ────────────────────────────────────
-    const entries = seededShuffle(
-      [...rd.entries.values()],
-      stringSeed(`${this.room.state.roomCode}:${round}:shuffle`),
+    rd.revealOrder = seededShuffle(
+      [...rd.entries.keys()],
+      Math.floor(this.itemRng() * 0x100000000),
     );
 
-    for (const entry of entries) {
-      this.broadcast("fm_reveal_entry", {
+    const total = rd.revealOrder.length;
+    for (let index = 0; index < total; index++) {
+      // Look the entry up each step: a reconnect mid-reveal migrates ids.
+      const ownerId = rd.revealOrder[index];
+      const entry = ownerId ? rd.entries.get(ownerId) : undefined;
+      if (!entry) continue;
+      const revealPayload = {
         playerId: entry.playerId,
         playerName: entry.playerName,
         item: entry.item,
         message: entry.message,
-      });
+        index,
+        total,
+        serverTimestamp: Date.now(),
+      };
+      // G25-2: cache so a refresh mid-reveal shows the current message.
+      this.lastSync = { type: "fm_reveal_entry", payload: revealPayload };
+      this.broadcast("fm_reveal_entry", revealPayload);
       await this.delay(FM_REVEAL_ENTRY_MS);
+      if (this.isCancelled()) return;
     }
-    this.broadcast("fm_reveal_done", {});
 
     // ── Phase 4: Voting ─────────────────────────────────────────────
-    if (entries.length >= 2) {
+    const votable = this._fmOrderedEntries();
+    if (votable.length >= 2) {
       // M5/S46: gate voting so only votes that arrive during the voting phase
       // count (a stale replay can't resolve the wait prematurely).
-      if (this.fmRoundData) this.fmRoundData.votingOpen = true;
+      rd.phase = "voting";
+      rd.votingOpen = true;
       this.lastSync = {
         type: "fm_voting_start",
         payload: {
           durationMs: FM_VOTING_DURATION_MS,
           serverTimestamp: Date.now(),
           totalVoters: this.getWaitBlockingPlayers().length,
-          entries: entries.map((e) => ({
+          entries: votable.map((e) => ({
             playerId: e.playerId,
             playerName: e.playerName,
             item: e.item,
@@ -2399,11 +2560,15 @@ export default class LowballMarketplaceGame extends BaseGame {
         },
         FM_VOTING_DURATION_MS + 2000,
       );
-      if (this.fmRoundData) this.fmRoundData.votingOpen = false;
+      if (this.isCancelled()) return;
+      rd.votingOpen = false;
     }
 
     // ── Phase 5: Results ────────────────────────────────────────────
+    rd.phase = "results";
     const results = this._computeFmResults();
+    // G25-2: cache so a refresh during the results hold re-shows them.
+    this.lastSync = { type: "fm_result", payload: results };
     this.broadcast("fm_result", results);
     await this.delay(FM_RESULTS_DISPLAY_MS);
   }
@@ -2425,6 +2590,8 @@ export default class LowballMarketplaceGame extends BaseGame {
     if (!this.fmRoundData) return;
     const player = this.room.state.players.get(client.sessionId);
     if (!player) return;
+    // G25-3: picking is only possible while the write window is open.
+    if (this.fmRoundData.phase !== "writing") return;
 
     // S55/1.4: msgpack can deliver non-integer / NaN itemIndex (e.g. a float
     // 0.0 or NaN). `NaN < 0` and `NaN >= len` are both false, so the old range
@@ -2439,25 +2606,20 @@ export default class LowballMarketplaceGame extends BaseGame {
     }
     const validItemIndex: number = itemIndex as number;
 
-    // Already submitted a message — can't re-pick
-    if (this.fmRoundData.entries.has(client.sessionId)) return;
+    // Already submitted a message — can't re-pick. G25-2: say so, so a phone
+    // that refreshed onto the browse grid moves to "Message Sent".
+    if (this.fmRoundData.entries.has(client.sessionId)) {
+      this.send(client.sessionId, "fm_write_confirmed", {});
+      return;
+    }
 
     // Allow re-picking (overwrite previous pick)
     this.fmRoundData.picks.set(client.sessionId, validItemIndex);
 
-    const selectedItem = this.fmRoundData.itemPool[validItemIndex];
-    const elapsed = Date.now() - this.fmRoundData.browseWriteStartedAt;
-    const remainingMs = Math.max(0, FM_BROWSE_WRITE_DURATION_MS - elapsed);
-
-    this.send(client.sessionId, "fm_pick_confirmed", { itemIndex });
+    this.send(client.sessionId, "fm_pick_confirmed", { itemIndex: validItemIndex });
 
     // Immediately send write start to this player with remaining time
-    this.send(client.sessionId, "fm_write_start", {
-      item: selectedItem,
-      itemIndex,
-      durationMs: remainingMs,
-      serverTimestamp: Date.now(),
-    });
+    this.send(client.sessionId, "fm_write_start", this._fmWriteStartPayload(validItemIndex));
 
     this.broadcast("fm_pick_update", {
       picksIn: this.fmRoundData.picks.size,
@@ -2473,12 +2635,18 @@ export default class LowballMarketplaceGame extends BaseGame {
   }
 
   private _handleFmMessage(client: Client, message?: string): void {
-    if (!this.fmRoundData || !message) return;
+    if (!this.fmRoundData || typeof message !== "string") return;
     const player = this.room.state.players.get(client.sessionId);
     if (!player) return;
 
-    // Already submitted
-    if (this.fmRoundData.entries.has(client.sessionId)) return;
+    // G25-2: already submitted — re-acknowledge instead of going silent.
+    if (this.fmRoundData.entries.has(client.sessionId)) {
+      this.send(client.sessionId, "fm_write_confirmed", {});
+      return;
+    }
+
+    // G25-3: no late entries once the reveal has started.
+    if (this.fmRoundData.phase !== "writing") return;
 
     // Must have picked first
     if (!this.fmRoundData.picks.has(client.sessionId)) return;
@@ -2523,15 +2691,30 @@ export default class LowballMarketplaceGame extends BaseGame {
     });
   }
 
-  private _handleFmVote(client: Client, targetId?: string): void {
-    if (!this.fmRoundData || !targetId) return;
+  private _handleFmVote(client: Client, rawTargetId?: string): void {
+    if (!this.fmRoundData || typeof rawTargetId !== "string" || !rawTargetId) return;
     // M5/S46: only accept votes while the voting phase is open. A vote that
     // arrives outside it (delayed replay from a previous round) used to be
     // counted and could resolve the voting wait prematurely.
     if (!this.fmRoundData.votingOpen) return;
-    if (targetId === client.sessionId) return; // can't vote for self
-    if (this.fmRoundData.votes.has(client.sessionId)) return; // already voted
-    if (!this.fmRoundData.entries.has(targetId)) return; // target must exist
+    if (!this.room.state.players.has(client.sessionId)) return;
+
+    // G25-2: already voted — echo the stored vote so the phone unlocks.
+    const existing = this.fmRoundData.votes.get(client.sessionId);
+    if (existing) {
+      this.send(client.sessionId, "fm_vote_confirmed", { targetId: existing });
+      return;
+    }
+
+    // GX-08: a phone that didn't refresh may still hold a reconnected
+    // player's old id on its ballot.
+    const targetId = this.idAliases.get(rawTargetId) ?? rawTargetId;
+    if (targetId === client.sessionId || !this.fmRoundData.entries.has(targetId)) {
+      // Can't vote for self / target gone: tell the phone so it re-opens the
+      // ballot instead of sitting on a vote that will never be confirmed.
+      this.send(client.sessionId, "fm_vote_rejected", {});
+      return;
+    }
 
     this.fmRoundData.votes.set(client.sessionId, targetId);
     this.send(client.sessionId, "fm_vote_confirmed", { targetId });
@@ -2540,6 +2723,49 @@ export default class LowballMarketplaceGame extends BaseGame {
       votesIn: this.fmRoundData.votes.size,
       totalVoters: this.getWaitBlockingPlayers().length,
     });
+  }
+
+  // ── FM helpers ────────────────────────────────────────────────────────────
+
+  /** Private `fm_write_start` for a pick, with the time left on the shared clock. */
+  private _fmWriteStartPayload(itemIndex: number): {
+    item: FmItem;
+    itemIndex: number;
+    durationMs: number;
+    serverTimestamp: number;
+  } {
+    const rd = this.fmRoundData!;
+    const elapsed = Date.now() - rd.browseWriteStartedAt;
+    return {
+      item: rd.itemPool[itemIndex],
+      itemIndex,
+      durationMs: Math.max(0, FM_BROWSE_WRITE_DURATION_MS - elapsed),
+      serverTimestamp: Date.now(),
+    };
+  }
+
+  /** TV dashboard snapshot: every player that has picked or submitted. */
+  private _fmPlayerStatuses(): { playerId: string; playerName: string; status: "writing" | "submitted" }[] {
+    const rd = this.fmRoundData;
+    if (!rd) return [];
+    const out: { playerId: string; playerName: string; status: "writing" | "submitted" }[] = [];
+    for (const p of this.room.state.players.values()) {
+      if (rd.entries.has(p.id)) out.push({ playerId: p.id, playerName: p.name, status: "submitted" });
+      else if (rd.picks.has(p.id)) out.push({ playerId: p.id, playerName: p.name, status: "writing" });
+    }
+    return out;
+  }
+
+  /** Submitted entries in reveal order (current ids). */
+  private _fmOrderedEntries(): FmEntry[] {
+    const rd = this.fmRoundData;
+    if (!rd) return [];
+    const out: FmEntry[] = [];
+    for (const id of rd.revealOrder) {
+      const entry = rd.entries.get(id);
+      if (entry) out.push(entry);
+    }
+    return out;
   }
 
   // ── FM scoring ────────────────────────────────────────────────────────────
@@ -2625,21 +2851,42 @@ export default class LowballMarketplaceGame extends BaseGame {
     );
   }
 
-  private _pickItem(round: number): MarketItem {
-    const available = ITEM_CATALOGUE.map((item, i) => ({ item, i })).filter(
-      ({ i }) => !this.usedItemIndices.has(i),
-    );
-
-    // If we've used all items, reset
+  /**
+   * G25-1: draw an unused catalogue item with the session RNG. Used items
+   * are remembered per room, so Play Again doesn't replay the same listings;
+   * once the catalogue is exhausted the memory resets.
+   */
+  /**
+   * Draw a catalogue item nobody in this room has seen yet. `pool` collects
+   * the round's draws so far: when the catalogue runs out mid-pool, the
+   * reset used to empty the used set entirely, so a 16-item Funny Messages
+   * grid could list the same item twice, and the item drawn just before a
+   * reset could come straight back. Those stay excluded across the reset.
+   */
+  private _pickItem(pool: Set<number> = new Set()): MarketItem {
+    const memory = this.itemMemory;
+    const used = memory.usedItemIndices;
+    const free = () => ITEM_CATALOGUE.map((_, i) => i).filter((i) => !used.has(i) && !pool.has(i));
+    let available = free();
     if (available.length === 0) {
-      this.usedItemIndices.clear();
-      return this._pickItem(round);
+      used.clear();
+      for (const i of pool) used.add(i);
+      if (memory.lastItemIndex >= 0) used.add(memory.lastItemIndex);
+      available = free();
+      // Only reachable with a catalogue smaller than one round's pool.
+      if (available.length === 0) available = ITEM_CATALOGUE.map((_, i) => i);
     }
+    const index = available[Math.floor(this.itemRng() * available.length)];
+    used.add(index);
+    pool.add(index);
+    memory.lastItemIndex = index;
+    return ITEM_CATALOGUE[index];
+  }
 
-    const rng = seededRng(stringSeed(`${this.room.state.roomCode}:${round}:item`));
-    const pick = available[Math.floor(rng() * available.length)];
-    this.usedItemIndices.add(pick.i);
-    return pick.item;
+  private _skipRound(reason: string): void {
+    const payload = { reason };
+    this.lastSync = { type: "round_skipped", payload };
+    this.broadcast("round_skipped", payload);
   }
 
   private async _waitForConditionOrTimeout(

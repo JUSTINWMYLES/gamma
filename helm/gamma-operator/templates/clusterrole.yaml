@@ -15,13 +15,17 @@ metadata:
   labels:
     {{- include "gamma-operator.labels" . | nindent 4 }}
 rules:
-  # GammaInstance CRD management
+  # GammaInstance CRD management (subresource verbs match the kubebuilder
+  # markers in gammainstance_controller.go — TestRBACMarkersCoverHelmChart).
   - apiGroups: ["gamma.io"]
-    resources:
-      - gammainstances
-      - gammainstances/status
-      - gammainstances/finalizers
+    resources: ["gammainstances"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["gamma.io"]
+    resources: ["gammainstances/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["gamma.io"]
+    resources: ["gammainstances/finalizers"]
+    verbs: ["update"]
 
   # Leader election
   - apiGroups: ["coordination.k8s.io"]
@@ -39,8 +43,33 @@ rules:
     resources: ["rolebindings"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 
+  # INF-01: RBAC escalation prevention rejects creating/updating a RoleBinding
+  # that grants permissions the creator does not already hold — and this role
+  # deliberately holds NO write verbs on workloads. The `bind` verb on exactly
+  # the `-resources` ClusterRole (resourceNames-scoped) is what lets the
+  # operator bind it per-namespace without holding those permissions itself.
+  # Without it every reconcile fails Forbidden at step 0 (the fake-client and
+  # envtest-admin tests never exercise this check).
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    verbs: ["bind"]
+    resourceNames:
+      - {{ include "gamma-operator.fullname" . }}-resources
+
+  # INF-16: leader election and the controller emit Events; without these
+  # verbs every event write is rejected and only logged.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+
   # Read-only (get/list/watch) for the informer cache over owned resources —
   # required cluster-wide by controller-runtime's Owns() watches. No WRITE here.
+  # INF-09: the operator's Secret (and RoleBinding) informers are filtered to
+  # `app.kubernetes.io/managed-by=gamma-operator`, so although RBAC allows
+  # listing Secrets, only operator-generated Secrets are ever cached in memory.
   - apiGroups: [""]
     resources: ["services", "configmaps", "persistentvolumeclaims", "secrets"]
     verbs: ["get", "list", "watch"]
@@ -54,7 +83,7 @@ rules:
     resources: ["horizontalpodautoscalers"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["networking.k8s.io"]
-    resources: ["ingresses"]
+    resources: ["ingresses", "networkpolicies"]
     verbs: ["get", "list", "watch"]
 
 # ── Per-namespace WRITE role (M10) ────────────────────────────────────────────
@@ -82,7 +111,9 @@ rules:
   - apiGroups: ["autoscaling"]
     resources: ["horizontalpodautoscalers"]
     verbs: ["create", "update", "patch", "delete"]
+  # INF-05: the operator also owns a NetworkPolicy restricting the SeaweedFS
+  # S3 port to the instance's own pods.
   - apiGroups: ["networking.k8s.io"]
-    resources: ["ingresses"]
+    resources: ["ingresses", "networkpolicies"]
     verbs: ["create", "update", "patch", "delete"]
 {{- end }}

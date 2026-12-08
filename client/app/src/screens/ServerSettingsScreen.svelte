@@ -12,17 +12,18 @@
    * Features:
    *   - shows the current server
    *   - custom address field (normalized per §6.2)
-   *   - test-connection button (real colyseus getAvailableRooms handshake)
+   *   - test-connection button (GET /health on the derived HTTP base URL)
    *   - saved presets (last N successful custom addresses)
    *   - "use default server" reset
    */
   import { onMount } from "svelte";
-  import * as Colyseus from "colyseus.js";
+  import Modal from "../components/Modal.svelte";
   import {
     getServerUrl,
     setServerUrl,
     resetServerUrl,
     normalizeServerUrl,
+    testServerConnection,
   } from "../../../shared/colyseusClient";
 
   export let onClose: () => void;
@@ -63,22 +64,15 @@
   async function testConnection(url: string): Promise<boolean> {
     status = "testing";
     statusMessage = "Testing connection…";
-    try {
-      const client = new Colyseus.Client(url);
-      await Promise.race([
-        client.getAvailableRooms("gamma_room"),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("timeout")), TEST_TIMEOUT_MS),
-        ),
-      ]);
+    const ok = await testServerConnection(url, TEST_TIMEOUT_MS);
+    if (ok) {
       status = "ok";
       statusMessage = "Connected!";
       return true;
-    } catch {
-      status = "fail";
-      statusMessage = "Could not reach that server. Check the address and that the server is running.";
-      return false;
     }
+    status = "fail";
+    statusMessage = "Could not reach that server. Check the address and that the server is running.";
+    return false;
   }
 
   async function applyAddress() {
@@ -118,69 +112,61 @@
   }
 </script>
 
-<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" on:click|self={onClose}>
-  <div class="w-full max-w-md rounded-2xl border border-app-strong bg-app-overlay p-5 shadow-2xl">
-    <div class="flex items-center justify-between">
-      <h2 class="text-lg font-bold text-app-primary">Server Settings</h2>
-      <button
-        class="rounded-lg px-2 py-1 text-app-faint hover:text-app-primary"
-        on:click={onClose}
-        aria-label="Close"
-      >✕</button>
-    </div>
+<Modal
+  title="Server settings"
+  description="Advanced: point this device at a different game server (for example a laptop hosting on your Wi-Fi). Most people never need this."
+  size="md"
+  testId="server-settings"
+  on:close={onClose}
+>
+  <div class="rounded-xl border border-app bg-app-surface-alt px-3 py-2">
+    <p class="eyebrow">Current server</p>
+    <p class="truncate font-mono text-sm text-app-secondary">{currentUrl || "…"}</p>
+  </div>
 
-    <p class="mt-1 text-xs text-app-muted">
-      Advanced: point this device at a different game server (e.g. a laptop hosting locally). Most people never need this.
-    </p>
-
-    <div class="mt-4 rounded-xl border border-app bg-app-surface-alt px-3 py-2">
-      <p class="text-[11px] uppercase tracking-[0.2em] text-app-faint">Current server</p>
-      <p class="truncate font-mono text-sm text-app-secondary">{currentUrl || "…"}</p>
-    </div>
-
-    <label class="mt-4 block text-sm font-semibold text-app-secondary" for="server-address">
-      Custom address
-    </label>
+  <form class="mt-4" on:submit|preventDefault={applyAddress}>
+    <label class="field-label" for="server-address">Custom address</label>
     <input
       id="server-address"
       bind:value={addressInput}
       placeholder="192.168.1.5:2567"
-      class="mt-1 w-full rounded-xl border border-app bg-app-surface-alt px-3 py-2 font-mono text-sm text-app-primary placeholder:text-app-faint focus:border-indigo-500 focus:outline-none"
+      autocomplete="off"
+      autocapitalize="off"
+      spellcheck="false"
+      class="field font-mono !text-sm"
+      data-autofocus
     />
-    <p class="mt-1 text-[11px] text-app-faint">
+    <p class="mt-1 text-xs text-app-faint">
       Accepts <span class="font-mono">host:port</span>, <span class="font-mono">ws(s)://…</span>, or a bare hostname.
     </p>
 
-    <div class="mt-3 flex gap-2">
-      <button
-        class="flex-1 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-app-primary transition-colors hover:bg-indigo-500 disabled:opacity-50"
-        on:click={applyAddress}
-        disabled={status === "testing"}
-      >{status === "testing" ? "Testing…" : "Save & Test"}</button>
-      <button
-        class="flex-1 rounded-xl border border-app bg-app-surface-alt px-4 py-2 text-sm font-semibold text-app-secondary transition-colors hover:bg-app-dim"
-        on:click={useDefault}
-      >Use Default Server</button>
+    <div class="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <button type="submit" class="btn btn-primary" disabled={status === "testing"}>
+        {#if status === "testing"}<span class="spinner !h-4 !w-4 !border-2" aria-hidden="true"></span> Testing…{:else}Save &amp; test{/if}
+      </button>
+      <button type="button" class="btn btn-secondary" on:click={useDefault}>Use default server</button>
     </div>
+  </form>
 
-    {#if statusMessage}
-      <p class="mt-2 text-sm {status === 'fail' ? 'text-red-400' : status === 'ok' ? 'text-emerald-400' : 'text-app-muted'}">
-        {statusMessage}
-      </p>
-    {/if}
+  {#if statusMessage}
+    <p
+      class={status === "fail" ? "form-error mt-3" : `mt-3 text-sm font-semibold ${status === "ok" ? "text-emerald-500" : "text-app-muted"}`}
+      role={status === "fail" ? "alert" : "status"}
+    >{statusMessage}</p>
+  {/if}
 
-    {#if presets.length > 0}
-      <div class="mt-4">
-        <p class="text-[11px] uppercase tracking-[0.2em] text-app-faint">Recent servers</p>
-        <div class="mt-1 space-y-1">
-          {#each presets as preset}
-            <button
-              class="w-full truncate rounded-lg border border-app bg-app-surface-alt px-3 py-1.5 text-left font-mono text-xs text-app-secondary transition-colors hover:bg-app-dim"
-              on:click={() => usePreset(preset)}
-            >{preset}</button>
-          {/each}
-        </div>
+  {#if presets.length > 0}
+    <div class="mt-5">
+      <p class="eyebrow">Recent servers</p>
+      <div class="mt-2 space-y-1.5">
+        {#each presets as preset}
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm btn-block !justify-start truncate font-mono !text-xs"
+            on:click={() => usePreset(preset)}
+          >{preset}</button>
+        {/each}
       </div>
-    {/if}
-  </div>
-</div>
+    </div>
+  {/if}
+</Modal>

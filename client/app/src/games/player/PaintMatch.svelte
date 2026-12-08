@@ -10,6 +10,7 @@
    *   "submit_confirmed" — { mixRGB: [r,g,b], distance, score }
    *   "submit_count"     — { submitted, total }
    *   "round_results"    — { rankings: [...] }
+   *   "color_mix_sync"   — { mix, submitted, mixRGB } (round-state resync)
    *
    * Sends:
    *   game_input { action: "mix_update",  mix: { red, yellow, blue, white, black } }
@@ -54,6 +55,7 @@
     distance: number;
     score: number;
     rank: number;
+    noPaint?: boolean;
   }> = [];
   let myResult: (typeof rankings)[number] | undefined;
 
@@ -179,14 +181,23 @@
       submittedColor = "";
     }));
 
-    // M21: restore the reconnecting player's in-flight mix (sent with the
-    // round-state sync) without wiping their work.
-    unsubs.push(room.onMessage("color_mix_sync", (msg: { mix: { red: number; yellow: number; blue: number; white: number; black: number } }) => {
+    // M21 / G40-1: restore the reconnecting player's mix AND whether it was
+    // already locked in (sent with the round-state sync), so a refresh
+    // neither wipes their work nor lets them "submit" again.
+    unsubs.push(room.onMessage("color_mix_sync", (msg: {
+      mix: { red: number; yellow: number; blue: number; white: number; black: number };
+      submitted?: boolean;
+      mixRGB?: [number, number, number] | null;
+    }) => {
       red = msg.mix.red;
       yellow = msg.mix.yellow;
       blue = msg.mix.blue;
       white = msg.mix.white;
       black = msg.mix.black;
+      if (msg.submitted) {
+        submitted = true;
+        if (msg.mixRGB) submittedColor = `rgb(${msg.mixRGB[0]},${msg.mixRGB[1]},${msg.mixRGB[2]})`;
+      }
     }));
 
     unsubs.push(room.onMessage("submit_confirmed", (msg: { mixRGB: [number, number, number] }) => {
@@ -198,11 +209,12 @@
       totalPlayers = msg.total;
     }));
 
-    unsubs.push(room.onMessage("round_results", (msg: { rankings: typeof rankings }) => {
+    unsubs.push(room.onMessage("round_results", (msg: { rankings: typeof rankings; targetRGB?: [number, number, number] }) => {
       rankings = msg.rankings;
+      if (msg.targetRGB) targetRGB = msg.targetRGB;
       showResults = true;
-      const myResult = rankings.find((r) => r.playerId === me?.id);
-      myRank = myResult?.rank ?? 0;
+      const result = rankings.find((r) => r.playerId === me?.id);
+      myRank = result?.rank ?? 0;
     }));
 
     return () => {
@@ -302,7 +314,11 @@
       {#if myResult}
         <div class="text-center">
           <p class="text-3xl font-black text-amber-400">+{myResult.score}</p>
-          <p class="text-xs text-app-muted">Distance: {Math.round(myResult.distance * 10) / 10}</p>
+          {#if myResult.noPaint}
+            <p class="text-xs text-app-muted">No paint added — a blank canvas scores nothing</p>
+          {:else}
+            <p class="text-xs text-app-muted">Distance: {Math.round(myResult.distance * 10) / 10}</p>
+          {/if}
         </div>
       {/if}
     </div>
@@ -356,16 +372,14 @@
       <!-- Submit button -->
       {#if !submitted}
         <button
-          class="mt-2 w-full py-3 rounded-xl font-bold text-lg
-            bg-gradient-to-r from-pink-600 to-purple-600 text-app-primary
-            active:scale-95 transition-transform"
+          class="btn btn-primary btn-lg btn-block mt-2"
           on:click={handleSubmit}
           data-testid="submit-button"
         >
           Submit Mix
         </button>
       {:else}
-        <div class="mt-2 w-full py-3 rounded-xl text-center font-bold text-lg bg-app-surface-alt text-green-400">
+        <div class="mt-2 w-full py-3 rounded-xl text-center font-bold text-lg bg-app-surface-alt border border-app text-green-400" role="status">
           Submitted! Waiting for results...
         </div>
       {/if}

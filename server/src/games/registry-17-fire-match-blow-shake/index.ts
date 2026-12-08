@@ -11,6 +11,17 @@ const UPDATE_HEARTBEAT_MS = 1000;
 /** M37: grace period before a permission-locked stage is auto-skipped. */
 const PERMISSION_SKIP_GRACE_MS = 10_000;
 
+/** G17-1: sensors a phone can report as unusable mid-game. */
+type FireSensor = "mic" | "motion";
+
+type PlayerRoundResult = {
+  playerId: string;
+  finished: boolean;
+  stagesCompleted: number;
+  totalContribution: number;
+  finishedAt: number;
+};
+
 /**
  * The four sequential stages of the fire game.
  * Each player progresses through these independently.
@@ -104,17 +115,29 @@ export default class FireMatchBlowShakeGame extends BaseGame {
   private playerProgress = new Map<string, PlayerProgress>();
 
   /** Per-round results for scoring. */
-  private roundResults = new Map<
-    number,
-    { playerResults: { playerId: string; finished: boolean; stagesCompleted: number; totalContribution: number; finishedAt: number }[] }
-  >();
+  private roundResults = new Map<number, { playerResults: PlayerRoundResult[] }>();
 
   /** The single game timer interval. */
   private updateTimer: ReturnType<typeof setInterval> | null = null;
   private roundResolve: (() => void) | null = null;
   private roundEndAt = 0;
-  /** The round the safety-net timer belongs to (see runRound). */
+  /** The round the safety-net timer belongs to (see runRound). GX-05: a
+   * monotonically increasing sequence, not the round number — the practice
+   * round and round 1 both run as `runRound(1)`, so the practice round's
+   * stale safety net used to end the real round 1 early. */
   private activeRound = 0;
+  private roundSeq = 0;
+  /** Per-stage targets of the current round (index = stage). */
+  private stageTargets: number[] = [];
+  /** G17-2: bracket mode — only the current wave's heat players take part. */
+  private waveParticipants: Set<string> | null = null;
+  /** G17-1: sensors each phone reported as unusable this game (e.g. iOS
+   * motion permission lost on a mid-game refresh while PlayerState still
+   * says "granted"). Treated like a missing permission → auto-skip. */
+  private sensorUnavailable = new Map<string, Set<FireSensor>>();
+  /** `fire_round_end` payload once the round ended (resync during the
+   * post-round hold shows the result instead of a live round). */
+  private lastRoundEnd: unknown = null;
   private updateDirty = false;
   private lastUpdateBroadcastAt = 0;
 
@@ -136,7 +159,7 @@ export default class FireMatchBlowShakeGame extends BaseGame {
       p.isEliminated = false;
     }
 
-    this.bracketSeed = stringSeed(`${this.room.state.roomCode}:bracket`);
+    this.bracketSeed = stringSeed(`${this.seedPrefix}:bracket`);
 
     // If bracket mode, build the fixed-tree bracket (§3.5)
     if (this.room.state.gameConfig.matchMode === "1v1_bracket") {
@@ -175,7 +198,17 @@ export default class FireMatchBlowShakeGame extends BaseGame {
     await this.runBracketWaves({
       runWave: async (waveIndex, heats) => {
         const waveRoundNum = waveIndex + 1;
-        await this.runRound(waveRoundNum);
+        // G17-2: players with no heat in this wave (byes / later waves) and
+        // bracket-eliminated players sit the wave out instead of playing
+        // (and scoring) alongside it.
+        this.waveParticipants = new Set(
+          heats.flatMap((h) => [...h.playerIds].filter((id): id is string => !!id)),
+        );
+        try {
+          await this.runRound(waveRoundNum);
+        } finally {
+          this.waveParticipants = null;
+        }
         this.scoreRound(waveRoundNum);
 
         const finishersByHeat = new Map<string, Finisher[]>();
@@ -207,23 +240,36 @@ export default class FireMatchBlowShakeGame extends BaseGame {
   }
 
   protected override async runRound(round: number): Promise<void> {
-    const players = this._activePlayers();
+    // GX-03/GX-05: reset per-round state synchronously, before any await, so
+    // a resync never replays the previous (or practice) round and a stale
+    // practice result can't be scored as round 1.
+    const seq = ++this.roundSeq;
+    this.activeRound = seq;
+    this.playerProgress.clear();
+    this.roundResults.delete(round);
+    this.lastRoundStart = null;
+    this.lastRoundEnd = null;
+    this.roundResolve = null;
+    if (this.updateTimer) {
+      clearInterval(this.updateTimer);
+      this.updateTimer = null;
+    }
+
+    const participants = this.waveParticipants;
+    const players = this._activePlayers().filter((p) => !participants || participants.has(p.id));
     if (players.length < 1) {
-      this.broadcast("fire_timeout", { reason: "No active players" });
+      // (GX-11: the old `fire_timeout` broadcast had no listener.)
       return;
     }
-    // Tracks which round the safety-net timeout is scoped to (see runRound's
-    // safety net guard — a stale timer must not end the NEXT round).
-    this.activeRound = round;
 
     // Compute per-stage targets for this round.
     const stageTargets = STAGE_ORDER.map((stage) => {
       const cfg = STAGE_CONFIGS[stage];
       return Math.round(cfg.baseTarget + (round - 1) * cfg.perRound);
     });
+    this.stageTargets = stageTargets;
 
     // Initialize per-player progress.
-    this.playerProgress.clear();
     for (const p of players) {
       this.playerProgress.set(p.id, {
         stageIndex: 0,
@@ -296,11 +342,11 @@ export default class FireMatchBlowShakeGame extends BaseGame {
       // round — so an early-finished round N's stale net used to fire mid-round
       // N+1, call _endRound(N) on N+1's progress, resolve N+1's promise early,
       // and leave N+1 with no points (scoreRound found no roundResults entry).
-      // Guard on the round it belongs to so a stale net is a no-op.
-      const safetyRound = round;
+      // Guard on the round SEQUENCE it belongs to so a stale net is a no-op
+      // (GX-05: practice and round 1 share the round number 1).
       this.delay(totalDurationMs + 2000).then(() => {
-        if (this.roundResolve && this.activeRound === safetyRound) {
-          this._endRound(safetyRound, false);
+        if (this.roundResolve && this.activeRound === seq) {
+          this._endRound(round, false);
         }
       });
     });
@@ -369,16 +415,24 @@ export default class FireMatchBlowShakeGame extends BaseGame {
   override handleInput(client: Client, data: unknown): void {
     if (this.room.state.phase !== "in_round") return;
 
+    if (!data || typeof data !== "object") return;
     const input = data as {
-      action?: string;
-      power?: number;
-      magnitude?: number;
-      amplitude?: number;
+      action?: unknown;
+      power?: unknown;
+      magnitude?: unknown;
+      amplitude?: unknown;
+      sensor?: unknown;
+      available?: unknown;
     };
-    if (!input?.action) return;
+    if (typeof input.action !== "string") return;
 
     const player = this.room.state.players.get(client.sessionId);
     if (!player || !player.isConnected || player.isEliminated) return;
+
+    if (input.action === "fire_sensor_status") {
+      this._handleSensorStatus(client.sessionId, input.sensor, input.available);
+      return;
+    }
 
     const pp = this.playerProgress.get(client.sessionId);
     if (!pp || pp.finished) return;
@@ -393,6 +447,9 @@ export default class FireMatchBlowShakeGame extends BaseGame {
     if (!cfg.actions.includes(input.action)) return;
     if (stage === "blow" && !this.hasMicPermission(player)) return;
     if (stage === "shake" && !this.hasMotionPermission(player)) return;
+    // Real sensor input proves the sensor works again.
+    if (stage === "blow") this.sensorUnavailable.get(client.sessionId)?.delete("mic");
+    if (stage === "shake") this.sensorUnavailable.get(client.sessionId)?.delete("motion");
 
     let gain = 0;
 
@@ -431,45 +488,72 @@ export default class FireMatchBlowShakeGame extends BaseGame {
       : pp.current >= pp.target;
 
     if (completed) {
-      // Send per-player stage completion.
-      this.send(client.sessionId, "fire_player_stage_complete", {
-        stage,
-        stageIndex: stageIdx,
-      });
-      // Also broadcast so TV can update.
-      this.broadcast("fire_player_advanced", {
-        playerId: client.sessionId,
-        playerName: player.name,
-        completedStage: stage,
-        completedStageIndex: stageIdx,
-        newStageIndex: stageIdx + 1,
-        newStage: stageIdx + 1 < STAGE_ORDER.length ? STAGE_ORDER[stageIdx + 1] : null,
-      });
-
-      // Advance to next stage.
-      pp.stageIndex = stageIdx + 1;
-      pp.current = 0;
-      pp.stageEnteredAt = Date.now();
-
-      if (pp.stageIndex >= STAGE_ORDER.length) {
-        // Player finished all stages!
-        pp.finished = true;
-        pp.finishedAt = Date.now();
-        this.send(client.sessionId, "fire_player_finished", {});
-        this.broadcast("fire_player_done", {
-          playerId: client.sessionId,
-          playerName: player.name,
-        });
-      } else {
-        // Set target for next stage — we need the stageTargets. Compute inline.
-        const round = this.room.state.isPracticeRound
-          ? 1
-          : Math.max(1, this.room.state.currentRound);
-        const nextStage = STAGE_ORDER[pp.stageIndex];
-        const nextCfg = STAGE_CONFIGS[nextStage];
-        pp.target = Math.round(nextCfg.baseTarget + (round - 1) * nextCfg.perRound);
-      }
+      this._advanceStage(client.sessionId, pp);
     }
+  }
+
+  /**
+   * G17-1: a phone reports a sensor it can't use (or that works again).
+   * Unusable sensors count as a missing permission, so the M37 grace
+   * auto-skip moves the player on instead of leaving them stuck all round.
+   */
+  private _handleSensorStatus(playerId: string, sensor: unknown, available: unknown): void {
+    if (sensor !== "mic" && sensor !== "motion") return;
+    if (typeof available !== "boolean") return;
+    let set = this.sensorUnavailable.get(playerId);
+    if (available) {
+      set?.delete(sensor);
+      return;
+    }
+    if (!set) {
+      set = new Set();
+      this.sensorUnavailable.set(playerId, set);
+    }
+    set.add(sensor);
+  }
+
+  /** True when the player can't provide input for `stage`. */
+  private _isStageBlocked(playerId: string, stage: FireStage): boolean {
+    const player = this.room.state.players.get(playerId);
+    const unavailable = this.sensorUnavailable.get(playerId);
+    if (stage === "blow") return !this.hasMicPermission(player) || !!unavailable?.has("mic");
+    if (stage === "shake") return !this.hasMotionPermission(player) || !!unavailable?.has("motion");
+    return false;
+  }
+
+  /**
+   * Complete the player's current stage and move them on. Shared by real
+   * completions and the M37 auto-skip. (GX-11: the `fire_player_advanced` /
+   * `fire_player_done` broadcasts had no listener — `fire_update` already
+   * carries every player's stage to the TV.)
+   */
+  private _advanceStage(playerId: string, pp: PlayerProgress): void {
+    const stageIdx = pp.stageIndex;
+    const stage = STAGE_ORDER[stageIdx];
+    if (!stage) return;
+
+    this.send(playerId, "fire_player_stage_complete", { stage, stageIndex: stageIdx });
+
+    pp.stageIndex = stageIdx + 1;
+    pp.current = 0;
+    pp.stageEnteredAt = Date.now();
+    this.updateDirty = true;
+
+    if (pp.stageIndex >= STAGE_ORDER.length) {
+      pp.finished = true;
+      pp.finishedAt = Date.now();
+      this.send(playerId, "fire_player_finished", {});
+    } else {
+      pp.target = this._stageTarget(pp.stageIndex);
+    }
+  }
+
+  private _stageTarget(stageIndex: number): number {
+    const fromRound = this.stageTargets[stageIndex];
+    if (typeof fromRound === "number") return fromRound;
+    const round = this.room.state.isPracticeRound ? 1 : Math.max(1, this.room.state.currentRound);
+    const cfg = STAGE_CONFIGS[STAGE_ORDER[stageIndex]];
+    return Math.round(cfg.baseTarget + (round - 1) * cfg.perRound);
   }
 
   /**
@@ -479,41 +563,7 @@ export default class FireMatchBlowShakeGame extends BaseGame {
    * sync.
    */
   private _autoAdvanceStage(playerId: string, pp: PlayerProgress): void {
-    const stageIdx = pp.stageIndex;
-    const stage = STAGE_ORDER[stageIdx];
-    if (!stage) return;
-    const player = this.room.state.players.get(playerId);
-
-    this.send(playerId, "fire_player_stage_complete", { stage, stageIndex: stageIdx });
-    this.broadcast("fire_player_advanced", {
-      playerId,
-      playerName: player?.name ?? "???",
-      completedStage: stage,
-      completedStageIndex: stageIdx,
-      newStageIndex: stageIdx + 1,
-      newStage: stageIdx + 1 < STAGE_ORDER.length ? STAGE_ORDER[stageIdx + 1] : null,
-    });
-
-    pp.stageIndex = stageIdx + 1;
-    pp.current = 0;
-    pp.stageEnteredAt = Date.now();
-
-    if (pp.stageIndex >= STAGE_ORDER.length) {
-      pp.finished = true;
-      pp.finishedAt = Date.now();
-      this.send(playerId, "fire_player_finished", {});
-      this.broadcast("fire_player_done", {
-        playerId,
-        playerName: player?.name ?? "???",
-      });
-    } else {
-      const round = this.room.state.isPracticeRound
-        ? 1
-        : Math.max(1, this.room.state.currentRound);
-      const nextStage = STAGE_ORDER[pp.stageIndex];
-      const nextCfg = STAGE_CONFIGS[nextStage];
-      pp.target = Math.round(nextCfg.baseTarget + (round - 1) * nextCfg.perRound);
-    }
+    this._advanceStage(playerId, pp);
   }
 
   override teardown(): void {
@@ -528,6 +578,9 @@ export default class FireMatchBlowShakeGame extends BaseGame {
     this.roundResults.clear();
     this.roundResolve = null;
     this.lastRoundStart = null;
+    this.lastRoundEnd = null;
+    this.waveParticipants = null;
+    this.sensorUnavailable.clear();
   }
 
   override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
@@ -536,6 +589,21 @@ export default class FireMatchBlowShakeGame extends BaseGame {
       this.playerProgress.delete(oldId);
       this.playerProgress.set(newId, pp);
     }
+    // GX-08: the bracket wave's participant list and the stored round results
+    // (scored after the round's 2 s post-round hold) also hold session ids —
+    // a refresh in that window used to forfeit the player's points / heat.
+    if (this.waveParticipants?.delete(oldId)) this.waveParticipants.add(newId);
+    for (const result of this.roundResults.values()) {
+      for (const pr of result.playerResults) {
+        if (pr.playerId === oldId) pr.playerId = newId;
+      }
+    }
+    // A refreshed phone re-reports its sensors on mount.
+    this.sensorUnavailable.delete(oldId);
+  }
+
+  override onPlayerDropped(sessionId: string): void {
+    this.sensorUnavailable.delete(sessionId);
   }
 
   /**
@@ -543,6 +611,8 @@ export default class FireMatchBlowShakeGame extends BaseGame {
    * that refreshed mid-round leaves "waiting" and resumes its stage.
    */
   override sendRoundStateSync(client: Client): void {
+    // GX-02: the payloads are the shared broadcasts, so a TV (pushed by the
+    // room on a mid-round join) gets the same snapshot as a phone.
     if (this.room.state.phase !== "in_round" || !this.lastRoundStart) return;
 
     const players = [...this.playerProgress.entries()].map(([pid, pp]) => {
@@ -571,6 +641,9 @@ export default class FireMatchBlowShakeGame extends BaseGame {
       serverTimestamp: this.lastRoundStart.serverTimestamp,
       players,
     });
+    // The round already ended (2 s post-round hold): show the result, not a
+    // live round.
+    if (this.lastRoundEnd) client.send("fire_round_end", this.lastRoundEnd);
   }
 
   // ── Internal helpers ──────────────────────────────────────────────────────
@@ -639,10 +712,7 @@ export default class FireMatchBlowShakeGame extends BaseGame {
       if (pp.finished) continue;
       const stage = pp.stageIndex < STAGE_ORDER.length ? STAGE_ORDER[pp.stageIndex] : null;
       if (!stage) continue;
-      const player = this.room.state.players.get(pid);
-      const blocked =
-        (stage === "blow" && !this.hasMicPermission(player)) ||
-        (stage === "shake" && !this.hasMotionPermission(player));
+      const blocked = this._isStageBlocked(pid, stage);
       if (blocked && now - pp.stageEnteredAt >= PERMISSION_SKIP_GRACE_MS) {
         this._autoAdvanceStage(pid, pp);
         this.updateDirty = true;
@@ -694,7 +764,7 @@ export default class FireMatchBlowShakeGame extends BaseGame {
 
     this.roundResults.set(round, { playerResults });
 
-    this.broadcast("fire_round_end", {
+    const roundEndPayload = {
       allFinished,
       playerResults: playerResults.map((pr) => {
         const player = this.room.state.players.get(pr.playerId);
@@ -703,7 +773,9 @@ export default class FireMatchBlowShakeGame extends BaseGame {
           playerName: player?.name ?? "???",
         };
       }),
-    });
+    };
+    this.lastRoundEnd = roundEndPayload;
+    this.broadcast("fire_round_end", roundEndPayload);
 
     if (this.roundResolve) {
       this.roundResolve();

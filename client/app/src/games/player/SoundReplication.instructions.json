@@ -13,7 +13,7 @@
       },
       {
         "heading": "Listen Up!",
-        "body": "A target sound plays for everyone to hear. Listen closely because you will need to replicate it.",
+        "body": "A target sound plays for everyone to hear: on the TV, or on your phones if there is no TV. Listen closely because you will need to replicate it.",
         "bgClass": "bg-gradient-to-br from-cyan-900 via-teal-900 to-blue-900",
         "headingColor": "text-cyan-300",
         "bodyColor": "text-cyan-100",
@@ -31,7 +31,7 @@
       },
       {
         "heading": "Get Scored!",
-        "body": "Your recording is analyzed for similarity. Closer matches earn more points.",
+        "body": "Your recording is analyzed for similarity. Closer matches earn more points, but no recording means no points.",
         "bgClass": "bg-gradient-to-br from-emerald-900 via-green-900 to-teal-900",
         "headingColor": "text-emerald-300",
         "bodyColor": "text-emerald-100",

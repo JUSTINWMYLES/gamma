@@ -10,42 +10,52 @@
  *   pixel mask that tracks how much fur has been removed.
  * • Off-target swipes (outside the yak bounds) nudge the yak — translating
  *   and slightly rotating it — making the shave area harder to hit.
- * • Consecutive on-target swipes build a combo multiplier.
+ * • Consecutive on-target STROKES (finger-down gestures) build a combo
+ *   multiplier; a miss resets it.
  * • After 20 s the round ends; the server computes each player's shaved %
  *   and assigns a score + letter rank.
+ * • The yak has two fur shells — body and head — each a full UV texture on
+ *   the phone. The server keeps one mask per shell; the head mask is half
+ *   resolution so its weight (~20 %) matches its share of the yak's surface.
  *
  * Swipe protocol (client → server)
  * ─────────────────────────────────
  * {
- *   action : "swipe",
- *   x1, y1 : swipe start in yak-canvas coordinates (0–YAK_W, 0–YAK_H)
- *   x2, y2 : swipe end   in yak-canvas coordinates
- *   onTarget: boolean   — true if both endpoints are inside the yak bounds
- *                         (client performs hit-test, server validates loosely)
+ *   action  : "swipe",
+ *   strokeId: number   — constant for one finger-down gesture; combo and hits
+ *                        count once per stroke, not once per message (G19-1)
+ *   part    : "body" | "head" — which fur shell the points are on (G19-3)
+ *   points  : number[] — flattened [x0,y0, x1,y1, …] polyline (2–32 points)
+ *                        in yak-canvas coordinates (0–YAK_W, 0–YAK_H). The
+ *                        phone batches its per-frame samples into ≤ 20 msg/s
+ *                        so 90–120 Hz displays stay under the room's 60 msg/s
+ *                        limit (G19-1).
+ *   x1,y1,x2,y2        — legacy single-segment form (still accepted)
+ *   onTarget: boolean  — true while the stroke is on the fur
  * }
  *
- * Broadcast messages (server → all clients)
- * ──────────────────────────────────────────
- * "yak_nudge"    { playerId, dx, dy, dRotation }
- * "round_result" { results: RoundResult[], rankings: {playerId, rank, score}[] }
+ * Messages (server → clients)
+ * ───────────────────────────
+ * "yak_round_start"    { round, participantIds, bracket } → everyone; phones
+ *                      not in participantIds sit the round out (G19-2)
+ * "shave_update"       HUD stats + yak pose → the swiping phone
+ * "yak_nudge"          { dx, dy, dRotation, yakOffsetX, yakOffsetY, yakRotation }
+ *                      → the swiping phone (yakRotation is ABSOLUTE)
+ * "shave_progress_all" { players } every 500 ms while dirty → displays
  */
 
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
 import { buildFixedBracket, type Finisher } from "../../utils/bracket";
-import { rankWithTies, pickTopN } from "../../utils/ranking";
+import { pickTopN } from "../../utils/ranking";
 import { stringSeed } from "../../utils/rng";
-import { Heat } from "../../schema/BracketState";
 import {
-  createYakMask,
+  createFullMask,
   applySwipe,
   computeShavedPercentFromCounts,
   computeScore,
-  buildRoundResult,
-  rankLeaderboard,
-  assignRank,
+  SHAVE_RADIUS,
   YakMask,
-  RoundResult,
 } from "./shavedPercent";
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -61,34 +71,62 @@ export const YAK_H = 280;
 const NUDGE_PX = 18;
 /** Max rotation delta per off-target swipe (radians). */
 const NUDGE_ROT = 0.12;
-/** How many on-target swipes to max out the combo. */
+/** How many on-target strokes to max out the combo. */
 const COMBO_MAX_CAP = 10;
+/**
+ * G19-1: minimum gap between two combo steps. Two real finger-down gestures
+ * can't happen this fast, so a client that invents a new strokeId per message
+ * still can't farm the combo.
+ */
+const MIN_COMBO_STEP_MS = 120;
+/** Head fur mask resolution relative to the body (area weighting, G19-3). */
+const HEAD_SCALE = 0.5;
+/** Max points accepted in one batched swipe message. */
+const MAX_PATH_POINTS = 32;
+/**
+ * Consecutive points further apart than this (yak px) are not shaved: on a
+ * sphere's UV texture that's a seam wrap (u 0.99 → 0.01), not a real stroke.
+ */
+const MAX_SEGMENT_PX = 150;
 
-// ── Input type ──────────────────────────────────────────────────────────────
+type YakPart = "body" | "head";
 
-interface SwipeInput {
-  action: "swipe";
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-  onTarget: boolean;
+interface Point {
+  x: number;
+  y: number;
 }
 
 // ── Per-player round state ──────────────────────────────────────────────────
 
 interface PlayerRound {
+  /** Body fur shell (full YAK_W × YAK_H UV texture). */
   mask: YakMask;
+  /** Head fur shell (half-resolution UV texture). */
+  headMask: YakMask;
   shavedCells: number;
+  headShavedCells: number;
   hits: number;
   misses: number;
   combo: number;
   comboMax: number;
+  /** strokeId of the last swipe message (null = legacy message, no id). */
+  lastStrokeId: number | null;
+  /** Date.now() of the last combo step (MIN_COMBO_STEP_MS guard). */
+  lastComboAt: number;
+  /** Stable per-player colour slot for the TV (G19-3: not the sort order). */
+  slot: number;
   /** Current yak offset (pixels, broadcast to client). */
   yakOffsetX: number;
   yakOffsetY: number;
   /** Current yak rotation (radians, broadcast to client). */
   yakRotation: number;
+}
+
+/** Snapshot of the current round's line-up, replayed on resync. */
+interface YakRoundStart {
+  round: number;
+  participantIds: string[];
+  bracket: { wave: number; totalWaves: number } | null;
 }
 
 // ── Game class ──────────────────────────────────────────────────────────────
@@ -124,6 +162,17 @@ export default class ShaveYakGame extends BaseGame {
   /** Seed for bracket randomization. */
   private bracketSeed = 0;
 
+  /**
+   * G19-2: in bracket mode, the current wave's heat players. Only they get a
+   * yak (and bank points); bye/eliminated players sit the wave out.
+   */
+  private waveParticipants: Set<string> | null = null;
+  private waveInfo: { wave: number; totalWaves: number } | null = null;
+  /** Line-up of the round in progress (null between rounds). */
+  private roundStart: YakRoundStart | null = null;
+  /** True from runRound's start until the round timer fires. */
+  private roundLive = false;
+
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
   protected override async onLoad(): Promise<void> {
@@ -134,7 +183,7 @@ export default class ShaveYakGame extends BaseGame {
 
     // S53: deterministic per-session bracket seed (room code) instead of
     // Date.now(), so bracket draws are reproducible/auditable.
-    this.bracketSeed = stringSeed(`${this.room.state.roomCode}:bracket`);
+    this.bracketSeed = stringSeed(`${this.seedPrefix}:bracket`);
 
     // If bracket mode, build the fixed-tree bracket (§3.5)
     if (this.room.state.gameConfig.matchMode === "1v1_bracket") {
@@ -173,7 +222,17 @@ export default class ShaveYakGame extends BaseGame {
     await this.runBracketWaves({
       runWave: async (waveIndex, heats) => {
         const waveRoundNum = waveIndex + 1;
-        await this.runRound(waveRoundNum);
+        // G19-2: only this wave's heat players shave and bank points.
+        const participants = new Set<string>();
+        for (const h of heats) for (const id of h.playerIds) if (id) participants.add(id);
+        this.waveParticipants = participants;
+        this.waveInfo = { wave: waveIndex + 1, totalWaves: bracket.totalWaves };
+        try {
+          await this.runRound(waveRoundNum);
+        } finally {
+          this.waveParticipants = null;
+          this.waveInfo = null;
+        }
         this.scoreRound(waveRoundNum);
 
         const finishersByHeat = new Map<string, Finisher[]>();
@@ -200,27 +259,33 @@ export default class ShaveYakGame extends BaseGame {
     await this.delay(6000);
   }
 
-  protected override async runRound(_round: number): Promise<void> {
+  protected override async runRound(round: number): Promise<void> {
     this.playerRounds.clear();
     this._clearProgressInterval();
+    if (this.roundTimer) {
+      clearTimeout(this.roundTimer);
+      this.roundTimer = null;
+    }
     this.progressDirty = true;
 
-    // Initialise a fresh fur mask for each player
+    // Initialise fresh fur masks for each player in this round. The colour
+    // slot is the player's position in the room roster, so it stays the same
+    // across bracket waves and doesn't follow the TV's sort order.
+    let rosterIndex = 0;
     for (const p of this.room.state.players.values()) {
+      const slot = rosterIndex++;
       if (!this.isPlayerActive(p)) continue;
-      const mask = createYakMask(YAK_W, YAK_H);
-      this.playerRounds.set(p.id, {
-        mask,
-        shavedCells: 0,
-        hits: 0,
-        misses: 0,
-        combo: 0,
-        comboMax: 0,
-        yakOffsetX: 0,
-        yakOffsetY: 0,
-        yakRotation: 0,
-      });
+      if (this.waveParticipants && !this.waveParticipants.has(p.id)) continue;
+      this.playerRounds.set(p.id, this._newPlayerRound(slot));
     }
+
+    this.roundStart = {
+      round,
+      participantIds: [...this.playerRounds.keys()],
+      bracket: this.waveInfo ? { ...this.waveInfo } : null,
+    };
+    this.roundLive = true;
+    this.broadcast("yak_round_start", this.roundStart);
 
     const timeSecs = this.room.state.gameConfig.timeLimitSecs ?? DEFAULT_ROUND_TIME_SECS;
     // Bracket mode drives waves via runRound() directly, bypassing
@@ -241,39 +306,15 @@ export default class ShaveYakGame extends BaseGame {
   }
 
   protected override scoreRound(_round: number): void {
-    const results: RoundResult[] = [];
-
+    // Only players who had a yak this round (in bracket mode: this wave's heat
+    // players) bank points. GX-11: the old `round_result` broadcast is gone —
+    // no client listened to it (the round_end/scoreboard screens read scores
+    // from state).
     for (const [playerId, pr] of this.playerRounds) {
-      const result = buildRoundResult(playerId, pr.mask, pr.hits, pr.misses, pr.comboMax);
-      results.push(result);
-
-      // Apply score to the persistent player state
+      const pct = this._computeLiveShavedPercent(pr);
       const player = this.room.state.players.get(playerId);
-      if (player) {
-        player.score += result.score;
-      }
+      if (player) player.score += computeScore(pct, pr.comboMax);
     }
-
-    const ranked = rankLeaderboard(results);
-    // Tie-aware placement: equal scores share a place (S10), instead of the
-    // previous strict `i + 1` that gave tied players fake distinct places.
-    const placeSlots = rankWithTies(ranked, (r) => r.score);
-    const placeByPlayer = new Map<string, number>();
-    for (const slot of placeSlots) placeByPlayer.set(slot.item.playerId, slot.rank);
-
-    const rankings = ranked.map((r) => ({
-      place: placeByPlayer.get(r.playerId) ?? 1,
-      playerId: r.playerId,
-      playerName: this.room.state.players.get(r.playerId)?.name ?? r.playerId,
-      rank: assignRank(r.shavedPercent),
-      shavedPercent: r.shavedPercent,
-      score: r.score,
-      hits: r.hits,
-      misses: r.misses,
-      comboMax: r.comboMax,
-    }));
-
-    this.broadcast("round_result", { results, rankings });
   }
 
   private async _runBracketPracticeRound(): Promise<void> {
@@ -296,56 +337,69 @@ export default class ShaveYakGame extends BaseGame {
   }
 
   override handleInput(client: Client, data: unknown): void {
-    if (this.room.state.phase !== "in_round") return;
+    if (this.room.state.phase !== "in_round" || !this.roundLive) return;
 
     const pr = this.playerRounds.get(client.sessionId);
     if (!pr) return;
 
-    const input = data as SwipeInput;
+    if (!data || typeof data !== "object") return;
+    const input = data as Record<string, unknown>;
     if (input.action !== "swipe") return;
 
-    const { x1, y1, x2, y2, onTarget } = input;
+    const points = this._parsePoints(input);
+    if (!points) return;
+    const part: YakPart = input.part === "head" ? "head" : "body";
+    const strokeId =
+      typeof input.strokeId === "number" && Number.isFinite(input.strokeId) ? input.strokeId : null;
+    const first = points[0];
+    const last = points[points.length - 1];
 
-    if (
-      typeof x1 !== "number" || typeof y1 !== "number" ||
-      typeof x2 !== "number" || typeof y2 !== "number" ||
-      !Number.isFinite(x1) || !Number.isFinite(y1) ||
-      !Number.isFinite(x2) || !Number.isFinite(y2)
-    ) return;
+    const inBounds = points.every((p) => p.x >= 0 && p.x <= YAK_W && p.y >= 0 && p.y <= YAK_H);
+    if (input.onTarget !== true || !inBounds) {
+      // Off-target (or claimed on-target but out of bounds) → miss.
+      pr.lastStrokeId = strokeId;
+      this._handleMiss(client, pr, first.x, first.y, last.x, last.y);
+      return;
+    }
 
-    if (onTarget) {
-      // Validate the swipe coordinates are at least partially in bounds (loose check)
-      const inBounds =
-        x1 >= 0 && x1 <= YAK_W && y1 >= 0 && y1 <= YAK_H &&
-        x2 >= 0 && x2 <= YAK_W && y2 >= 0 && y2 <= YAK_H;
+    // G19-3: shave the shell the phone actually erased (head is half-res).
+    const scale = part === "head" ? HEAD_SCALE : 1;
+    const mask = part === "head" ? pr.headMask : pr.mask;
+    let newlyShaved = 0;
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1];
+      const b = points[i];
+      if (Math.hypot(b.x - a.x, b.y - a.y) > MAX_SEGMENT_PX) continue;
+      newlyShaved += applySwipe(
+        mask,
+        { x: a.x * scale, y: a.y * scale },
+        { x: b.x * scale, y: b.y * scale },
+        SHAVE_RADIUS * scale,
+      );
+    }
+    if (part === "head") {
+      pr.headShavedCells = Math.min(pr.headMask.totalFurCells, pr.headShavedCells + newlyShaved);
+    } else {
+      pr.shavedCells = Math.min(pr.mask.totalFurCells, pr.shavedCells + newlyShaved);
+    }
 
-      if (inBounds) {
-        const newlyShaved = applySwipe(pr.mask, { x: x1, y: y1 }, { x: x2, y: y2 });
-        pr.shavedCells = Math.min(pr.mask.totalFurCells, pr.shavedCells + newlyShaved);
-        pr.hits++;
+    // G19-1: one stroke = one hit / combo step, however many messages (or
+    // frames) it spans. Legacy messages without a strokeId count as their own
+    // stroke, still rate-limited by MIN_COMBO_STEP_MS.
+    if (strokeId === null || strokeId !== pr.lastStrokeId) {
+      pr.lastStrokeId = strokeId;
+      pr.hits++;
+      const now = Date.now();
+      if (now - pr.lastComboAt >= MIN_COMBO_STEP_MS) {
+        pr.lastComboAt = now;
         pr.combo++;
         pr.comboMax = Math.min(COMBO_MAX_CAP, Math.max(pr.comboMax, pr.combo));
-        this.progressDirty = true;
-
-        // Send live shave percentage update to the individual player
-        const pct = this._computeLiveShavedPercent(pr);
-        const score = computeScore(pct, pr.comboMax);
-        client.send("shave_update", {
-          shavedPercent: pct,
-          score,
-          combo: pr.combo,
-          comboMax: pr.comboMax,
-          yakOffsetX: pr.yakOffsetX,
-          yakOffsetY: pr.yakOffsetY,
-          yakRotation: pr.yakRotation,
-        });
-      } else {
-        // Treat out-of-bounds claimed on-target as a miss
-        this._handleMiss(client, pr, x1, y1, x2, y2);
       }
-    } else {
-      this._handleMiss(client, pr, x1, y1, x2, y2);
     }
+    this.progressDirty = true;
+
+    // Send live shave percentage update to the individual player
+    client.send("shave_update", this._shaveUpdatePayload(pr));
   }
 
   override teardown(): void {
@@ -357,6 +411,10 @@ export default class ShaveYakGame extends BaseGame {
     }
     this.progressDirty = false;
     this.playerRounds.clear();
+    this.waveParticipants = null;
+    this.waveInfo = null;
+    this.roundStart = null;
+    this.roundLive = false;
   }
 
   override onPlayerReconnected(oldId: string, newId: string): void {
@@ -369,27 +427,33 @@ export default class ShaveYakGame extends BaseGame {
       this.playerRounds.delete(oldId);
       this.playerRounds.set(newId, pr);
     }
+    // GX-08: the wave line-up and the cached round-start snapshot too.
+    if (this.waveParticipants?.delete(oldId)) this.waveParticipants.add(newId);
+    if (this.roundStart) {
+      this.roundStart.participantIds = this.roundStart.participantIds.map((id) =>
+        id === oldId ? newId : id,
+      );
+    }
     this._replaceBracketPlayerId(oldId, newId);
   }
 
   /**
-   * M21 (theme #1): re-send the player's current shave progress so a refresh
-   * mid-round resumes their HUD stats (shaved %, score, combo). NOTE: the fur
-   * texture itself is NOT re-synced — onShaveUpdate only sets HUD fields, so a
-   * reconnecting player's yak re-renders with full fur even though the server's
-   * mask retains progress. Restoring the texture would need a mask transfer in
-   * this payload (see Part B diff doc).
+   * Resync snapshot (idempotent). Phones get the round line-up (so a sitting-
+   * out player sees the right screen) plus their HUD stats and yak pose.
+   * GX-02: displays get the line-up and the all-player progress board.
+   * NOTE: the fur texture itself is NOT re-synced — a refreshed phone
+   * re-renders its yak with full fur while the server keeps the progress.
    */
   override sendRoundStateSync(client: Client): void {
-    if (this.room.state.phase !== "in_round") return;
+    if (this.room.state.phase !== "in_round" || !this.roundLive || !this.roundStart) return;
+    client.send("yak_round_start", this.roundStart);
+    if (this.isViewScreenClient(client)) {
+      client.send("shave_progress_all", this._progressSnapshot());
+      return;
+    }
     const pr = this.playerRounds.get(client.sessionId);
     if (!pr) return;
-    const pct = this._computeLiveShavedPercent(pr);
-    client.send("shave_update", {
-      shavedPercent: pct,
-      score: computeScore(pct, pr.comboMax),
-      combo: pr.combo,
-    });
+    client.send("shave_update", this._shaveUpdatePayload(pr));
   }
 
   /** Remap a player's sessionId across all bracket heats/advancers. */
@@ -409,6 +473,65 @@ export default class ShaveYakGame extends BaseGame {
   }
 
   // ── Helpers ────────────────────────────────────────────────────────────────
+
+  private _newPlayerRound(slot: number): PlayerRound {
+    return {
+      mask: createFullMask(YAK_W, YAK_H),
+      headMask: createFullMask(Math.round(YAK_W * HEAD_SCALE), Math.round(YAK_H * HEAD_SCALE)),
+      shavedCells: 0,
+      headShavedCells: 0,
+      hits: 0,
+      misses: 0,
+      combo: 0,
+      comboMax: 0,
+      lastStrokeId: null,
+      lastComboAt: 0,
+      slot,
+      yakOffsetX: 0,
+      yakOffsetY: 0,
+      yakRotation: 0,
+    };
+  }
+
+  /**
+   * Untrusted input → polyline. Accepts `points` (flattened x,y pairs, 2 to
+   * MAX_PATH_POINTS points) or the legacy x1/y1/x2/y2 segment.
+   */
+  private _parsePoints(input: Record<string, unknown>): Point[] | null {
+    const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+    if (input.points !== undefined) {
+      const raw = input.points;
+      if (!Array.isArray(raw) || raw.length < 4 || raw.length % 2 !== 0) return null;
+      if (raw.length > MAX_PATH_POINTS * 2) return null;
+      const pts: Point[] = [];
+      for (let i = 0; i < raw.length; i += 2) {
+        const x: unknown = raw[i];
+        const y: unknown = raw[i + 1];
+        if (!isNum(x) || !isNum(y)) return null;
+        pts.push({ x, y });
+      }
+      return pts;
+    }
+    const { x1, y1, x2, y2 } = input;
+    if (!isNum(x1) || !isNum(y1) || !isNum(x2) || !isNum(y2)) return null;
+    return [
+      { x: x1, y: y1 },
+      { x: x2, y: y2 },
+    ];
+  }
+
+  private _shaveUpdatePayload(pr: PlayerRound) {
+    const pct = this._computeLiveShavedPercent(pr);
+    return {
+      shavedPercent: pct,
+      score: computeScore(pct, pr.comboMax),
+      combo: pr.combo,
+      comboMax: pr.comboMax,
+      yakOffsetX: pr.yakOffsetX,
+      yakOffsetY: pr.yakOffsetY,
+      yakRotation: pr.yakRotation,
+    };
+  }
 
   /**
    * Pick exactly `advanceCount` advancers from a heat, breaking ties at the cut
@@ -485,13 +608,12 @@ export default class ShaveYakGame extends BaseGame {
     });
   }
 
-  /** Broadcast a snapshot of every player's shaving progress to all clients. */
-  private _broadcastProgress(force = false): void {
-    if (!force && !this.progressDirty) return;
-
-    const playerProgress: {
+  /** Every in-round player's shaving progress (TV board payload). */
+  private _progressSnapshot() {
+    const players: {
       playerId: string;
       playerName: string;
+      slot: number;
       shavedPercent: number;
       score: number;
       combo: number;
@@ -501,23 +623,32 @@ export default class ShaveYakGame extends BaseGame {
     for (const [playerId, pr] of this.playerRounds) {
       const player = this.room.state.players.get(playerId);
       const pct = this._computeLiveShavedPercent(pr);
-      const score = computeScore(pct, pr.comboMax);
-      playerProgress.push({
+      players.push({
         playerId,
         playerName: player?.name ?? playerId,
+        slot: pr.slot,
         shavedPercent: pct,
-        score,
+        score: computeScore(pct, pr.comboMax),
         combo: pr.combo,
         comboMax: pr.comboMax,
       });
     }
+    return { players };
+  }
 
-    this.broadcast("shave_progress_all", { players: playerProgress });
+  /** Broadcast a snapshot of every player's shaving progress to all clients. */
+  private _broadcastProgress(force = false): void {
+    if (!force && !this.progressDirty) return;
+    this.broadcast("shave_progress_all", this._progressSnapshot());
     this.progressDirty = false;
   }
 
+  /** Body + head shaved share (head mask is half-res → ~20 % weight). */
   private _computeLiveShavedPercent(pr: PlayerRound): number {
-    return computeShavedPercentFromCounts(pr.mask.totalFurCells, pr.shavedCells);
+    return computeShavedPercentFromCounts(
+      pr.mask.totalFurCells + pr.headMask.totalFurCells,
+      pr.shavedCells + pr.headShavedCells,
+    );
   }
 
   private _clearProgressInterval(): void {
@@ -528,6 +659,7 @@ export default class ShaveYakGame extends BaseGame {
   }
 
   private _endRound(): void {
+    this.roundLive = false;
     this._clearProgressInterval();
     // Send one final progress snapshot before resolving
     this._broadcastProgress(true);

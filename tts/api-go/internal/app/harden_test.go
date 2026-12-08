@@ -321,7 +321,7 @@ func TestUpdatePriorityCASLuaShape(t *testing.T) {
 	mustContain := []string{
 		"'queued'",
 		"'failed_retryable'",
-		"ZSCORE",   // read existing score
+		"ZSCORE", // read existing score
 		"ZADD",
 		"priority",
 	}
@@ -414,5 +414,76 @@ func TestDeleteRoomArtifactsResponseOmitEmpty(t *testing.T) {
 	}
 	if !strings.Contains(string(out2), "\"failedJobIDs\":[\"x\",\"y\"]") {
 		t.Errorf("failedJobIDs missing from %s", out2)
+	}
+}
+
+// --- INF-20: dedup is room-scoped ---
+
+func TestJobContentHashIsRoomScoped(t *testing.T) {
+	t.Parallel()
+	cfg := Config{ModelVersion: "m", SampleMode: "fixed", MaxNewFrames: 375, MP3BitrateKbps: 128}
+	roomA := jobContentHash(cfg, "room-a", "hello", "voice", "en")
+	if got := jobContentHash(cfg, "room-a", "hello", "voice", "en"); got != roomA {
+		t.Error("identical request in the same room must dedup to the same hash")
+	}
+	if got := jobContentHash(cfg, " room-a ", "hello", "voice", " en "); got != roomA {
+		t.Error("room id and locale must be whitespace-normalized")
+	}
+	if got := jobContentHash(cfg, "room-b", "hello", "voice", "en"); got == roomA {
+		t.Error("the same text in another room must NOT share a job (room teardown deletes it)")
+	}
+}
+
+// --- INF-24: deep readiness probe requires auth; bodies are capped ---
+
+func TestReadyzDeepRequiresAuth(t *testing.T) {
+	t.Parallel()
+	gin.SetMode(gin.TestMode)
+	s := &Server{cfg: Config{TTSAPIToken: "tok"}}
+	r := gin.New()
+	r.GET("/readyz", s.handleReadyz)
+
+	req := httptest.NewRequest(http.MethodGet, "/readyz?deep=1", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous deep probe: status=%d want=401", w.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/readyz?deep=1", nil)
+	req.Header.Set("Authorization", "Bearer wrong")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong-token deep probe: status=%d want=401", w.Code)
+	}
+}
+
+func TestLimitRequestBody(t *testing.T) {
+	t.Parallel()
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(limitRequestBody(16))
+	r.POST("/x", func(c *gin.Context) {
+		var body map[string]string
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, body)
+	})
+
+	small := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(`{"a":"b"}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, small)
+	if w.Code != http.StatusOK {
+		t.Fatalf("small body: status=%d want=200", w.Code)
+	}
+
+	big := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(`{"a":"`+strings.Repeat("x", 64)+`"}`))
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, big)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("oversized body: status=%d want=400", w.Code)
 	}
 }

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { createEmptyIconDesign, serializeIconDesign } from "../../client/shared/playerIconDesign";
+import { createEmptyIconDesign, parseIconDesign, serializeIconDesign } from "../../client/shared/playerIconDesign";
 import { GammaRoom } from "../src/rooms/GammaRoom";
+import { initGammaRoomFields } from "./helpers/gammaRoomHarness";
+import { MAX_ICON_DESIGN_STORED_LENGTH, MAX_ICON_TOTAL_POINTS } from "../src/utils/playerIconDesign";
 
 function createRoomHarness(phase: string = "lobby") {
   const handlers = new Map<string, (client: { sessionId: string }, data: any) => void>();
@@ -25,6 +27,7 @@ function createRoomHarness(phase: string = "lobby") {
   // Instance fields normally initialised by the GammaRoom constructor, which
   // Object.create() skips. customize_player now throttles via customizeLastAt.
   room.customizeLastAt = new Map();
+  initGammaRoomFields(room);
 
   room._registerMessages();
 
@@ -55,7 +58,7 @@ function createLargeDesignJson(pointCount: number): string {
 }
 
 describe("GammaRoom player icon customization", () => {
-  it("accepts compact v2 icon JSON from the client and stores legacy sanitized JSON", () => {
+  it("accepts compact v2 icon JSON and stores it compact (SRV-02)", () => {
     const { player, handlers, client } = createRoomHarness();
     const customizePlayer = handlers.get("customize_player");
     const compactDesign = createEmptyIconDesign("#abcdef");
@@ -70,21 +73,8 @@ describe("GammaRoom player icon customization", () => {
         ],
       },
     ];
-    compactDesign.stickers = [
-      {
-        emoji: "🔥",
-        x: 12,
-        y: 34,
-        size: 30,
-      },
-    ];
-    compactDesign.text = {
-      value: "NEWS",
-      color: "#445566",
-      size: 24,
-      x: 60,
-      y: 70,
-    };
+    compactDesign.stickers = [{ emoji: "🔥", x: 12, y: 34, size: 30 }];
+    compactDesign.text = { value: "NEWS", color: "#445566", size: 24, x: 60, y: 70 };
 
     expect(customizePlayer).toBeTypeOf("function");
 
@@ -93,65 +83,75 @@ describe("GammaRoom player icon customization", () => {
       iconDesign: serializeIconDesign(compactDesign),
     });
 
-    const saved = JSON.parse(player.iconDesign);
-
     expect(player.iconBgColor).toBe("#abcdef");
-    expect(saved).toMatchObject({
-      version: 1,
+    // Stored in the compact v2 wire format — no verbose expansion.
+    const raw = JSON.parse(player.iconDesign);
+    expect(raw.v).toBe(2);
+    expect(raw).not.toHaveProperty("strokes");
+    // …and it round-trips through the client parser to the same design.
+    expect(parseIconDesign(player.iconDesign)).toMatchObject({
       bgColor: "#abcdef",
-      strokes: [
-        {
-          color: "#112233",
-          size: 8,
-          points: [
-            { x: 10, y: 20 },
-            { x: 30, y: 40 },
-          ],
-        },
-      ],
-      stickers: [
-        {
-          emoji: "🔥",
-          x: 12,
-          y: 34,
-          size: 30,
-        },
-      ],
-      text: {
-        value: "NEWS",
-        color: "#445566",
-        size: 24,
-        x: 60,
-        y: 70,
-      },
+      strokes: [{ color: "#112233", size: 8, points: [{ x: 10, y: 20 }, { x: 30, y: 40 }] }],
+      stickers: [{ emoji: "🔥", x: 12, y: 34, size: 30 }],
+      text: { value: "NEWS", color: "#445566", size: 24, x: 60, y: 70 },
     });
-    expect(saved).not.toHaveProperty("v");
-    expect(saved).not.toHaveProperty("b");
-    expect(saved).not.toHaveProperty("s");
-    expect(saved).not.toHaveProperty("k");
-    expect(saved).not.toHaveProperty("t");
   });
 
-  it("stores large valid icon JSON without truncating it into invalid JSON", () => {
+  it("caps total points and stored size for large designs (SRV-02)", () => {
     const { player, handlers, client } = createRoomHarness();
     const customizePlayer = handlers.get("customize_player");
-    const largeDesign = createLargeDesignJson(2_100);
-
-    expect(customizePlayer).toBeTypeOf("function");
-    expect(largeDesign.length).toBeGreaterThan(20_000);
-
-    customizePlayer?.(client, {
-      iconBgColor: "#abcdef",
-      iconDesign: largeDesign,
+    const design = createEmptyIconDesign("#123456");
+    for (let s = 0; s < 3; s++) {
+      design.strokes.push({
+        color: "#ffffff",
+        size: 6,
+        points: Array.from({ length: 2_048 }, (_, i) => ({ x: (i * 13 + s) % 100, y: (i * 7) % 100 })),
+      });
+    }
+    const compact = JSON.stringify({
+      v: 2,
+      b: design.bgColor,
+      s: design.strokes.map((st) => [
+        st.color,
+        st.size,
+        st.points.map((p) => (Math.round(p.x * 4) * 401 + Math.round(p.y * 4)).toString(36)).join("."),
+      ]),
     });
 
-    expect(player.iconBgColor).toBe("#abcdef");
-    expect(player.iconDesign.length).toBeGreaterThan(20_000);
+    customizePlayer?.(client, { iconDesign: compact });
 
-    const saved = JSON.parse(player.iconDesign);
-    expect(saved.bgColor).toBe("#123456");
-    expect(saved.strokes).toHaveLength(1);
-    expect(saved.strokes[0]?.points).toHaveLength(2_048);
+    expect(player.iconDesign.length).toBeGreaterThan(0);
+    expect(player.iconDesign.length).toBeLessThanOrEqual(MAX_ICON_DESIGN_STORED_LENGTH);
+    const parsed = parseIconDesign(player.iconDesign);
+    const totalPoints = parsed?.strokes.reduce((n, st) => n + st.points.length, 0) ?? 0;
+    expect(totalPoints).toBe(MAX_ICON_TOTAL_POINTS);
+  });
+
+  it("rejects oversized icon payloads before parsing them (SRV-02)", () => {
+    const { player, handlers, client } = createRoomHarness();
+    const customizePlayer = handlers.get("customize_player");
+    player.iconDesign = "";
+    customizePlayer?.(client, { iconDesign: createLargeDesignJson(5_000) });
+    expect(player.iconDesign).toBe("");
+  });
+
+  it("replaces non-hex colors inside the design with defaults (SRV-20)", () => {
+    const { player, handlers, client } = createRoomHarness();
+    const customizePlayer = handlers.get("customize_player");
+    customizePlayer?.(client, {
+      iconDesign: JSON.stringify({
+        version: 1,
+        bgColor: "#000;mask:url(//evil.example/x)",
+        strokes: [{ color: "red;scale:60", size: 6, points: [{ x: 1, y: 2 }] }],
+        stickers: [],
+        text: { value: "HI", color: "expression(alert(1))", size: 20, x: 50, y: 50 },
+      }),
+    });
+    const parsed = parseIconDesign(player.iconDesign);
+    expect(parsed?.bgColor).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(parsed?.strokes[0]?.color).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(parsed?.text?.color).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(player.iconDesign).not.toMatch(/mask|scale|expression/);
   });
 
   it("leaves the previous saved icon intact when new icon JSON is invalid", () => {

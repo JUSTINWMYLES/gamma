@@ -69,6 +69,42 @@ export function getIconStrokeRenderWidth(strokeSize: number): number {
   return clamp(strokeSize, 2, 24) / 4;
 }
 
+const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+
+/**
+ * CLI-06: icon colours are interpolated into inline `style=` / SVG attributes,
+ * so only strict hex colours are accepted (`#000;scale:60` would otherwise
+ * inject CSS on every TV showing the player). Mirrors the server check.
+ */
+/**
+ * Text colour that stays readable on `bg` (a strict hex colour): whichever of
+ * white or near-black has the higher WCAG contrast ratio. Invalid input → white.
+ */
+export function readableTextOn(bg: string): string {
+  if (!isSafeIconColor(bg)) return ICON_TEXT_LIGHT;
+  const luminance = relativeLuminance(bg);
+  const contrastWithLight = 1.05 / (luminance + 0.05);
+  const contrastWithDark = (luminance + 0.05) / (relativeLuminance(ICON_TEXT_DARK) + 0.05);
+  return contrastWithDark > contrastWithLight ? ICON_TEXT_DARK : ICON_TEXT_LIGHT;
+}
+
+const ICON_TEXT_LIGHT = "#ffffff";
+const ICON_TEXT_DARK = "#16141f";
+
+function relativeLuminance(color: string): number {
+  let hex = color.slice(1);
+  if (hex.length === 3) hex = hex.split("").map((c) => c + c).join("");
+  const channel = (i: number) => {
+    const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4);
+}
+
+export function isSafeIconColor(value: unknown): value is string {
+  return typeof value === "string" && HEX_COLOR_RE.test(value);
+}
+
 export function createEmptyIconDesign(bgColor: string = DEFAULT_ICON_BG): IconDesign {
   return {
     version: 1,
@@ -126,9 +162,7 @@ export function serializeIconDesign(design: IconDesign): string {
 }
 
 export function designFromPlayer(player: Pick<PlayerState, "iconDesign" | "iconEmoji" | "iconText" | "iconBgColor"> | null | undefined): IconDesign {
-  const explicitBgColor = typeof player?.iconBgColor === "string" && player.iconBgColor.length > 0 && player.iconBgColor.length <= 20
-    ? player.iconBgColor
-    : null;
+  const explicitBgColor = isSafeIconColor(player?.iconBgColor) ? player!.iconBgColor : null;
   const fromSaved = parseIconDesign(player?.iconDesign);
   if (fromSaved) {
     return {
@@ -160,17 +194,13 @@ export function designFromPlayer(player: Pick<PlayerState, "iconDesign" | "iconE
 
 function sanitizeIconDesign(input: Partial<IconDesign> | null | undefined): IconDesign {
   const design = createEmptyIconDesign(
-    typeof input?.bgColor === "string" && input.bgColor.length <= 20
-      ? input.bgColor
-      : DEFAULT_ICON_BG,
+    isSafeIconColor(input?.bgColor) ? input!.bgColor! : DEFAULT_ICON_BG,
   );
 
   if (Array.isArray(input?.strokes)) {
     design.strokes = input.strokes
       .map((stroke) => ({
-        color: typeof stroke?.color === "string" && stroke.color.length <= 20
-          ? stroke.color
-          : DEFAULT_BRUSH_COLOR,
+        color: isSafeIconColor(stroke?.color) ? stroke.color : DEFAULT_BRUSH_COLOR,
         size: clamp(stroke?.size ?? 6, 2, 24),
         points: Array.isArray(stroke?.points)
           ? stroke.points
@@ -200,9 +230,7 @@ function sanitizeIconDesign(input: Partial<IconDesign> | null | undefined): Icon
   if (input?.text && typeof input.text.value === "string" && input.text.value.trim()) {
     design.text = {
       value: input.text.value.slice(0, 12),
-      color: typeof input.text.color === "string" && input.text.color.length <= 20
-        ? input.text.color
-        : DEFAULT_TEXT_COLOR,
+      color: isSafeIconColor(input.text.color) ? input.text.color : DEFAULT_TEXT_COLOR,
       size: clamp(input.text.size ?? DEFAULT_TEXT_SIZE, 12, 42),
       x: clamp(input.text.x ?? 50, 10, 90),
       y: clamp(input.text.y ?? 58, 10, 90),
@@ -416,6 +444,8 @@ function quantizePoint(point: IconPoint): IconPoint {
   };
 }
 
-function clamp(value: number, min: number, max: number): number {
+function clamp(value: unknown, min: number, max: number): number {
+  // Non-numbers / NaN / ±Infinity from a hostile or corrupt design → min.
+  if (typeof value !== "number" || !Number.isFinite(value)) return min;
   return Math.max(min, Math.min(max, value));
 }

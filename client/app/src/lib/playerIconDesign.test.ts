@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_ICON_DESIGN_SERIALIZED_LENGTH,
   createEmptyIconDesign,
+  designFromPlayer,
   getIconStrokeRenderWidth,
+  isSafeIconColor,
   parseIconDesign,
+  readableTextOn,
   serializeIconDesign,
 } from "../../../shared/playerIconDesign";
 
@@ -157,5 +160,56 @@ describe("player icon serialization", () => {
       { x: 10, y: 20 },
       { x: 30, y: 40 },
     ]);
+  });
+});
+
+describe("icon colour validation (CLI-06)", () => {
+  it("accepts only strict hex colours", () => {
+    for (const ok of ["#fff", "#A1b2C3", "#11223344"]) expect(isSafeIconColor(ok)).toBe(true);
+    for (const bad of ["red", "#12", "#000;scale:60", "#ggg", "url(x)", 5, null, undefined]) {
+      expect(isSafeIconColor(bad)).toBe(false);
+    }
+  });
+
+  it("replaces injected colours in saved designs with defaults", () => {
+    const design = parseIconDesign(JSON.stringify({
+      v: 2,
+      b: "#000;mask:url(//evil.example/x)",
+      s: [["red;scale:60", 6, "a.b"]],
+      t: ["HI", "expression(alert(1))", 20, 50, 50],
+    }));
+    expect(design?.bgColor).toMatch(/^#[0-9a-f]{6}$/i);
+    for (const stroke of design?.strokes ?? []) expect(isSafeIconColor(stroke.color)).toBe(true);
+    expect(isSafeIconColor(design?.text?.color)).toBe(true);
+  });
+
+  it("ignores an unsafe iconBgColor on the player", () => {
+    const design = designFromPlayer({ iconDesign: "", iconEmoji: "", iconText: "", iconBgColor: "#000;scale:60" });
+    expect(isSafeIconColor(design.bgColor)).toBe(true);
+  });
+
+  it("treats non-finite numbers as the minimum instead of NaN", () => {
+    const design = parseIconDesign(JSON.stringify({
+      version: 1, bgColor: "#123456", strokes: [{ color: "#ffffff", size: "big", points: [{ x: "1e999", y: null }] }], stickers: [], text: null,
+    }));
+    expect(design?.strokes[0]?.size).toBe(2);
+    expect(Number.isFinite(design?.strokes[0]?.points[0]?.x)).toBe(true);
+  });
+});
+
+describe("readableTextOn (fallback initial contrast)", () => {
+  it("keeps white text on the default indigo and other dark circles", () => {
+    expect(readableTextOn("#6366f1")).toBe("#ffffff");
+    expect(readableTextOn("#000")).toBe("#ffffff");
+    expect(readableTextOn("#7c3aed")).toBe("#ffffff");
+  });
+  it("switches to dark text on light circles", () => {
+    expect(readableTextOn("#ffffff")).toBe("#16141f");
+    expect(readableTextOn("#fde68a")).toBe("#16141f");
+    expect(readableTextOn("#7dd3fc")).toBe("#16141f");
+  });
+  it("falls back to white for anything that isn't strict hex", () => {
+    expect(readableTextOn("red")).toBe("#ffffff");
+    expect(readableTextOn("url(x)")).toBe("#ffffff");
   });
 });

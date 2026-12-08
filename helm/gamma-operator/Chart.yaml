@@ -6,12 +6,16 @@ description: >-
   all game deployment resources (server, client, Redis, networking).
 type: application
 version: 0.1.0
-appVersion: "0.1.0"
+# INF-08: the operator image tag defaults to appVersion. "latest" keeps a
+# chart installed from a git checkout on the rolling image; release.yml
+# overrides it with `helm package --app-version <release>` so the published
+# OCI chart pins the operator image built from the same commit.
+appVersion: "latest"
 keywords:
   - gamma
   - game-server
   - operator
   - kubebuilder
-home: https://github.com/gamma-io/gamma
+home: https://github.com/JUSTINWMYLES/gamma
 maintainers:
   - name: gamma-team

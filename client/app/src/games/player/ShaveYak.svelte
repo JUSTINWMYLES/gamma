@@ -12,7 +12,11 @@
    *   - Single-finger swipe = shave (raycast to UV, erase fur texture)
    *   - 3D particle puffs on shave
    *
-   * Server protocol is unchanged — swipe coords mapped to YAK_W x YAK_H space.
+   * Swipe coords are mapped to YAK_W x YAK_H space per fur shell (body or
+   * head). Per-frame samples are batched into polylines sent at most every
+   * SEND_INTERVAL_MS (G19-1: 90–120 Hz phones used to exceed the room's
+   * 60 msg/s limit), tagged with a per-gesture strokeId (combo counts per
+   * stroke) and the shell they were erased on (G19-3).
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
@@ -36,6 +40,12 @@
   const YAK_H = 280;
   const SHAVE_RADIUS = 8;
   const MIN_SWIPE_SEGMENT_SQ = 9;
+  /** G19-1: at most one swipe message per 50 ms (≤ 20 msg/s). */
+  const SEND_INTERVAL_MS = 50;
+  /** Must match the server's MAX_PATH_POINTS (anchor + queued points). */
+  const MAX_PATH_POINTS = 32;
+  /** A jump of more than half the texture in U is the sphere's UV seam. */
+  const SEAM_JUMP_U = 0.5;
   const PARTICLES_PER_SWIPE = 4;
   const MAX_PARTICLES = 48;
   const PARTICLE_MAX_AGE = 30;
@@ -45,6 +55,12 @@
   let score = 0;
   let combo = 0;
   let timeLeft = 0;
+  /** G19-2: false when this phone sits out the round (bracket bye / eliminated). */
+  let participating = true;
+  let bracketInfo: { wave: number; totalWaves: number } | null = null;
+  let currentRoundNum: number | null = null;
+  /** Absolute yak rotation from the server; animate() eases toward it. */
+  let yakTargetRotation = 0;
 
   // ── Three.js refs ─────────────────────────────────────────────────────
   let containerEl: HTMLDivElement;
@@ -74,6 +90,15 @@
   let swipingHead = false; // tracks whether the current swipe is on the head
   let lastUV: { u: number; v: number } | null = null;
   let lastPt: { x: number; y: number } | null = null; // in YAK_W/YAK_H space for server
+  /** Incremented once per finger-down gesture; sent with every message. */
+  let strokeId = 0;
+  /** Last point the server already has for this segment (polyline start). */
+  let sendAnchor: { x: number; y: number } | null = null;
+  /** Flattened [x, y, …] points erased locally but not yet sent. */
+  let pathPoints: number[] = [];
+  let lastSendAt = 0;
+  /** Set after crossing a non-fur part: the next fur hit starts a new segment. */
+  let needsRestart = false;
 
   interface PendingSwipeSegment {
     u: number;
@@ -422,7 +447,18 @@
   }
 
   // ── Hit-test / raycast ────────────────────────────────────────────────
-  function getUVFromPointer(clientX: number, clientY: number): { uv: THREE.Vector2; point: THREE.Vector3; isHead: boolean } | null {
+  interface FurHit {
+    uv: THREE.Vector2;
+    point: THREE.Vector3;
+    isHead: boolean;
+  }
+
+  /**
+   * null = the pointer is off the yak; "blocked" = the nearest surface is a
+   * non-fur part (snout, eyes, horns, ears, legs, tail). G19-3: those parts'
+   * UVs used to be treated as body fur, erasing fur the server never shaved.
+   */
+  function getUVFromPointer(clientX: number, clientY: number): FurHit | "blocked" | null {
     if (!containerEl || !furMesh || !headFurMesh || raycastTargets.length === 0) return null;
     if (!containerRect) updateContainerRect();
     const rect = containerRect;
@@ -436,13 +472,12 @@
 
     raycastHits.length = 0;
     raycaster.intersectObjects(raycastTargets, false, raycastHits);
-    for (const hit of raycastHits) {
-      if (hit.uv) {
-        const isHead = hit.object === headFurMesh;
-        return { uv: hit.uv, point: hit.point, isHead };
-      }
+    const nearest = raycastHits[0];
+    if (!nearest) return null;
+    if ((nearest.object === furMesh || nearest.object === headFurMesh) && nearest.uv) {
+      return { uv: nearest.uv, point: nearest.point, isHead: nearest.object === headFurMesh };
     }
-    return null;
+    return "blocked";
   }
 
   function uvToYakCoords(uv: THREE.Vector2): { x: number; y: number } {
@@ -453,48 +488,112 @@
   }
 
   // ── Touch / pointer handlers ──────────────────────────────────────────
+  /** Begin a new segment (same stroke) at `hit` — no line from the old point. */
+  function startSegment(hit: FurHit) {
+    swipingHead = hit.isHead;
+    lastUV = { u: hit.uv.x, v: hit.uv.y };
+    lastPt = uvToYakCoords(hit.uv);
+    sendAnchor = { x: lastPt.x, y: lastPt.y };
+    pathPoints = [];
+    pendingSwipe = null;
+    needsRestart = false;
+  }
+
+  function resetStroke() {
+    swiping = false;
+    swipingHead = false;
+    lastUV = null;
+    lastPt = null;
+    pendingSwipe = null;
+    sendAnchor = null;
+    pathPoints = [];
+    needsRestart = false;
+    if (controls) controls.enabled = true; // re-enable orbit
+  }
+
   function onPointerDown(e: PointerEvent) {
+    if (!participating) return;
     if (e.pointerType === "touch" && e.isPrimary === false) return; // multi-touch = orbit
     updateContainerRect();
     const hit = getUVFromPointer(e.clientX, e.clientY);
-    if (hit) {
+    if (hit && hit !== "blocked") {
       swiping = true;
-      swipingHead = hit.isHead;
-      lastUV = { u: hit.uv.x, v: hit.uv.y };
-      lastPt = uvToYakCoords(hit.uv);
-      pendingSwipe = null;
+      strokeId++;
+      startSegment(hit);
       controls.enabled = false; // disable orbit while shaving
     }
   }
 
-  function flushPendingSwipe() {
+  /** Erase the latest frame sample locally and queue it for the server. */
+  function consumePendingSwipe() {
     if (!pendingSwipe || !lastUV || !lastPt) return;
-
-    room.send("game_input", {
-      action: "swipe",
-      x1: lastPt.x,
-      y1: lastPt.y,
-      x2: pendingSwipe.x,
-      y2: pendingSwipe.y,
-      onTarget: true,
-    });
 
     const ctx = swipingHead ? headFurCtx : furCtx;
     const tex = swipingHead ? headFurTexture : furTexture;
     eraseSwipeLine(lastUV.u, lastUV.v, pendingSwipe.u, pendingSwipe.v, ctx, tex);
     spawn3DParticles(pendingSwipe.pointX, pendingSwipe.pointY, pendingSwipe.pointZ);
+    pathPoints.push(pendingSwipe.x, pendingSwipe.y);
 
     lastUV = { u: pendingSwipe.u, v: pendingSwipe.v };
     lastPt = { x: pendingSwipe.x, y: pendingSwipe.y };
     pendingSwipe = null;
   }
 
-  function onPointerMove(
-    e: PointerEvent,
-    hit: ReturnType<typeof getUVFromPointer> | null = getUVFromPointer(e.clientX, e.clientY),
-  ) {
-    if (!swiping || !lastUV || !lastPt) return;
-    if (!hit) return;
+  /** Send the queued points as one polyline (anchor + points). */
+  function sendPath() {
+    if (!sendAnchor || pathPoints.length === 0) return;
+    room.send("game_input", {
+      action: "swipe",
+      strokeId,
+      part: swipingHead ? "head" : "body",
+      points: [sendAnchor.x, sendAnchor.y, ...pathPoints],
+      onTarget: true,
+    });
+    sendAnchor = { x: pathPoints[pathPoints.length - 2], y: pathPoints[pathPoints.length - 1] };
+    pathPoints = [];
+    lastSendAt = performance.now();
+  }
+
+  /** Per-frame: erase locally right away, but send at most every SEND_INTERVAL_MS. */
+  function pumpSwipe() {
+    consumePendingSwipe();
+    if (pathPoints.length === 0) return;
+    const full = pathPoints.length / 2 >= MAX_PATH_POINTS - 1;
+    if (full || performance.now() - lastSendAt >= SEND_INTERVAL_MS) sendPath();
+  }
+
+  /** Flush everything queued for the current segment. */
+  function flushStroke() {
+    consumePendingSwipe();
+    sendPath();
+  }
+
+  // C10: one named pointermove handler so every listener can be removed on
+  // teardown.
+  function onPointerMove(e: PointerEvent) {
+    if (e.pointerType === "touch" && e.isPrimary === false) return;
+    if (!swiping) return;
+    const hit = getUVFromPointer(e.clientX, e.clientY);
+
+    if (hit === null) {
+      onMissSwipe(e);
+      return;
+    }
+    if (hit === "blocked") {
+      // Over a horn/snout/leg: stop shaving until the finger is back on fur.
+      flushStroke();
+      needsRestart = true;
+      return;
+    }
+
+    const refU = pendingSwipe ? pendingSwipe.u : lastUV?.u;
+    const seamJump = refU !== undefined && Math.abs(hit.uv.x - refU) > SEAM_JUMP_U;
+    if (needsRestart || !lastPt || hit.isHead !== swipingHead || seamJump) {
+      // G19-3: never draw (or send) a segment across shells or the UV seam.
+      flushStroke();
+      startSegment(hit);
+      return;
+    }
 
     const currentPt = uvToYakCoords(hit.uv);
     const dx = currentPt.x - lastPt.x;
@@ -514,45 +613,28 @@
 
   function onPointerUp() {
     if (swiping) {
-      flushPendingSwipe();
-      swiping = false;
-      swipingHead = false;
-      lastUV = null;
-      lastPt = null;
-      pendingSwipe = null;
-      controls.enabled = true; // re-enable orbit
+      flushStroke();
+      resetStroke();
     }
   }
 
-  // Handle off-target swipes (touches that don't hit the yak mesh)
-  function onMissSwipe(
-    e: PointerEvent,
-    hit: ReturnType<typeof getUVFromPointer> | null = getUVFromPointer(e.clientX, e.clientY),
-  ) {
-    if (e.pointerType === "touch" && e.isPrimary === false) return;
-    if (!hit && swiping && lastPt) {
-      flushPendingSwipe();
-      // Swipe went off the yak — send as off-target
-      if (!containerRect) updateContainerRect();
-      const rect = containerRect;
-      if (!rect) return;
+  // Off-target swipe: the finger left the yak mid-stroke.
+  function onMissSwipe(e: PointerEvent) {
+    flushStroke();
+    if (!containerRect) updateContainerRect();
+    const rect = containerRect;
+    if (lastPt && rect && rect.width > 0 && rect.height > 0) {
       const nx = ((e.clientX - rect.left) / rect.width) * YAK_W;
       const ny = ((e.clientY - rect.top) / rect.height) * YAK_H;
       room.send("game_input", {
         action: "swipe",
-        x1: lastPt.x,
-        y1: lastPt.y,
-        x2: nx,
-        y2: ny,
+        strokeId,
+        part: swipingHead ? "head" : "body",
+        points: [lastPt.x, lastPt.y, nx, ny],
         onTarget: false,
       });
-      swiping = false;
-      swipingHead = false;
-      lastUV = null;
-      lastPt = null;
-      pendingSwipe = null;
-      controls.enabled = true;
     }
+    resetStroke();
   }
 
   // ── Server messages ───────────────────────────────────────────────────
@@ -560,25 +642,46 @@
     shavedPercent: number;
     score: number;
     combo: number;
+    yakRotation?: number;
   }) {
     shavedPercent = data.shavedPercent;
     score = data.score;
     combo = data.combo;
+    if (typeof data.yakRotation === "number") yakTargetRotation = data.yakRotation;
   }
 
   function onYakNudge(data: {
     yakRotation: number;
   }) {
-    // Apply nudge to the yak group rotation as a brief visual jolt
-    if (yakGroup) {
-      yakGroup.rotation.y += data.yakRotation * 0.5;
+    // G19-3: `yakRotation` is the server's ABSOLUTE pose (clamped ±0.5 rad).
+    // It used to be added as a delta every nudge, so the phone's yak drifted
+    // away from the server model. animate() eases toward the target.
+    if (typeof data.yakRotation === "number") yakTargetRotation = data.yakRotation;
+  }
+
+  function onYakRoundStart(data: {
+    round: number;
+    participantIds: string[];
+    bracket: { wave: number; totalWaves: number } | null;
+  }) {
+    if (!data || !Array.isArray(data.participantIds)) return;
+    if (data.round !== currentRoundNum) {
+      currentRoundNum = data.round;
+      shavedPercent = 0;
+      score = 0;
+      combo = 0;
+      yakTargetRotation = 0;
     }
+    participating = data.participantIds.includes(room.sessionId);
+    bracketInfo = data.bracket ?? null;
+    if (!participating && swiping) resetStroke();
   }
 
   // ── Animation loop ────────────────────────────────────────────────────
   function animate() {
     animFrameId = requestAnimationFrame(animate);
-    flushPendingSwipe();
+    pumpSwipe();
+    if (yakGroup) yakGroup.rotation.y += (yakTargetRotation - yakGroup.rotation.y) * 0.25;
     controls.update();
     updateParticles();
     renderer.render(scene, camera);
@@ -653,22 +756,17 @@
     scene.add(ground);
 
     // Pointer events
-    // C10: use a named pointermove handler so every listener can be removed on
-    // teardown (the previous inline closure was un-removable).
-    const onPointerMoveEvent = (e: PointerEvent) => {
-      const hit = getUVFromPointer(e.clientX, e.clientY);
-      onPointerMove(e, hit);
-      onMissSwipe(e, hit);
-    };
     renderer.domElement.addEventListener("pointerdown", onPointerDown);
-    renderer.domElement.addEventListener("pointermove", onPointerMoveEvent);
+    renderer.domElement.addEventListener("pointermove", onPointerMove);
     renderer.domElement.addEventListener("pointerup", onPointerUp);
+    renderer.domElement.addEventListener("pointercancel", onPointerUp);
     renderer.domElement.style.touchAction = "none"; // prevent browser scroll
 
     // Server messages
     unsubs = [
       room.onMessage("shave_update", onShaveUpdate),
       room.onMessage("yak_nudge", onYakNudge),
+      room.onMessage("yak_round_start", onYakRoundStart),
     ];
 
     // Timer
@@ -695,8 +793,9 @@
       window.removeEventListener("resize", onResize);
       // C10: remove the pointer listeners added to the canvas above.
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
-      renderer.domElement.removeEventListener("pointermove", onPointerMoveEvent);
+      renderer.domElement.removeEventListener("pointermove", onPointerMove);
       renderer.domElement.removeEventListener("pointerup", onPointerUp);
+      renderer.domElement.removeEventListener("pointercancel", onPointerUp);
     };
   });
 
@@ -742,14 +841,17 @@
   // ── Derived values ────────────────────────────────────────────────────
   $: comboColor = combo >= 8 ? "#f59e0b" : combo >= 5 ? "#a78bfa" : combo >= 3 ? "#6366f1" : "#94a3b8";
   $: urgentTimer = timeLeft < 6;
+  $: amEliminated = !!state.players.get(room.sessionId)?.isEliminated;
 </script>
 
-<div class="flex-1 flex flex-col select-none overflow-hidden bg-gradient-to-b from-sky-900 via-sky-800 to-emerald-900" style="--game-accent: #f43f5e; --game-accent-strong: #e11d48;" data-testid="shave-yak-game">
+<div class="flex-1 flex flex-col select-none overflow-hidden bg-gradient-to-b from-sky-900 via-sky-900 to-emerald-900" style="--game-accent: #f43f5e; --game-accent-strong: #e11d48;" data-testid="shave-yak-game">
   <!-- Top HUD -->
   <div class="px-4 py-3 bg-black/40 flex items-center gap-3 z-10">
     <!-- Shaved % bar -->
     <div class="flex-1">
-      <p class="text-xs text-sky-300 mb-1 font-bold tracking-wide">Shaved</p>
+      <p class="text-xs text-sky-300 mb-1 font-bold tracking-wide">
+        Shaved{#if bracketInfo}<span class="ml-2 font-mono" data-testid="yak-wave-label">· Wave {bracketInfo.wave}/{bracketInfo.totalWaves}</span>{/if}
+      </p>
       <div class="h-3 bg-app-surface-dim rounded-full overflow-hidden">
         <div
           class="h-full rounded-full transition-all duration-200"
@@ -792,12 +894,28 @@
     class="flex-1 relative touch-none"
     data-testid="yak-3d-viewport"
   >
-    <!-- Orbit hint -->
-    {#if shavedPercent === 0 && timeLeft > 18}
+    <!-- Orbit hint (fixed dark scrim: `bg-black/60` turns near-transparent in light mode) -->
+    {#if participating && shavedPercent === 0 && timeLeft > 18}
       <div class="absolute bottom-4 left-0 right-0 text-center animate-bounce z-10 pointer-events-none">
-        <span class="bg-black/60 text-white px-4 py-2 rounded-full text-sm font-bold">
+        <span class="text-white px-4 py-2 rounded-full text-sm font-bold" style="background: rgba(0, 0, 0, 0.65);">
           Swipe on the yak to shave! Pinch to rotate.
         </span>
+      </div>
+    {/if}
+
+    <!-- G19-2: bracket bye / eliminated players watch instead of shaving -->
+    {#if !participating}
+      <div
+        class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 p-6 text-center"
+        style="background: rgba(2, 6, 23, 0.78);"
+        data-testid="yak-sitting-out"
+      >
+        <p class="text-2xl font-black text-white">
+          {amEliminated ? "You're out of the bracket" : "Sitting out this wave"}
+        </p>
+        <p class="text-sm text-white/80">
+          {amEliminated ? "Watch the TV to see who wins." : "Waiting for your heat — watch the TV."}
+        </p>
       </div>
     {/if}
   </div>

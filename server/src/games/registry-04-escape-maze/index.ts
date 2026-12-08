@@ -19,6 +19,11 @@
  * - Each team member is assigned a direction: UP, DOWN, LEFT, RIGHT.
  * - Shaking the phone sends a movement impulse in the assigned direction.
  * - Teams race to get their shared avatar to the exit.
+ * - G04-2: if a later round can't form full teams (someone dropped), the
+ *   leftovers join existing teams doubling up a direction; with fewer than 4
+ *   motion-ready players left the rest of the game runs in individual mode.
+ *   The resolved mode is always mirrored to `state.resolvedGameMode`, which
+ *   the TV reads (G04-1 — a one-shot broadcast fired before it mounted).
  *
  * Maze Generation
  * ───────────────
@@ -131,9 +136,9 @@ interface TeamState {
   lastShakeAt: Map<string, number>; // per-member debounce
 }
 
-interface MazeInput {
-  action: "move" | "shake";
-  direction?: Direction;
+/** G04-3: own-property check so `"__proto__"`/`"constructor"` aren't directions. */
+function isDirection(value: unknown): value is Direction {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(DIR_OFFSETS, value);
 }
 
 interface TilePoint {
@@ -231,8 +236,8 @@ export default class EscapeMazeGame extends BaseGame {
       p.isEliminated = false;
     }
 
-    this.mazeSeed = stringSeed(`${this.room.state.roomCode}:maze`);
-    this.bracketSeed = stringSeed(`${this.room.state.roomCode}:bracket`);
+    this.mazeSeed = stringSeed(`${this.seedPrefix}:maze`);
+    this.bracketSeed = stringSeed(`${this.seedPrefix}:bracket`);
 
     const isBracket = this.room.state.gameConfig.matchMode === "1v1_bracket";
     const desiredMode = this.configuredMode();
@@ -266,15 +271,11 @@ export default class EscapeMazeGame extends BaseGame {
         this.gameMode = "individual";
       }
       // M14: expose the resolved mode so instructions match what actually runs
-      // (a team→individual fallback must not show team instructions).
+      // (a team→individual fallback must not show team instructions). The TV
+      // also derives its mode from this (G04-1) — the old one-shot `maze_mode`
+      // broadcast fired here, before any game component was mounted (GX-11).
       this.room.state.resolvedGameMode = this.gameMode;
     }
-
-    this.broadcast("maze_mode", {
-      mode: this.gameMode,
-      playerCount: this._activePlayers().length,
-      motionReadyCount: this._motionReadyPlayers().length,
-    });
   }
 
   /**
@@ -292,12 +293,8 @@ export default class EscapeMazeGame extends BaseGame {
 
     if (this.hasPracticeRound()) {
       await this._runBracketPracticeRound();
+      if (this.isCancelled()) return;
     }
-
-    this.broadcast("bracket_init", {
-      totalPlayers: this._activePlayers().length,
-      totalWaves: bracket.totalWaves,
-    });
 
     await this.runBracketWaves({
       runWave: async (waveIndex, heats) => {
@@ -329,6 +326,7 @@ export default class EscapeMazeGame extends BaseGame {
       },
     });
 
+    if (this.isCancelled()) return;
     this.room.state.isPracticeRound = false;
     this.setPhase("scoreboard");
     await this.delay(6000);
@@ -336,6 +334,14 @@ export default class EscapeMazeGame extends BaseGame {
 
   protected override async runRound(round: number): Promise<void> {
     const roundToken = this._beginRound(round);
+
+    // G04-2: a team round needs at least one full team of motion-ready
+    // players. If drops left fewer than 4, play on in individual mode rather
+    // than leaving everyone on a dead SHAKE screen.
+    if (this.gameMode === "team" && this._motionReadyPlayers().length < 4) {
+      this.gameMode = "individual";
+      this.room.state.resolvedGameMode = "individual";
+    }
 
     // Generate a new maze for this round
     this._generateMaze(this.roundSeed);
@@ -370,12 +376,15 @@ export default class EscapeMazeGame extends BaseGame {
 
     this.setPhase("countdown");
     await this.delay(3000);
+    if (this.isCancelled()) return;
 
     this.setPhase("in_round");
     this.room.state.phaseStartedAt = Date.now();
     await this.delay(500);
+    if (this.isCancelled()) return;
 
     await this.runRound(1);
+    if (this.isCancelled()) return;
 
     this.setPhase("round_end");
     await this.delay(4000);
@@ -384,8 +393,8 @@ export default class EscapeMazeGame extends BaseGame {
   }
 
   override handleInput(client: Client, data: unknown): void {
-    const input = data as MazeInput;
-    if (!input) return;
+    if (!data || typeof data !== "object") return;
+    const input = data as Record<string, unknown>;
 
     // Phase gate: only accept movement while the round is live. A phone that
     // missed the countdown→in_round transition (or a stale handler firing at
@@ -394,7 +403,7 @@ export default class EscapeMazeGame extends BaseGame {
     if (this.room.state.phase !== "in_round") return;
 
     if (this.gameMode === "individual" && input.action === "move") {
-      this._handleIndividualMove(client.sessionId, input.direction);
+      if (isDirection(input.direction)) this._handleIndividualMove(client.sessionId, input.direction);
     } else if (this.gameMode === "team" && input.action === "shake") {
       this._handleTeamShake(client.sessionId);
     }
@@ -416,45 +425,29 @@ export default class EscapeMazeGame extends BaseGame {
    * mid-round resumes the live maze instead of sitting on "Generating maze..."
    * (the pre-sync phone had no recovery until the next maze_generated, which
    * only fires on a fresh round).
+   *
+   * GX-02: displays get the same shared snapshot (maze, timer, positions)
+   * plus the team roster and the escape log; phones get their role and, if
+   * they already escaped, their escape result. Every message is an idempotent
+   * snapshot (`maze_generated` clears the TV's escape log before the replay).
    */
   override sendRoundStateSync(client: Client): void {
     if (this.room.state.phase !== "in_round") return;
+    if (this.mazeTiles.length === 0) return;
+
+    const isDisplay = this.isViewScreenClient(client);
 
     client.send("maze_mode", { mode: this.gameMode });
 
     // Maze — same payload shape as maze_generated so the TV canvas and the
     // phone's "playing" transition both recover.
-    if (this.mazeTiles.length > 0) {
-      client.send("maze_generated", {
-        width: MAP_W,
-        height: MAP_H,
-        startX: this.startPos.x,
-        startY: this.startPos.y,
-        exitX: this.exitPos.x,
-        exitY: this.exitPos.y,
-        tiles: [...this.mazeTiles],
-      });
-    }
+    client.send("maze_generated", this._mazePayload());
 
-    // Per-player role (also flips the phone out of "waiting" via subPhase).
-    const sessionId = client.sessionId;
-    if (this.gameMode === "individual") {
-      client.send("maze_role", { mode: "individual", controlType: "dpad" });
+    if (isDisplay) {
+      if (this.gameMode === "team") client.send("maze_teams", this._teamsPayload());
     } else {
-      const team = this.teams.find((t) => t.memberIds.includes(sessionId));
-      if (team) {
-        client.send("maze_role", {
-          mode: "team",
-          teamId: team.teamId,
-          direction: team.roles.get(sessionId),
-          teamMembers: team.memberIds.map((id) => {
-            const p = this.room.state.players.get(id);
-            return { id, name: p?.name ?? "Unknown", direction: team.roles.get(id) };
-          }),
-        });
-      } else {
-        client.send("maze_role", { mode: "team", teamId: -1 });
-      }
+      // Per-player role (also flips the phone out of "waiting" via subPhase).
+      client.send("maze_role", this._rolePayload(client.sessionId));
     }
 
     // Timer + positions so both screens render immediately.
@@ -465,25 +458,94 @@ export default class EscapeMazeGame extends BaseGame {
     });
 
     if (this.gameMode === "individual") {
-      client.send("maze_positions", {
-        positions: [...this.playerPositions.entries()].map(([id, pos]) => ({
+      client.send("maze_positions", this._positionsPayload());
+    } else {
+      client.send("maze_team_positions", this._teamPositionsPayload());
+    }
+
+    if (isDisplay) {
+      // Escape log, oldest first (the TV appends each event).
+      if (this.gameMode === "individual") {
+        const escaped = [...this.playerPositions.entries()]
+          .filter(([, pos]) => pos.escaped)
+          .sort(([, a], [, b]) => a.escapeOrder - b.escapeOrder);
+        for (const [id, pos] of escaped) {
+          client.send("maze_player_escaped", {
+            playerId: id,
+            playerName: this.room.state.players.get(id)?.name ?? "Unknown",
+            order: pos.escapeOrder,
+            timeMs: pos.escapeTimeMs,
+          });
+        }
+      } else {
+        const escaped = this.teams
+          .filter((t) => t.pos.escaped)
+          .sort((a, b) => a.pos.escapeOrder - b.pos.escapeOrder);
+        for (const team of escaped) {
+          client.send("maze_team_escaped", {
+            teamId: team.teamId,
+            memberNames: team.memberIds.map((id) => this.room.state.players.get(id)?.name ?? "Unknown"),
+            order: team.pos.escapeOrder,
+            timeMs: team.pos.escapeTimeMs,
+          });
+        }
+      }
+      return;
+    }
+
+    // A phone that already escaped must not be dropped back onto the controls.
+    const myPos = this.gameMode === "individual"
+      ? this.playerPositions.get(client.sessionId)
+      : this.teams.find((t) => t.memberIds.includes(client.sessionId))?.pos;
+    if (myPos?.escaped) {
+      client.send("maze_you_escaped", { order: myPos.escapeOrder, timeMs: myPos.escapeTimeMs });
+    }
+  }
+
+  private _mazePayload() {
+    return {
+      width: MAP_W,
+      height: MAP_H,
+      startX: this.startPos.x,
+      startY: this.startPos.y,
+      exitX: this.exitPos.x,
+      exitY: this.exitPos.y,
+      tiles: [...this.mazeTiles],
+    };
+  }
+
+  /** `maze_role` for one phone. Never omits `teamMembers` (G04-2 client crash). */
+  private _rolePayload(sessionId: string) {
+    if (this.gameMode === "individual") {
+      return { mode: "individual" as const, controlType: "dpad" as const };
+    }
+    const team = this.teams.find((t) => t.memberIds.includes(sessionId));
+    if (!team) {
+      return { mode: "team" as const, teamId: -1, direction: "", teamMembers: [] };
+    }
+    return {
+      mode: "team" as const,
+      teamId: team.teamId,
+      direction: team.roles.get(sessionId) ?? "",
+      teamMembers: team.memberIds.map((id) => ({
+        id,
+        name: this.room.state.players.get(id)?.name ?? "Unknown",
+        direction: team.roles.get(id) ?? "",
+      })),
+    };
+  }
+
+  private _teamsPayload() {
+    return {
+      teams: this.teams.map((t) => ({
+        teamId: t.teamId,
+        members: t.memberIds.map((id) => ({
           id,
           name: this.room.state.players.get(id)?.name ?? "Unknown",
-          x: pos.x,
-          y: pos.y,
-          escaped: pos.escaped,
+          direction: t.roles.get(id) ?? "",
         })),
-      });
-    } else {
-      client.send("maze_team_positions", {
-        teams: this.teams.map((t) => ({
-          teamId: t.teamId,
-          x: t.pos.x,
-          y: t.pos.y,
-          escaped: t.pos.escaped,
-        })),
-      });
-    }
+      })),
+    };
   }
 
   /**
@@ -502,10 +564,11 @@ export default class EscapeMazeGame extends BaseGame {
   }
 
   override onPlayerReconnected(oldId: string, newId: string): void {
-    // Migrate per-player position, team membership/roles, and bracket entries
-    // so a page refresh mid-round lets the player keep moving instead of
+    // Migrate per-player position and team membership/roles so a page refresh
+    // mid-round lets the player keep moving instead of
     // playerPositions.get(sessionId) returning undefined for the rest of the
-    // round (S52).
+    // round (S52). The replicated bracket tree is migrated by GammaRoom
+    // (SRV-18) before this hook runs.
     if (this.playerPositions.has(oldId)) {
       const pos = this.playerPositions.get(oldId)!;
       this.playerPositions.delete(oldId);
@@ -524,23 +587,6 @@ export default class EscapeMazeGame extends BaseGame {
         const t = team.lastShakeAt.get(oldId)!;
         team.lastShakeAt.delete(oldId);
         team.lastShakeAt.set(newId, t);
-      }
-    }
-    this._replaceBracketPlayerId(oldId, newId);
-  }
-
-  /** Remap a player's sessionId across all bracket heats/advancers. */
-  private _replaceBracketPlayerId(oldId: string, newId: string): void {
-    const bracket = this.room.state.bracket;
-    if (!bracket) return;
-    for (const round of bracket.rounds) {
-      for (const heat of round.heats) {
-        for (let i = 0; i < heat.playerIds.length; i++) {
-          if (heat.playerIds[i] === oldId) heat.playerIds[i] = newId;
-        }
-        for (let i = 0; i < heat.advancingIds.length; i++) {
-          if (heat.advancingIds[i] === oldId) heat.advancingIds[i] = newId;
-        }
       }
     }
   }
@@ -634,15 +680,7 @@ export default class EscapeMazeGame extends BaseGame {
     this.mazeTiles[this.exitPos.y * MAP_W + this.exitPos.x] = TILE_EXIT;
 
     // Broadcast maze info
-    this.broadcast("maze_generated", {
-      width: MAP_W,
-      height: MAP_H,
-      startX: this.startPos.x,
-      startY: this.startPos.y,
-      exitX: this.exitPos.x,
-      exitY: this.exitPos.y,
-      tiles: [...this.mazeTiles],
-    });
+    this.broadcast("maze_generated", this._mazePayload());
   }
 
   /** Carve a cell in the tile map (set its center tile to PATH). */
@@ -840,8 +878,8 @@ export default class EscapeMazeGame extends BaseGame {
     });
   }
 
-  private _handleIndividualMove(sessionId: string, direction?: Direction): void {
-    if (!direction || !DIR_OFFSETS[direction]) return;
+  private _handleIndividualMove(sessionId: string, direction: Direction): void {
+    if (!isDirection(direction)) return;
 
     const pos = this.playerPositions.get(sessionId);
     if (!pos || pos.escaped) return;
@@ -869,9 +907,6 @@ export default class EscapeMazeGame extends BaseGame {
     pos.lastMoveAt = now;
 
     this._markPositionSyncDirty();
-
-    // Send move confirmation
-    this.send(sessionId, "maze_move_ok", { x: newX, y: newY });
 
     // Check for exit
     if (tile === TILE_EXIT) {
@@ -931,26 +966,38 @@ export default class EscapeMazeGame extends BaseGame {
   // ── Team mode ─────────────────────────────────────────────────────────────
 
   private async _runTeamRound(_round: number, roundToken: number): Promise<void> {
-    const players = this._motionReadyPlayers();
-    const teamCount = Math.floor(players.length / 4);
+    // G04-2: full teams of 4 come from motion-ready players; everyone else
+    // still active (a leftover after a drop, or a player whose motion
+    // permission lapsed) joins a team doubling up a direction instead of
+    // getting no role — they used to sit on a dead D-pad.
+    const motionReady = this._motionReadyPlayers();
+    const teamCount = Math.floor(motionReady.length / 4);
+    const shuffled = seededShuffle(motionReady, this.roundSeed ^ 0x51f15e5d);
+    const core = shuffled.slice(0, teamCount * 4);
+    const coreIds = new Set(core.map((p) => p.id));
+    const extras = [
+      ...shuffled.slice(teamCount * 4),
+      ...this._activePlayers().filter((p) => !this.hasMotionPermission(p)),
+    ].filter((p) => !coreIds.has(p.id));
 
-    // Shuffle players and split into teams of 4
-    const shuffled = seededShuffle(players, this.roundSeed ^ 0x51f15e5d);
     this.teams = [];
-
     const directions: Direction[] = ["up", "down", "left", "right"];
 
     for (let t = 0; t < teamCount; t++) {
-      const members = shuffled.slice(t * 4, t * 4 + 4);
+      const members = core.slice(t * 4, t * 4 + 4);
+      // Extras are dealt round-robin across teams.
+      extras.forEach((p, i) => {
+        if (i % teamCount === t) members.push(p);
+      });
+
       const roles = new Map<string, Direction>();
       const lastShakeAt = new Map<string, number>();
-
       members.forEach((m, i) => {
-        roles.set(m.id, directions[i]);
+        roles.set(m.id, directions[i % directions.length]);
         lastShakeAt.set(m.id, 0);
       });
 
-      const team: TeamState = {
+      this.teams.push({
         teamId: t,
         memberIds: members.map((m) => m.id),
         roles,
@@ -963,39 +1010,18 @@ export default class EscapeMazeGame extends BaseGame {
           lastMoveAt: 0,
         },
         lastShakeAt,
-      };
+      });
+    }
 
-      this.teams.push(team);
-
-      // Send each member their role
-      for (const m of members) {
-        this.send(m.id, "maze_role", {
-          mode: "team",
-          teamId: t,
-          direction: roles.get(m.id),
-          teamMembers: members.map((p) => ({
-            id: p.id,
-            name: p.name,
-            direction: roles.get(p.id),
-          })),
-        });
+    // Send each member their role
+    for (const team of this.teams) {
+      for (const id of team.memberIds) {
+        this.send(id, "maze_role", this._rolePayload(id));
       }
     }
 
     // Broadcast team setup
-    this.broadcast("maze_teams", {
-      teams: this.teams.map((t) => ({
-        teamId: t.teamId,
-        members: t.memberIds.map((id) => {
-          const p = this.room.state.players.get(id);
-          return {
-            id,
-            name: p?.name ?? "Unknown",
-            direction: t.roles.get(id),
-          };
-        }),
-      })),
-    });
+    this.broadcast("maze_teams", this._teamsPayload());
 
     // Broadcast initial positions
     this._broadcastPositionSync(true);
@@ -1046,22 +1072,11 @@ export default class EscapeMazeGame extends BaseGame {
       return;
     }
 
-    // Apply movement
+    // Apply movement (the TV picks it up on the next position sync tick)
     team.pos.x = newX;
     team.pos.y = newY;
     team.pos.lastMoveAt = now;
     this._markPositionSyncDirty();
-
-    // Broadcast to team
-    for (const mid of team.memberIds) {
-      this.send(mid, "maze_team_moved", {
-        teamId: team.teamId,
-        x: newX,
-        y: newY,
-        movedBy: sessionId,
-        direction,
-      });
-    }
 
     // Check for exit
     if (tile === TILE_EXIT) {
@@ -1145,38 +1160,35 @@ export default class EscapeMazeGame extends BaseGame {
     this.lastPositionBroadcastAt = now;
   }
 
-  private _broadcastPositions(): void {
-    const positions: Array<{
-      id: string;
-      name: string;
-      x: number;
-      y: number;
-      escaped: boolean;
-    }> = [];
-
-    for (const [sessionId, pos] of this.playerPositions.entries()) {
-      const player = this.room.state.players.get(sessionId);
-      positions.push({
-        id: sessionId,
-        name: player?.name ?? "Unknown",
+  private _positionsPayload() {
+    return {
+      positions: [...this.playerPositions.entries()].map(([id, pos]) => ({
+        id,
+        name: this.room.state.players.get(id)?.name ?? "Unknown",
         x: pos.x,
         y: pos.y,
         escaped: pos.escaped,
-      });
-    }
+      })),
+    };
+  }
 
-    this.broadcast("maze_positions", { positions });
+  private _teamPositionsPayload() {
+    return {
+      teams: this.teams.map((t) => ({
+        teamId: t.teamId,
+        x: t.pos.x,
+        y: t.pos.y,
+        escaped: t.pos.escaped,
+      })),
+    };
+  }
+
+  private _broadcastPositions(): void {
+    this.broadcast("maze_positions", this._positionsPayload());
   }
 
   private _broadcastTeamPositions(): void {
-    const teams = this.teams.map((t) => ({
-      teamId: t.teamId,
-      x: t.pos.x,
-      y: t.pos.y,
-      escaped: t.pos.escaped,
-    }));
-
-    this.broadcast("maze_team_positions", { teams });
+    this.broadcast("maze_team_positions", this._teamPositionsPayload());
   }
 
   private _timerTick(): void {
@@ -1282,7 +1294,9 @@ export default class EscapeMazeGame extends BaseGame {
     this.lastPositionBroadcastAt = 0;
     this.playerPositions.clear();
     this.teams = [];
-    this.roundSeed = this.mazeSeed + round * 7919;
+    // GX-05: the practice round runs as round 1 too — give it its own maze so
+    // it doesn't reveal round 1's layout.
+    this.roundSeed = this.mazeSeed + round * 7919 + (this.isPracticeRoundNow() ? 104_729 : 0);
     return this.activeRoundToken;
   }
 

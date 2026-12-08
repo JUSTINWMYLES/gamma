@@ -45,6 +45,9 @@ func (r *GammaInstanceReconciler) reconcileClientDeployment(ctx context.Context,
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
 					Labels: labels,
+					// INF-02: keep foreign template annotations (kubectl
+					// rollout restart) instead of reverting them.
+					Annotations: podTemplateAnnotations(deploy.Spec.Template.Annotations, "", nil),
 				},
 				Spec: corev1.PodSpec{
 					SecurityContext: restrictedPodSecurityContext(nil),

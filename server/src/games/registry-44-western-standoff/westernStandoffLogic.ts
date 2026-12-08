@@ -17,12 +17,16 @@ export interface ShotValidation {
   aimed: boolean;
 }
 
-export function normalizeOrientation(input: Partial<OrientationSnapshot>): OrientationSnapshot | null {
-  const alpha = Number(input.alpha);
-  const beta = Number(input.beta);
-  const gamma = Number(input.gamma);
-
-  if (!Number.isFinite(alpha) || !Number.isFinite(beta) || !Number.isFinite(gamma)) {
+/**
+ * Validate an untrusted orientation payload. Every axis must be a finite
+ * number (strings, null, booleans etc. are rejected rather than coerced).
+ */
+export function normalizeOrientation(input: { alpha?: unknown; beta?: unknown; gamma?: unknown }): OrientationSnapshot | null {
+  const { alpha, beta, gamma } = input;
+  if (
+    typeof alpha !== "number" || typeof beta !== "number" || typeof gamma !== "number" ||
+    !Number.isFinite(alpha) || !Number.isFinite(beta) || !Number.isFinite(gamma)
+  ) {
     return null;
   }
 

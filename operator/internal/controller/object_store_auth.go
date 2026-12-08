@@ -83,13 +83,14 @@ func generateRandomSecretValue(n int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// objectStoreCredEnvVars returns the WEED_S3_ACCESS_KEY / WEED_S3_SECRET_KEY
-// env vars sourced from the given Secret. Callers that need different env-var
-// names (MINIO_*, AUDIO_OVERLAY_OBJECT_STORE_*) rename them after this call.
-func objectStoreCredEnvVars(secretName string) []corev1.EnvVar {
+// objectStoreCredEnvVars returns the access/secret key env vars sourced from
+// the given Secret, under the names the consuming container reads: the
+// SeaweedFS server (objectStoreServerAccessKeyEnv/objectStoreServerSecretKeyEnv),
+// the TTS API/worker (MINIO_*), or the Gamma server (AUDIO_OVERLAY_*).
+func objectStoreCredEnvVars(secretName, accessKeyEnv, secretKeyEnv string) []corev1.EnvVar {
 	return []corev1.EnvVar{
 		{
-			Name: "WEED_S3_ACCESS_KEY",
+			Name: accessKeyEnv,
 			ValueFrom: &corev1.EnvVarSource{
 				SecretKeyRef: &corev1.SecretKeySelector{
 					LocalObjectReference: corev1.LocalObjectReference{Name: secretName},
@@ -98,7 +99,7 @@ func objectStoreCredEnvVars(secretName string) []corev1.EnvVar {
 			},
 		},
 		{
-			Name: "WEED_S3_SECRET_KEY",
+			Name: secretKeyEnv,
 			ValueFrom: &corev1.EnvVarSource{
 				SecretKeyRef: &corev1.SecretKeySelector{
 					LocalObjectReference: corev1.LocalObjectReference{Name: secretName},
@@ -108,3 +109,15 @@ func objectStoreCredEnvVars(secretName string) []corev1.EnvVar {
 		},
 	}
 }
+
+// INF-05: SeaweedFS (verified against the 4.21 source, weed/s3api/
+// auth_credentials.go loadEnvironmentVariableCredentials) only reads S3
+// credentials from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (or an -s3.config
+// file / filer IAM config). The WEED_S3_ACCESS_KEY / WEED_S3_SECRET_KEY names
+// the operator used to inject are not read at all, and with no identity
+// configured SeaweedFS disables S3 auth entirely ("allowing all access") — so
+// the generated credentials were never enforced.
+const (
+	objectStoreServerAccessKeyEnv = "AWS_ACCESS_KEY_ID"
+	objectStoreServerSecretKeyEnv = "AWS_SECRET_ACCESS_KEY"
+)

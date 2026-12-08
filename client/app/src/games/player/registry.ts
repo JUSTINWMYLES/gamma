@@ -12,17 +12,15 @@
  * chunk only loads when Shave-the-Yak is selected (the other three.js users
  * on the viewer side are lazy-loaded individually).
  */
-import type { SvelteComponent } from "svelte";
-import type { Room } from "colyseus.js";
-import type { RoomState, PlayerState } from "../../../../shared/types";
+import type { ComponentType } from "svelte";
 
-interface GameComponentProps {
-  room: Room;
-  state: RoomState;
-  me: PlayerState | undefined;
-}
-
-export type GameComponent = typeof SvelteComponent<GameComponentProps>;
+/**
+ * Every player game component is mounted with `room`, `state`, `me` (and
+ * some also take `myId`). Components declare only the props they use, so the
+ * loader type stays the generic component constructor (CLI-12: the previous
+ * exact-props type failed svelte-check for half the games).
+ */
+export type GameComponent = ComponentType;
 
 type GameLoader = () => Promise<GameComponent>;
 
@@ -52,4 +50,12 @@ export function getPlayerGameLoader(gameId: string): GameLoader | null {
 
 export function hasPlayerGameComponent(gameId: string): boolean {
   return gameId in REGISTRY;
+}
+
+/**
+ * CLI-08: warm the selected game's chunk during the lobby/instructions so the
+ * phone doesn't sit on a loading screen when the round starts.
+ */
+export function prefetchPlayerGame(gameId: string): void {
+  void REGISTRY[gameId]?.().catch(() => { /* retried on mount */ });
 }

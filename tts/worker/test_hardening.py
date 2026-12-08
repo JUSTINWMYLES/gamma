@@ -164,5 +164,164 @@ class RetryBackoffFloorTests(unittest.TestCase):
         self.assertGreaterEqual(base.total_seconds(), 0)
 
 
+
+class HealthFileStalenessTests(unittest.TestCase):
+    """INF-22: /healthz must fail when the heartbeat stops touching the file."""
+
+    def setUp(self) -> None:
+        import tempfile
+
+        handle = tempfile.NamedTemporaryFile(delete=False)
+        handle.close()
+        self.path = handle.name
+        self.addCleanup(lambda: os.path.exists(self.path) and os.unlink(self.path))
+
+    def test_fresh_file_is_healthy(self) -> None:
+        import health_server
+
+        ok, detail = health_server.check_health_file(self.path, 120.0)
+        self.assertTrue(ok)
+        self.assertEqual(detail, "ok")
+
+    def test_stale_file_is_unhealthy(self) -> None:
+        import health_server
+
+        mtime = os.path.getmtime(self.path)
+        ok, detail = health_server.check_health_file(self.path, 120.0, now=mtime + 121)
+        self.assertFalse(ok)
+        self.assertTrue(detail.startswith("stale"), detail)
+
+    def test_missing_file_is_unhealthy(self) -> None:
+        import health_server
+
+        os.unlink(self.path)
+        ok, detail = health_server.check_health_file(self.path, 120.0)
+        self.assertFalse(ok)
+        self.assertEqual(detail, "missing")
+
+    def test_zero_max_age_disables_staleness(self) -> None:
+        import health_server
+
+        mtime = os.path.getmtime(self.path)
+        ok, _ = health_server.check_health_file(self.path, 0, now=mtime + 10_000)
+        self.assertTrue(ok)
+
+    def test_config_reads_max_age_env(self) -> None:
+        with mock.patch.dict(os.environ, {"TTS_WORKER_HEALTH_MAX_AGE_SECONDS": "45"}, clear=False):
+            self.assertEqual(settings.load_config().health_max_age_seconds, 45.0)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TTS_WORKER_HEALTH_MAX_AGE_SECONDS", None)
+            self.assertEqual(settings.load_config().health_max_age_seconds, 120.0)
+
+
+class ModelRevisionPinTests(unittest.TestCase):
+    """INF-23: model downloads are pinned to commit SHAs, overridable by env."""
+
+    @staticmethod
+    def _load_defaults():
+        # Load defaults.py directly: importing the runtime package pulls in
+        # numpy/onnxruntime, which are not installed in the unit-test env.
+        import importlib.util
+
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runtime", "moss_tts_nano", "defaults.py")
+        spec = importlib.util.spec_from_file_location("moss_defaults_under_test", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_default_revisions_are_commit_shas(self) -> None:
+        import re
+
+        defaults = self._load_defaults()
+        for revision in (defaults.DEFAULT_BROWSER_ONNX_TTS_REVISION, defaults.DEFAULT_BROWSER_ONNX_CODEC_REVISION):
+            self.assertRegex(revision, re.compile(r"^[0-9a-f]{40}$"))
+
+    def test_env_override(self) -> None:
+        defaults = self._load_defaults()
+        with mock.patch.dict(os.environ, {"TTS_MODEL_REVISION": " abc123 "}, clear=False):
+            self.assertEqual(defaults.resolve_model_revision("TTS_MODEL_REVISION", "pinned"), "abc123")
+        with mock.patch.dict(os.environ, {"TTS_MODEL_REVISION": ""}, clear=False):
+            self.assertEqual(defaults.resolve_model_revision("TTS_MODEL_REVISION", "pinned"), "pinned")
+
+    def test_runtime_passes_revision_to_snapshot_download(self) -> None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runtime", "moss_tts_nano", "runtime.py")
+        with open(path, "r", encoding="utf-8") as handle:
+            source = handle.read()
+        self.assertIn("revision=revision", source)
+        self.assertEqual(source.count("resolve_model_revision("), 2)
+
+
+def _import_worker_with_stubs():
+    """Import worker.py with its heavy dependencies (numpy, redis, minio,
+    onnxruntime) stubbed, so _process_job logic can be unit-tested."""
+    import importlib
+    import types
+
+    audio = types.ModuleType("audio")
+    audio.encode_mp3 = lambda *_a, **_k: b"mp3"
+    audio.waveform_duration_ms = lambda *_a, **_k: 1000
+    object_store = types.ModuleType("object_store")
+    object_store.ObjectStore = object
+    redis_store = types.ModuleType("redis_store")
+    redis_store.RedisStore = object
+    runtime = types.ModuleType("runtime")
+    runtime.MossSynthesisResult = object
+    runtime.MossTTSNanoRuntime = object
+    stubs = {"audio": audio, "object_store": object_store, "redis_store": redis_store, "runtime": runtime}
+    with mock.patch.dict(sys.modules, stubs):
+        sys.modules.pop("worker", None)
+        return importlib.import_module("worker")
+
+
+class LostOwnershipAfterUploadTests(unittest.TestCase):
+    """INF-21: losing the lease after upload must not delete the job's shared
+    artifact key while the job still exists (another worker owns it)."""
+
+    def _service(self, worker_module, *, job_exists):
+        from types import SimpleNamespace
+
+        service = worker_module.WorkerService.__new__(worker_module.WorkerService)
+        service.config = SimpleNamespace(worker_id="w1", mp3_bitrate_kbps=128, model_version="m", max_retries=3)
+        service.lease_state = worker_module.LeaseState()
+        service.store = mock.Mock()
+        service.store.mark_ready.return_value = None  # ownership lost
+        if isinstance(job_exists, Exception):
+            service.store.job_exists.side_effect = job_exists
+        else:
+            service.store.job_exists.return_value = job_exists
+        service.object_store = mock.Mock()
+        service.object_store.put_bytes.return_value = 3
+        service._synthesize_job = mock.Mock(
+            return_value=SimpleNamespace(waveform=[0.0], sample_rate=24000, text_chunks=["hi"])
+        )
+        job = SimpleNamespace(
+            id="job-1", artifact_key="news-broadcast/r/rd/p/job-1.mp3", mime_type="audio/mpeg",
+            room_id="r", round_id="rd", player_id="p", voice_preset_id="v", model_version="m",
+            retry_count=0, priority="next",
+        )
+        return service, job
+
+    def test_job_still_exists_keeps_artifact(self) -> None:
+        worker = _import_worker_with_stubs()
+        service, job = self._service(worker, job_exists=True)
+        service._process_job(job)
+        service.object_store.put_bytes.assert_called_once()
+        service.object_store.delete.assert_not_called()
+        service.store.mark_failure.assert_not_called()
+
+    def test_job_deleted_removes_orphan(self) -> None:
+        worker = _import_worker_with_stubs()
+        service, job = self._service(worker, job_exists=False)
+        service._process_job(job)
+        service.object_store.delete.assert_called_once_with(job.artifact_key)
+        service.store.mark_failure.assert_not_called()
+
+    def test_existence_check_error_keeps_artifact(self) -> None:
+        worker = _import_worker_with_stubs()
+        service, job = self._service(worker, job_exists=RuntimeError("redis down"))
+        service._process_job(job)
+        service.object_store.delete.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

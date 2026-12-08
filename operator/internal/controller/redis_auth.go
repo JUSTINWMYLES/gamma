@@ -14,6 +14,7 @@ import (
 )
 
 const redisPasswordKey = "redis-password"
+
 // redisURLKey stores the FULL `redis://:<pw>@host/0` URL so the server/TTS
 // deployments can reference it via secretKeyRef instead of embedding the
 // password in the Deployment spec (L8).

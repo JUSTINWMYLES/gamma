@@ -11,6 +11,7 @@
    *   - Back button to return to lobby
    *   - Select button (host only)
    */
+  import { portal } from "../lib/portal";
   import type { GameMeta } from "../../../shared/types";
   import { createEventDispatcher } from "svelte";
   import GameCardArt from "./GameCardArt.svelte";
@@ -34,7 +35,7 @@
   };
 </script>
 
-<div class="detail-overlay" role="button" tabindex="0"
+<div class="detail-overlay" use:portal role="button" tabindex="0"
      on:keydown={(e) => { if (e.key === "Enter" || e.key === " ") dispatch("back"); }}
      on:click|self={() => dispatch("back")}>
   <div class="detail-card">

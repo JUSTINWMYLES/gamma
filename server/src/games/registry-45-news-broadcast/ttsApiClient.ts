@@ -39,7 +39,21 @@ function ttsApiToken(): string | null {
   return token ? token : null;
 }
 
-async function fetchResponse(path: string, init?: RequestInit): Promise<Response | null> {
+/** GX-10 / SRV-11: largest artifact the proxy will buffer. */
+export const MAX_TTS_ARTIFACT_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Perform a TTS API request and read its body INSIDE the same timeout and
+ * try/catch. Previously the abort timer was cleared as soon as headers
+ * arrived and bodies were read outside any try/catch, so a stalled or reset
+ * body hung `runRound` or became an unhandled rejection that killed the
+ * process (via the HTTP proxy route).
+ */
+async function request<T>(
+  path: string,
+  init: RequestInit | undefined,
+  read: (res: Response) => Promise<T>,
+): Promise<T | null> {
   const base = ttsApiUrl();
   if (!base) return null;
   const controller = new AbortController();
@@ -54,11 +68,12 @@ async function fetchResponse(path: string, init?: RequestInit): Promise<Response
       headers.set("Authorization", `Bearer ${token}`);
     }
 
-    return await fetch(`${base}${path}`, {
+    const res = await fetch(`${base}${path}`, {
       ...init,
       headers,
       signal: controller.signal,
     });
+    return await read(res);
   } catch (error) {
     console.warn(`[NewsBroadcast] TTS API ${path} request failed:`, error);
     return null;
@@ -68,13 +83,14 @@ async function fetchResponse(path: string, init?: RequestInit): Promise<Response
 }
 
 async function fetchJson<T>(path: string, init?: RequestInit): Promise<T | null> {
-  const res = await fetchResponse(path, init);
-  if (!res) return null;
-  if (!res.ok) {
-    console.warn(`[NewsBroadcast] TTS API ${path} failed with status ${res.status}`);
-    return null;
-  }
-  return await res.json() as T;
+  return request<T | null>(path, init, async (res) => {
+    if (!res.ok) {
+      console.warn(`[NewsBroadcast] TTS API ${path} failed with status ${res.status}`);
+      return null;
+    }
+    if (res.status === 204) return null;
+    return await res.json() as T;
+  });
 }
 
 async function readErrorMessage(res: Response): Promise<string | null> {
@@ -142,24 +158,34 @@ export async function deleteRoomArtifacts(roomId: string): Promise<void> {
 }
 
 export async function fetchTTSArtifact(jobId: string): Promise<TTSArtifactFetchResult | null> {
-  const res = await fetchResponse(`/tts/jobs/${encodeURIComponent(jobId)}/artifact`);
-  if (!res) return null;
-
-  if (!res.ok) {
-    return {
-      ok: false,
-      status: res.status,
-      error: (await readErrorMessage(res)) ?? `TTS artifact request failed with status ${res.status}`,
-    };
-  }
-
-  return {
-    ok: true,
-    status: res.status,
-    bytes: Buffer.from(await res.arrayBuffer()),
-    contentType: res.headers.get("content-type") ?? "audio/mpeg",
-    cacheControl: res.headers.get("cache-control") ?? undefined,
-  };
+  return request<TTSArtifactFetchResult>(
+    `/tts/jobs/${encodeURIComponent(jobId)}/artifact`,
+    undefined,
+    async (res) => {
+      if (!res.ok) {
+        return {
+          ok: false,
+          status: res.status,
+          error: (await readErrorMessage(res)) ?? `TTS artifact request failed with status ${res.status}`,
+        };
+      }
+      const declared = Number(res.headers.get("content-length") ?? "0");
+      if (declared > MAX_TTS_ARTIFACT_BYTES) {
+        return { ok: false, status: 502, error: "TTS artifact too large" };
+      }
+      const bytes = Buffer.from(await res.arrayBuffer());
+      if (bytes.byteLength > MAX_TTS_ARTIFACT_BYTES) {
+        return { ok: false, status: 502, error: "TTS artifact too large" };
+      }
+      return {
+        ok: true,
+        status: res.status,
+        bytes,
+        contentType: res.headers.get("content-type") ?? "audio/mpeg",
+        cacheControl: res.headers.get("cache-control") ?? undefined,
+      };
+    },
+  );
 }
 
 export function isTTSEnabled(): boolean {

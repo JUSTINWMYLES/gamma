@@ -15,6 +15,7 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { ServerError } from "@colyseus/core";
 import { GammaRoom } from "../src/rooms/GammaRoom";
+import { initGammaRoomFields } from "./helpers/gammaRoomHarness";
 
 function createRoomHarness() {
   const room = Object.create(GammaRoom.prototype) as {
@@ -29,6 +30,7 @@ function createRoomHarness() {
     _findPendingReconnectByName: (name: string) => unknown;
     _findConnectedPlayerByName: (name: string) => unknown;
     _connectedPlayerCount: () => number;
+    onAuth: GammaRoom["onAuth"];
   };
 
   room.state = {
@@ -47,6 +49,7 @@ function createRoomHarness() {
   room._findPendingReconnectByName = () => undefined;
   room._findConnectedPlayerByName = () => undefined;
   room._connectedPlayerCount = () => 0;
+  initGammaRoomFields(room);
 
   return room;
 }
@@ -89,6 +92,31 @@ describe("GammaRoom onAuth origin check (D19 / §7.1)", () => {
     expect(
       room.onAuth(client, { role: "view_screen" }, fakeRequest("https://gamma.example.com")),
     ).toBe(true);
+  });
+
+  it("SRV-07: allows the Vite dev origin (different port, same hostname) outside production", () => {
+    const room = createRoomHarness();
+    const client = { sessionId: "c1" } as any;
+    expect(
+      room.onAuth(client, { role: "view_screen" }, fakeRequest("http://localhost:5173", "localhost:2567")),
+    ).toBe(true);
+    // A phone on the LAN loading the Vite page from the dev machine's IP.
+    expect(
+      room.onAuth(client, { role: "view_screen" }, fakeRequest("http://192.168.1.20:5173", "192.168.1.20:2567")),
+    ).toBe(true);
+  });
+
+  it("SRV-07: stays fail-closed for cross-origin requests in production", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      const room = createRoomHarness();
+      const client = { sessionId: "c1" } as any;
+      expect(() =>
+        room.onAuth(client, { role: "view_screen" }, fakeRequest("http://localhost:5173", "localhost:2567")),
+      ).toThrow(ServerError);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("passes an allowed origin through to role validation", () => {

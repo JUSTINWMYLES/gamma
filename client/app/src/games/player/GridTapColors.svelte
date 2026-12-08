@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from "svelte";
   import type { Room } from "colyseus.js";
   import type { PlayerState, RoomState } from "../../../../shared/types";
+  import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
   export let state: RoomState;
@@ -25,6 +26,12 @@
     | "group_results"
     | "round_scores";
 
+  interface Lane {
+    playerId: string;
+    playerName: string;
+    color: string | null;
+  }
+
   interface GroupResult {
     playerId: string;
     playerName: string;
@@ -43,10 +50,18 @@
   let gridLayout = { cols: 2, rows: 1 };
   let isLit = false;
   let litColor = "";
+  /** G10-5: the lit phone shows the ACTIVE racer's progress, not its owner's. */
+  let litPlayerName = "";
+  let litTapCount = 0;
+  let litTotalTaps = 0;
+  let litLastTapMs = 0;
   let myTapCount = 0;
   let lastTapTimeMs = 0;
-  let activePlayerIds: string[] = [];
   let isMyTurn = false;
+  /** Head-to-head: the colour my lights are shown in (null in solo play). */
+  let myLaneColor: string | null = null;
+  let isPractice = false;
+  let tapLockedUntil = 0;
   let announcePlayerNames: string[] = [];
   let announceCountdown = 10;
   let announceTimer: ReturnType<typeof setInterval> | null = null;
@@ -55,7 +70,8 @@
   let musicPlaying = false;
 
   $: isHost = me?.id === state.hostSessionId;
-  $: tapProgressPct = totalTaps > 0 ? (myTapCount / totalTaps) * 100 : 0;
+  $: tapProgressPct = litTotalTaps > 0 ? (litTapCount / litTotalTaps) * 100 : 0;
+  $: myProgressPct = totalTaps > 0 ? (myTapCount / totalTaps) * 100 : 0;
 
   function clearAnnounceTimer() {
     if (announceTimer) {
@@ -88,8 +104,9 @@
     subPhase = "waiting_admin";
   }
 
-  function onRoundStart(data: { totalTaps: number }) {
+  function onRoundStart(data: { totalTaps: number; practice?: boolean }) {
     totalTaps = data.totalTaps;
+    isPractice = !!data.practice;
     myTapCount = 0;
     lastTapTimeMs = 0;
     isLit = false;
@@ -98,14 +115,20 @@
     subPhase = "white_ready";
   }
 
+  function laneColorFor(lanes: Lane[] | undefined): string | null {
+    return lanes?.find((lane) => lane.playerId === me?.id)?.color ?? null;
+  }
+
   function onPlayerAnnounce(data: {
     playerIds: string[];
     playerNames: string[];
+    lanes?: Lane[];
     readyDurationMs: number;
     gridLayout?: { cols: number; rows: number };
   }) {
     announcePlayerNames = data.playerNames;
     isMyTurn = data.playerIds.includes(me?.id ?? "");
+    myLaneColor = laneColorFor(data.lanes);
     if (data.gridLayout) gridLayout = data.gridLayout;
     announceCountdown = Math.ceil(data.readyDurationMs / 1000);
     clearAnnounceTimer();
@@ -118,9 +141,9 @@
     subPhase = "player_announce";
   }
 
-  function onGroupStart(data: { playerIds: string[] }) {
-    activePlayerIds = data.playerIds;
+  function onGroupStart(data: { playerIds: string[]; lanes?: Lane[] }) {
     isMyTurn = data.playerIds.includes(me?.id ?? "");
+    myLaneColor = laneColorFor(data.lanes);
     myTapCount = 0;
     lastTapTimeMs = 0;
     isLit = false;
@@ -129,10 +152,22 @@
     subPhase = isMyTurn ? "countdown" : "waiting";
   }
 
-  function onPhoneLight(data: { color: string; lit: boolean }) {
+  function onPhoneLight(data: {
+    color: string;
+    lit: boolean;
+    playerName?: string;
+    tapNumber?: number;
+    totalTaps?: number;
+    lastTapTimeMs?: number;
+  }) {
     isLit = data.lit;
     litColor = data.color;
     if (data.lit) {
+      litPlayerName = data.playerName ?? "";
+      litTapCount = data.tapNumber ?? 0;
+      litTotalTaps = data.totalTaps ?? totalTaps;
+      litLastTapMs = data.lastTapTimeMs ?? 0;
+      tapLockedUntil = 0;
       subPhase = "speed_tap";
     } else if (isMyTurn) {
       subPhase = "waiting";
@@ -151,16 +186,14 @@
     if (data.playerId !== me?.id) return;
     totalTaps = data.totalTaps;
     lastTapTimeMs = data.tapTimeMs;
-    if (me?.id === data.playerId) {
-      myTapCount = data.tapNumber;
-    }
+    myTapCount = data.tapNumber;
   }
 
   function onPlayerComplete(data: { playerId: string }) {
-    if (data.playerId === me?.id) {
-      isLit = false;
-      subPhase = "waiting";
-    }
+    // G10-1: leave `isLit` alone. The server unlights the finishing tap's
+    // phone with its own grid_phone_light; THIS phone may be another racer's
+    // current target, and blanking it here stranded that racer until the cap.
+    if (data.playerId === me?.id && !isLit) subPhase = "waiting";
   }
 
   function onGroupResults(data: { results: GroupResult[] }) {
@@ -168,8 +201,9 @@
     subPhase = "group_results";
   }
 
-  function onRoundScores(data: { scores: Record<string, number> }) {
+  function onRoundScores(data: { scores: Record<string, number>; practice?: boolean }) {
     roundScores = data.scores;
+    isPractice = !!data.practice;
     subPhase = "round_scores";
   }
 
@@ -179,6 +213,11 @@
 
   function handlePhoneTap() {
     if (!isLit) return;
+    // One tap per light: ignore the burst a single press can produce until the
+    // server answers (it unlights this phone and lights the next target).
+    const now = Date.now();
+    if (now < tapLockedUntil) return;
+    tapLockedUntil = now + 250;
     room.send("game_input", {
       action: "tap",
       phoneIndex: displayNumber - 1,
@@ -204,6 +243,9 @@
       room.onMessage("grid_player_announce", onPlayerAnnounce),
       room.onMessage("grid_waiting_for_admin", onWaitingForAdmin),
     ];
+    // G10-2: a phone remounted mid-round (refresh/reconnect) gets its grid
+    // number, the current turn and any light it is showing re-sent.
+    requestRoundState(room);
   });
 
   onDestroy(() => {
@@ -235,7 +277,7 @@
       <p class="text-sm text-app-muted">Phone placed in position <strong style="color: {myColor}">{displayNumber}</strong></p>
       {#if isHost}
         <button
-          class="rounded-xl bg-cyan-500 px-8 py-3 text-lg font-bold text-app-primary shadow-lg transition-colors hover:bg-cyan-400"
+          class="btn btn-primary btn-lg"
           on:click={handleAdminGridReady}
         >
           Phones Are Ready
@@ -256,6 +298,12 @@
         <p class="text-xs font-bold uppercase tracking-widest text-cyan-400">Your Turn Next</p>
         <p class="text-5xl font-black text-cyan-400">{announceCountdown}s</p>
         <p class="text-sm text-app-muted">Get in position at the grid</p>
+        {#if myLaneColor}
+          <div class="mx-auto flex items-center justify-center gap-2 text-sm text-app-secondary" data-testid="grid-lane-color">
+            <span class="inline-block h-5 w-5 rounded-full border border-app" style="background: {myLaneColor}"></span>
+            Your lights glow this colour
+          </div>
+        {/if}
       {:else}
         <p class="text-xs uppercase tracking-widest text-app-faint">Up Next</p>
         {#each announcePlayerNames as name}
@@ -269,7 +317,15 @@
     <div class="text-center space-y-4">
       <p class="text-xs uppercase tracking-widest text-app-faint">Your turn</p>
       <p class="animate-pulse text-6xl font-black text-cyan-400">Stand By</p>
-      <p class="text-sm text-app-muted">Wait for this phone to light up</p>
+      <p class="text-sm text-app-muted">
+        {#if myLaneColor}
+          Run to the phones glowing
+          <span class="inline-block h-3 w-3 rounded-full align-middle" style="background: {myLaneColor}"></span>
+          in your lane
+        {:else}
+          Run to the grid and tap each lit phone
+        {/if}
+      </p>
     </div>
 
   {:else if subPhase === "speed_tap" || subPhase === "waiting"}
@@ -290,19 +346,30 @@
                  bright lit tiles. Dark text contrasts with every grid color. -->
             <p class="text-5xl font-black text-gray-950">TAP!</p>
           </div>
+          {#if litPlayerName}
+            <p class="text-lg font-black text-gray-950">{litPlayerName}</p>
+          {/if}
           <div class="mx-auto w-48">
             <div class="h-2 overflow-hidden rounded-full bg-black/30">
               <div class="h-full rounded-full bg-white transition-all duration-150" style="width: {tapProgressPct}%"></div>
             </div>
-            <p class="mt-1 text-sm text-gray-950">{myTapCount} / {totalTaps}</p>
+            <p class="mt-1 text-sm text-gray-950">{litTapCount} / {litTotalTaps || totalTaps}</p>
           </div>
-          {#if lastTapTimeMs > 0}
-            <p class="text-xs text-gray-950">{lastTapTimeMs}ms</p>
+          {#if litLastTapMs > 0}
+            <p class="text-xs text-gray-950">{litLastTapMs}ms</p>
           {/if}
         </div>
       {:else}
         <div class="space-y-2 text-center">
-          <p class="text-lg text-app-muted">{isMyTurn ? "Waiting for next light..." : "Watch the TV"}</p>
+          <p class="text-lg text-app-muted">{isMyTurn ? "Find your next lit phone!" : "Watch the TV"}</p>
+          {#if isMyTurn && myTapCount > 0}
+            <div class="mx-auto w-48">
+              <div class="h-2 overflow-hidden rounded-full bg-app-surface-alt">
+                <div class="h-full rounded-full bg-game-accent transition-all duration-150" style="width: {myProgressPct}%"></div>
+              </div>
+              <p class="mt-1 text-sm text-app-secondary">{myTapCount} / {totalTaps}{lastTapTimeMs > 0 ? ` · ${lastTapTimeMs}ms` : ""}</p>
+            </div>
+          {/if}
           {#if musicPlaying}
             <p class="text-xs text-app-dim">♪ Music playing...</p>
           {/if}
@@ -333,10 +400,15 @@
 
   {:else if subPhase === "round_scores"}
     <div class="w-full max-w-sm space-y-4 text-center">
-      <p class="text-xs uppercase tracking-widest text-app-faint">Round Score</p>
+      <p class="text-xs uppercase tracking-widest text-app-faint">{isPractice ? "Practice Round" : "Round Score"}</p>
       <div class="rounded-xl bg-app-surface-alt p-4">
-        <p class="text-3xl font-black text-cyan-400">+{roundScores[me?.id ?? ""] ?? 0}</p>
-        <p class="mt-1 text-sm text-app-muted">points this round</p>
+        {#if isPractice}
+          <p class="text-2xl font-black text-cyan-400">No points</p>
+          <p class="mt-1 text-sm text-app-muted">practice only — the real rounds count</p>
+        {:else}
+          <p class="text-3xl font-black text-cyan-400">+{roundScores[me?.id ?? ""] ?? 0}</p>
+          <p class="mt-1 text-sm text-app-muted">points this round</p>
+        {/if}
       </div>
       <p class="text-sm text-app-faint">Total: {me?.score ?? 0}</p>
     </div>

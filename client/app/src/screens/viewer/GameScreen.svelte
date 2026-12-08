@@ -1,72 +1,90 @@
 <script lang="ts">
   /**
-   * Viewer Game screen — routes to the correct game component based on selectedGame.
+   * Viewer Game screen — lazy-loads the selected game's TV component from
+   * games/viewer/registry.ts (CLI-09).
    *
-   * Registry-14 (Don't Get Caught): renders the procedural tile map, players,
-   * and all guards using an HTML Canvas element for a 2-D top-down view.
-   *
-   * Registry-19 (Shave the Yak): delegates to ShaveYakTV component.
-   *
-   * Registry-20 (Odd One Out): delegates to OddOneOutTV component.
+   * Registry-14 (Don't Get Caught) has no TV component: it renders the tile
+   * map, players and guards here on an HTML canvas (top-down view).
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import { TILE_SIZE_PX, TILE, getRoundProgressLabel } from "../../../../shared/types";
-  import OddOneOutTV from "../../games/viewer/OddOneOutTV.svelte";
-  import ShaveYakTV from "../../games/viewer/ShaveYakTV.svelte";
-  import AudioOverlayTV from "../../games/viewer/AudioOverlayTV.svelte";
-  import LowballMarketplaceTV from "../../games/viewer/LowballMarketplaceTV.svelte";
-  import FireMatchBlowShakeTV from "../../games/viewer/FireMatchBlowShakeTV.svelte";
-  import HotPotatoTV from "../../games/viewer/HotPotatoTV.svelte";
-  import TapSpeedTV from "../../games/viewer/TapSpeedTV.svelte";
-  import SoundReplicationTV from "../../games/viewer/SoundReplicationTV.svelte";
-  import EscapeMazeTV from "../../games/viewer/EscapeMazeTV.svelte";
-  import PaintMatchTV from "../../games/viewer/PaintMatchTV.svelte";
-  import GridTapColorsTV from "../../games/viewer/GridTapColorsTV.svelte";
-  import WordBuildTV from "../../games/viewer/WordBuildTV.svelte";
-  import TierRankingTV from "../../games/viewer/TierRankingTV.svelte";
-  import MedicalStoryTV from "../../games/viewer/MedicalStoryTV.svelte";
-  import WantedAdTV from "../../games/viewer/WantedAdTV.svelte";
-  import WesternStandoffTV from "../../games/viewer/WesternStandoffTV.svelte";
-  import NewsBroadcastTV from "../../games/viewer/NewsBroadcastTV.svelte";
+  import { getViewerGameLoader, type ViewerGameComponent } from "../../games/viewer/registry";
   import BracketTV from "../../games/viewer/BracketTV.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
 
   export let room: Room;
   export let state: RoomState;
 
-  // ── Game routing ──────────────────────────────────────────────────
-  $: isOddOneOut = state.selectedGame === "registry-20-odd-one-out";
-  $: isShaveYak = state.selectedGame === "registry-19-shave-the-yak";
-  $: isAudioOverlay = state.selectedGame === "registry-26-audio-overlay";
-  $: isLowball = state.selectedGame === "registry-25-lowball-marketplace";
-  $: isFireMatch = state.selectedGame === "registry-17-fire-match-blow-shake";
-  $: isHotPotato = state.selectedGame === "registry-07-hot-potato";
-  $: isTapSpeed = state.selectedGame === "registry-03-tap-speed";
-  $: isSoundReplication = state.selectedGame === "registry-06-sound-replication";
-  $: isEscapeMaze = state.selectedGame === "registry-04-escape-maze";
-  $: isPaintMatch = state.selectedGame === "registry-40-paint-match";
-  $: isGridTapColors = state.selectedGame === "registry-10-grid-tap-colors";
-  $: isWordBuild = state.selectedGame === "registry-27-word-build";
-  $: isWantedAd = state.selectedGame === "registry-28-wanted-ad";
-  $: isTierRanking = state.selectedGame === "registry-11-tier-ranking";
-  $: isMedicalStory = state.selectedGame === "registry-43-medical-story";
-  $: isWesternStandoff = state.selectedGame === "registry-44-western-standoff";
-  $: isNewsBroadcast = state.selectedGame === "registry-45-news-broadcast";
+  // ── Game routing (CLI-09: TV game screens are lazy-loaded chunks) ──
+  // CLI-27: key off the primitive id so a state patch doesn't re-run the loader.
+  $: selectedGameId = state.selectedGame ?? "";
+  $: hasTvComponent = getViewerGameLoader(selectedGameId) !== null;
+
+  let ActiveTV: ViewerGameComponent | null = null;
+  let loadedGameId = "";
+  let loadFailed = false;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  $: void loadTvComponent(selectedGameId);
+
+  async function loadTvComponent(gameId: string) {
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    const loader = getViewerGameLoader(gameId);
+    if (!loader) {
+      ActiveTV = null;
+      loadedGameId = "";
+      loadFailed = false;
+      return;
+    }
+    if (gameId === loadedGameId && ActiveTV) return;
+    loadFailed = false;
+    try {
+      const component = await loader();
+      if (gameId === selectedGameId) {
+        ActiveTV = component;
+        loadedGameId = gameId;
+      }
+    } catch {
+      if (gameId !== selectedGameId) return;
+      // A TV has no one at the controls: retry on its own.
+      ActiveTV = null;
+      loadFailed = true;
+      retryTimer = setTimeout(() => { void loadTvComponent(selectedGameId); }, 3000);
+    }
+  }
 
   // Bracket-capable games render the shared fixed-tree BracketTV alongside
   // their game-specific live-action TV (§3.6). The bracket panel is driven
   // entirely by `state.bracket` (Schema-driven, no room.send).
-  $: isBracketCapable =
-    isTapSpeed || isShaveYak || isFireMatch || isEscapeMaze ||
-    state.selectedGame === "registry-14-dont-get-caught";
-  $: showBracketPanel = isBracketCapable && !!state.bracket && state.bracket.totalWaves > 0;
+  const BRACKET_CAPABLE = new Set([
+    "registry-03-tap-speed",
+    "registry-19-shave-the-yak",
+    "registry-17-fire-match-blow-shake",
+    "registry-04-escape-maze",
+    "registry-14-dont-get-caught",
+  ]);
+  $: showBracketPanel = BRACKET_CAPABLE.has(selectedGameId) && !!state.bracket && state.bracket.totalWaves > 0;
 
   const PLAYER_COLORS = [
     "#6366f1", "#ec4899", "#f59e0b", "#10b981",
     "#3b82f6", "#ef4444", "#8b5cf6", "#14b8a6",
   ];
+  // One colour per player, by join order — the same order the map draws in.
+  // The HUD used its score-sorted index, so a player's dot stopped matching
+  // their marker on the map as soon as the scores diverged.
+  $: playerColorById = new Map(
+    [...state.players.values()].map((p, i) => [p.id, PLAYER_COLORS[i % PLAYER_COLORS.length]]),
+  );
+
+  // A TV can't scroll: the HUD shows as many players as fit, then "+N more"
+  // (it was a scroll box that silently hid the rest of a 12-player room).
+  const HUD_ROW_H = 32; // 28 px row + 4 px gap
+  let hudListH = 0;
+  $: hudPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);
+  $: hudCapacity = hudListH > 0 ? Math.max(1, Math.floor((hudListH + 4) / HUD_ROW_H)) : hudPlayers.length;
+  $: hudShown = hudPlayers.length > hudCapacity ? hudPlayers.slice(0, hudCapacity - 1) : hudPlayers;
+  $: hudHidden = hudPlayers.length - hudShown.length;
 
   let canvas: HTMLCanvasElement;
   let ctx: CanvasRenderingContext2D;
@@ -132,9 +150,7 @@
   let lastDrawAt = 0;
   let tileLayerCanvas: HTMLCanvasElement | null = null;
 
-  function rebuildTileLayer() {
-    const mapWidth  = state.mapWidth  || 36;
-    const mapHeight = state.mapHeight || 24;
+  function rebuildTileLayer(tiles: number[], mapWidth: number, mapHeight: number) {
     const W = mapWidth  * TILE_SIZE_PX;
     const H = mapHeight * TILE_SIZE_PX;
 
@@ -144,7 +160,6 @@
     const lctx = layer.getContext("2d");
     if (!lctx) return;
 
-    const tiles = cachedTiles;
     for (let row = 0; row < mapHeight; row++) {
       for (let col = 0; col < mapWidth; col++) {
         drawTile(lctx, col, row, tiles[row * mapWidth + col] ?? TILE.WALL);
@@ -153,11 +168,27 @@
     tileLayerCanvas = layer;
   }
 
-  $: rebuildTileLayer();
+  // G14-1: the bare `$: rebuildTileLayer();` had no reactive dependencies, so
+  // it ran exactly once (before the first map arrived → an all-wall grid) and
+  // never again. Rebuild whenever the parsed tiles or map size change — and
+  // only for Don't Get Caught (the only game drawing this canvas).
+  let layerTiles: number[] | null = null;
+  let layerWidth = 0;
+  let layerHeight = 0;
+  $: if (isDefaultGame) {
+    const w = state.mapWidth || 36;
+    const h = state.mapHeight || 24;
+    if (cachedTiles !== layerTiles || w !== layerWidth || h !== layerHeight) {
+      layerTiles = cachedTiles;
+      layerWidth = w;
+      layerHeight = h;
+      rebuildTileLayer(cachedTiles, w, h);
+    }
+  }
 
   // Time remaining — only needed for the default (Don't Get Caught) fallback UI.
   // Derived reactively from server-authoritative timestamps; no setInterval drift.
-  $: isDefaultGame = !isOddOneOut && !isShaveYak && !isAudioOverlay && !isLowball && !isFireMatch && !isHotPotato && !isTapSpeed && !isSoundReplication && !isEscapeMaze && !isPaintMatch && !isGridTapColors && !isWordBuild && !isWantedAd && !isTierRanking && !isMedicalStory && !isWesternStandoff && !isNewsBroadcast;
+  $: isDefaultGame = !hasTvComponent;
   $: timeLeft = isDefaultGame
     ? Math.max(0, state.roundDurationSecs - (Date.now() - state.phaseStartedAt) / 1000)
     : 0;
@@ -175,6 +206,7 @@
 
   onDestroy(() => {
     cancelAnimationFrame(animFrame);
+    if (retryTimer) clearTimeout(retryTimer);
   });
 
   function draw(now = performance.now()) {
@@ -301,6 +333,8 @@
       if (!p.isConnected && p.isEliminated) return;
 
       const dgc = state.dgcPlayers?.get(p.id);
+      // Benched for this bracket wave (not in any of its heats).
+      if (dgc && dgc.x < 0) return;
 
       // Player positions already include +0.5 offset (center of tile),
       // so multiply directly — no extra half-tile offset needed.
@@ -341,40 +375,17 @@
 </script>
 
 <div class="relative flex-1 flex min-h-0">
-{#if isMedicalStory}
-  <MedicalStoryTV {room} {state} />
-{:else if isNewsBroadcast}
-  <NewsBroadcastTV {room} {state} on:musictrackchange />
-{:else if isWesternStandoff}
-  <WesternStandoffTV {room} {state} on:musictrackchange />
-{:else if isWantedAd}
-  <WantedAdTV {room} {state} />
-{:else if isWordBuild}
-  <WordBuildTV {room} {state} />
-{:else if isTierRanking}
-  <TierRankingTV {room} {state} />
-{:else if isGridTapColors}
-  <GridTapColorsTV {room} {state} />
-{:else if isPaintMatch}
-  <PaintMatchTV {room} {state} />
-{:else if isTapSpeed}
-  <TapSpeedTV {room} {state} />
-{:else if isSoundReplication}
-  <SoundReplicationTV {room} {state} />
-{:else if isEscapeMaze}
-  <EscapeMazeTV {room} {state} />
-{:else if isOddOneOut}
-  <OddOneOutTV {room} {state} />
-{:else if isAudioOverlay}
-  <AudioOverlayTV {room} {state} on:musictrackchange />
-{:else if isLowball}
-  <LowballMarketplaceTV {room} {state} />
-{:else if isFireMatch}
-  <FireMatchBlowShakeTV {room} {state} />
-{:else if isHotPotato}
-  <HotPotatoTV {room} {state} />
-{:else if isShaveYak}
-  <ShaveYakTV {room} {state} />
+{#if !isDefaultGame}
+  {#if ActiveTV && loadedGameId === selectedGameId}
+    <svelte:component this={ActiveTV} {room} {state} on:musictrackchange />
+  {:else}
+    <div class="flex-1 flex flex-col items-center justify-center gap-4" data-testid="tv-game-loading" aria-live="polite">
+      <span class="spinner" aria-hidden="true"></span>
+      <p class="text-app-muted" style="font-size: clamp(1rem, 2.4vh, 1.5rem)">
+        {loadFailed ? "Having trouble loading the game — retrying…" : "Loading game…"}
+      </p>
+    </div>
+  {/if}
 {:else}
 <div class="flex-1 flex" data-testid="game-screen">
   <!-- Canvas -->
@@ -383,7 +394,7 @@
   </div>
 
   <!-- HUD sidebar -->
-  <div class="w-56 bg-app-surface-alt p-4 flex flex-col gap-4 flex-shrink-0">
+  <div class="w-56 min-h-0 bg-app-surface-alt p-4 flex flex-col gap-4 flex-shrink-0">
     <!-- Timer -->
     <div class="text-center">
       <p class="text-xs text-app-muted uppercase tracking-widest">Time</p>
@@ -395,17 +406,17 @@
     </div>
 
     <!-- Player scores -->
-    <div>
+    <div class="flex min-h-[4.5rem] flex-1 flex-col">
       <p class="text-xs text-app-muted uppercase tracking-widest mb-2">Players</p>
-      <ul class="space-y-1 max-h-[40vh] overflow-y-auto pr-1">
-        {#each [...state.players.values()].sort((a, b) => b.score - a.score) as p, i}
+      <ul class="min-h-0 flex-1 space-y-1 overflow-hidden" bind:clientHeight={hudListH}>
+        {#each hudShown as p (p.id)}
           <li
-            class="flex items-center gap-2 rounded px-2 py-1
+            class="flex h-7 items-center gap-2 rounded px-2
               {p.isEliminated ? 'opacity-40' : ''}"
           >
             <span
               class="w-3 h-3 rounded-full flex-shrink-0"
-              style="background:{['#6366f1','#ec4899','#f59e0b','#10b981','#3b82f6','#ef4444','#8b5cf6','#14b8a6'][i % 8]}"
+              style="background:{playerColorById.get(p.id) ?? PLAYER_COLORS[0]}"
             ></span>
             <PlayerIcon player={p} size={20} />
             <span class="flex-1 text-sm truncate">{p.name}</span>
@@ -415,11 +426,14 @@
             {/if}
           </li>
         {/each}
+        {#if hudHidden > 0}
+          <li class="flex h-7 items-center px-2 text-xs text-app-muted">+{hudHidden} more</li>
+        {/if}
       </ul>
     </div>
 
     <!-- Guards status -->
-    <div class="mt-auto">
+    <div class="flex-none">
       <p class="text-xs text-app-muted uppercase tracking-widest mb-1">Guards</p>
       {#each [...(state.guards?.values() ?? [])] as g}
         <p class="text-sm font-semibold capitalize
@@ -433,12 +447,15 @@
 </div>
 {/if}
 
-<!-- Shared fixed-tree bracket panel for bracket-capable games (§3.6).
-     Rendered as a non-blocking overlay so the game-specific live TV stays
-     interactive; the panel reads `state.bracket` directly (Schema-driven). -->
+<!-- Shared fixed-tree bracket panel for bracket-capable games (§3.6); it
+     reads `state.bracket` directly (Schema-driven). It is a sidebar in the
+     row, not an overlay: floating over the game it covered the timer bar and
+     a player's tap box in Tap Speed, and Don't Get Caught's HUD. -->
 {#if showBracketPanel}
+  <!-- mt-16 keeps its header (and the wave count) clear of the TV's
+       floating theme/close buttons, which reappear on every interaction. -->
   <div
-    class="absolute top-2 right-2 w-80 max-h-[90vh] overflow-hidden rounded-xl bg-app-overlay backdrop-blur shadow-2xl border border-app z-20"
+    class="mx-2 mb-2 mt-16 w-[min(20rem,26vw)] max-h-[calc(100%-4.5rem)] flex-none self-start overflow-hidden rounded-xl bg-app-overlay backdrop-blur shadow-2xl border border-app"
     data-testid="bracket-tv-panel"
   >
     <BracketTV {state} />

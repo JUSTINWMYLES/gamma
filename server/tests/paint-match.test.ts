@@ -1,4 +1,5 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import PaintMatchGame from "../src/games/registry-40-paint-match";
 import {
   mixToRGB,
   deltaE,
@@ -434,5 +435,189 @@ describe("integration: mix → RGB → distance → score → rank", () => {
     // Should be very close (small distance, high score)
     expect(distance).toBeLessThan(10);
     expect(score).toBeGreaterThan(900);
+  });
+});
+
+// ── Game: round-state sync, drops, reconnects (G40-1 / G40-2 / GX-02) ────────
+
+describe("PaintMatchGame audit fixes", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  function createRoom(playerIds: string[] = ["p1", "p2", "p3"], tvIds: string[] = ["tv"]) {
+    const players = new Map(
+      playerIds.map((id) => [id, { id, name: id, score: 0, isReady: false, isEliminated: false, isConnected: true, disconnectedAt: 0 }]),
+    );
+    return {
+      state: {
+        phase: "in_round",
+        selectedGame: "registry-40-paint-match",
+        roomCode: "PAINT",
+        phaseStartedAt: 0,
+        currentRound: 1,
+        isPracticeRound: false,
+        roundDurationSecs: 30,
+        gameConfig: { roundCount: 1, timeLimitSecs: 30, practiceRoundEnabled: false },
+        players,
+      },
+      broadcast: vi.fn(),
+      clients: [...playerIds, ...tvIds].map((sessionId) => ({ sessionId, send: vi.fn() })),
+      getViewScreenSessionIds: () => new Set(tvIds),
+    } as any;
+  }
+  const client = (room: any, id: string) => room.clients.find((c: any) => c.sessionId === id);
+  const types = (c: any) => c.send.mock.calls.map(([type]: [string]) => type);
+  const MIX = { red: 0.5, yellow: 0.2, blue: 0, white: 0.1, black: 0 };
+
+  async function startRound(room: any) {
+    vi.useFakeTimers();
+    const game = new PaintMatchGame(room) as any;
+    const round = game.runRound(1);
+    return { game, round };
+  }
+
+  it("re-sends the TV-only target colour + submit count to a display that rejoins (GX-02)", async () => {
+    const room = createRoom();
+    const { game } = await startRound(room);
+    const tv = client(room, "tv");
+    game.requestRoundStateSync(tv);
+    expect(types(tv)).toEqual(["color_target", "submit_count"]);
+    expect(tv.send.mock.calls[0][1].targetRGB).toEqual(game.roundData.targetRGB);
+    expect(tv.send.mock.calls[1][1]).toEqual({ submitted: 0, total: 3 });
+    game.teardown();
+  });
+
+  it("restores a phone's locked-in submission, not just its mix (G40-1)", async () => {
+    const room = createRoom();
+    const { game } = await startRound(room);
+    const p1 = client(room, "p1");
+    game.handleInput(p1, { action: "mix_submit", mix: MIX });
+    p1.send.mockClear();
+
+    game.requestRoundStateSync(p1);
+    expect(types(p1)).toEqual(["color_target", "color_mix_sync", "submit_count"]);
+    const sync = p1.send.mock.calls[1][1];
+    expect(sync.submitted).toBe(true);
+    expect(sync.mix).toEqual(MIX);
+    expect(sync.mixRGB).toHaveLength(3);
+    expect(p1.send.mock.calls[2][1]).toEqual({ submitted: 1, total: 3 });
+    game.teardown();
+  });
+
+  it("replays the revealed results to a client that rejoins during the results screen (G40-1)", async () => {
+    const room = createRoom(["p1", "p2"]);
+    const { game } = await startRound(room);
+    game.handleInput(client(room, "p1"), { action: "mix_submit", mix: MIX });
+    game.handleInput(client(room, "p2"), { action: "mix_submit", mix: MIX });
+    await vi.advanceTimersByTimeAsync(400); // submissions poll
+
+    const tv = client(room, "tv");
+    game.requestRoundStateSync(tv);
+    expect(types(tv)).toEqual(["color_target", "submit_count", "round_results"]);
+    expect(tv.send.mock.calls[2][1].rankings).toHaveLength(2);
+    game.teardown();
+  });
+
+  it("drops a gone player's submission so the count can't read 4/3 (G40-2)", async () => {
+    const room = createRoom();
+    const { game } = await startRound(room);
+    game.handleInput(client(room, "p3"), { action: "mix_submit", mix: MIX });
+    room.state.players.delete("p3");
+    room.broadcast.mockClear();
+
+    game.onPlayerDropped("p3");
+    expect(game.roundData.submissions.has("p3")).toBe(false);
+    expect(room.broadcast).toHaveBeenCalledWith("submit_count", { submitted: 0, total: 2 });
+    game.teardown();
+  });
+
+  it("a leave or kick (slot still present and connected when notified) updates the total", async () => {
+    const room = createRoom();
+    const { game } = await startRound(room);
+    game.handleInput(client(room, "p1"), { action: "mix_submit", mix: MIX });
+    room.broadcast.mockClear();
+
+    // GammaRoom notifies the game before it deletes the slot.
+    game.onPlayerDropped("p3");
+    expect(room.broadcast).toHaveBeenCalledWith("submit_count", { submitted: 1, total: 2 });
+    game.teardown();
+  });
+
+  it("stops waiting on a disconnected player after the wait tolerance, not the 30 s grace (G40-2)", async () => {
+    const room = createRoom(["p1", "p2"]);
+    room.state.gameConfig.timeLimitSecs = 120;
+    const { game, round } = await startRound(room);
+    game.handleInput(client(room, "p1"), { action: "mix_submit", mix: MIX });
+    const p2 = room.state.players.get("p2");
+    p2.isConnected = false;
+    p2.disconnectedAt = Date.now() - 20_000; // past the 15 s wait tolerance, inside the 30 s grace
+
+    await vi.advanceTimersByTimeAsync(400);
+    expect(room.broadcast).toHaveBeenCalledWith("round_results", expect.anything());
+    await vi.advanceTimersByTimeAsync(10_000);
+    await round;
+  });
+
+  it("keeps a refreshed player's points when they reconnect during the results screen (GX-08)", async () => {
+    const room = createRoom(["p1", "p2"]);
+    const { game, round } = await startRound(room);
+    game.handleInput(client(room, "p1"), { action: "mix_submit", mix: MIX });
+    game.handleInput(client(room, "p2"), { action: "mix_submit", mix: MIX });
+    await vi.advanceTimersByTimeAsync(400);
+
+    const player = room.state.players.get("p1");
+    room.state.players.delete("p1");
+    player.id = "p1b";
+    room.state.players.set("p1b", player);
+    game.onPlayerReconnected("p1", "p1b");
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    await round;
+    game.scoreRound(1);
+    expect(player.score).toBeGreaterThan(0);
+    expect(game.roundData.resultsPayload.rankings.map((r: any) => r.playerId)).toContain("p1b");
+  });
+
+  it("scores a player who never adds paint 0 and ranks them last, even when white is closest", async () => {
+    const room = createRoom(["p1", "p2", "p3"]);
+    const { game, round } = await startRound(room);
+    game.roundData.targetRGB = [235, 235, 235]; // near-white target
+    game.handleInput(client(room, "p1"), { action: "mix_submit", mix: { red: 0, yellow: 0, blue: 0, white: 1, black: 0.05 } });
+    game.handleInput(client(room, "p2"), { action: "mix_submit", mix: { red: 0, yellow: 0, blue: 0, white: 0, black: 1 } });
+    // p3 never touches a slider and is auto-submitted at the deadline.
+    await vi.advanceTimersByTimeAsync(31_000);
+    const rankings = game.roundData.resultsPayload.rankings;
+    const p3 = rankings.find((r: any) => r.playerId === "p3");
+    const p2 = rankings.find((r: any) => r.playerId === "p2");
+    expect(p3).toMatchObject({ score: 0, noPaint: true, rank: 3 });
+    expect(p3.distance).toBeLessThan(p2.distance); // white was closer than black...
+    expect(p2.rank).toBe(2); // ...but a real attempt still ranks above no paint
+    expect(rankings.find((r: any) => r.playerId === "p1").noPaint).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await round;
+  });
+
+  it("scores Submit on an untouched canvas 0 and tells the phone why", async () => {
+    const room = createRoom(["p1", "p2"]);
+    const { game } = await startRound(room);
+    const p1 = client(room, "p1");
+    game.handleInput(p1, { action: "mix_submit", mix: { red: 0, yellow: 0, blue: 0, white: 0, black: 0 } });
+    const confirm = p1.send.mock.calls.find(([type]: [string]) => type === "submit_confirmed")[1];
+    expect(confirm).toMatchObject({ score: 0, noPaint: true });
+    expect(game.roundData.submissions.get("p1").score).toBe(0);
+    game.teardown();
+  });
+
+  it("ignores mix input after the reveal and from non-players", async () => {
+    const room = createRoom(["p1", "p2"]);
+    const { game } = await startRound(room);
+    game.handleInput(client(room, "tv"), { action: "mix_submit", mix: MIX });
+    expect(game.roundData.submissions.has("tv")).toBe(false);
+    game.handleInput(client(room, "p1"), { action: "mix_submit", mix: MIX });
+    game.handleInput(client(room, "p2"), { action: "mix_submit", mix: MIX });
+    await vi.advanceTimersByTimeAsync(400);
+    game.handleInput(client(room, "p1"), { action: "mix_update", mix: { ...MIX, red: 1 } });
+    expect(game.roundData.currentMixes.get("p1")).not.toEqual({ ...MIX, red: 1 });
+    expect(() => game.handleInput(client(room, "p1"), { action: 7 })).not.toThrow();
+    game.teardown();
   });
 });

@@ -9,6 +9,7 @@
     serializeIconDesign,
     type IconDesign,
   } from "../../../../shared/playerIconDesign";
+  import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
   export let state: RoomState;
@@ -116,12 +117,23 @@
     serverTimestamp?: number;
     voices: VoiceOption[];
     assignedHeadline: string | null;
+    /** Unsubmitted headline draft (restored after a refresh). */
+    headlineDraft?: string;
     headlineSubmitted: boolean;
     scriptVoiceSubmitted: boolean;
     gifSelected: boolean;
     logoSubmitted: boolean;
     broadcastSubmitted: boolean;
     submission: BroadcastSubmission | null;
+    /** Unsubmitted script/voice/media/logo draft (restored after a refresh). */
+    draft?: {
+      script: string;
+      voicePresetId: string;
+      media: MediaEntry | null;
+      logoDesign: string;
+    } | null;
+    /** G45-4: the vote this phone already cast, if any. */
+    votedFor?: string | null;
     submittedCount: number;
     scriptVoiceCount: number;
     gifSelectedCount: number;
@@ -175,6 +187,8 @@
   let isSearching = false;
 
   let scriptVoiceSubmitted = false;
+  /** G45-5: request sent, waiting for the server's acknowledgement. */
+  let scriptVoiceSubmitting = false;
   let scriptVoiceError = "";
   let scriptVoiceTTSStatus = "";
   let scriptVoiceEstimatedSpeechMs = 0;
@@ -267,6 +281,7 @@
     mediaSearchResults = [];
     isSearching = false;
     scriptVoiceSubmitted = false;
+    scriptVoiceSubmitting = false;
     scriptVoiceError = "";
     scriptVoiceTTSStatus = "";
     scriptVoiceEstimatedSpeechMs = 0;
@@ -283,6 +298,7 @@
     votingEntries = [];
     myVote = "";
     voteConfirmed = false;
+    voteRejected = "";
     votesIn = 0;
     totalVoters = 0;
     results = null;
@@ -362,8 +378,9 @@
   }
 
   function submitScriptVoice() {
-    if (!canSubmitScriptVoice || scriptVoiceSubmitted) return;
+    if (!canSubmitScriptVoice || scriptVoiceSubmitted || scriptVoiceSubmitting) return;
     scriptVoiceError = "";
+    scriptVoiceSubmitting = true;
     room.send("game_input", {
       action: "nb_submit_script_voice",
       script: scriptInput,
@@ -461,6 +478,7 @@
     submittedCount = 0;
     scriptInput = "";
     scriptVoiceSubmitted = false;
+    scriptVoiceSubmitting = false;
     scriptVoiceError = "";
     scriptVoiceTTSStatus = "";
     scriptVoiceEstimatedSpeechMs = 0;
@@ -477,6 +495,7 @@
     ttsStatus?: string;
     estimatedSpeechMs?: number;
   }) {
+    scriptVoiceSubmitting = false;
     if (!data.accepted) {
       scriptVoiceError = data.reason ?? "Could not submit script.";
       return;
@@ -604,12 +623,22 @@
     votesIn = 0;
     myVote = "";
     voteConfirmed = false;
+    voteRejected = "";
     startStageTimer(data.serverTimestamp, data.durationMs);
   }
 
   function onVoteConfirmed(data: { targetId: string }) {
     voteConfirmed = true;
     myVote = data.targetId;
+    voteRejected = "";
+  }
+
+  // The server refused the vote: unlock the ballot so the player can retry.
+  let voteRejected = "";
+  function onVoteRejected(data: { reason: string }) {
+    if (voteConfirmed) return;
+    myVote = "";
+    voteRejected = data.reason === "voting_closed" ? "Voting has closed." : "That vote didn't count. Pick again.";
   }
 
   function onVoteCountUpdate(data: { votesIn: number; totalVoters: number }) {
@@ -656,6 +685,21 @@
     totalPlayers = data.totalPlayers ?? totalPlayers;
     currentPresentationIndex = data.currentPresentationIndex ?? currentPresentationIndex;
     presentationOrder = data.presentationOrder ?? presentationOrder;
+    // A refreshed phone keeps its unsubmitted work.
+    if (!headlineSubmitted && data.headlineDraft && !headlineInput) {
+      headlineInput = data.headlineDraft;
+    }
+    if (data.draft && !data.submission) {
+      if (!scriptVoiceSubmitted && data.draft.script) scriptInput = data.draft.script;
+      if (data.draft.voicePresetId) selectedVoicePresetId = data.draft.voicePresetId;
+      if (data.draft.media) selectedMedia = data.draft.media;
+      if (!logoSubmitted) logoDesign = parseIconDesign(data.draft.logoDesign) ?? logoDesign;
+    }
+    // G45-4: restore a vote already cast before the refresh.
+    if (data.votedFor) {
+      myVote = data.votedFor;
+      voteConfirmed = true;
+    }
     applySubmission(data.submission);
   }
 
@@ -683,13 +727,17 @@
       room.onMessage("presentation_end", onPresentationEnd),
       room.onMessage("voting_start", onVotingStart),
       room.onMessage("vote_confirmed", onVoteConfirmed),
+      room.onMessage("vote_rejected", onVoteRejected),
       room.onMessage("vote_count_update", onVoteCountUpdate),
       room.onMessage("round_result", onRoundResult),
       room.onMessage("round_skipped", onRoundSkipped),
       room.onMessage("news_broadcast_sync", onSync),
     ];
 
-    room.send("game_input", { action: "nb_request_sync" });
+    // Resync after a refresh: the server replays the current stage snapshot
+    // (voting entries, presentation, results…) then this phone's private
+    // state (drafts, submitted flags, its vote).
+    requestRoundState(room);
   });
 
   onDestroy(() => {
@@ -761,12 +809,12 @@
         {/if}
 
         {#if headlineError}
-          <p class="text-sm text-red-400">{headlineError}</p>
+          <p class="form-error" role="alert">{headlineError}</p>
         {/if}
 
         <button
           type="button"
-          class={`w-full rounded-2xl py-3 font-bold transition-all ${canSubmitHeadline ? "bg-sky-600 text-app-primary active:scale-[0.98] active:bg-sky-500" : "bg-app-surface-alt text-app-dim"}`}
+          class="btn btn-primary btn-block"
           disabled={!canSubmitHeadline}
           on:click={submitHeadline}
         >
@@ -887,16 +935,22 @@
         {/if}
 
         {#if scriptVoiceError}
-          <p class="text-sm text-red-400">{scriptVoiceError}</p>
+          <p class="form-error" role="alert">{scriptVoiceError}</p>
         {/if}
 
         <button
           type="button"
-          class={`w-full rounded-2xl py-3 font-bold transition-all ${canSubmitScriptVoice && !scriptVoiceSubmitted ? "bg-fuchsia-600 text-app-primary active:scale-[0.98] active:bg-fuchsia-500" : "bg-app-surface-alt text-app-dim"}`}
-          disabled={!canSubmitScriptVoice || scriptVoiceSubmitted}
+          class="btn btn-primary btn-block"
+          disabled={!canSubmitScriptVoice || scriptVoiceSubmitted || scriptVoiceSubmitting}
+          aria-busy={scriptVoiceSubmitting}
           on:click={submitScriptVoice}
         >
-          {scriptVoiceSubmitted ? "Script Locked" : "Submit Script + Voice"}
+          {#if scriptVoiceSubmitting}
+            <span class="spinner !h-5 !w-5 !border-2" aria-hidden="true"></span>
+            Sending to the newsroom…
+          {:else}
+            {scriptVoiceSubmitted ? "Script Locked" : "Submit Script + Voice"}
+          {/if}
         </button>
       </div>
     </div>
@@ -945,7 +999,7 @@
             />
             <button
               type="button"
-              class={`rounded-2xl px-4 py-3 font-bold sm:flex-shrink-0 ${mediaSearchQuery.trim().length >= 2 ? "bg-sky-600 text-app-primary active:bg-sky-500" : "bg-app-surface-dim text-app-muted"}`}
+              class="btn btn-secondary sm:flex-shrink-0"
               disabled={mediaSearchQuery.trim().length < 2 || gifSelected}
               on:click={runMediaSearch}
             >Search</button>
@@ -1003,7 +1057,7 @@
         {#if selectedMedia && selectedMedia.providerAssetId !== FALLBACK_MEDIA.providerAssetId && !gifSelected}
           <button
             type="button"
-            class={`w-full rounded-2xl py-3 font-bold transition-all active:scale-[0.98] ${selectedMedia ? "bg-sky-600 text-app-primary active:bg-sky-500" : "bg-app-surface-alt text-app-dim"}`}
+            class="btn btn-primary btn-block"
             disabled={!selectedMedia || gifSelected}
             on:click={submitGif}
           >
@@ -1065,7 +1119,7 @@
 
         <button
           type="button"
-          class={`w-full rounded-2xl py-3 font-bold transition-all ${!logoSubmitted ? "bg-violet-600 text-app-primary active:scale-[0.98] active:bg-violet-500" : "bg-app-surface-alt text-app-dim"}`}
+          class="btn btn-primary btn-block"
           disabled={logoSubmitted}
           on:click={submitLogo}
         >
@@ -1152,6 +1206,8 @@
         <div class="rounded-3xl border border-emerald-500/30 bg-emerald-950/30 p-4 text-sm text-emerald-100">
           Vote locked in for <span class="font-bold">{getPlayerName(myVote)}</span>.
         </div>
+      {:else if voteRejected}
+        <p class="rounded-3xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm font-semibold text-amber-200" role="alert">{voteRejected}</p>
       {/if}
 
       {#if votingEntries.length === 0}
@@ -1226,13 +1282,13 @@
         {#each results?.entries ?? [] as entry, index}
           <div class={`rounded-3xl border p-4 ${entry.isWinner ? "border-amber-400/40 bg-amber-950/20" : "border-app-strong bg-app-overlay"}`}>
             <div class="flex items-start justify-between gap-3">
-              <div>
+              <div class="min-w-0">
                 <p class="text-xs uppercase tracking-[0.25em] text-app-faint">#{index + 1}</p>
-                <p class="text-lg font-black text-app-primary">{entry.playerName}</p>
-                <p class="text-sm font-semibold text-app-secondary">{entry.assignedHeadline}</p>
+                <p class="text-lg font-black text-app-primary break-words">{entry.playerName}</p>
+                <p class="text-sm font-semibold text-app-secondary break-words">{entry.assignedHeadline}</p>
               </div>
-              <div class="text-right text-sm">
-                <p class="font-bold text-app-primary">{entry.voteCount} 🗳️</p>
+              <div class="flex-none text-right text-sm">
+                <p class="whitespace-nowrap font-bold text-app-primary">{entry.voteCount} 🗳️</p>
                 <p class="text-emerald-300">+{results?.scores[entry.playerId] ?? 0}</p>
               </div>
             </div>

@@ -6,12 +6,13 @@
   type ThreeModule = typeof import("three");
   type GLTFLoaderModule = typeof import("three/examples/jsm/loaders/GLTFLoader.js");
   let THREE: ThreeModule | null = null;
-  let GLTFLoaderCtor: GLTFLoaderModule["GLTFLoader"] | null = null;
 
   export let allowedParts: string[] = [];
   export let selectedPart = "";
   export let interactive = false;
   export let compact = false;
+  /** Height/width classes that replace the default sizes (the TV sizes it in vh). */
+  export let sizeClass = "";
 
   interface BodyTarget {
     position: [number, number, number];
@@ -78,6 +79,30 @@
   let pointer: import("three").Vector2 | null = null;
   const hitboxMap = new Map<string, import("three").Mesh>();
   let renderablePartKey = "";
+  /** CLI-22: set on destroy so a still-pending three.js/model load bails out. */
+  let destroyed = false;
+
+  /** Free a material and any textures it references (GPU memory). */
+  function disposeMaterial(material: import("three").Material) {
+    for (const value of Object.values(material)) {
+      if (value && typeof value === "object" && (value as { isTexture?: boolean }).isTexture) {
+        (value as import("three").Texture).dispose();
+      }
+    }
+    material.dispose();
+  }
+
+  /** CLI-22: release every geometry/material/texture held by the scene. */
+  function disposeObjectTree(root: import("three").Object3D | null) {
+    root?.traverse((child) => {
+      const mesh = child as import("three").Mesh;
+      if (!(mesh as { isMesh?: boolean }).isMesh) return;
+      mesh.geometry?.dispose();
+      const material = mesh.material;
+      if (Array.isArray(material)) material.forEach(disposeMaterial);
+      else if (material) disposeMaterial(material);
+    });
+  }
 
   function getRenderableParts(): string[] {
     const source = allowedParts.length > 0 ? allowedParts : Object.keys(BODY_PART_TARGETS);
@@ -205,29 +230,41 @@
 
   onMount(async () => {
     // 2.12: lazy-load three.js on demand.
+    let modules: [ThreeModule, GLTFLoaderModule];
     try {
-      const [three, gltfModule] = await Promise.all([
+      modules = await Promise.all([
         import("three"),
         import("three/examples/jsm/loaders/GLTFLoader.js"),
       ]);
-      THREE = three;
-      GLTFLoaderCtor = gltfModule.GLTFLoader;
-      raycaster = new THREE.Raycaster();
-      pointer = new THREE.Vector2();
     } catch {
-      loadError = "3D engine failed to load";
+      if (!destroyed) loadError = "3D engine failed to load";
       return;
     }
+    // CLI-22: the component may have been destroyed while the import was
+    // pending — never create a WebGL context / touch the DOM after that.
+    if (destroyed || !container) return;
 
-    scene = new THREE.Scene();
+    const [T, gltfModule] = modules;
+    THREE = T;
+    raycaster = new T.Raycaster();
+    pointer = new T.Vector2();
 
-    camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100);
+    scene = new T.Scene();
+
+    camera = new T.PerspectiveCamera(30, 1, 0.1, 100);
     camera.position.set(0, 0.42, 8.8);
     camera.lookAt(0, 0.42, 0);
 
-    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    try {
+      renderer = new T.WebGLRenderer({ antialias: true, alpha: true });
+    } catch {
+      loadError = "WebGL failed to start";
+      scene = null;
+      camera = null;
+      return;
+    }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.outputColorSpace = T.SRGBColorSpace;
     renderer.shadowMap.enabled = false;
     renderer.setClearColor(0x000000, 0);
     renderer.domElement.style.display = "block";
@@ -235,37 +272,41 @@
     renderer.domElement.style.height = "100%";
     container.appendChild(renderer.domElement);
 
-    const ambient = new THREE.AmbientLight(0xffffff, 1.4);
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.5);
+    const ambient = new T.AmbientLight(0xffffff, 1.4);
+    const keyLight = new T.DirectionalLight(0xffffff, 1.5);
     keyLight.position.set(3, 6, 6);
-    const fillLight = new THREE.DirectionalLight(0x60a5fa, 0.8);
+    const fillLight = new T.DirectionalLight(0x60a5fa, 0.8);
     fillLight.position.set(-4, 3, 4);
     scene.add(ambient, keyLight, fillLight);
 
-    rootGroup = new THREE.Group();
+    rootGroup = new T.Group();
     scene.add(rootGroup);
 
-    const loader = new GLTFLoaderCtor!();
+    const loader = new gltfModule.GLTFLoader();
     loader.load(
       "/human_dude_guy.glb",
       (gltf) => {
-        if (!rootGroup) return;
         const model = gltf.scene;
+        if (destroyed || !rootGroup) {
+          // Loaded after destroy: free it instead of leaking GPU buffers.
+          disposeObjectTree(model);
+          return;
+        }
         model.rotation.y = Math.PI;
 
-        const box = new THREE.Box3().setFromObject(model);
-        const size = box.getSize(new THREE.Vector3());
-        const center = box.getCenter(new THREE.Vector3());
+        const box = new T.Box3().setFromObject(model);
+        const size = box.getSize(new T.Vector3());
+        const center = box.getCenter(new T.Vector3());
         const scale = Math.min(1.9 / Math.max(size.x, 0.001), 3.36 / Math.max(size.y, 0.001), 0.85 / Math.max(size.z, 0.001));
         model.scale.setScalar(scale);
 
         const scaledCenter = center.clone().multiplyScalar(scale);
-        const scaledMin = new THREE.Vector3(
+        const scaledMin = new T.Vector3(
           MODEL_VIEW_BOUNDS.minX,
           MODEL_VIEW_BOUNDS.minY,
           MODEL_VIEW_BOUNDS.minZ,
         );
-        const scaledMax = new THREE.Vector3(
+        const scaledMax = new T.Vector3(
           MODEL_VIEW_BOUNDS.maxX,
           MODEL_VIEW_BOUNDS.maxY,
           MODEL_VIEW_BOUNDS.maxZ,
@@ -278,7 +319,7 @@
         );
 
         model.traverse((child) => {
-          if (child instanceof THREE.Mesh) {
+          if (child instanceof T.Mesh) {
             child.castShadow = false;
             child.receiveShadow = false;
           }
@@ -291,6 +332,7 @@
       },
       undefined,
       () => {
+        if (destroyed) return;
         loadError = "3D model unavailable";
         rebuildHitboxes();
       },
@@ -307,15 +349,31 @@
   });
 
   onDestroy(() => {
+    destroyed = true;
     if (frameId) cancelAnimationFrame(frameId);
+    frameId = 0;
     if (resizeObserver) resizeObserver.disconnect();
+    resizeObserver = null;
+
+    // CLI-22: free GPU resources (model + hitbox geometries/materials) and
+    // the WebGL context itself — browsers cap live contexts (~16), so each
+    // leaked one eventually kills 3D rendering for the whole tab.
+    disposeObjectTree(scene);
+    hitboxMap.clear();
+    hitboxGroup = null;
+    rootGroup = null;
+    scene = null;
+    camera = null;
+
     if (renderer) {
       renderer.domElement.removeEventListener("pointerdown", handlePointerDown);
       renderer.domElement.removeEventListener("pointermove", handlePointerMove);
       renderer.domElement.removeEventListener("pointerup", handlePointerUp);
       renderer.domElement.removeEventListener("pointercancel", handlePointerUp);
       renderer.dispose();
+      renderer.forceContextLoss();
       renderer.domElement.remove();
+      renderer = null;
     }
   });
 
@@ -332,7 +390,7 @@
 <div class="relative overflow-hidden rounded-2xl bg-transparent">
   <div
     bind:this={container}
-    class={`${compact ? "h-52 w-full sm:h-60" : "h-64 w-full sm:h-80"} ${interactive ? "cursor-grab active:cursor-grabbing" : ""}`}
+    class={`${sizeClass || (compact ? "h-52 w-full sm:h-60" : "h-64 w-full sm:h-80")} ${interactive ? "cursor-grab active:cursor-grabbing" : ""}`}
   ></div>
 
   {#if selectedPart}

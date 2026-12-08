@@ -9,7 +9,12 @@
    *   sound_target_play, sound_turn_start, sound_recording_countdown,
    *   sound_recording_active, sound_turn_complete, sound_player_submitted,
    *   sound_player_retry, sound_scoring,
-   *   sound_result_reveal, sound_round_leaderboard, round_skipped
+   *   sound_result_reveal, sound_round_leaderboard, round_skipped,
+   *   sound_round_sync (GX-02: pushed by the server when this display
+   *   (re)joins mid-round — displays never send messages)
+   *
+   * G06-4: if the browser blocks autoplay, the TV says so and plays the
+   * target on the next click/keypress instead of failing silently.
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
@@ -78,6 +83,7 @@
 
   let waveformBars: number[] = [];
   let waveformInterval: ReturnType<typeof setInterval> | null = null;
+  let waveformStopTimer: ReturnType<typeof setTimeout> | null = null;
 
   function startWaveform() {
     stopWaveform();
@@ -99,18 +105,59 @@
 
   function clearAllTimers() {
     if (recordingTimer) { clearInterval(recordingTimer); recordingTimer = null; }
+    if (waveformStopTimer) { clearTimeout(waveformStopTimer); waveformStopTimer = null; }
     stopWaveform();
+  }
+
+  function startRecordingTimer(durationMs: number) {
+    if (recordingTimer) clearInterval(recordingTimer);
+    recordingEndTime = Date.now() + durationMs;
+    recordingTimeLeft = durationMs / 1000;
+    recordingTimer = setInterval(() => {
+      recordingTimeLeft = Math.max(0, (recordingEndTime - Date.now()) / 1000);
+    }, 100);
+  }
+
+  /** Animate the target waveform for the rest of the playback window. */
+  function animateTargetFor(ms: number) {
+    startWaveform();
+    if (waveformStopTimer) clearTimeout(waveformStopTimer);
+    waveformStopTimer = setTimeout(() => {
+      waveformStopTimer = null;
+      stopWaveform();
+    }, Math.max(0, ms));
   }
 
   // ── Audio ────────────────────────────────────────────────────────
 
+  /** Autoplay was refused: show a prompt and retry on the next interaction. */
+  let audioBlocked = false;
+  /** The target can't be played here at all (missing file / codec). */
+  let audioUnavailable = false;
+
   function playTargetSound() {
     stopTargetSound();
     // whoosh.flac served from publicDir (../../audio → root of served files)
-    targetAudio = new Audio("/whoosh.flac");
-    targetAudio.play().catch(() => {
-      // Autoplay might be blocked
-    });
+    const audio = new Audio("/whoosh.flac");
+    targetAudio = audio;
+    audio.play().then(
+      () => { audioBlocked = false; audioUnavailable = false; },
+      (err: unknown) => {
+        if (targetAudio !== audio) return;
+        // G06-4: never swallow this — the room can't play without the target.
+        if ((err as { name?: string })?.name === "NotAllowedError") audioBlocked = true;
+        else audioUnavailable = true;
+      },
+    );
+  }
+
+  /** A click/keypress grants autoplay; replay the target if it was blocked. */
+  function unlockAudio() {
+    if (!audioBlocked) return;
+    audioBlocked = false;
+    // Only replay while the target is actually being presented — never over
+    // someone's recording.
+    if (subPhase === "target_playback") playTargetSound();
   }
 
   function stopTargetSound() {
@@ -135,12 +182,8 @@
     completedPlayerIds = new Set();
 
     playTargetSound();
-    startWaveform();
-
     // Stop waveform when target finishes
-    setTimeout(() => {
-      stopWaveform();
-    }, data.durationMs);
+    animateTargetFor(data.durationMs);
   }
 
   function onTurnStart(data: {
@@ -166,14 +209,9 @@
     playerName: string;
     durationMs: number;
   }) {
+    stopTargetSound();
     subPhase = "turn_active";
-    recordingEndTime = Date.now() + data.durationMs;
-    recordingTimeLeft = data.durationMs / 1000;
-
-    recordingTimer = setInterval(() => {
-      recordingTimeLeft = Math.max(0, (recordingEndTime - Date.now()) / 1000);
-    }, 100);
-
+    startRecordingTimer(data.durationMs);
     startWaveform();
   }
 
@@ -187,8 +225,9 @@
     }
   }
 
-  function onPlayerRetry() {
+  function onPlayerRetry(data: { durationMs?: number }) {
     playerSubmitted = false;
+    if (typeof data?.durationMs === "number") startRecordingTimer(data.durationMs);
     startWaveform();
   }
 
@@ -245,6 +284,73 @@
     skipReason = data.reason;
   }
 
+  /**
+   * GX-02: idempotent round snapshot the server pushes to a display that
+   * joined or refreshed mid-round (it missed the one-shot broadcasts).
+   */
+  function onRoundSync(data: {
+    stage:
+      | "idle" | "target" | "prepare" | "countdown" | "recording"
+      | "turn_complete" | "scoring" | "reveal" | "leaderboard" | "skipped";
+    targetRemainingMs: number;
+    turnOrder: { id: string; name: string }[];
+    currentPlayerId: string;
+    currentPlayerName: string;
+    turnIndex: number;
+    totalTurns: number;
+    completedPlayerIds: string[];
+    recordingRemainingMs: number;
+    submitted: boolean;
+    reveal: Parameters<typeof onResultReveal>[0] | null;
+    leaderboard: Parameters<typeof onLeaderboard>[0] | null;
+    skipReason: string;
+  }) {
+    clearAllTimers();
+    turnOrder = data.turnOrder ?? [];
+    totalTurns = data.totalTurns ?? turnOrder.length;
+    completedPlayerIds = new Set(data.completedPlayerIds ?? []);
+    currentTurnPlayerId = data.currentPlayerId ?? "";
+    currentTurnPlayerName = data.currentPlayerName ?? "";
+    currentTurnIndex = data.turnIndex ?? 0;
+    playerSubmitted = !!data.submitted;
+
+    switch (data.stage) {
+      case "skipped":
+        onRoundSkipped({ reason: data.skipReason });
+        break;
+      case "target":
+        subPhase = "target_playback";
+        // Nobody records during the target window, so (re)playing is safe.
+        if (!targetAudio) playTargetSound();
+        animateTargetFor(data.targetRemainingMs);
+        break;
+      case "prepare":
+        subPhase = "turn_recording";
+        break;
+      case "countdown":
+        subPhase = "turn_countdown";
+        break;
+      case "recording":
+        stopTargetSound();
+        subPhase = "turn_active";
+        startRecordingTimer(playerSubmitted ? 0 : data.recordingRemainingMs);
+        if (!playerSubmitted) startWaveform();
+        break;
+      case "turn_complete":
+        subPhase = "turn_complete";
+        break;
+      case "scoring":
+        subPhase = "scoring";
+        break;
+      case "reveal":
+        if (data.reveal) onResultReveal(data.reveal);
+        break;
+      case "leaderboard":
+        if (data.leaderboard) onLeaderboard(data.leaderboard);
+        break;
+    }
+  }
+
   // ── Lifecycle ────────────────────────────────────────────────────
 
   onMount(() => {
@@ -260,6 +366,7 @@
       room.onMessage("sound_result_reveal", onResultReveal),
       room.onMessage("sound_round_leaderboard", onLeaderboard),
       room.onMessage("round_skipped", onRoundSkipped),
+      room.onMessage("sound_round_sync", onRoundSync),
     ];
   });
 
@@ -273,6 +380,8 @@
   $: sortedPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);
   $: topFivePlayers = sortedPlayers.slice(0, 5);
 </script>
+
+<svelte:window on:pointerdown={unlockAudio} on:keydown={unlockAudio} />
 
 <div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" style="--game-accent: #8b5cf6; --game-accent-strong: #7c3aed;" data-testid="sound-replication-tv">
 
@@ -307,7 +416,17 @@
         {/each}
       </div>
 
-      <p class="text-xl text-app-secondary">Playing target sound...</p>
+      {#if audioBlocked}
+        <div class="form-error justify-center text-lg" role="alert" data-testid="sound-tv-audio-blocked">
+          🔇 The browser blocked the sound — click or press any key on this screen to play it.
+        </div>
+      {:else if audioUnavailable}
+        <div class="form-error justify-center text-lg" role="alert">
+          🔇 This screen can't play the sound — players can tap "Hear it on my phone".
+        </div>
+      {:else}
+        <p class="text-xl text-app-secondary">Playing target sound...</p>
+      {/if}
 
       <!-- Turn order -->
       <div>
@@ -341,10 +460,10 @@
             {t.id === currentTurnPlayerId ? 'bg-purple-600 border-2 border-purple-400' :
              completedPlayerIds.has(t.id) ? 'bg-green-900 border border-green-600' :
              'bg-app-surface-alt'}">
-            <p class="font-semibold {t.id === currentTurnPlayerId ? 'text-app-primary' : completedPlayerIds.has(t.id) ? 'text-green-400' : 'text-app-muted'}">
+            <p class="font-semibold {t.id === currentTurnPlayerId ? 'text-white' : completedPlayerIds.has(t.id) ? 'text-green-400' : 'text-app-muted'}">
               {t.name}
             </p>
-            <p class="text-xs {completedPlayerIds.has(t.id) ? 'text-green-500' : t.id === currentTurnPlayerId ? 'text-purple-200' : 'text-app-dim'}">
+            <p class="text-xs {completedPlayerIds.has(t.id) ? 'text-green-500' : t.id === currentTurnPlayerId ? 'text-white/80' : 'text-app-dim'}">
               {completedPlayerIds.has(t.id) ? 'Done' : t.id === currentTurnPlayerId ? 'Up Now' : 'Waiting'}
             </p>
           </div>
@@ -374,8 +493,8 @@
         <!-- Recording indicator -->
         <div class="flex items-center justify-center gap-2">
           <div class="px-4 py-2 bg-red-600 rounded-full flex items-center gap-2">
-            <div class="w-3 h-3 rounded-full bg-app-inverse animate-pulse"></div>
-            <span class="text-app-primary text-sm font-bold">
+            <div class="w-3 h-3 rounded-full bg-white animate-pulse"></div>
+            <span class="text-white text-sm font-bold">
               {playerSubmitted ? 'DONE' : 'REC'}
             </span>
           </div>

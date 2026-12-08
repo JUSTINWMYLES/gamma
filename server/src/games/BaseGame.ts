@@ -35,6 +35,9 @@ import { meter, tracer } from "../telemetry";
 import { RECONNECT_GRACE_MS, ACTIVE_WAIT_TOLERANCE_MS } from "../config";
 
 // ── OTEL metrics (shared across all game plugin instances) ────────────────────
+/** Games constructed per room, held weakly so it goes away with the room. */
+const gamesStartedInRoom = new WeakMap<object, number>();
+
 const phaseTransitions = meter.createCounter("gamma.game.phase_transitions", {
   description: "Count of phase transitions during games",
 });
@@ -160,8 +163,41 @@ export abstract class BaseGame {
   /** Set during teardown so stale async work stops mutating room state. */
   private _cancelled = false;
 
+  /**
+   * GX-03: false from a round's countdown until `runRound` has started (and
+   * so has reset its per-round data). Round-state requests arriving in that
+   * window used to replay the PREVIOUS round; they are now held and answered
+   * once the new round is initialised.
+   */
+  private _roundStateReady = true;
+  private _pendingRoundStateSync = new Set<string>();
+
+  /** 1 for the room's first game, 2 after one Play Again, and so on. */
+  protected readonly runIndex: number;
+
   constructor(room: Room<RoomState>) {
     this.room = room;
+    this.runIndex = (gamesStartedInRoom.get(room) ?? 0) + 1;
+    gamesStartedInRoom.set(room, this.runIndex);
+  }
+
+  /**
+   * Start every seed string with this: the room code plus the run index.
+   * Play Again keeps both the room code and the players' session ids, so
+   * seeds built from the code alone replayed the previous game's roles,
+   * prompts, maps and brackets.
+   */
+  protected get seedPrefix(): string {
+    return `${this.room.state.roomCode ?? ""}#${this.runIndex}`;
+  }
+
+  /**
+   * The round part of a seed string. The practice round runs as round 1, so
+   * a seed keyed on the number alone made round 1 repeat the practice round
+   * (and, e.g. in Odd One Out, gave away who the odd player would be).
+   */
+  protected roundSeedKey(round: number): string {
+    return this.isPracticeRoundNow() ? "practice" : String(round);
   }
 
   // ── Public entry point ────────────────────────────────────────────────────
@@ -206,6 +242,7 @@ export abstract class BaseGame {
     this._cancelled = true;
     for (const t of this._timers) clearTimeout(t);
     this._timers = [];
+    this._pendingRoundStateSync.clear();
   }
 
   /**
@@ -243,6 +280,38 @@ export abstract class BaseGame {
    *               that just reconnected; use `this.send` to target only it).
    */
   sendRoundStateSync?(client: Client): void;
+
+  /**
+   * Entry point GammaRoom uses for `request_round_state` (phones) and for
+   * the state push to a display that joined mid-round (GX-02). Defers the
+   * sync while a new round is being set up (GX-03).
+   */
+  requestRoundStateSync(client: Client): void {
+    if (!this.sendRoundStateSync || this._cancelled) return;
+    if (!this._roundStateReady) {
+      this._pendingRoundStateSync.add(client.sessionId);
+      return;
+    }
+    this.sendRoundStateSync(client);
+  }
+
+  private _flushPendingRoundStateSync(): void {
+    this._roundStateReady = true;
+    if (this._pendingRoundStateSync.size === 0 || !this.sendRoundStateSync) {
+      this._pendingRoundStateSync.clear();
+      return;
+    }
+    const ids = [...this._pendingRoundStateSync];
+    this._pendingRoundStateSync.clear();
+    for (const c of this.room.clients as Iterable<Client>) {
+      if (!ids.includes(c.sessionId)) continue;
+      try {
+        this.sendRoundStateSync(c);
+      } catch (err) {
+        console.error("[BaseGame] sendRoundStateSync failed:", err);
+      }
+    }
+  }
 
   // ── Round loop ────────────────────────────────────────────────────────────
 
@@ -293,6 +362,7 @@ export abstract class BaseGame {
     this.room.state.currentRound = displayRound;
     this.room.state.isPracticeRound = !shouldScore;
     this.room.state.roundDurationSecs = this.room.state.gameConfig.timeLimitSecs;
+    this._roundStateReady = false; // GX-03: hold syncs until runRound starts
 
     this.setPhase("countdown");
     await this.delay(3000);
@@ -308,7 +378,12 @@ export abstract class BaseGame {
     await this.delay(500);
     if (this.isCancelled()) return;
 
-    await this.runRound(effectiveRound);
+    // `runRound` runs synchronously up to its first await, which is where
+    // games reset per-round state and send their opening broadcasts — so
+    // held sync requests can be answered right after the call returns.
+    const round = this.runRound(effectiveRound);
+    this._flushPendingRoundStateSync();
+    await round;
     if (this.isCancelled()) return;
 
     const roundDurationMs = Date.now() - this._roundStartMs;
@@ -494,7 +569,12 @@ export abstract class BaseGame {
    */
   protected delay(ms: number): Promise<void> {
     return new Promise((resolve) => {
-      const t = setTimeout(resolve, ms);
+      const t = setTimeout(() => {
+        // SRV-27: drop fired timers so long games don't grow the list forever.
+        const i = this._timers.indexOf(t);
+        if (i !== -1) this._timers.splice(i, 1);
+        resolve();
+      }, ms);
       this._timers.push(t);
     });
   }
@@ -623,6 +703,25 @@ export abstract class BaseGame {
       getViewScreenSessionIds?: () => Set<string>;
     };
     return room.getViewScreenSessionIds?.() ?? new Set<string>();
+  }
+
+  /**
+   * GX-02: true when `client` is a TV/projector display rather than a phone.
+   * `sendRoundStateSync` uses this to send displays the shared round
+   * snapshot (displays never call `room.send`, so the room pushes the sync
+   * to them on a mid-round join via `requestRoundStateSync`).
+   */
+  protected isViewScreenClient(client: Client | { sessionId: string }): boolean {
+    return this.viewScreenSessionIds().has(client.sessionId);
+  }
+
+  /**
+   * GX-05: true while the current round is the unscored practice round.
+   * Per-round bookkeeping (pending scores, eliminations, timers keyed by
+   * round number) must not carry from practice into round 1.
+   */
+  protected isPracticeRoundNow(): boolean {
+    return !!this.room.state.isPracticeRound;
   }
 
   /** Send a message only to view-screen (TV/projector) clients. */

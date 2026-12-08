@@ -28,6 +28,9 @@
  *     "round_results"  { rankings: RoundResult[] }
  *     "submit_count"   { submitted: number, total: number }
  *
+ *   Server → one phone (round-state resync only):
+ *     "color_mix_sync" { mix, submitted, mixRGB }
+ *
  *   Client → Server (via handleInput):
  *     { action: "mix_update",  mix: PaintMix }
  *     { action: "mix_submit",  mix: PaintMix }
@@ -42,6 +45,7 @@ import {
   mixToRGB,
   deltaE,
   computeScore,
+  isEmptyMix,
   rankResults,
   generateTargetColor,
 } from "./colorUtils";
@@ -65,6 +69,7 @@ interface PlayerSubmission {
   rgb: RGB;
   distance: number;
   score: number;
+  noPaint: boolean;
   submittedAt: number;
 }
 
@@ -76,6 +81,8 @@ interface RoundData {
   submissions: Map<string, PlayerSubmission>;
   /** Epoch ms when the round started. */
   startedAt: number;
+  /** `round_results` payload once revealed (replayed by the round-state sync). */
+  resultsPayload: { roundId: number; targetRGB: RGB; rankings: RoundResult[] } | null;
 }
 
 // ── Game class ────────────────────────────────────────────────────────────────
@@ -120,11 +127,13 @@ export default class PaintMatchGame extends BaseGame {
     const players = this._activePlayers();
     // Clear prior-round results up-front: if this round early-returns (no active
     // players) scoreRound would otherwise re-award the previous round's points.
+    // GX-03: also drop the previous round's data so a sync can't replay it.
     this.roundResults = [];
+    this.roundData = null;
     if (players.length === 0) return;
 
     // 1. Generate target colour (distinct from previous rounds)
-    const targetRng = seededRng(stringSeed(`${this.room.state.roomCode}:${round}:target`));
+    const targetRng = seededRng(stringSeed(`${this.seedPrefix}:${this.roundSeedKey(round)}:target`));
     const targetRGB = generateTargetColor(this.previousTargets, targetRng);
     this.previousTargets.push(targetRGB);
 
@@ -134,6 +143,7 @@ export default class PaintMatchGame extends BaseGame {
       currentMixes: new Map(),
       submissions: new Map(),
       startedAt: Date.now(),
+      resultsPayload: null,
     };
 
     // Set each player's starting mix to empty
@@ -161,6 +171,9 @@ export default class PaintMatchGame extends BaseGame {
     this.roundResults = this._computeResults();
 
     // 8. Broadcast results
+    if (this.roundData) {
+      this.roundData.resultsPayload = { roundId: round, targetRGB, rankings: this.roundResults };
+    }
     this.broadcast("round_results", {
       roundId: round,
       targetRGB,
@@ -181,10 +194,10 @@ export default class PaintMatchGame extends BaseGame {
 
   override handleInput(client: Client, data: unknown): void {
     const input = data as {
-      action?: string;
+      action?: unknown;
       mix?: PaintMix;
     };
-    if (!input || !input.action) return;
+    if (!input || typeof input.action !== "string") return;
 
     switch (input.action) {
       case "mix_update":
@@ -203,10 +216,19 @@ export default class PaintMatchGame extends BaseGame {
   }
 
   override onPlayerReconnected(oldId: string, newId: string): void {
+    // GX-08: computed results (scored after the reveal) and the cached
+    // results payload carry the session id too — a refresh during the
+    // results screen used to forfeit the round's points.
+    for (const result of this.roundResults) {
+      if (result.playerId === oldId) result.playerId = newId;
+    }
     // Migrate in-flight mix + locked submission so a refresh mid-round keeps the
     // player's work (S52). Without this, scoreRound's players.get(result.playerId)
     // missed the submission and the player scored 0.
     if (!this.roundData) return;
+    for (const result of this.roundData.resultsPayload?.rankings ?? []) {
+      if (result.playerId === oldId) result.playerId = newId;
+    }
     if (this.roundData.currentMixes.has(oldId)) {
       const mix = this.roundData.currentMixes.get(oldId)!;
       this.roundData.currentMixes.delete(oldId);
@@ -220,28 +242,60 @@ export default class PaintMatchGame extends BaseGame {
   }
 
   /**
-   * M21 (theme #1): re-send the target colour (plus the reconnecting player's
-   * current mix) so a refresh mid-round doesn't sit on "Waiting for target
-   * colour" and lose their work.
+   * G40-2: a player whose reconnect grace expired is gone for good — drop
+   * their in-flight mix/submission so the submit count can't read 4/3 and
+   * the "everyone submitted" check stops waiting on them.
+   */
+  override onPlayerDropped(sessionId: string): void {
+    if (!this.roundData) return;
+    this.roundData.currentMixes.delete(sessionId);
+    this.roundData.submissions.delete(sessionId);
+    // GammaRoom calls this BEFORE deleting the slot, and after a voluntary
+    // leave or a kick the player is still marked connected: leave them out
+    // explicitly or the count reads "1/3" instead of "1/2".
+    if (!this.roundData.resultsPayload) this._broadcastSubmitCount(sessionId);
+  }
+
+  /**
+   * M21 / GX-02 / G40-1: idempotent snapshot of the round for a (re)joining
+   * client. The target colour lives ONLY on the TV, so a refreshed display
+   * must get it back (the room pushes this to displays on join). Phones also
+   * get their own mix + submitted state; everyone gets the submit count and,
+   * once revealed, the results.
    */
   override sendRoundStateSync(client: Client): void {
-    if (this.room.state.phase !== "in_round" || !this.roundData) return;
+    const rd = this.roundData;
+    if (this.room.state.phase !== "in_round" || !rd) return;
 
     client.send("color_target", {
       roundId: this.room.state.currentRound,
-      targetRGB: this.roundData.targetRGB,
+      targetRGB: rd.targetRGB,
     });
 
-    const mix = this.roundData.currentMixes.get(client.sessionId);
-    if (mix) {
-      client.send("color_mix_sync", { mix });
+    if (!this.isViewScreenClient(client)) {
+      const submission = rd.submissions.get(client.sessionId);
+      const mix = submission?.mix ?? rd.currentMixes.get(client.sessionId);
+      if (mix) {
+        client.send("color_mix_sync", {
+          mix,
+          submitted: !!submission,
+          mixRGB: submission?.rgb ?? null,
+        });
+      }
+    }
+
+    client.send("submit_count", this._submitCount());
+
+    if (rd.resultsPayload) {
+      client.send("round_results", rd.resultsPayload);
     }
   }
 
   // ── Input handlers ────────────────────────────────────────────────────────
 
   private _handleMixUpdate(client: Client, mix: PaintMix | undefined): void {
-    if (!this.roundData || !mix) return;
+    if (!this.roundData || !mix || this.roundData.resultsPayload) return;
+    if (!this.room.state.players.has(client.sessionId)) return;
     if (!this._isValidMix(mix)) return;
 
     // Only accept updates from active, non-submitted players
@@ -257,7 +311,8 @@ export default class PaintMatchGame extends BaseGame {
   }
 
   private _handleMixSubmit(client: Client, mix: PaintMix | undefined): void {
-    if (!this.roundData) return;
+    if (!this.roundData || this.roundData.resultsPayload) return;
+    if (!this.room.state.players.has(client.sessionId)) return;
 
     // Can't submit twice
     if (this.roundData.submissions.has(client.sessionId)) return;
@@ -267,15 +322,14 @@ export default class PaintMatchGame extends BaseGame {
       ? { red: mix!.red, yellow: mix!.yellow, blue: mix!.blue, white: mix!.white, black: mix!.black }
       : this.roundData.currentMixes.get(client.sessionId) ?? { ...EMPTY_MIX };
 
-    const rgb = mixToRGB(finalMix);
-    const distance = deltaE(rgb, this.roundData.targetRGB);
-    const score = computeScore(distance);
+    const { rgb, distance, score, noPaint } = this._scoreMix(finalMix);
 
     this.roundData.submissions.set(client.sessionId, {
       mix: finalMix,
       rgb,
       distance,
       score,
+      noPaint,
       submittedAt: Date.now(),
     });
 
@@ -284,6 +338,7 @@ export default class PaintMatchGame extends BaseGame {
       mixRGB: rgb,
       distance,
       score,
+      ...(noPaint ? { noPaint: true } : {}),
     });
 
     // Broadcast updated submit count
@@ -322,6 +377,7 @@ export default class PaintMatchGame extends BaseGame {
       const check = setInterval(() => {
         if (this._allSubmitted()) {
           clearInterval(check);
+          clearTimeout(timeout);
           resolve();
         }
       }, 200);
@@ -331,16 +387,22 @@ export default class PaintMatchGame extends BaseGame {
         resolve();
       }, durationMs);
 
-      // Register for cleanup
+      // Register both for cleanup in teardown.
+      this._registerTimer(check as unknown as ReturnType<typeof setTimeout>);
       this._registerTimer(timeout);
     });
   }
 
-  /** Check if all active players have submitted. */
+  /**
+   * Check if every player we are still waiting on has submitted. G40-2: a
+   * disconnected player stops blocking after the wait tolerance (not the
+   * full 30 s reconnect grace); they are auto-submitted at the deadline.
+   */
   private _allSubmitted(): boolean {
-    if (!this.roundData) return true;
-    const active = this._activePlayers();
-    return active.length > 0 && active.every((p) => this.roundData!.submissions.has(p.id));
+    const rd = this.roundData;
+    if (!rd) return true;
+    const blocking = this.getWaitBlockingPlayers();
+    return blocking.length > 0 && blocking.every((p) => rd.submissions.has(p.id));
   }
 
   /** Auto-submit for players who didn't submit (uses their last known mix). */
@@ -350,18 +412,31 @@ export default class PaintMatchGame extends BaseGame {
       if (this.roundData.submissions.has(p.id)) continue;
 
       const mix = this.roundData.currentMixes.get(p.id) ?? { ...EMPTY_MIX };
-      const rgb = mixToRGB(mix);
-      const distance = deltaE(rgb, this.roundData.targetRGB);
-      const score = computeScore(distance);
+      const { rgb, distance, score, noPaint } = this._scoreMix(mix);
 
       this.roundData.submissions.set(p.id, {
         mix,
         rgb,
         distance,
         score,
+        noPaint,
         submittedAt: Date.now(),
       });
     }
+  }
+
+  /**
+   * A mix with no paint in it renders as white and used to be scored like any
+   * other colour, so a player who never touched a slider (or tapped Submit
+   * straight away) got over half marks against a mid-tone target — 561 of
+   * 1000 in play, next to 574-590 for players who were mixing. No paint now
+   * scores nothing and ranks last; white has to come from the white tube.
+   */
+  private _scoreMix(mix: PaintMix): { rgb: RGB; distance: number; score: number; noPaint: boolean } {
+    const rgb = mixToRGB(mix);
+    const distance = deltaE(rgb, this.roundData!.targetRGB);
+    const noPaint = isEmptyMix(mix);
+    return { rgb, distance, score: noPaint ? 0 : computeScore(distance), noPaint };
   }
 
   /** Compute and rank results for all submitted players. */
@@ -376,18 +451,28 @@ export default class PaintMatchGame extends BaseGame {
         distance: Math.round(sub.distance * 100) / 100,
         score: sub.score,
         rank: 0, // filled by rankResults
+        ...(sub.noPaint ? { noPaint: true } : {}),
       });
     }
 
     return rankResults(results);
   }
 
+  /**
+   * G40-2: count only submissions from players still in the round, so the
+   * numerator can never exceed the denominator (4/3).
+   */
+  private _submitCount(excludeId?: string): { submitted: number; total: number } {
+    const rd = this.roundData;
+    const active = this._activePlayers().filter((p) => p.id !== excludeId);
+    const submitted = rd ? active.filter((p) => rd.submissions.has(p.id)).length : 0;
+    return { submitted, total: active.length };
+  }
+
   /** Broadcast the current submit count to all clients. */
-  private _broadcastSubmitCount(): void {
+  private _broadcastSubmitCount(excludeId?: string): void {
     if (!this.roundData) return;
-    const total = this._activePlayers().length;
-    const submitted = this.roundData.submissions.size;
-    this.broadcast("submit_count", { submitted, total });
+    this.broadcast("submit_count", this._submitCount(excludeId));
   }
 
   /**

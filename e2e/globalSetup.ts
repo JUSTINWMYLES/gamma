@@ -39,32 +39,78 @@ function waitForOutput(proc: ChildProcess, token: string, timeoutMs = 30_000): P
   });
 }
 
+/** Kill every process group started so far (see globalTeardown.ts). */
+function killStarted(): void {
+  for (const p of processes) {
+    try {
+      if (p.pid) process.kill(-p.pid, "SIGTERM");
+    } catch {
+      // Already dead / group gone.
+    }
+  }
+}
+
 export default async function globalSetup() {
+  // INF-43: if any step below fails (port in use, build error, timeout),
+  // Playwright skips globalTeardown — so reap whatever already started here
+  // instead of leaving an orphaned server/vite holding 2567/5173 for the
+  // next run to silently test against.
+  try {
+    await startStack();
+  } catch (err) {
+    killStarted();
+    throw err;
+  }
+}
+
+async function startStack() {
   // 1. Start Colyseus server
   // M33/Q17: `detached: true` puts the npm wrapper in its own process group so
   // teardown can SIGTERM the WHOLE group — otherwise only the wrapper dies and
   // the server/vite grandchildren keep the ports bound, so the next run tests
   // a stale server.
+  //
+  // INF-31: the server fails closed on browser origins — with ALLOWED_ORIGINS
+  // unset it rejects every join that carries an Origin header, i.e. every
+  // join from the browser under test. Allow the preview origin by default.
   const server = spawn("npm", ["run", "dev:server"], {
     stdio: "pipe",
     shell: true,
     detached: true,
-    env: { ...process.env, PORT: "2567" },
+    env: {
+      ...process.env,
+      PORT: "2567",
+      ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS || "http://localhost:5173",
+    },
   });
   processes.push(server);
-  await waitForOutput(server, "listening on");
+  // ts-node-dev transpiles every game plugin on boot: ~45 s on a 4-core
+  // machine, so 30 s was flaky on small CI runners. Override with
+  // E2E_SERVER_START_TIMEOUT_MS.
+  await waitForOutput(server, "listening on", Number(process.env.E2E_SERVER_START_TIMEOUT_MS) || 120_000);
 
   // 2. Serve the PROD client build (M32/Q16). The e2e suite previously hit
   // the Vite dev server, so the CI "Build client" step was pure waste and the
-  // tests exercised a different artifact than what ships. Build once (if the
-  // dist is missing) then serve it with `vite preview` at port 5173.
+  // tests exercised a different artifact than what ships. Serve it with
+  // `vite preview` at port 5173.
+  //
+  // INF-43: always rebuild — reusing any existing dist meant local runs
+  // silently tested a stale bundle from before the change under test. CI,
+  // which builds in the step right before, opts out with
+  // E2E_REUSE_CLIENT_BUILD=1.
   const clientDist = "client/app/dist/index.html";
-  if (!fs.existsSync(clientDist)) {
+  const reuseBuild = process.env.E2E_REUSE_CLIENT_BUILD === "1" && fs.existsSync(clientDist);
+  if (!reuseBuild) {
     const buildProc = spawn("npm", ["run", "build", "--workspace=client/app"], {
       stdio: "pipe",
       shell: true,
       env: process.env,
     });
+    // Drain the pipes into the log: an unread pipe fills (~64 KB of vite
+    // chunk listing) and blocks the build forever.
+    const buildLog = fs.createWriteStream("e2e-client-build.log");
+    buildProc.stdout?.pipe(buildLog);
+    buildProc.stderr?.pipe(buildLog);
     await new Promise<void>((resolve, reject) => {
       buildProc.on("exit", (code) => {
         if (code === 0) resolve();

@@ -19,9 +19,13 @@ spec:
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
+        {{- /* INF-08: tag defaults to the chart appVersion (the release version for
+             the published OCI chart); pull policy auto-selects Always only for
+             the mutable :latest tag. */}}
+        {{- $tag := .Values.image.tag | default .Chart.AppVersion | toString }}
         - name: operator
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          image: "{{ .Values.image.repository }}:{{ $tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy | default (ternary "Always" "IfNotPresent" (eq $tag "latest")) }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           env:

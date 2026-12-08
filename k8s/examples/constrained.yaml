@@ -10,7 +10,7 @@ metadata:
   namespace: gamma
 spec:
   server:
-    image: ghcr.io/gamma/gamma-server:latest
+    image: ghcr.io/justinwmyles/gamma-server:latest
     replicas: 1
     resources:
       requests:
@@ -24,7 +24,7 @@ spec:
         value: "info"
 
   client:
-    image: ghcr.io/gamma/gamma-client:latest
+    image: ghcr.io/justinwmyles/gamma-client:latest
     replicas: 1
     # Optional when the app is served from the same public host and can derive /ws.
     # serverUrl: wss://gamma.example.com/ws
@@ -38,6 +38,10 @@ spec:
 
   redis:
     enabled: true
+    # INF-12: maxmemory must stay well below the 128Mi container limit (the
+    # 200mb default would OOM-kill Redis). The operator also clamps the
+    # default to 80% of the limit; set it explicitly here for clarity.
+    maxMemory: "96mb"
     resources:
       requests:
         cpu: "50m"

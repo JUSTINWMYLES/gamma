@@ -1,7 +1,9 @@
 # ── Build stage ────────────────────────────────────────────────────────────────
 # D5: base images are pinned to a registry digest for reproducible builds.
 # When bumping the tag, refresh the digest too (docker buildx imagetools inspect).
-FROM node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS builder
+# INF-33: Node 20 reached end-of-life (2026-04-30) — moved to the Node 22 LTS
+# line (digest = multi-arch index of node:22-alpine as of 2026-12-04).
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS builder
 
 WORKDIR /app
 
@@ -39,7 +41,10 @@ RUN npm run build --workspace=client/app
 # non-root user (uid 101) and listens on 8080 out of the box, so the container
 # never runs as root. The operator's client Service exposes :80 and targets
 # container port 8080.
-FROM nginxinc/nginx-unprivileged:1.25-alpine@sha256:8265b1df5a89cc1a0a067e472bf47aca7cee52f0561c98a0dff91312dcdd8adb AS runtime
+# INF-33: nginx 1.25 left support long ago — track the current STABLE line
+# (1.30; digest = multi-arch index of 1.30-alpine == stable-alpine, 1.30.6,
+# as of 2026-10-19).
+FROM nginxinc/nginx-unprivileged:1.30-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03 AS runtime
 
 COPY --from=builder /app/client/app/dist /usr/share/nginx/html
 
@@ -54,20 +59,12 @@ COPY client/app/docker/40-gamma-runtime-config.sh /docker-entrypoint.d/40-gamma-
 RUN chmod +x /docker-entrypoint.d/40-gamma-runtime-config.sh && \
     chown -R 101:101 /usr/share/nginx/html /etc/gamma /docker-entrypoint.d
 
-# Nginx config: listen on 8080 (unprivileged). D22: serve /config.js with
-# Cache-Control: no-store so a CDN/browser can never cache a stale serverUrl
-# across redeploys (the runtime entrypoint rewrites it per-deploy).
-RUN printf 'server {\n\
-  listen 8080;\n\
-  root /usr/share/nginx/html;\n\
-  location /config.js {\n\
-    add_header Cache-Control "no-store, must-revalidate" always;\n\
-    expires off;\n\
-  }\n\
-  location / {\n\
-    try_files $uri $uri/ /index.html;\n\
-  }\n\
-}\n' > /etc/nginx/conf.d/default.conf
+# Nginx config (CLI-07): listen on 8080 (unprivileged), gzip, immutable
+# caching for hashed /assets/, no-cache for index.html and /config.js (D22),
+# and security headers incl. CSP — see client/app/docker/default.conf and
+# security-headers.conf.
+COPY client/app/docker/default.conf /etc/nginx/conf.d/default.conf
+COPY client/app/docker/security-headers.conf /etc/nginx/snippets/gamma-security-headers.conf
 
 USER 101
 

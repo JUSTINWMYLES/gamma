@@ -14,7 +14,10 @@
  *   vision cone (direct line of sight boost).
  *   At 100 the player is caught: respawned and a catch is charged.
  * • After CATCH_LIMIT catches the player is eliminated.
- * • Survivors score SURVIVAL_POINTS at round end.
+ * • Survivors score SURVIVAL_POINTS at round end, scaled by the share of the
+ *   round they were actually connected (G14-2: a disconnected avatar can't
+ *   be seen by guards, so it must not bank a full survival bonus or win a
+ *   bracket heat by idling offline).
  *
  * Guard behaviour
  * ───────────────
@@ -209,6 +212,13 @@ export default class DontGetCaughtGame extends BaseGame {
   private tickInterval: ReturnType<typeof setInterval> | null = null;
   private roundTimeout: ReturnType<typeof setTimeout> | null = null;
   private caughtThisRound = new Map<string, number>();
+  /**
+   * Bracket mode: the players in this wave's heats. Anyone else who is not
+   * eliminated (a side champion waiting out the other side's extra wave) is
+   * benched — not spawned, invisible to guards, input ignored, no points.
+   * Null outside bracket waves.
+   */
+  private waveParticipants: Set<string> | null = null;
   private roundResolve: (() => void) | null = null;
   private currentRound = 0;
   private guardRuntimes: GuardRuntime[] = [];
@@ -219,6 +229,9 @@ export default class DontGetCaughtGame extends BaseGame {
 
   /** Total update ticks elapsed this round — used to timestamp guard memory. */
   private tickCount = 0;
+
+  /** G14-2: ticks each player spent connected (and in play) this round. */
+  private connectedTicks = new Map<string, number>();
 
   /**
    * Tick each tile was last occupied by any guard (global coverage memory).
@@ -270,7 +283,7 @@ export default class DontGetCaughtGame extends BaseGame {
       dgc.timesCaught = 0;
     }
 
-    this.bracketSeed = stringSeed(`${this.room.state.roomCode}:bracket`);
+    this.bracketSeed = stringSeed(`${this.seedPrefix}:bracket`);
 
     // If bracket mode, build the fixed-tree bracket (§3.5)
     if (this.room.state.gameConfig.matchMode === "1v1_bracket") {
@@ -310,47 +323,52 @@ export default class DontGetCaughtGame extends BaseGame {
     await this.runBracketWaves({
       runWave: async (waveIndex, heats) => {
         const waveRoundNum = waveIndex + 1;
-
-        // Reset per-round elimination fields for active players (bracket
-        // uses its own elimination, not in-round elimination).
-        for (const p of this.room.state.players.values()) {
-          if (!p.isEliminated) {
-            const dgc = this._dgc(p.id);
-            dgc.timesCaught = 0;
-            dgc.detectionMeter = 0;
-            dgc.isDetected = false;
+        const participants = new Set<string>();
+        for (const h of heats) for (const id of h.playerIds) if (id) participants.add(id);
+        this.waveParticipants = participants;
+        try {
+          // Reset per-round elimination fields for active players (bracket
+          // uses its own elimination, not in-round elimination).
+          for (const p of this.room.state.players.values()) {
+            if (!p.isEliminated) {
+              const dgc = this._dgc(p.id);
+              dgc.timesCaught = 0;
+              dgc.detectionMeter = 0;
+              dgc.isDetected = false;
+            }
           }
-        }
 
-        await this.runRound(waveRoundNum);
-        this.scoreRound(waveRoundNum);
+          await this.runRound(waveRoundNum);
+          this.scoreRound(waveRoundNum);
 
-        // Un-eliminate players caught out during the round who still appear
-        // in an upcoming heat — bracket elimination is driven by the runner
-        // after `resolveHeatFixed`, not by in-round catches.
-        for (const p of this.room.state.players.values()) {
-          if (p.isEliminated && this._isPlayerInBracket(p.id, bracket)) {
-            p.isEliminated = false;
+          // Who was caught out this wave, read before the un-eliminate pass
+          // below clears the flag for everyone still in the bracket.
+          const caughtOut = new Set(
+            [...this.room.state.players.values()].filter((p) => p.isEliminated).map((p) => p.id),
+          );
+
+          // Un-eliminate players caught out during the round who still appear
+          // in an upcoming heat — bracket elimination is driven by the runner
+          // after `resolveHeatFixed`, not by in-round catches.
+          for (const p of this.room.state.players.values()) {
+            if (p.isEliminated && this._isPlayerInBracket(p.id, bracket)) {
+              p.isEliminated = false;
+            }
           }
-        }
 
-        const finishersByHeat = new Map<string, Finisher[]>();
-        for (const h of heats) {
-          const heatPlayerIds = [...h.playerIds].filter((id): id is string => !!id);
-          // Composite score folds the multi-key ordering (non-eliminated →
-          // fewest catches → lowest detection) into one numeric key so
-          // `resolveHeatFixed` reproduces `_pickHeatAdvancers`. Higher is better.
-          const finishers: Finisher[] = heatPlayerIds.map((pid) => {
-            const catches = this.caughtThisRound.get(pid) ?? 0;
-            const player = this.room.state.players.get(pid);
-            const meter = this.room.state.dgcPlayers.get(pid)?.detectionMeter ?? 100;
-            const eliminated = player?.isEliminated ?? true;
-            const score = (eliminated ? 0 : 1e12) - catches * 1e6 - meter;
-            return { playerId: pid, score };
-          });
-          finishersByHeat.set(h.id, finishers);
+          const finishersByHeat = new Map<string, Finisher[]>();
+          for (const h of heats) {
+            const heatPlayerIds = [...h.playerIds].filter((id): id is string => !!id);
+            const finishers: Finisher[] = heatPlayerIds.map((pid) => ({
+              playerId: pid,
+              score: this._heatScore(pid, caughtOut),
+            }));
+            finishersByHeat.set(h.id, finishers);
+          }
+          return finishersByHeat;
+        } finally {
+          this.waveParticipants = null;
         }
-        return finishersByHeat;
       },
     });
 
@@ -362,6 +380,12 @@ export default class DontGetCaughtGame extends BaseGame {
   protected override async runRound(round: number): Promise<void> {
     this.currentRound = round;
     this.caughtThisRound.clear();
+    this.connectedTicks.clear();
+    const isPractice = this.isPracticeRoundNow();
+    // G14-3: the clients' round timer reads state.roundDurationSecs. The
+    // bracket runner never set it, so bracket waves showed a stale value (60)
+    // while the server ran gameConfig.timeLimitSecs.
+    this.room.state.roundDurationSecs = this.room.state.gameConfig.timeLimitSecs;
 
     if (this.roundTimeout) {
       clearTimeout(this.roundTimeout);
@@ -369,7 +393,7 @@ export default class DontGetCaughtGame extends BaseGame {
     }
 
     // Refresh the fixed map exports each round so all clients receive the same layout
-    const seed = stringSeed(`${this.room.state.roomCode}:${round}:map`);
+    const seed = stringSeed(`${this.seedPrefix}:${this.roundSeedKey(round)}:map`);
     this.guardPatrolSeed = seed ^ 0x9e3779b9;
     this.guardDecisionRng = seededRng(this.guardPatrolSeed);
     resetMap(seed);
@@ -389,7 +413,7 @@ export default class DontGetCaughtGame extends BaseGame {
     });
     const players = [...this.room.state.players.values()];
     players.forEach((p, i) => {
-      if (!p.isEliminated) {
+      if (this._inPlay(p)) {
         const dgc = this._dgc(p.id);
         dgc.isDetected = false;
         dgc.detectionMeter = 0;
@@ -397,6 +421,13 @@ export default class DontGetCaughtGame extends BaseGame {
         const spawn = spawnPositions[i % spawnPositions.length];
         dgc.x = spawn.x + 0.5;
         dgc.y = spawn.y + 0.5;
+      } else if (!p.isEliminated) {
+        // Benched for this wave: off the map (the TV skips x < 0).
+        const dgc = this._dgc(p.id);
+        dgc.isDetected = false;
+        dgc.detectionMeter = 0;
+        dgc.x = -1;
+        dgc.y = -1;
       }
     });
 
@@ -410,12 +441,71 @@ export default class DontGetCaughtGame extends BaseGame {
       this.tickInterval = setInterval(() => this._tick(), TICK_RATE_MS);
       this.roundTimeout = setTimeout(() => this._endRound(), roundDurationMs);
     });
+
+    // GX-05: practice-round catches/eliminations must not carry into round 1
+    // (runRound only resets players who are still in play).
+    if (isPractice) this._resetPracticeOutcome();
+  }
+
+  /** GX-05: clear everything the unscored practice round did to players. */
+  private _resetPracticeOutcome(): void {
+    for (const p of this.room.state.players.values()) {
+      p.isEliminated = false;
+      const dgc = this.room.state.dgcPlayers.get(p.id);
+      if (dgc) {
+        dgc.isDetected = false;
+        dgc.detectionMeter = 0;
+        dgc.timesCaught = 0;
+      }
+    }
+    this.caughtThisRound.clear();
+    this.connectedTicks.clear();
+  }
+
+  /**
+   * One wave's result for a heat player, higher is better. The composite
+   * folds the multi-key ordering (tier → fewest catches → lowest detection)
+   * into one number so `resolveHeatFixed` reproduces `_pickHeatAdvancers`.
+   * G14-2: three tiers, so a player who sat the heat out disconnected
+   * (guards can't see them, so they are never caught) ranks below everyone
+   * who played, including players caught out:
+   *   present & surviving  >  present but caught out  >  absent.
+   */
+  private _heatScore(pid: string, caughtOut: ReadonlySet<string>): number {
+    const catches = this.caughtThisRound.get(pid) ?? 0;
+    const player = this.room.state.players.get(pid);
+    const meter = this.room.state.dgcPlayers.get(pid)?.detectionMeter ?? 100;
+    const eliminated = !player || caughtOut.has(pid);
+    const absent = !this._wasPresentForRound(pid);
+    const tier = absent ? 0 : eliminated ? 1e12 : 2e12;
+    return tier - catches * 1e6 - meter;
+  }
+
+  /** Not eliminated and, during a bracket wave, in one of the wave's heats. */
+  private _inPlay(p: { id: string; isEliminated: boolean }): boolean {
+    return !p.isEliminated && (!this.waveParticipants || this.waveParticipants.has(p.id));
+  }
+
+  /** G14-2: share of this round's ticks the player was connected (0–1). */
+  private _connectedFraction(sessionId: string): number {
+    if (this.tickCount <= 0) {
+      return this.room.state.players.get(sessionId)?.isConnected ? 1 : 0;
+    }
+    return Math.min(1, (this.connectedTicks.get(sessionId) ?? 0) / this.tickCount);
+  }
+
+  /** G14-2: connected at round end and for at least half of the round. */
+  private _wasPresentForRound(sessionId: string): boolean {
+    const player = this.room.state.players.get(sessionId);
+    if (!player?.isConnected) return false;
+    return this._connectedFraction(sessionId) >= 0.5;
   }
 
   protected override scoreRound(_round: number): void {
     for (const p of this.room.state.players.values()) {
-      if (!p.isEliminated) {
-        p.score += SURVIVAL_POINTS;
+      if (this._inPlay(p)) {
+        // G14-2: scale the survival bonus by time actually connected.
+        p.score += Math.round(SURVIVAL_POINTS * this._connectedFraction(p.id));
       }
       const caught = this.caughtThisRound.get(p.id) ?? 0;
       p.score = Math.max(0, p.score - caught * CAUGHT_PENALTY);
@@ -433,8 +523,9 @@ export default class DontGetCaughtGame extends BaseGame {
 
   override handleInput(client: Client, data: unknown): void {
     if (this.room.state.phase !== "in_round") return;
+    if (!data || typeof data !== "object") return;
     const player = this.room.state.players.get(client.sessionId);
-    if (!player || player.isEliminated) return;
+    if (!player || !this._inPlay(player)) return;
 
     const input = data as InputMessage;
     if (input.action === "move" && input.dx !== undefined && input.dy !== undefined) {
@@ -445,6 +536,7 @@ export default class DontGetCaughtGame extends BaseGame {
 
   override teardown(): void {
     super.teardown();
+    this.waveParticipants = null;
     if (this.tickInterval) {
       clearInterval(this.tickInterval);
       this.tickInterval = null;
@@ -468,6 +560,16 @@ export default class DontGetCaughtGame extends BaseGame {
       this.caughtThisRound.delete(oldId);
       this.caughtThisRound.set(newId, (this.caughtThisRound.get(newId) ?? 0) + catches);
     }
+    if (this.connectedTicks.has(oldId)) {
+      const ticks = this.connectedTicks.get(oldId)!;
+      this.connectedTicks.delete(oldId);
+      this.connectedTicks.set(newId, (this.connectedTicks.get(newId) ?? 0) + ticks);
+    }
+    const lastMove = this.lastMoveAt.get(oldId);
+    if (lastMove !== undefined) {
+      this.lastMoveAt.delete(oldId);
+      this.lastMoveAt.set(newId, lastMove);
+    }
     // Migrate the replicated per-player game state to the new sessionId.
     const dgc = this.room.state.dgcPlayers.get(oldId);
     if (dgc) {
@@ -475,6 +577,7 @@ export default class DontGetCaughtGame extends BaseGame {
       this.room.state.dgcPlayers.set(newId, dgc);
     }
     this._replaceBracketPlayerId(oldId, newId);
+    if (this.waveParticipants?.delete(oldId)) this.waveParticipants.add(newId);
   }
 
   override onPlayerDropped(sessionId: string): void {
@@ -486,6 +589,7 @@ export default class DontGetCaughtGame extends BaseGame {
     this.room.state.dgcPlayers.delete(sessionId);
     this.lastMoveAt.delete(sessionId);
     this.caughtThisRound.delete(sessionId);
+    this.connectedTicks.delete(sessionId);
   }
 
   /** Remap a player's sessionId across all bracket heats/advancers. */
@@ -563,6 +667,14 @@ export default class DontGetCaughtGame extends BaseGame {
 
   private _tick(): void {
     this.tickCount++;
+    // G14-2: track who is actually connected this tick. Presence is counted
+    // independently of elimination: a player caught out mid-round was still
+    // there, and must not rank as "absent" in bracket scoring.
+    for (const p of this.room.state.players.values()) {
+      if (p.isConnected) {
+        this.connectedTicks.set(p.id, (this.connectedTicks.get(p.id) ?? 0) + 1);
+      }
+    }
     this._moveAllGuards();
     this._checkDetections();
     this._applyPlayerCollisions();
@@ -593,7 +705,7 @@ export default class DontGetCaughtGame extends BaseGame {
       if (guard.guardMode === "chase" && guard.targetPlayerId) {
         const target = this.room.state.players.get(guard.targetPlayerId);
         const targetDgc = this.room.state.dgcPlayers.get(guard.targetPlayerId);
-        if (!target || !targetDgc || target.isEliminated || !target.isConnected) {
+        if (!target || !targetDgc || !this._inPlay(target) || !target.isConnected) {
           // Target gone — investigate where we last saw them, then wander.
           this._transitionToPatrol(guard, rt);
         } else {
@@ -1014,7 +1126,7 @@ export default class DontGetCaughtGame extends BaseGame {
 
   private _checkDetections(): void {
     for (const player of this.room.state.players.values()) {
-      if (!player.isConnected || player.isEliminated) continue;
+      if (!player.isConnected || !this._inPlay(player)) continue;
 
       const dgc = this._dgc(player.id);
       let seenByAnyGuard = false;
@@ -1093,7 +1205,7 @@ export default class DontGetCaughtGame extends BaseGame {
 
   private _applyPlayerCollisions(): void {
     const players = [...this.room.state.players.values()].filter(
-      (p) => this.isPlayerActive(p),
+      (p) => this.isPlayerActive(p) && this._inPlay(p),
     );
 
     for (let i = 0; i < players.length; i++) {
@@ -1126,7 +1238,7 @@ export default class DontGetCaughtGame extends BaseGame {
 
   private _catchPlayer(sessionId: string): void {
     const player = this.room.state.players.get(sessionId);
-    if (!player || player.isEliminated) return;
+    if (!player || !this._inPlay(player)) return;
 
     const dgc = this._dgc(sessionId);
     dgc.timesCaught++;
@@ -1163,11 +1275,13 @@ export default class DontGetCaughtGame extends BaseGame {
     dgc.x = bestSpawn.x + 0.5;
     dgc.y = bestSpawn.y + 0.5;
 
+    // GX-11: elimination is replicated via PlayerState.isEliminated (the old
+    // `player_eliminated` broadcast had no listener anywhere). The catch notice
+    // goes only to the caught phone, which flashes it.
     if (dgc.timesCaught >= CATCH_LIMIT) {
       player.isEliminated = true;
-      this.broadcast("player_eliminated", { playerId: sessionId, name: player.name });
     } else {
-      this.broadcast("player_caught", {
+      this.send(sessionId, "player_caught", {
         playerId: sessionId,
         name: player.name,
         timesCaught: dgc.timesCaught,
@@ -1296,7 +1410,7 @@ export default class DontGetCaughtGame extends BaseGame {
 
   private _checkRoundEnd(): void {
     const active = [...this.room.state.players.values()].filter(
-      (p) => this.isPlayerActive(p),
+      (p) => this.isPlayerActive(p) && this._inPlay(p),
     );
     if (active.length === 0) {
       this._endRound();

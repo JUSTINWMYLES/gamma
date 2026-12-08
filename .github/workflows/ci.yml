@@ -5,11 +5,15 @@ on:
     branches: [main, develop]
   pull_request:
 
-# M30: cancel a superseded run for the same branch/PR so concurrent pushes
-# don't pile up redundant CI jobs.
+# M30: cancel a superseded run for the same PR so concurrent pushes don't
+# pile up redundant CI jobs.
+# INF-35: but NEVER cancel (or let a newer push replace a queued) run on a
+# branch push — release.yml's require-ci gate waits for the ci.yml run of its
+# exact SHA and refuses to release a "cancelled" one. Pushes are grouped per
+# SHA so every main commit gets its own complete CI run.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -20,11 +24,11 @@ jobs:
     name: Lint & Test – Server
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
 
       - name: Install dependencies
@@ -48,10 +52,9 @@ jobs:
         run: npx tsc --noEmit -p tsconfig.test.json
         working-directory: server
 
-      - name: Run server tests
-        run: npm run test --workspace=server
-
-      - name: Run server tests with coverage
+      # INF-34: the suite used to run twice (plain + coverage); the coverage
+      # run is a superset, so run it once.
+      - name: Run server tests (with coverage)
         run: npm run test:coverage --workspace=server
 
       # D25: audit the server dependency tree. The repo shares a single root
@@ -66,7 +69,7 @@ jobs:
 
       - name: Upload coverage report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: server-coverage
           path: server/coverage/
@@ -78,17 +81,23 @@ jobs:
     name: Lint & Build – Client
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
 
       - name: Install root workspace dependencies
         run: npm ci
 
-      - name: Type-check & build client/app
+      # INF-34: `vite build` strips TypeScript without type-checking, so
+      # Svelte/TS type errors in the client never failed CI.
+      - name: Type-check client/app (svelte-check)
+        run: npx svelte-check --tsconfig ./tsconfig.json --threshold error
+        working-directory: client/app
+
+      - name: Build client/app
         run: npm run build --workspace=client/app
 
       # D25: audit the client too. There is a single root package-lock.json
@@ -108,11 +117,11 @@ jobs:
     runs-on: ubuntu-latest
     needs: [lint-build-client]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
 
       - name: Install dependencies
@@ -126,15 +135,27 @@ jobs:
     name: Lint & Test – Operator
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: operator/go.mod
           cache-dependency-path: operator/go.sum
 
+      # INF-34: gofmt was never enforced (several files had drifted).
+      - name: gofmt check (operator)
+        run: make fmt-check
+        working-directory: operator
+
       - name: Vet operator
         run: go vet ./...
+        working-directory: operator
+
+      # INF-34: regenerate deepcopy + CRDs with the pinned controller-gen and
+      # fail if k8s/crds, the Helm CRD copy, or zz_generated.deepcopy.go drift
+      # from the API types.
+      - name: Verify generated CRDs + deepcopy are up to date
+        run: make verify-generated
         working-directory: operator
 
       - name: Run operator tests
@@ -167,12 +188,18 @@ jobs:
     name: Lint & Test – TTS API
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: tts/api-go/go.mod
           cache-dependency-path: tts/api-go/go.sum
+
+      - name: gofmt check (TTS API)
+        working-directory: tts/api-go
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then echo "gofmt needed on:"; echo "$unformatted"; exit 1; fi
 
       - name: Vet TTS API
         run: go vet ./...
@@ -197,21 +224,29 @@ jobs:
         run: govulncheck ./...
         working-directory: tts/api-go
 
-  # ── News Broadcast TTS worker: syntax validation ───────────────────────────
+  # ── News Broadcast TTS worker: syntax validation + unit tests ──────────────
   # The worker Docker image is built + scanned in the build-scan-images matrix
-  # below, so this job only validates the Python source compiles.
+  # below, so this job validates the Python source compiles and runs the
+  # stdlib-only unit tests.
   build-tts-worker:
-    name: Build – TTS Worker Image
+    name: Test – TTS Worker
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
       - name: Compile Python worker modules
         run: python -m compileall -q tts/worker
+
+      # INF-34: test_hardening.py was never run. It needs no third-party deps
+      # (heavy imports are stubbed). Name the module explicitly: unittest
+      # discovery would import the runtime/ package, which needs numpy.
+      - name: Run worker unit tests
+        run: python -m unittest -v test_hardening
+        working-directory: tts/worker
 
   # ── Container images: build + vulnerability scan (D25, D28) ───────────────
   # Builds every image on each CI run — including the operator image, which
@@ -231,10 +266,10 @@ jobs:
           - { name: tts-api, context: ., dockerfile: tts/api-go/Dockerfile }
           - { name: tts-worker, context: ., dockerfile: tts/worker/Dockerfile }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Build image
         run: docker build -t gamma-${{ matrix.name }}:ci -f ${{ matrix.dockerfile }} ${{ matrix.context }}
@@ -243,7 +278,7 @@ jobs:
         # M29: this used to run with continue-on-error:true, silently
         # contradicting the comment above ("Fails on fixable HIGH/CRITICAL").
         # exit-code:1 + ignore-unfixed:true now actually gate the build.
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: gamma-${{ matrix.name }}:ci
           format: table
@@ -256,12 +291,15 @@ jobs:
     name: Lint – Helm Chart
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
 
       - name: Lint Helm chart
         run: helm lint helm/gamma-operator
+
+      - name: Render Helm chart
+        run: helm template gamma-operator helm/gamma-operator --namespace gamma-system > /dev/null
 
   # ── E2E: Playwright ────────────────────────────────────────────────────────
   e2e:
@@ -269,11 +307,11 @@ jobs:
     runs-on: ubuntu-latest
     needs: [lint-test-server, lint-build-client, lint-test-client]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
 
       - name: Install dependencies
@@ -290,12 +328,19 @@ jobs:
       - name: Build client
         run: npm run build --workspace=client/app
 
+      # INF-31: the server fails closed on browser origins — without
+      # ALLOWED_ORIGINS every WebSocket join from the Vite dev server is
+      # rejected. e2e/globalSetup.ts sets the same default for local runs.
       - name: Run Playwright tests
         run: npx playwright test
+        env:
+          ALLOWED_ORIGINS: http://localhost:5173
+          # INF-43: reuse the bundle built in the previous step.
+          E2E_REUSE_CLIENT_BUILD: "1"
 
       - name: Upload Playwright report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: playwright-report
           path: playwright-report/

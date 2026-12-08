@@ -5,9 +5,7 @@ import (
 	"fmt"
 
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
-	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 
 	gammav1alpha1 "github.com/JUSTINWMYLES/gamma/operator/api/v1alpha1"
 )
@@ -99,16 +97,8 @@ func (r *GammaInstanceReconciler) reconcileHPA(ctx context.Context, instance *ga
 	})
 }
 
-// cleanupHPA removes the HPA if it exists and autoscaling is disabled.
+// cleanupHPA removes the HPA if it exists, is controlled by this instance
+// (INF-15), and autoscaling is disabled.
 func (r *GammaInstanceReconciler) cleanupHPA(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
-	hpa := &autoscalingv2.HorizontalPodAutoscaler{}
-	hpaName := fmt.Sprintf("%s-server", instance.Name)
-	err := r.Get(ctx, types.NamespacedName{Name: hpaName, Namespace: instance.Namespace}, hpa)
-	if errors.IsNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return r.Delete(ctx, hpa)
+	return r.getAndDelete(ctx, instance, clientObjectKey{name: fmt.Sprintf("%s-server", instance.Name), object: &autoscalingv2.HorizontalPodAutoscaler{}})
 }

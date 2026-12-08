@@ -27,6 +27,7 @@ import {
   joinAsPlayer,
   joinAsViewer,
   startAsHost,
+  hostConfigureGame,
 } from "./helpers";
 
 // ── Local helpers ─────────────────────────────────────────────────────────────
@@ -110,11 +111,7 @@ test.describe("S-Tier Ranking voting flow", () => {
 
     // Host selects S-Tier Ranking and cuts the match to a single round.
     await hostSelectGame(hostPage, "S-Tier Ranking");
-    await expect(hostPage.locator('input[type="number"][min="1"]')).toHaveValue("3", { timeout: 5000 });
-    await hostPage.locator('input[type="number"][min="1"]').fill("1");
-    await hostPage
-      .locator('input[type="number"][min="1"]')
-      .evaluate((el) => el.dispatchEvent(new Event("change", { bubbles: true })));
+    await hostConfigureGame(hostPage, { expectDefaultRounds: 3, rounds: 1 });
     await hostStartGame(hostPage);
 
     // Instructions phase, then everyone confirms.
@@ -157,8 +154,9 @@ test.describe("S-Tier Ranking voting flow", () => {
     for (const phone of [hostPage, phone1]) {
       await expect(phone.getByText("Rank Everything!")).toBeVisible({ timeout: 10_000 });
     }
-    // Scripted split vote on Anchovies (S vs A → tie broken to S) and a
-    // majority D on Pineapple — the aggregate outcome is fixed.
+    // Scripted split vote on Anchovies (S vs A) and a unanimous D on
+    // Pineapple. G11-3: each player is scored against the OTHER players'
+    // votes only, so on a split neither side matches.
     await submitRankings(hostPage, [
       { item: "Anchovies", tier: "S" },
       { item: "Pineapple", tier: "D" },
@@ -169,14 +167,15 @@ test.describe("S-Tier Ranking voting flow", () => {
     ]);
 
     // ── Results on phones ────────────────────────────────────────────────
-    // Host predicted the consensus on both items; Alice missed Anchovies.
+    // Anchovies: host (S) vs Alice's A, Alice (A) vs host's S → both miss.
+    // Pineapple: both D → both match.
     const hostAnchovies = hostPage.locator(
       '[data-testid="tier-ranking"] div.rounded-xl.p-3',
       { hasText: "Anchovies" },
     );
     await expect(hostAnchovies).toContainText("S:1", { timeout: 15_000 });
     await expect(hostAnchovies).toContainText("A:1");
-    await expect(hostAnchovies).toContainText("(you: S ✓");
+    await expect(hostAnchovies).toContainText("(you: S ✕");
 
     const aliceAnchovies = phone1.locator(
       '[data-testid="tier-ranking"] div.rounded-xl.p-3',

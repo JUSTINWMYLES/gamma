@@ -9,11 +9,12 @@
    *
    * Server messages listened:
    *   category_selection_start, category_chosen,
-   *   gif_selection_start, gif_selection_confirmed, gif_selection_update,
+   *   gif_selection_start, gif_selection_confirmed, gif_selection_rejected,
+ *   gif_selection_update, gif_search_results,
  *   gif_assigned, recording_prepare, recording_turn, recording_submitted,
-   *   playback_entry, playback_done,
-   *   voting_start, vote_confirmed, vote_count_update,
-   *   round_result, round_skipped
+ *   recording_rejected, playback_entry, playback_done,
+ *   voting_start, vote_confirmed, vote_rejected, vote_count_update,
+ *   round_result, round_skipped
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
@@ -94,7 +95,6 @@
 
   let gifPool: GifEntry[] = [];
   let selectedGifUrl = "";
-  let selectedGifLabel = "";
   let gifSelectionTimeLeft = 0;
   let gifSelectionEndTime = 0;
   let gifSelectionTimer: ReturnType<typeof setInterval> | null = null;
@@ -107,6 +107,27 @@
   let searchQuery = "";
   let isSearching = false;
   let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  /** G26-2: the server answers every search; this is only a lost-reply net. */
+  let searchReplyTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Latest query sent — replies to older (superseded) queries are ignored. */
+  let lastSearchQuery = "";
+  let searchNotice = "";
+  let selectionNotice = "";
+
+  const MAX_SEARCH_QUERY_LENGTH = 80;
+  const SEARCH_REPLY_TIMEOUT_MS = 12_000;
+  const SEARCH_ERROR_MESSAGES: Record<string, string> = {
+    invalid_query: "Type at least 2 characters to search.",
+    search_closed: "GIF picking is over for this round.",
+    mic_required: "Enable your microphone in the lobby to pick GIFs.",
+    rate_limited: "That's a lot of searching! Pick from these results.",
+    search_failed: "GIF search isn't responding. Try again in a moment.",
+  };
+  const SELECTION_ERROR_MESSAGES: Record<string, string> = {
+    unknown_gif: "That GIF isn't available any more. Pick another one.",
+    mic_required: "Enable your microphone in the lobby to pick GIFs.",
+    selection_closed: "GIF picking is over for this round.",
+  };
 
   // ── Recording ───────────────────────────────────────────────────
 
@@ -126,6 +147,8 @@
   let isRecording = false;
   let recordingDone = false;
   let audioBase64 = "";
+  /** G26-4: container the take was actually recorded in (iOS → audio/mp4). */
+  let recordedMimeType = "";
   let audioPreviewUrl = "";
   let recordingSubmitted = false;
   let recordingSubmitPending = false;
@@ -157,6 +180,9 @@
   let voteConfirmed = false;
   let votesIn = 0;
   let totalVoters = 0;
+  /** G26-2: false when the server left this phone off the voting roster. */
+  let canVote = true;
+  let voteNotice = "";
 
   // ── Results ─────────────────────────────────────────────────────
 
@@ -244,6 +270,7 @@
     isRecording = false;
     recordingDone = false;
     audioBase64 = "";
+    recordedMimeType = "";
     recordingSubmitPending = false;
     recordingError = "";
     recordedDurationSecs = 0;
@@ -272,8 +299,9 @@
 
     // §8.1: pick a mime type the current engine actually supports (iOS
     // WKWebView only records audio/mp4; desktop records audio/webm).
-    const mimeType = pickRecorderMimeType();
-    mediaRecorder = createMediaRecorder(mediaStream!);
+    const preferredMimeType = pickRecorderMimeType();
+    const recorder = createMediaRecorder(mediaStream!);
+    mediaRecorder = recorder;
 
     mediaRecorder.ondataavailable = (e) => {
       if (e.data.size > 0) audioChunks.push(e.data);
@@ -284,7 +312,11 @@
       isRecording = false;
       recordingDone = true;
       recordedDurationSecs = Math.min(maxClipDurationMs, Date.now() - recordingStartedAt) / 1000;
-      const blob = new Blob(audioChunks, { type: mimeType });
+      // G26-4: the recorder may have fallen back to the engine default, so
+      // trust what it reports over what we asked for.
+      const blobType = recorder.mimeType || preferredMimeType || "audio/webm";
+      recordedMimeType = blobType;
+      const blob = new Blob(audioChunks, { type: blobType });
       revokeAudioPreview();
       audioPreviewUrl = URL.createObjectURL(blob);
       const encoded = await blobToBase64(blob);
@@ -338,20 +370,37 @@
     room.send("game_input", { action: "select_category", category: categoryId });
   }
 
-  function selectGif(url: string, label?: string) {
+  function selectGif(url: string) {
     selectedGifUrl = url;
-    selectedGifLabel = label ?? "GIF";
+    selectionNotice = "";
   }
 
   function confirmGifSelection() {
-    if (!selectedGifUrl) return;
-    room.send("game_input", { action: "select_gif", gifUrl: selectedGifUrl, gifLabel: selectedGifLabel });
+    if (!selectedGifUrl || !micGranted) return;
+    selectionNotice = "";
+    // G26-3: the server uses its own label for this URL.
+    room.send("game_input", { action: "select_gif", gifUrl: selectedGifUrl });
+  }
+
+  function clearSearchReplyTimer() {
+    if (searchReplyTimer) { clearTimeout(searchReplyTimer); searchReplyTimer = null; }
   }
 
   function searchGifs() {
-    const q = searchQuery.trim();
-    if (q.length < 2) return;
+    if (searchDebounceTimer) { clearTimeout(searchDebounceTimer); searchDebounceTimer = null; }
+    const q = searchQuery.trim().slice(0, MAX_SEARCH_QUERY_LENGTH);
+    if (q.length < 2 || !micGranted) return;
+    if (isSearching && q === lastSearchQuery) return;
+    lastSearchQuery = q;
     isSearching = true;
+    searchNotice = "";
+    clearSearchReplyTimer();
+    searchReplyTimer = setTimeout(() => {
+      searchReplyTimer = null;
+      if (!isSearching) return;
+      isSearching = false;
+      searchNotice = SEARCH_ERROR_MESSAGES.search_failed;
+    }, SEARCH_REPLY_TIMEOUT_MS);
     room.send("game_input", { action: "search_gifs", query: q });
   }
 
@@ -372,16 +421,17 @@
       action: "submit_recording",
       audioBase64,
       durationSecs: recordedDurationSecs,
-      // §8.1: tell the server which container we recorded so it can pick a
-      // parser (webm vs mp4) instead of assuming WebM.
-      mimeType: pickRecorderMimeType(),
+      // §8.1 / G26-4: tell the server which container we recorded so the
+      // TV plays it with the right type instead of assuming WebM.
+      mimeType: recordedMimeType || pickRecorderMimeType(),
     });
   }
 
   function castVote(targetId: string) {
-    if (myVote || voteConfirmed) return;
+    if (myVote || voteConfirmed || !canVote) return;
     if (targetId === me?.id) return;
     myVote = targetId;
+    voteNotice = "";
     room.send("game_input", { action: "vote", targetId });
   }
 
@@ -393,6 +443,7 @@
     if (recordingTimer) { clearInterval(recordingTimer); recordingTimer = null; }
     if (votingTimer) { clearInterval(votingTimer); votingTimer = null; }
     clearClipTimers();
+    clearSearchReplyTimer();
   }
 
   // ── Message handlers ────────────────────────────────────────────
@@ -415,6 +466,7 @@
     categoryEndTime = data.serverTimestamp + data.durationMs;
     categoryTimeLeft = Math.max(0, (categoryEndTime - Date.now()) / 1000);
 
+    if (categoryTimer) clearInterval(categoryTimer);
     categoryTimer = setInterval(() => {
       categoryTimeLeft = Math.max(0, (categoryEndTime - Date.now()) / 1000);
     }, 200);
@@ -440,10 +492,14 @@
     gifPool = data.gifs;
     gifCategoryInfo = data.category;
     selectedGifUrl = "";
-    selectedGifLabel = "";
     // Pre-populate search with the category's search term
     searchQuery = data.searchTerm ?? "";
     isSearching = false;
+    lastSearchQuery = "";
+    searchNotice = "";
+    selectionNotice = "";
+    clearSearchReplyTimer();
+    if (gifSelectionTimer) clearInterval(gifSelectionTimer);
 
     gifSelectionEndTime = data.serverTimestamp + data.durationMs;
     gifSelectionTimeLeft = Math.max(0, (gifSelectionEndTime - Date.now()) / 1000);
@@ -455,9 +511,19 @@
     }, 200);
   }
 
-  function onGifSelectionConfirmed() {
+  function onGifSelectionConfirmed(data?: { gifUrl?: string }) {
+    // After a refresh the server re-sends our pick so we land back here.
+    if (typeof data?.gifUrl === "string") selectedGifUrl = data.gifUrl;
+    selectionNotice = "";
     subPhase = "gif_confirmed";
+    isSearching = false;
+    clearSearchReplyTimer();
     if (gifSelectionTimer) { clearInterval(gifSelectionTimer); gifSelectionTimer = null; }
+  }
+
+  function onGifSelectionRejected(data: { reason?: string }) {
+    selectionNotice =
+      SELECTION_ERROR_MESSAGES[data?.reason ?? ""] ?? "That pick didn't go through. Try again.";
   }
 
   function onGifSelectionUpdate(data: { submitted: number; total: number }) {
@@ -465,10 +531,21 @@
     selectionsTotal = data.total;
   }
 
-  function onGifSearchResults(data: { gifs: GifEntry[]; query: string }) {
+  function onGifSearchResults(data: { gifs?: GifEntry[]; query?: string; error?: string }) {
+    // The server answers every query in order; a reply for a query we've
+    // since replaced is stale — keep waiting for the latest one.
+    if (typeof data?.query === "string" && lastSearchQuery && data.query !== lastSearchQuery) return;
     isSearching = false;
+    clearSearchReplyTimer();
+    if (data?.error) {
+      // Keep the current grid so the player can still pick something.
+      searchNotice = SEARCH_ERROR_MESSAGES[data.error] ?? SEARCH_ERROR_MESSAGES.search_failed;
+      return;
+    }
+    searchNotice = "";
     // Replace the displayed GIFs with the new search results
-    gifPool = data.gifs;
+    const gifs = data?.gifs;
+    gifPool = Array.isArray(gifs) ? gifs : [];
   }
 
   function onRecordingPrepare(data: {
@@ -604,11 +681,14 @@
     durationMs: number;
     serverTimestamp: number;
     totalVoters: number;
+    voterIds?: string[];
     entries: { playerId: string; playerName: string; gifUrl: string; gifLabel: string }[];
   }) {
     subPhase = "voting";
     clearAllTimers();
 
+    canVote = !Array.isArray(data.voterIds) || data.voterIds.includes(me?.id ?? "");
+    voteNotice = "";
     votableEntries = data.entries.filter((e) => e.playerId !== me?.id);
     votingEndTime = data.serverTimestamp + data.durationMs;
     votingTimeLeft = Math.max(0, (votingEndTime - Date.now()) / 1000);
@@ -622,8 +702,21 @@
     }, 200);
   }
 
-  function onVoteConfirmed() {
+  function onVoteConfirmed(data?: { targetId?: string }) {
+    if (typeof data?.targetId === "string") myVote = data.targetId;
     voteConfirmed = true;
+    voteNotice = "";
+  }
+
+  function onVoteRejected(data: { reason?: string }) {
+    myVote = null;
+    if (data?.reason === "not_eligible") {
+      canVote = false;
+    } else if (data?.reason === "voting_closed") {
+      voteNotice = "Voting has closed.";
+    } else {
+      voteNotice = "That vote didn't count. Try again.";
+    }
   }
 
   function onVoteCountUpdate(data: { votesIn: number; totalVoters: number }) {
@@ -655,6 +748,7 @@
       room.onMessage("category_chosen", onCategoryChosen),
       room.onMessage("gif_selection_start", onGifSelectionStart),
       room.onMessage("gif_selection_confirmed", onGifSelectionConfirmed),
+      room.onMessage("gif_selection_rejected", onGifSelectionRejected),
       room.onMessage("gif_selection_update", onGifSelectionUpdate),
       room.onMessage("gif_search_results", onGifSearchResults),
       room.onMessage("gif_assigned", onGifAssigned),
@@ -666,6 +760,7 @@
       room.onMessage("playback_done", onPlaybackDone),
       room.onMessage("voting_start", onVotingStart),
       room.onMessage("vote_confirmed", onVoteConfirmed),
+      room.onMessage("vote_rejected", onVoteRejected),
       room.onMessage("vote_count_update", onVoteCountUpdate),
       room.onMessage("round_result", onRoundResult),
       room.onMessage("round_skipped", onRoundSkipped),
@@ -722,8 +817,9 @@
       <div class="space-y-2">
         {#each categories as cat}
           <button
-            class="w-full text-left px-4 py-4 rounded-xl border-2 transition-all active:scale-[0.97]
-              border-app bg-app-surface-alt hover:border-purple-500 active:border-purple-400"
+            class="w-full min-h-[44px] text-left px-4 py-4 rounded-xl border-2 transition-all active:scale-[0.97]
+              border-app bg-app-surface-alt hover:border-game-accent active:border-game-accent
+              focus-visible:outline-none focus-visible:ring-2 ring-game-accent"
             on:click={() => pickCategory(cat.id)}
           >
             <div class="flex items-center gap-3">
@@ -769,6 +865,31 @@
       {/if}
     </div>
 
+  {:else if subPhase === "gif_browsing" && !micGranted}
+    <!-- G26-2: no mic → not in the recording rotation; say so instead of
+         showing a picker whose inputs the server would refuse. -->
+    <div class="w-full max-w-sm text-center space-y-4" data-testid="audio-overlay-no-mic">
+      <h2 class="text-xl font-black text-purple-400">You're watching this one</h2>
+      {#if gifCategoryInfo}
+        <p class="text-sm text-purple-300">
+          {CATEGORY_ICONS[gifCategoryInfo.icon] ?? ''} {gifCategoryInfo.name}
+        </p>
+      {/if}
+      <div class="bg-red-950/60 border border-red-700 rounded-xl p-4 space-y-2">
+        <p class="text-red-200 font-semibold">Microphone not enabled</p>
+        <p class="text-red-300 text-sm">
+          Audio Overlay needs your mic to pick, dub and vote. Enable it from the lobby before the next game to join in.
+        </p>
+      </div>
+      <p class="text-sm text-app-muted">
+        {Math.ceil(gifSelectionTimeLeft)}s left while the others pick GIFs
+        {#if selectionsTotal > 0}
+          <span class="text-app-faint">({selectionsSubmitted}/{selectionsTotal} picked)</span>
+        {/if}
+      </p>
+      <p class="text-xs text-app-faint">Watch the TV!</p>
+    </div>
+
   {:else if subPhase === "gif_browsing"}
     <!-- GIF Selection Phase — Search-based -->
     <div class="w-full max-w-sm space-y-4 overflow-y-auto max-h-[85vh]">
@@ -787,31 +908,39 @@
         </p>
 
         <!-- Search input — always visible -->
-        <div class="mt-2 flex gap-2">
+        <form class="mt-2 flex gap-2" on:submit|preventDefault={searchGifs}>
           <input
-            type="text"
+            type="search"
             bind:value={searchQuery}
             on:input={onSearchInput}
+            maxlength={MAX_SEARCH_QUERY_LENGTH}
             placeholder="Search for GIFs..."
-            class="flex-1 px-3 py-2 rounded-lg bg-app-surface-alt border border-app text-app-primary text-sm
-              placeholder-app focus:border-purple-500 focus:outline-none"
+            aria-label="Search for GIFs"
+            enterkeyhint="search"
+            class="field flex-1 min-w-0 text-base"
           />
           <button
-            class="px-3 py-2 rounded-lg text-sm font-bold transition-colors
-              {searchQuery.trim().length >= 2
-                ? 'bg-purple-600 text-app-primary active:bg-purple-500'
-                : 'bg-app-surface-dim text-app-faint cursor-not-allowed'}"
+            type="submit"
+            class="btn bg-game-accent hover:bg-game-accent-strong px-4 shrink-0"
             disabled={searchQuery.trim().length < 2 || isSearching}
-            on:click={searchGifs}
           >
-            {isSearching ? '...' : 'Go'}
+            {#if isSearching}
+              <span class="sr-only">Searching</span>
+              <span class="spinner !w-5 !h-5 !border-2" aria-hidden="true"></span>
+            {:else}
+              Go
+            {/if}
           </button>
-        </div>
+        </form>
+        {#if searchNotice}
+          <p class="mt-2 text-xs text-yellow-400" role="status">{searchNotice}</p>
+        {/if}
       </div>
 
       <!-- GIF grid -->
       {#if isSearching}
-        <div class="text-center py-8">
+        <div class="flex flex-col items-center gap-3 py-8" role="status">
+          <span class="spinner" aria-hidden="true"></span>
           <p class="text-app-muted">Searching...</p>
         </div>
       {:else if gifPool.length === 0}
@@ -824,10 +953,12 @@
           {#each gifPool as gif}
             <button
               class="rounded-lg overflow-hidden border-2 transition-all active:scale-95
+                focus-visible:outline-none focus-visible:ring-2 ring-game-accent
                 {selectedGifUrl === gif.url
-                  ? 'border-purple-500 ring-2 ring-purple-400'
-                  : 'border-app active:border-purple-500'}"
-              on:click={() => selectGif(gif.url, gif.label)}
+                  ? 'border-game-accent ring-2'
+                  : 'border-app active:border-game-accent'}"
+              aria-pressed={selectedGifUrl === gif.url}
+              on:click={() => selectGif(gif.url)}
             >
               <img
                 src={gif.url}
@@ -841,12 +972,12 @@
       {/if}
 
       <!-- Confirm button -->
-      <div class="sticky bottom-0 bg-app-surface pt-2">
+      <div class="sticky bottom-0 bg-app-surface pt-2 space-y-2">
+        {#if selectionNotice}
+          <p class="form-error" role="alert">{selectionNotice}</p>
+        {/if}
         <button
-          class="w-full py-4 rounded-xl text-lg font-bold transition-all active:scale-95
-            {selectedGifUrl
-              ? 'bg-purple-600 text-app-primary active:bg-purple-500'
-              : 'bg-app-surface-dim text-app-faint cursor-not-allowed'}"
+          class="btn btn-lg btn-block bg-game-accent hover:bg-game-accent-strong"
           disabled={!selectedGifUrl}
           on:click={confirmGifSelection}
         >Confirm Selection</button>
@@ -945,7 +1076,13 @@
         />
       {/if}
 
-      {#if micError}
+      {#if recordingSubmitted}
+        <!-- e.g. after a refresh: the server already has this take -->
+        <div class="bg-green-900 border border-green-600 rounded-xl p-4">
+          <p class="text-green-200 font-bold">Take submitted!</p>
+          <p class="text-green-400 text-sm mt-1">Waiting for the next player...</p>
+        </div>
+      {:else if micError}
         <div class="bg-red-900 border border-red-600 rounded-xl p-4">
           <p class="text-red-200 text-sm">{micError}</p>
         </div>
@@ -986,10 +1123,8 @@
           </div>
 
           <button
-            class="w-full py-5 rounded-xl font-black text-lg transition-all select-none
-              {isRecording
-                ? 'bg-red-700 text-app-primary scale-[0.98]'
-                : 'bg-red-600 text-app-primary active:bg-red-500 active:scale-95'}"
+            class="btn btn-lg btn-block btn-danger font-black select-none touch-none
+              {isRecording ? '!bg-red-700 scale-[0.98]' : ''}"
             on:pointerdown|preventDefault={startHeldRecording}
             on:pointerup|preventDefault={stopHeldRecording}
             on:pointerleave={stopHeldRecording}
@@ -1002,16 +1137,19 @@
             <audio controls src={audioPreviewUrl} class="w-full"></audio>
             <div class="grid grid-cols-2 gap-3 w-full">
               <button
-                class="py-3 rounded-xl bg-app-surface-dim text-app-primary font-bold active:bg-app-dim transition-all active:scale-95"
+                class="btn btn-secondary"
                 on:click={resetTakeState}
               >Re-record</button>
               <button
-                class="py-3 rounded-xl bg-green-600 text-app-primary font-bold active:bg-green-500 transition-all active:scale-95"
+                class="btn btn-success"
                 on:click={submitRecording}
                 disabled={recordingSubmitted || recordingSubmitPending}
               >{recordingSubmitPending ? 'Submitting...' : 'Submit Take'}</button>
-             </div>
-           {/if}
+            </div>
+            {#if recordingError}
+              <p class="form-error w-full" role="alert">{recordingError}</p>
+            {/if}
+          {/if}
          </div>
       {/if}
     </div>
@@ -1036,8 +1174,7 @@
       <p class="text-sm text-app-muted">You can still re-record until the turn timer reaches zero.</p>
 
       <button
-        class="w-full py-4 rounded-xl text-lg font-bold transition-all active:scale-95
-          bg-app-surface-dim text-app-primary active:bg-app-dim"
+        class="btn btn-lg btn-block btn-secondary"
         on:click={() => {
           resetTakeState();
           subPhase = 'my_recording';
@@ -1046,8 +1183,7 @@
       >Record Again</button>
 
       <button
-        class="w-full py-4 rounded-xl text-lg font-bold transition-all active:scale-95
-          bg-green-600 text-app-primary active:bg-green-500"
+        class="btn btn-lg btn-block btn-success"
         on:click={submitRecording}
         disabled={recordingSubmitted || recordingSubmitPending}
       >
@@ -1093,19 +1229,30 @@
         </p>
       </div>
 
-      {#if voteConfirmed}
+      {#if !canVote}
+        <!-- G26-2: not on the voting roster (no mic) — spectate instead. -->
+        <div class="bg-app-surface-alt border border-app rounded-xl p-4 text-center space-y-1">
+          <p class="font-bold text-app-primary">You're spectating this vote</p>
+          <p class="text-sm text-app-muted">Only players who recorded with a mic can vote. Watch the TV!</p>
+        </div>
+      {:else if voteConfirmed}
         <div class="bg-green-900 border border-green-600 rounded-xl p-4 text-center">
           <p class="text-green-200 font-bold">Vote submitted!</p>
           <p class="text-green-400 text-sm mt-1">Waiting for others...</p>
         </div>
       {:else}
+        {#if voteNotice}
+          <p class="form-error" role="alert">{voteNotice}</p>
+        {/if}
         <div class="space-y-2">
-          {#each votableEntries as entry}
+          {#each votableEntries as entry (entry.playerId)}
             <button
-              class="w-full text-left px-4 py-3 rounded-lg border transition-colors active:scale-[0.98]
+              class="w-full min-h-[44px] text-left px-4 py-3 rounded-lg border-2 transition-colors active:scale-[0.98]
+                focus-visible:outline-none focus-visible:ring-2 ring-game-accent
                 {myVote === entry.playerId
-                  ? 'border-purple-500 bg-purple-900 text-app-primary'
-                  : 'border-app bg-app-surface-alt text-app-secondary active:border-purple-500'}"
+                  ? 'border-game-accent bg-purple-900 text-app-primary'
+                  : 'border-app bg-app-surface-alt text-app-secondary active:border-game-accent'}"
+              aria-pressed={myVote === entry.playerId}
               on:click={() => castVote(entry.playerId)}
               disabled={!!myVote}
             >

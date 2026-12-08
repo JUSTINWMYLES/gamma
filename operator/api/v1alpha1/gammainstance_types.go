@@ -140,7 +140,8 @@ type RedisSpec struct {
 	// +optional
 	Storage RedisStorageSpec `json:"storage,omitempty"`
 	// MaxMemory sets the Redis maxmemory limit (e.g. "256mb", "1gb").
-	// When empty, defaults to "200mb".
+	// When empty, defaults to "200mb", clamped to 80% of the Redis container
+	// memory limit so a small limit cannot OOM-kill Redis.
 	// +optional
 	MaxMemory string `json:"maxMemory,omitempty"`
 }
@@ -179,7 +180,7 @@ type TTSSpec struct {
 // TTSAPISpec defines the desired state for the TTS API component.
 type TTSAPISpec struct {
 	// Container image for the Go TTS API.
-	// +kubebuilder:default="ghcr.io/gamma/gamma-tts-api:latest"
+	// +kubebuilder:default="ghcr.io/justinwmyles/gamma-tts-api:latest"
 	// +optional
 	Image string `json:"image,omitempty"`
 	// Number of TTS API pod replicas.
@@ -202,7 +203,7 @@ type TTSAPISpec struct {
 // TTSWorkerSpec defines the desired state for the TTS worker component.
 type TTSWorkerSpec struct {
 	// Container image for the TTS worker.
-	// +kubebuilder:default="ghcr.io/gamma/gamma-tts-worker:latest"
+	// +kubebuilder:default="ghcr.io/justinwmyles/gamma-tts-worker:latest"
 	// +optional
 	Image string `json:"image,omitempty"`
 	// Number of worker pod replicas.
@@ -575,7 +576,8 @@ func (s *TTSAPISpec) APIImage() string {
 	if s.Image != "" {
 		return s.Image
 	}
-	return "ghcr.io/gamma/gamma-tts-api:latest"
+	// INF-08: release.yml publishes to ghcr.io/<repository owner>.
+	return "ghcr.io/justinwmyles/gamma-tts-api:latest"
 }
 
 // APIReplicas returns the desired TTS API replica count.
@@ -599,7 +601,7 @@ func (s *TTSWorkerSpec) WorkerImage() string {
 	if s.Image != "" {
 		return s.Image
 	}
-	return "ghcr.io/gamma/gamma-tts-worker:latest"
+	return "ghcr.io/justinwmyles/gamma-tts-worker:latest"
 }
 
 // WorkerReplicas returns the desired worker replica count.
@@ -648,38 +650,6 @@ func (s *TTSObjectStorePortsSpec) ConsolePort() int32 {
 		return s.Console
 	}
 	return 9333
-}
-
-// AccessKeyEnvVar returns the object store access key env-var source for the pod.
-func (s *TTSObjectStoreCredentialsSpec) AccessKeyEnvVar() corev1.EnvVar {
-	if s.SecretRef != nil {
-		return corev1.EnvVar{
-			Name: "WEED_S3_ACCESS_KEY",
-			ValueFrom: &corev1.EnvVarSource{
-				SecretKeyRef: &corev1.SecretKeySelector{
-					LocalObjectReference: *s.SecretRef,
-					Key:                  "accessKey",
-				},
-			},
-		}
-	}
-	return corev1.EnvVar{Name: "WEED_S3_ACCESS_KEY", Value: "gamma"}
-}
-
-// SecretKeyEnvVar returns the object store secret key env-var source for the pod.
-func (s *TTSObjectStoreCredentialsSpec) SecretKeyEnvVar() corev1.EnvVar {
-	if s.SecretRef != nil {
-		return corev1.EnvVar{
-			Name: "WEED_S3_SECRET_KEY",
-			ValueFrom: &corev1.EnvVarSource{
-				SecretKeyRef: &corev1.SecretKeySelector{
-					LocalObjectReference: *s.SecretRef,
-					Key:                  "secretKey",
-				},
-			},
-		}
-	}
-	return corev1.EnvVar{Name: "WEED_S3_SECRET_KEY", Value: "gammalocal"}
 }
 
 // BucketNameValue returns the MinIO bucket used for synthesized artifacts.

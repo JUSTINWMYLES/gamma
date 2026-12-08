@@ -11,3 +11,13 @@ capacitor-cordova-ios-plugins
 # Generated Config files
 App/App/capacitor.config.json
 App/App/config.xml
+
+# INF-38: `make ios-build` archives/exports into mobile/ios/build/ — a SIGNED
+# .ipa is directly installable, so it (and any signing material) must never
+# be committed to this public repo (§14.2/§14.5).
+build/
+*.ipa
+*.xcarchive
+*.dSYM.zip
+*.p12
+*.mobileprovision

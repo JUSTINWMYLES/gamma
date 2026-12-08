@@ -109,7 +109,10 @@ function makeSession(playerIds: string[]) {
     assignedHeadlines: new Map(),
     broadcastDrafts: new Map(),
     broadcastSubmissions: new Map(),
-    allowedMediaUrls: new Set<string>(),
+    stageEndsAt: 0,
+    expectedPlayerIds: [...playerIds],
+    allowedMedia: new Map(),
+    pendingJobCreations: new Set(),
     scriptVoiceSubmitted: new Set(),
     gifSelectedPlayers: new Set(),
     logoSubmittedPlayers: new Set(),
@@ -236,7 +239,7 @@ describe("NewsBroadcastGame TTS flow", () => {
       game.session.broadcastSubmissions.set("p2", { ...makeSubmission("p2"), ttsJobId: "j2", ttsStatus: "processing" });
       vi.mocked(mockGetTTSJob).mockResolvedValue({ id: "j", status: "ready" });
 
-      const waitPromise = game._waitForInitialReady();
+      const waitPromise = game._waitForInitialReady(game.session);
       await vi.advanceTimersByTimeAsync(1_000);
       await waitPromise; // resolves without hitting the 60s buffering deadline
 
@@ -253,7 +256,7 @@ describe("NewsBroadcastGame TTS flow", () => {
       vi.mocked(mockGetTTSJob).mockResolvedValue({ id: "j", status: "failed_final" });
 
       const start = Date.now();
-      const waitPromise = game._waitForInitialReady();
+      const waitPromise = game._waitForInitialReady(game.session);
       await vi.advanceTimersByTimeAsync(1_000);
       await waitPromise;
 
@@ -274,7 +277,7 @@ describe("NewsBroadcastGame TTS flow", () => {
       // full advance amount after advanceTimersByTimeAsync, so measure here.
       const start = Date.now();
       let elapsedAtResolve = -1;
-      const waitPromise = game._waitForInitialReady().then(() => {
+      const waitPromise = game._waitForInitialReady(game.session).then(() => {
         elapsedAtResolve = Date.now() - start;
       });
       await vi.advanceTimersByTimeAsync(50_000);
@@ -338,3 +341,129 @@ describe("NewsBroadcastGame TTS flow", () => {
     });
   });
 });
+
+// ── G45-1: End Game while a script submission's TTS job is being created ────
+
+describe("NewsBroadcastGame teardown during in-flight TTS job creation (G45-1)", () => {
+  beforeEach(() => {
+    vi.mocked(mockIsTTSEnabled).mockReturnValue(true);
+    vi.mocked(mockCreateTTSJob).mockReset();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function scriptStageGame() {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new NewsBroadcastGame(room) as any;
+    game.session = {
+      ...makeSession(["p1", "p2"]),
+      stage: "script_voice_submission",
+      stageEndsAt: Date.now() + 60_000,
+      expectedPlayerIds: ["p1", "p2"],
+      voices: [{ id: "anchor_classic_a", label: "Classic Anchor", tone: "", available: true }],
+    };
+    game.session.assignedHeadlines.set("p1", "Local raccoon elected mayor of the park");
+    return { room, game };
+  }
+
+  async function flushAsync() {
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  it("does not reject (no null deref of this.session) when End Game lands mid-request", async () => {
+    let resolveJob!: (value: unknown) => void;
+    vi.mocked(mockCreateTTSJob).mockImplementation(
+      () => new Promise((resolve) => { resolveJob = resolve; }) as any,
+    );
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => { rejections.push(reason); };
+    process.on("unhandledRejection", onRejection);
+    try {
+      const { room, game } = scriptStageGame();
+      game.handleInput(room.clients[0], {
+        action: "nb_submit_script_voice",
+        script: "Witnesses say the raccoon promised free snacks.",
+        voicePresetId: "anchor_classic_a",
+      });
+      await flushAsync();
+      expect(mockCreateTTSJob).toHaveBeenCalledTimes(1);
+      const broadcastsBefore = room.broadcast.mock.calls.length;
+      const sendsBefore = room.clients[0].send.mock.calls.length;
+
+      game.teardown(); // host presses End Game while the POST is in flight
+      resolveJob({ id: "job-late", status: "queued" });
+      await flushAsync();
+
+      expect(rejections).toEqual([]);
+      // Nothing is sent from the torn-down game once the request settles.
+      expect(room.broadcast.mock.calls.length).toBe(broadcastsBefore);
+      expect(room.clients[0].send.mock.calls.length).toBe(sendsBefore);
+    } finally {
+      process.off("unhandledRejection", onRejection);
+    }
+  });
+
+  it("stops retrying job creation once the game is torn down", async () => {
+    vi.useFakeTimers();
+    vi.mocked(mockCreateTTSJob).mockResolvedValue(null); // transient failure → retry path
+    const { room, game } = scriptStageGame();
+    const submission = makeSubmission("p1");
+    const pending = game._createTTSJobForSubmission(submission);
+    await vi.advanceTimersByTimeAsync(0);
+    game.teardown();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await pending;
+    expect(mockCreateTTSJob).toHaveBeenCalledTimes(1);
+    expect(submission.ttsJobId).toBeUndefined();
+    void room;
+  });
+
+  it("acknowledges a script submission before the TTS job exists (G45-5)", async () => {
+    let resolveJob!: (value: unknown) => void;
+    vi.mocked(mockCreateTTSJob).mockImplementation(
+      () => new Promise((resolve) => { resolveJob = resolve; }) as any,
+    );
+    const { room, game } = scriptStageGame();
+    game.handleInput(room.clients[0], {
+      action: "nb_submit_script_voice",
+      script: "Witnesses say the raccoon promised free snacks.",
+      voicePresetId: "anchor_classic_a",
+    });
+    await flushAsync();
+
+    const confirmations = () => room.clients[0].send.mock.calls.filter((call: unknown[]) => call[0] === "script_voice_confirmed");
+    expect(confirmations()).toHaveLength(1);
+    expect(confirmations()[0][1]).toMatchObject({ accepted: true, ttsJobId: null });
+    expect(broadcastPayloads(room, "script_voice_update")).toEqual([{ submitted: 1, submittedIds: [expect.any(String)], total: 2 }]);
+
+    resolveJob({ id: "job-1", status: "queued" });
+    await flushAsync();
+    expect(confirmations()).toHaveLength(2);
+    expect(confirmations()[1][1]).toMatchObject({ accepted: true, ttsJobId: "job-1", ttsStatus: "queued" });
+    expect(game.session.pendingJobCreations.size).toBe(0);
+    game.teardown();
+  });
+
+  it("guards every detached promise: a throwing media search is caught, not unhandled", async () => {
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => { rejections.push(reason); };
+    process.on("unhandledRejection", onRejection);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { room, game } = scriptStageGame();
+      game.session.stage = "gif_selection";
+      game._handleMediaSearch = vi.fn(async () => { throw new Error("boom"); });
+      game.handleInput(room.clients[0], { action: "nb_search_media", query: "cats" });
+      await flushAsync();
+      expect(rejections).toEqual([]);
+      expect(errorSpy).toHaveBeenCalled();
+      game.teardown();
+    } finally {
+      errorSpy.mockRestore();
+      process.off("unhandledRejection", onRejection);
+    }
+  });
+});
+

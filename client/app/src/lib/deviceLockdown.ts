@@ -3,7 +3,9 @@
  *
  * System-wide mobile UX utilities:
  *
- * 1. **Zoom prevention** — blocks pinch-to-zoom and double-tap zoom on all pages.
+ * 1. **Zoom prevention** — blocks pinch-to-zoom while a game is being played
+ *    (CLI-19: menus, lobbies and the TV stay zoomable for accessibility —
+ *    App.svelte toggles this with `setZoomLock`).
  * 2. **Pull-to-refresh prevention** — blocks downward overscroll at the top of
  *    the page so mobile browsers do not refresh during gameplay.
  * 3. **Shake-to-undo suppression** — prevents the iOS "Undo Typing" popup
@@ -23,6 +25,17 @@ import { KeepAwake } from "@capacitor-community/keep-awake";
 
 /** State for tracking active listeners so they can be removed. */
 let installed = false;
+/** Whether pinch/gesture zoom is currently blocked (see `setZoomLock`). */
+let zoomLocked = true;
+
+/**
+ * CLI-19: block pinch-zoom only during active gameplay, where a stray
+ * two-finger touch would wreck a tap/drag game. Everywhere else zoom stays
+ * available (WCAG 1.4.4).
+ */
+export function setZoomLock(locked: boolean): void {
+  zoomLocked = locked;
+}
 let lastSingleTouchY: number | null = null;
 let wakeLockSentinel: ScreenWakeLockSentinelLike | null = null;
 let wakeLockRequestInFlight: Promise<void> | null = null;
@@ -64,7 +77,7 @@ function onTouchStart(e: TouchEvent): void {
  */
 function onTouchMovePreventZoom(e: TouchEvent): void {
   if (e.touches.length > 1) {
-    e.preventDefault();
+    if (zoomLocked) e.preventDefault();
     return;
   }
 
@@ -125,7 +138,7 @@ function isVerticallyScrollable(element: HTMLElement): boolean {
  * Safari-specific `gesturestart` (pinch/rotate) prevention.
  */
 function onGestureStart(e: Event): void {
-  e.preventDefault();
+  if (zoomLocked) e.preventDefault();
 }
 
 // ── Shake-to-undo suppression ────────────────────────────────────────────────

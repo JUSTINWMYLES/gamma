@@ -25,10 +25,15 @@
   $: tiltAllowed = permissionPlayer?.motionPermission === "granted";
 
   // ── Game routing via registry (2.12: lazy-loaded) ─────────────────
-  $: hasComponent = hasPlayerGameComponent(state.selectedGame);
+  // CLI-27: key everything off the primitive game id so a server patch (which
+  // reassigns `state`) doesn't re-run the loader.
+  $: selectedGameId = state.selectedGame ?? "";
+  $: hasComponent = hasPlayerGameComponent(selectedGameId);
 
   let ActiveComponent: GameComponent | null = null;
-  $: void loadGameComponent(state.selectedGame);
+  let loadedGameId = "";
+  let loadFailed = false;
+  $: void loadGameComponent(selectedGameId);
 
   /** Dynamically load the active game's component; guard against the game
    * changing while an older import is still in flight. */
@@ -36,18 +41,31 @@
     const loader = getPlayerGameLoader(gameId);
     if (!loader) {
       ActiveComponent = null;
+      loadedGameId = "";
+      loadFailed = false;
       return;
     }
+    if (gameId === loadedGameId && ActiveComponent) return;
+    loadFailed = false;
     try {
       const component = await loader();
-      if (gameId === state.selectedGame) {
+      if (gameId === selectedGameId) {
         ActiveComponent = component;
+        loadedGameId = gameId;
       }
     } catch {
-      if (gameId === state.selectedGame) {
+      // CLI-08: a failed chunk (flaky network, stale deploy) shows a retry
+      // panel instead of silently falling through to Don't Get Caught's HUD.
+      if (gameId === selectedGameId) {
         ActiveComponent = null;
+        loadFailed = true;
       }
     }
+  }
+
+  function retryLoad() {
+    loadedGameId = "";
+    void loadGameComponent(selectedGameId);
   }
 
   // ═══════════════════════════════════════════════════════════════════
@@ -154,13 +172,13 @@
     if (!tiltAllowed) {
       tiltError = "Enable motion in the lobby before using tilt controls.";
       controlMode = "joystick";
-      localStorage.setItem("gamma_control_mode", "joystick");
+      saveControlMode("joystick");
       return;
     }
     if (!isMotionPermissionGrantedThisSession()) {
       tiltError = "Motion permission expired. Return to the lobby and re-enable permissions.";
       controlMode = "joystick";
-      localStorage.setItem("gamma_control_mode", "joystick");
+      saveControlMode("joystick");
       return;
     }
     tiltEnabled = true;
@@ -188,11 +206,28 @@
     tiltDy = Math.abs(beta - 45) > DEAD ? bn : 0;
   }
 
+  // ── Catch notice (GX-11: `player_caught` is sent to the caught phone) ──
+  let caughtNotice = "";
+  let caughtNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function onPlayerCaught(data: { playerId?: string; catchesRemaining?: number } | undefined) {
+    if (!data || data.playerId !== myId) return;
+    const left = typeof data.catchesRemaining === "number" ? data.catchesRemaining : 0;
+    caughtNotice = `Caught! ${left} catch${left === 1 ? "" : "es"} left`;
+    if (caughtNoticeTimer) clearTimeout(caughtNoticeTimer);
+    caughtNoticeTimer = setTimeout(() => {
+      caughtNotice = "";
+      caughtNoticeTimer = null;
+    }, 2000);
+  }
+
   // ── Send loop ─────────────────────────────────────────────────────
   let sendInterval: ReturnType<typeof setInterval> | null = null;
 
   onMount(() => {
     if (hasComponent) return;
+
+    const offPlayerCaught = room.onMessage("player_caught", onPlayerCaught);
 
     document.addEventListener("touchmove", onGlobalTouchMove, { passive: true });
     document.addEventListener("mousemove", onGlobalMouseMove);
@@ -214,7 +249,7 @@
     if (controlMode === "tilt") {
       if (!tiltAllowed) {
         controlMode = "joystick";
-        localStorage.setItem("gamma_control_mode", "joystick");
+        saveControlMode("joystick");
         tiltError = "Enable motion in the lobby before using tilt controls.";
       } else {
         startTilt();
@@ -222,6 +257,7 @@
     }
 
     return () => {
+      offPlayerCaught();
       document.removeEventListener("touchmove", onGlobalTouchMove);
       document.removeEventListener("mousemove", onGlobalMouseMove);
       document.removeEventListener("touchend", onGlobalRelease);
@@ -232,6 +268,7 @@
   });
 
   onDestroy(() => {
+    if (caughtNoticeTimer) clearTimeout(caughtNoticeTimer);
     if (sendInterval) clearInterval(sendInterval);
     stopTilt();
     document.removeEventListener("touchmove", onGlobalTouchMove);
@@ -251,8 +288,21 @@
   $: dgcMe = state.dgcPlayers?.get(myId) as DontGetCaughtPlayerState | undefined;
 </script>
 
-{#if ActiveComponent && !isDefaultGame}
-  <svelte:component this={ActiveComponent} {room} {state} {me} />
+{#if !isDefaultGame}
+  {#if ActiveComponent && loadedGameId === selectedGameId}
+    <svelte:component this={ActiveComponent} {room} {state} {me} />
+  {:else if loadFailed}
+    <div class="flex-1 flex flex-col items-center justify-center gap-4 p-6 text-center" data-testid="game-load-error">
+      <p class="text-lg font-bold text-app-primary">Couldn't load this game</p>
+      <p class="text-sm text-app-muted max-w-xs">Check your connection, then try again.</p>
+      <button type="button" class="btn btn-primary" on:click={retryLoad}>Try again</button>
+    </div>
+  {:else}
+    <div class="flex-1 flex flex-col items-center justify-center gap-3" data-testid="game-loading" aria-live="polite">
+      <span class="spinner" aria-hidden="true"></span>
+      <p class="text-sm text-app-muted">Loading game…</p>
+    </div>
+  {/if}
 {:else}
   <!-- ── Registry-14: Don't Get Caught (default) ─────────────────── -->
   <div class="flex-1 flex flex-col select-none" data-testid="phone-game">
@@ -286,6 +336,10 @@
       <div class="bg-red-900 text-center py-2 text-sm font-bold text-red-200">
         You've been caught too many times. Watch the TV!
       </div>
+    {:else if caughtNotice}
+      <div class="bg-red-900 text-center py-2 text-sm font-bold text-red-200" role="status" data-testid="caught-notice">
+        {caughtNotice}
+      </div>
     {:else if dgcMe?.isDetected}
       <div class="bg-yellow-900 text-center py-2 text-sm font-bold text-yellow-200 animate-pulse">
         A guard can see you — RUN!
@@ -307,13 +361,15 @@
         <!-- Control mode toggle -->
         <div class="flex gap-2 rounded-xl overflow-hidden border border-app">
           <button
-            class="px-4 py-2 text-sm font-bold transition-colors
-              {controlMode === 'joystick' ? 'bg-indigo-600 text-app-primary' : 'bg-app-surface-alt text-app-muted'}"
+            class="min-h-[44px] px-5 py-2 text-sm font-bold transition-colors
+              {controlMode === 'joystick' ? 'bg-indigo-600 text-white' : 'bg-app-surface-alt text-app-muted'}"
+            aria-pressed={controlMode === 'joystick'}
             on:click={() => setControlMode("joystick")}
           >Joystick</button>
           <button
-            class="px-4 py-2 text-sm font-bold transition-colors
-              {controlMode === 'tilt' ? 'bg-indigo-600 text-app-primary' : 'bg-app-surface-alt text-app-muted'}"
+            class="min-h-[44px] px-5 py-2 text-sm font-bold transition-colors disabled:opacity-50
+              {controlMode === 'tilt' ? 'bg-indigo-600 text-white' : 'bg-app-surface-alt text-app-muted'}"
+            aria-pressed={controlMode === 'tilt'}
             on:click={() => setControlMode("tilt")}
             disabled={!tiltAllowed}
           >Tilt</button>

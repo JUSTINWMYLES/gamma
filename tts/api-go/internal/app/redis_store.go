@@ -480,11 +480,11 @@ func formatLeaseExpiresAtMilli(t *time.Time) string {
 }
 
 // compareAndRequeueLua implements the T18 CAS. KEYS:
-//   1. job key
-//   2. queue:blocker
-//   3. queue:next
-//   4. queue:background
-//   5. leases ZSET
+//  1. job key
+//  2. queue:blocker
+//  3. queue:next
+//  4. queue:background
+//  5. leases ZSET
 //
 // ARGV: jobID, expectedOwner ("" if nil), expectedExpiresAt (milli RFC3339 or
 // ""), newPayload, targetQueueIndex (2/3/4, or "0" to skip enqueue),
@@ -542,10 +542,10 @@ return 1
 `
 
 // updatePriorityCASLua implements the T31 priority-update CAS. KEYS:
-//   1. job key
-//   2. queue:blocker
-//   3. queue:next
-//   4. queue:background
+//  1. job key
+//  2. queue:blocker
+//  3. queue:next
+//  4. queue:background
 //
 // ARGV: jobID, newPriority, updatedAt (milli RFC3339).
 //

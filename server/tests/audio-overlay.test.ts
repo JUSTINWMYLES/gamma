@@ -9,6 +9,14 @@ vi.mock("../src/utils/audioOverlayObjectStore", () => ({
 
 import AudioOverlayGame from "../src/games/registry-26-audio-overlay";
 import {
+  normalizeDeclaredAudioMimeType,
+  remapSessionId,
+  resolveRecordingMimeType,
+  sanitizeGifLabel,
+  isSafeGifUrl,
+  sniffAudioMimeType,
+} from "../src/games/registry-26-audio-overlay/audioOverlayLogic";
+import {
   deleteAudioOverlayClips,
   isAudioOverlayObjectStoreEnabled,
   storeAudioOverlayClip,
@@ -80,7 +88,10 @@ function createSession(overrides: Record<string, unknown> = {}) {
     categoryChooserId: "p1",
     chosenCategory: "animals",
     categoryResolve: null,
-    allowedGifUrls: new Set<string>(),
+    stage: "recording",
+    allowedGifs: new Map<string, string>(),
+    gifSearchCache: new Map(),
+    finalResults: null,
     selections: new Map(),
     assignments: new Map(),
     votes: new Map<string, string>(),
@@ -137,6 +148,7 @@ const mockedObjectStoreEnabled = vi.mocked(isAudioOverlayObjectStoreEnabled);
 const mockedStoreClip = vi.mocked(storeAudioOverlayClip);
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.clearAllMocks();
   mockedDeleteClips.mockResolvedValue(undefined);
   mockedObjectStoreEnabled.mockReturnValue(false);
@@ -332,6 +344,7 @@ describe("AudioOverlayGame voting payload guards", () => {
     const game = new AudioOverlayGame(room) as any;
 
     game.session = createSession({
+      stage: "voting",
       assignments: new Map([
         ["p1", createAssignment("p1", "Alex", { audioBase64: "audio-a", audioDurationSecs: 1 })],
         ["p2", createAssignment("p2", "Blair", { audioClipId: "clip-b", audioDurationSecs: 1 })],
@@ -407,5 +420,667 @@ describe("Audio Overlay TV-only audio broadcasts (1.5)", () => {
     expect(p1.send).toHaveBeenCalledWith("playback_entry", { gifUrl: "x.gif" });
     expect(p1.send).not.toHaveBeenCalledWith("playback_entry", { audioBase64: "BASE64" });
     expect(p2.send).toHaveBeenCalledWith("playback_entry", { gifUrl: "x.gif" });
+  });
+});
+
+// ── Audit 2026-12 regression coverage ────────────────────────────────────────
+
+/** Minimal valid-looking MP4 (`....ftyp`) bytes, as iOS MediaRecorder emits. */
+const MP4_CLIP_BASE64 = Buffer.from([
+  0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20, 0x01, 0x02,
+]).toString("base64");
+/** Minimal WebM (EBML header) bytes. */
+const WEBM_CLIP_BASE64 = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81]).toString("base64");
+
+const TEST_GIFS = [
+  { url: "https://gifs.example/1.gif", label: "One" },
+  { url: "https://gifs.example/2.gif", label: "Two" },
+  { url: "https://gifs.example/3.gif", label: "Three" },
+];
+
+function addTv(room: ReturnType<typeof createRoomStub>, tvId = "tv1") {
+  const tv = { sessionId: tvId, send: vi.fn() };
+  room.clients.push(tv);
+  room.getViewScreenSessionIds = () => new Set([tvId]);
+  return tv;
+}
+
+async function advanceUntil(predicate: () => boolean, maxMs = 300_000, stepMs = 100) {
+  for (let elapsed = 0; elapsed <= maxMs; elapsed += stepMs) {
+    if (predicate()) return;
+    await vi.advanceTimersByTimeAsync(stepMs);
+  }
+  throw new Error("advanceUntil: condition never became true");
+}
+
+function sentOf(client: { send: ReturnType<typeof vi.fn> }, type: string) {
+  return client.send.mock.calls.filter((call: any[]) => call[0] === type).map((call: any[]) => call[1]);
+}
+
+describe("G26-1: base64-mode recordings stay votable after playback", () => {
+  it("counts votes and awards scores after the in-memory audio is released", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const tv = addTv(room);
+    const game = new AudioOverlayGame(room) as any;
+    game.gifSearch = vi.fn(async () => ({ ok: true, gifs: TEST_GIFS }));
+
+    const roundPromise = game.runRound(1);
+    const session = game.session;
+    expect(session.stage).toBe("category");
+
+    game.handleInput(getClient(room, session.categoryChooserId), {
+      action: "select_category",
+      category: "animals",
+    });
+    await advanceUntil(() => session.stage === "gif_selection");
+
+    for (const [index, id] of ["p1", "p2", "p3"].entries()) {
+      game.handleInput(getClient(room, id), { action: "select_gif", gifUrl: TEST_GIFS[index].url });
+    }
+    await advanceUntil(() => session.stage === "recording");
+
+    for (let turn = 0; turn < 3; turn++) {
+      await advanceUntil(
+        () =>
+          game.roundSync?.type === "recording_turn" &&
+          game.roundSync.payload.playerId === session.recordingOrder[turn],
+      );
+      const recorderId = session.recordingOrder[turn];
+      game.handleInput(getClient(room, recorderId), {
+        action: "submit_recording",
+        audioBase64: MP4_CLIP_BASE64,
+        durationSecs: 1,
+        mimeType: "audio/mp4;codecs=mp4a.40.2",
+      });
+    }
+
+    await advanceUntil(() => session.stage === "voting");
+
+    // M28 released the base64 audio after playback…
+    for (const assignment of session.assignments.values()) {
+      expect(assignment.audioBase64).toBe("");
+      expect(assignment.hasAudio).toBe(true);
+    }
+    // …and the TV was told the real container (G26-4).
+    const tvEntries = sentOf(tv, "playback_entry");
+    expect(tvEntries).toHaveLength(3);
+    for (const entry of tvEntries) {
+      expect(entry.audioBase64).toBe(MP4_CLIP_BASE64);
+      expect(entry.audioMimeType).toBe("audio/mp4");
+    }
+
+    const votingStart = room.broadcast.mock.calls.find(([t]: [string]) => t === "voting_start")?.[1];
+    expect(votingStart.entries).toHaveLength(3);
+    expect(new Set(votingStart.voterIds)).toEqual(new Set(["p1", "p2", "p3"]));
+
+    // Everyone votes for p1 except p1, who votes for p2.
+    game.handleInput(getClient(room, "p1"), { action: "vote", targetId: "p2" });
+    game.handleInput(getClient(room, "p2"), { action: "vote", targetId: "p1" });
+    game.handleInput(getClient(room, "p3"), { action: "vote", targetId: "p1" });
+    expect(session.votes.size).toBe(3);
+    for (const id of ["p1", "p2", "p3"]) {
+      expect(sentOf(getClient(room, id), "vote_confirmed")).toHaveLength(1);
+    }
+
+    await advanceUntil(() => game.roundSync?.type === "round_result");
+    const results = game.roundSync.payload;
+    expect(results.winner).toBe("p1");
+    expect(results.entries).toHaveLength(3);
+    expect(results.scores).toEqual({ p1: 25 + 2 * 50 + 100, p2: 25 + 50, p3: 25 });
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    await roundPromise;
+    game.scoreRound(1);
+
+    expect(room.state.players.get("p1").score).toBe(225);
+    expect(room.state.players.get("p2").score).toBe(75);
+    expect(room.state.players.get("p3").score).toBe(25);
+  });
+
+  it("keeps an entry playable once its base64 is cleared", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    const assignment = createAssignment("p1", "Alex", { hasAudio: true, audioBase64: "" });
+    expect(game._assignmentHasPlayableAudio(assignment)).toBe(true);
+  });
+});
+
+describe("GX-05: no carry-over from a previous (practice) round", () => {
+  it("a skipped round neither replays nor re-scores the previous session", async () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      stage: "results",
+      finalResults: { winner: "p1", scores: { p1: 175, p2: 25 }, category: "animals", entries: [] },
+    });
+    game.roundSync = { type: "round_result", payload: { winner: "p1" }, sentAt: 0 };
+
+    room.state.players.get("p2").micPermission = "denied";
+    await game.runRound(1);
+
+    expect(game.session).toBeNull();
+    expect(game.roundSync.type).toBe("round_skipped");
+    game.scoreRound(1);
+    expect(room.state.players.get("p1").score).toBe(0);
+    expect(room.state.players.get("p2").score).toBe(0);
+  });
+
+  it("a stale category fallback cannot clear the next round's resolver", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+
+    game.session = createSession({ stage: "category", chosenCategory: null });
+    const firstWait = game._waitForCategoryOrTimeout(1_000);
+    game.session.categoryResolve();
+    await firstWait;
+
+    const nextSession = createSession({ stage: "category", chosenCategory: null });
+    game.session = nextSession;
+    void game._waitForCategoryOrTimeout(30_000);
+    const nextResolve = nextSession.categoryResolve;
+    expect(nextResolve).toBeTypeOf("function");
+
+    await vi.advanceTimersByTimeAsync(1_500); // first wait's fallback fires
+    expect(nextSession.categoryResolve).toBe(nextResolve);
+  });
+
+  it("does not score a round that never reached results", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      assignments: new Map([["p1", createAssignment("p1", "Alex", { hasAudio: true })]]),
+    });
+    game.scoreRound(1);
+    expect(room.state.players.get("p1").score).toBe(0);
+  });
+});
+
+describe("GX-02: display round-state sync", () => {
+  it("sends a TV that is not a player the playback audio with the remaining intro", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    const room = createRoomStub(["p1", "p2"]);
+    const tv = addTv(room);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({ stage: "playback" });
+    const entry = createAssignment("p1", "Alex", {
+      audioBase64: WEBM_CLIP_BASE64,
+      hasAudio: true,
+      audioMimeType: "audio/webm",
+      audioDurationSecs: 2,
+    });
+    const { viewScreen, player } = game._buildPlaybackEntryPayloads(entry, 2_000);
+    game._setRoundSync("playback_entry", player, viewScreen);
+
+    vi.setSystemTime(102_000);
+    game.sendRoundStateSync(tv);
+    const [synced] = sentOf(tv, "playback_entry");
+    expect(synced.audioBase64).toBe(WEBM_CLIP_BASE64);
+    expect(synced.audioMimeType).toBe("audio/webm");
+    expect(synced.introDurationMs).toBe(3_000);
+
+    // A phone gets the light payload.
+    const phone = getClient(room, "p2");
+    game.sendRoundStateSync(phone);
+    expect(sentOf(phone, "playback_entry")[0]).not.toHaveProperty("audioBase64");
+
+    // Past the intro, the TV shows the GIF without restarting the clip.
+    tv.send.mockClear();
+    vi.setSystemTime(106_000);
+    game.sendRoundStateSync(tv);
+    const [late] = sentOf(tv, "playback_entry");
+    expect(late).not.toHaveProperty("audioBase64");
+    expect(late.introDurationMs).toBe(0);
+    expect(late.gifUrl).toBe(entry.gifUrl);
+  });
+
+  it("includes shared progress for TVs during GIF selection and voting", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const tv = addTv(room);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      stage: "gif_selection",
+      selections: new Map([["p1", createSelection("p1", "Alex")]]),
+    });
+    game._setRoundSync("gif_selection_start", { gifs: [], durationMs: 1000, serverTimestamp: 0 });
+    game.sendRoundStateSync(tv);
+    expect(sentOf(tv, "gif_selection_start")).toHaveLength(1);
+    expect(sentOf(tv, "gif_selection_update")).toEqual([{ submitted: 1, total: 3 }]);
+    expect(sentOf(tv, "gif_selection_confirmed")).toHaveLength(0);
+
+    tv.send.mockClear();
+    game.session.stage = "voting";
+    game.session.votingEligibleVoterIds = new Set(["p1", "p2", "p3"]);
+    game.session.votes = new Map([["p1", "p2"]]);
+    game._setRoundSync("voting_start", { entries: [], durationMs: 1000, serverTimestamp: 0 });
+    game.sendRoundStateSync(tv);
+    expect(sentOf(tv, "vote_count_update")).toEqual([{ votesIn: 1, totalVoters: 3 }]);
+    expect(sentOf(tv, "vote_confirmed")).toHaveLength(0);
+  });
+});
+
+describe("Phone status restore on refresh", () => {
+  it("re-sends a player's own GIF pick and vote with the phase snapshot", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      stage: "gif_selection",
+      selections: new Map([["p1", createSelection("p1", "Alex")]]),
+    });
+    game._setRoundSync("gif_selection_start", { gifs: [] });
+    const p1 = getClient(room, "p1");
+    game.sendRoundStateSync(p1);
+    expect(sentOf(p1, "gif_selection_confirmed")).toEqual([{ gifUrl: "https://example.com/p1.gif" }]);
+
+    p1.send.mockClear();
+    game.session.stage = "voting";
+    game.session.votingEligibleVoterIds = new Set(["p1", "p2", "p3"]);
+    game.session.votes = new Map([["p1", "p2"]]);
+    game._setRoundSync("voting_start", { entries: [] });
+    game.sendRoundStateSync(p1);
+    expect(sentOf(p1, "vote_confirmed")).toEqual([{ targetId: "p2" }]);
+  });
+
+  it("a vote naming a player's pre-refresh id counts for them", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      stage: "voting",
+      assignments: new Map([
+        ["p1", createAssignment("p1", "Alex", { hasAudio: true })],
+        ["p2", createAssignment("p2", "Blair", { hasAudio: true })],
+      ]),
+      votingEligibleVoterIds: new Set(["p1", "p2", "p3"]),
+      votes: new Map(),
+    });
+    // p2 refreshes during voting; p3's ballot still says "p2".
+    migratePlayer(room, "p2", "p2b");
+    game.onPlayerReconnected("p2", "p2b", getClient(room, "p2b"));
+    const p3 = getClient(room, "p3");
+    game.handleInput(p3, { action: "vote", targetId: "p2" });
+    expect(sentOf(p3, "vote_rejected")).toEqual([]);
+    expect(sentOf(p3, "vote_confirmed")).toEqual([{ targetId: "p2b" }]);
+    expect(game.session.votes.get("p3")).toBe("p2b");
+    // ...and p2b still can't vote for themselves via the old id.
+    const p2b = getClient(room, "p2b");
+    game.handleInput(p2b, { action: "vote", targetId: "p2" });
+    expect(sentOf(p2b, "vote_rejected")).toEqual([{ reason: "invalid_target" }]);
+  });
+
+  it("re-confirms a repeated vote instead of ignoring it", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      stage: "voting",
+      assignments: new Map([
+        ["p1", createAssignment("p1", "Alex", { hasAudio: true })],
+        ["p2", createAssignment("p2", "Blair", { hasAudio: true })],
+      ]),
+      votingEligibleVoterIds: new Set(["p1", "p2", "p3"]),
+      votes: new Map([["p3", "p1"]]),
+    });
+    const p3 = getClient(room, "p3");
+    game.handleInput(p3, { action: "vote", targetId: "p2" });
+    expect(sentOf(p3, "vote_confirmed")).toEqual([{ targetId: "p1" }]);
+    expect(game.session.votes.get("p3")).toBe("p1");
+  });
+
+  it("acknowledges a resubmitted take from a recorder who already submitted", async () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      assignments: new Map([["p1", createAssignment("p1", "Alex", { hasAudio: true })]]),
+      recordingOrder: ["p1", "p2"],
+      currentRecorderIndex: 0,
+      recordingWait: null,
+    });
+    const p1 = getClient(room, "p1");
+    await game._handleRecordingSubmission(p1, WEBM_CLIP_BASE64, 1);
+    expect(sentOf(p1, "recording_submitted")).toEqual([{ playerId: "p1" }]);
+    expect(sentOf(p1, "recording_rejected")).toHaveLength(0);
+  });
+
+  it("tells a refreshed recorder their take is already in", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      assignments: new Map([["p1", createAssignment("p1", "Alex", { hasAudio: true })]]),
+    });
+    game._setRoundSync("recording_turn", { playerId: "p1", playerName: "Alex", mode: "randomized" });
+    const p1 = getClient(room, "p1");
+    game.sendRoundStateSync(p1);
+    const types = p1.send.mock.calls.map(([t]: [string]) => t);
+    expect(types).toEqual(["gif_assigned", "recording_turn", "recording_submitted"]);
+  });
+});
+
+describe("GX-08: reconnect re-keys cached round payloads", () => {
+  it("lets a refreshed recorder resume their turn under the new id", () => {
+    const room = createRoomStub(["old-p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      categoryChooserId: "old-p1",
+      assignments: new Map([["old-p1", createAssignment("old-p1", "Alex")]]),
+      recordingOrder: ["old-p1", "p2"],
+      currentRecorderIndex: 0,
+      recordingWait: { playerId: "old-p1", turnToken: 1, resolve: vi.fn() },
+    });
+    game._setRoundSync("recording_turn", { playerId: "old-p1", playerName: "Alex", mode: "randomized" });
+
+    migratePlayer(room, "old-p1", "new-p1");
+    game.onPlayerReconnected("old-p1", "new-p1", { sessionId: "new-p1" });
+
+    const p1 = getClient(room, "new-p1");
+    p1.send.mockClear();
+    game.sendRoundStateSync(p1);
+    expect(sentOf(p1, "recording_turn")[0].playerId).toBe("new-p1");
+    expect(sentOf(p1, "gif_assigned")).toHaveLength(1);
+    expect(game._currentRecorderId()).toBe("new-p1");
+  });
+
+  it("re-keys chooser ids, voter lists and final score maps", () => {
+    const room = createRoomStub(["old-p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      stage: "results",
+      finalResults: {
+        winner: "old-p1",
+        scores: { "old-p1": 175, p2: 25 },
+        category: "animals",
+        entries: [{ playerId: "old-p1", playerName: "Alex", gifUrl: "", gifLabel: "", voteCount: 1 }],
+      },
+    });
+    game._setRoundSync("voting_start", { voterIds: ["old-p1", "p2"], entries: [{ playerId: "old-p1" }] });
+
+    migratePlayer(room, "old-p1", "new-p1");
+    game.onPlayerReconnected("old-p1", "new-p1", { sessionId: "new-p1" });
+
+    expect(game.roundSync.payload).toEqual({ voterIds: ["new-p1", "p2"], entries: [{ playerId: "new-p1" }] });
+    expect(game.session.finalResults.winner).toBe("new-p1");
+    game.scoreRound(1);
+    expect(room.state.players.get("new-p1").score).toBe(175);
+  });
+
+  it("remapSessionId replaces values and keys without mutating the input", () => {
+    const input = { chooserId: "a", nested: [{ id: "a" }, "b"], scores: { a: 1, b: 2 }, other: "ab" };
+    const out = remapSessionId(input, "a", "z");
+    expect(out).toEqual({ chooserId: "z", nested: [{ id: "z" }, "b"], scores: { z: 1, b: 2 }, other: "ab" });
+    expect(input.chooserId).toBe("a");
+  });
+});
+
+describe("G26-2: players without a mic get explicit replies", () => {
+  it("answers a no-mic search instead of leaving it on Searching…", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    room.state.players.get("p3").micPermission = "denied";
+    const game = new AudioOverlayGame(room) as any;
+    game.gifSearch = vi.fn(async () => ({ ok: true, gifs: TEST_GIFS }));
+    game.session = createSession({ stage: "gif_selection" });
+
+    const p3 = getClient(room, "p3");
+    game.handleInput(p3, { action: "search_gifs", query: "cats" });
+    expect(sentOf(p3, "gif_search_results")).toEqual([{ gifs: [], query: "cats", error: "mic_required" }]);
+    expect(game.gifSearch).not.toHaveBeenCalled();
+
+    game.handleInput(p3, { action: "select_gif", gifUrl: TEST_GIFS[0].url });
+    expect(sentOf(p3, "gif_selection_rejected")).toEqual([{ reason: "mic_required" }]);
+  });
+
+  it("rejects votes from players outside the voting roster", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      stage: "voting",
+      assignments: new Map([
+        ["p1", createAssignment("p1", "Alex", { hasAudio: true })],
+        ["p2", createAssignment("p2", "Blair", { hasAudio: true })],
+      ]),
+      votingEligibleVoterIds: new Set(["p1", "p2"]),
+    });
+    const p3 = getClient(room, "p3");
+    game.handleInput(p3, { action: "vote", targetId: "p1" });
+    expect(sentOf(p3, "vote_rejected")).toEqual([{ reason: "not_eligible" }]);
+    expect(game.session.votes.size).toBe(0);
+  });
+
+  it("replies to malformed and out-of-phase searches", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.gifSearch = vi.fn(async () => ({ ok: true, gifs: TEST_GIFS }));
+    game.session = createSession({ stage: "recording" });
+    const p1 = getClient(room, "p1");
+
+    game.handleInput(p1, { action: "search_gifs", query: 42 });
+    game.handleInput(p1, { action: "search_gifs", query: "dogs" });
+    expect(sentOf(p1, "gif_search_results")).toEqual([
+      { gifs: [], query: "", error: "invalid_query" },
+      { gifs: [], query: "dogs", error: "search_closed" },
+    ]);
+    expect(game.gifSearch).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed API search as an error reply", async () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.gifSearch = vi.fn(async () => {
+      throw new Error("network down");
+    });
+    game.session = createSession({ stage: "gif_selection" });
+    const p1 = getClient(room, "p1");
+    game.handleInput(p1, { action: "search_gifs", query: "dogs" });
+    await flushAsyncWork();
+    expect(sentOf(p1, "gif_search_results")).toEqual([{ gifs: [], query: "dogs", error: "search_failed" }]);
+  });
+});
+
+describe("G26-3: GIF search throttle, cache and label validation", () => {
+  it("uses the server's label for a pick and ignores the client's", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      stage: "gif_selection",
+      allowedGifs: new Map([["https://gifs.example/1.gif", "Server label"]]),
+    });
+    const p1 = getClient(room, "p1");
+    game.handleInput(p1, {
+      action: "select_gif",
+      gifUrl: "https://gifs.example/1.gif",
+      gifLabel: "<b>injected</b>".repeat(500),
+    });
+    expect(game.session.selections.get("p1").gifLabel).toBe("Server label");
+
+    game.handleInput(p1, { action: "select_gif", gifUrl: "https://evil.example/x.gif" });
+    expect(sentOf(p1, "gif_selection_rejected")).toEqual([{ reason: "unknown_gif" }]);
+    expect(game.session.selections.get("p1").gifUrl).toBe("https://gifs.example/1.gif");
+  });
+
+  it("rejects picks outside the GIF selection phase", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      stage: "recording",
+      allowedGifs: new Map([["https://gifs.example/1.gif", "One"]]),
+    });
+    const p1 = getClient(room, "p1");
+    game.handleInput(p1, { action: "select_gif", gifUrl: "https://gifs.example/1.gif" });
+    expect(sentOf(p1, "gif_selection_rejected")).toEqual([{ reason: "selection_closed" }]);
+    expect(game.session.selections.size).toBe(0);
+  });
+
+  it("coalesces rapid searches so only the latest query hits the API", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    const search = deferred<{ ok: boolean; gifs: typeof TEST_GIFS }>();
+    game.gifSearch = vi.fn((query: string) =>
+      query === "ca" ? search.promise : Promise.resolve({ ok: true, gifs: [TEST_GIFS[1]] }),
+    );
+    game.session = createSession({ stage: "gif_selection" });
+    const p1 = getClient(room, "p1");
+
+    game.handleInput(p1, { action: "search_gifs", query: "ca" });
+    game.handleInput(p1, { action: "search_gifs", query: "cat" });
+    game.handleInput(p1, { action: "search_gifs", query: "cats" });
+    expect(game.gifSearch).toHaveBeenCalledTimes(1);
+
+    search.resolve({ ok: true, gifs: [TEST_GIFS[0]] });
+    await vi.advanceTimersByTimeAsync(1_100);
+
+    expect(game.gifSearch.mock.calls.map(([q]: [string]) => q)).toEqual(["ca", "cats"]);
+    expect(sentOf(p1, "gif_search_results").map((r: { query: string }) => r.query)).toEqual(["ca", "cats"]);
+  });
+
+  it("serves repeated queries from the round cache", async () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.gifSearch = vi.fn(async () => ({ ok: true, gifs: TEST_GIFS }));
+    game.session = createSession({ stage: "gif_selection" });
+
+    game.handleInput(getClient(room, "p1"), { action: "search_gifs", query: "Dogs" });
+    await flushAsyncWork();
+    const p2 = getClient(room, "p2");
+    game.handleInput(p2, { action: "search_gifs", query: "dogs" });
+
+    expect(game.gifSearch).toHaveBeenCalledTimes(1);
+    expect(sentOf(p2, "gif_search_results")).toEqual([{ gifs: TEST_GIFS, query: "dogs" }]);
+  });
+
+  it("caps API searches per player per round", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.gifSearch = vi.fn(async () => ({ ok: true, gifs: [] }));
+    game.session = createSession({ stage: "gif_selection" });
+    const p1 = getClient(room, "p1");
+
+    for (let i = 0; i < 31; i++) {
+      game.handleInput(p1, { action: "search_gifs", query: `query ${i}` });
+      await vi.advanceTimersByTimeAsync(1_100);
+    }
+    expect(game.gifSearch).toHaveBeenCalledTimes(30);
+    expect(sentOf(p1, "gif_search_results").at(-1)).toEqual({ gifs: [], query: "query 30", error: "rate_limited" });
+  });
+
+  it("a reconnect doesn't reset the search quota", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.gifSearch = vi.fn(async () => ({ ok: true, gifs: [] }));
+    game.session = createSession({ stage: "gif_selection" });
+
+    for (let i = 0; i < 30; i++) {
+      game.handleInput(getClient(room, "p1"), { action: "search_gifs", query: `query ${i}` });
+      await vi.advanceTimersByTimeAsync(1_100);
+    }
+    expect(game.gifSearch).toHaveBeenCalledTimes(30);
+
+    migratePlayer(room, "p1", "p1b");
+    game.onPlayerReconnected("p1", "p1b", getClient(room, "p1b"));
+    const p1b = getClient(room, "p1b");
+    game.handleInput(p1b, { action: "search_gifs", query: "one more" });
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(game.gifSearch).toHaveBeenCalledTimes(30);
+    expect(sentOf(p1b, "gif_search_results").at(-1)).toEqual({ gifs: [], query: "one more", error: "rate_limited" });
+  });
+
+  it("drops unsafe URLs and sanitises labels from the GIF backend", async () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.gifSearch = vi.fn(async () => ({
+      ok: true,
+      gifs: [
+        { url: "javascript:alert(1)", label: "bad" },
+        { url: "http://insecure.example/a.gif", label: "insecure" },
+        { url: "https://gifs.example/ok.gif", label: `  multi\nline\u0000 ${"x".repeat(200)}` },
+      ],
+    }));
+    game.session = createSession({ stage: "gif_selection" });
+    const p1 = getClient(room, "p1");
+    game.handleInput(p1, { action: "search_gifs", query: "anything" });
+    await flushAsyncWork();
+
+    const [reply] = sentOf(p1, "gif_search_results");
+    expect(reply.gifs).toHaveLength(1);
+    expect(reply.gifs[0].url).toBe("https://gifs.example/ok.gif");
+    expect(reply.gifs[0].label.length).toBeLessThanOrEqual(80);
+    expect(reply.gifs[0].label).not.toContain("\n");
+    expect(reply.gifs[0].label).not.toContain(String.fromCharCode(0));
+    expect([...game.session.allowedGifs.keys()]).toEqual(["https://gifs.example/ok.gif"]);
+  });
+
+  it("sanitizeGifLabel / isSafeGifUrl handle untrusted values", () => {
+    expect(sanitizeGifLabel(undefined)).toBe("GIF");
+    expect(sanitizeGifLabel("   ")).toBe("GIF");
+    expect(sanitizeGifLabel(" Evil\tlaugh ")).toBe("Evil laugh");
+    expect(isSafeGifUrl("https://a.example/x.gif")).toBe(true);
+    expect(isSafeGifUrl("data:image/gif;base64,AAAA")).toBe(false);
+    expect(isSafeGifUrl(42)).toBe(false);
+  });
+});
+
+describe("G26-4: recording MIME type is honoured", () => {
+  it("normalises declared types against the allowlist", () => {
+    expect(normalizeDeclaredAudioMimeType("audio/webm;codecs=opus")).toBe("audio/webm");
+    expect(normalizeDeclaredAudioMimeType("audio/mp4;codecs=mp4a.40.2")).toBe("audio/mp4");
+    expect(normalizeDeclaredAudioMimeType("audio/m4a")).toBe("audio/mp4");
+    expect(normalizeDeclaredAudioMimeType("AUDIO/AAC")).toBe("audio/aac");
+    expect(normalizeDeclaredAudioMimeType("text/html")).toBeNull();
+    expect(normalizeDeclaredAudioMimeType(42)).toBeNull();
+  });
+
+  it("prefers the container sniffed from the bytes", () => {
+    expect(sniffAudioMimeType(Buffer.from(MP4_CLIP_BASE64, "base64"))).toBe("audio/mp4");
+    expect(sniffAudioMimeType(Buffer.from(WEBM_CLIP_BASE64, "base64"))).toBe("audio/webm");
+    expect(sniffAudioMimeType(Buffer.from("OggS\0\0\0\0"))).toBe("audio/ogg");
+    expect(sniffAudioMimeType(Buffer.from([0xff, 0xf1, 0x50, 0x80]))).toBe("audio/aac");
+    expect(sniffAudioMimeType(Buffer.from("ID3\u0004"))).toBe("audio/mpeg");
+    // Mislabelled iOS take: bytes win over the declared type.
+    expect(resolveRecordingMimeType("audio/webm", Buffer.from(MP4_CLIP_BASE64, "base64"))).toBe("audio/mp4");
+    // Unknown bytes: declared allowlisted type, else WebM.
+    expect(resolveRecordingMimeType("audio/mp4", Buffer.from("????"))).toBe("audio/mp4");
+    expect(resolveRecordingMimeType("video/x-evil", Buffer.from("????"))).toBe("audio/webm");
+  });
+
+  it("stores the type on the assignment and the object-store clip", async () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    mockedObjectStoreEnabled.mockReturnValue(true);
+    mockedStoreClip.mockResolvedValue({ clipId: "clip-mp4" });
+    game.session = createSession({
+      assignments: new Map([["p1", createAssignment("p1", "Alex")]]),
+      recordingOrder: ["p1", "p2"],
+      currentRecorderIndex: 0,
+      recordingWait: { playerId: "p1", turnToken: 1, resolve: vi.fn() },
+      nextRecordingTurnToken: 1,
+    });
+
+    await game._handleRecordingSubmission(getClient(room, "p1"), MP4_CLIP_BASE64, 1.2, "audio/mp4");
+    await flushAsyncWork();
+
+    const assignment = game.session.assignments.get("p1");
+    expect(assignment.audioMimeType).toBe("audio/mp4");
+    expect(mockedStoreClip).toHaveBeenCalledWith(expect.any(Buffer), "audio/mp4");
+    const { viewScreen } = game._buildPlaybackEntryPayloads(assignment, 1_200);
+    expect(viewScreen).toMatchObject({
+      audioClipPath: "/api/audio-overlay/clips/clip-mp4",
+      audioMimeType: "audio/mp4",
+    });
+  });
+
+  it("rejects non-string recordings explicitly", async () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      assignments: new Map([["p1", createAssignment("p1", "Alex")]]),
+      recordingOrder: ["p1", "p2"],
+      currentRecorderIndex: 0,
+      recordingWait: { playerId: "p1", turnToken: 1, resolve: vi.fn() },
+    });
+    const p1 = getClient(room, "p1");
+    await game._handleRecordingSubmission(p1, ["not", "a", "string"], 1);
+    expect(sentOf(p1, "recording_rejected")).toEqual([{ reason: "empty_recording" }]);
+    expect(game.session.assignments.get("p1").hasAudio).toBeFalsy();
   });
 });

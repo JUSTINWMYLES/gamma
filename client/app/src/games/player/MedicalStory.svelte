@@ -10,7 +10,7 @@
    *
    * Server messages listened:
  *   ms_role_phase, ms_roles_assigned, ms_submission_phase,
- *   ms_submit_ack, ms_voting_phase, ms_vote_ack,
+ *   ms_submit_ack, ms_voting_phase, ms_vote_ack, ms_role_vote_ack (resync),
  *   ms_results_pending, ms_phase_result, ms_round_recap, round_skipped
    */
   import { onMount, onDestroy } from "svelte";
@@ -100,6 +100,8 @@
   // ── Phase result ─────────────────────────────────────────────────────
   let phaseResults: PhaseResult[] = [];
   let phaseWinner: PhaseResult | null = null;
+  /** G43-1: every tied first-place entry (empty when nobody voted). */
+  let tiedWinners: PhaseResult[] = [];
   let phasePoints: Record<string, number> = {};
 
   // ── Round recap ──────────────────────────────────────────────────────
@@ -250,8 +252,14 @@
     }, 200);
   }
 
-  function onVoteAck() {
+  function onVoteAck(data: { targetPlayerId?: string | null } = {}) {
     voteSubmitted = true;
+    // Resync after a refresh tells us who we already voted for.
+    if (data.targetPlayerId) votedFor = data.targetPlayerId;
+  }
+
+  function onRoleVoteAck() {
+    roleVoteSubmitted = true;
   }
 
   function onResultsPending(data: { phase: typeof currentPhase }) {
@@ -264,6 +272,7 @@
     phase: typeof currentPhase;
     results: typeof phaseResults;
     phaseWinner: typeof phaseWinner;
+    phaseWinners?: PhaseResult[];
     points: Record<string, number>;
     history?: PhaseHistoryEntry[];
   }) {
@@ -271,6 +280,7 @@
     currentPhase = data.phase;
     phaseResults = data.results;
     phaseWinner = data.phaseWinner;
+    tiedWinners = data.phaseWinners ?? (data.phaseWinner ? [data.phaseWinner] : []);
     phasePoints = data.points;
     phaseHistory = data.history ?? phaseHistory;
     clearAllTimers();
@@ -426,6 +436,7 @@
       room.onMessage("ms_submit_ack", onSubmitAck),
       room.onMessage("ms_voting_phase", onVotingPhase),
       room.onMessage("ms_vote_ack", onVoteAck),
+      room.onMessage("ms_role_vote_ack", onRoleVoteAck),
       room.onMessage("ms_results_pending", onResultsPending),
       room.onMessage("ms_phase_result", onPhaseResult),
       room.onMessage("ms_round_recap", onRoundRecap),
@@ -500,13 +511,13 @@
                 )}
                 <button
                   type="button"
-                  class={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium border transition-colors ${
+                  class={`flex min-h-[44px] items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium border transition-colors ${
                     isSelected
                       ? roleOption.role === "patient"
-                        ? "border-red-400 bg-red-600 text-app-primary shadow-[0_0_0_1px_rgba(248,113,113,0.45)]"
+                        ? "border-red-400 bg-red-600 text-white shadow-[0_0_0_1px_rgba(248,113,113,0.45)]"
                         : roleOption.role === "doctor"
-                          ? "border-blue-400 bg-blue-600 text-app-primary shadow-[0_0_0_1px_rgba(96,165,250,0.45)]"
-                          : "border-pink-400 bg-pink-600 text-app-primary shadow-[0_0_0_1px_rgba(244,114,182,0.45)]"
+                          ? "border-blue-400 bg-blue-600 text-white shadow-[0_0_0_1px_rgba(96,165,250,0.45)]"
+                          : "border-pink-400 bg-pink-600 text-white shadow-[0_0_0_1px_rgba(244,114,182,0.45)]"
                       : isDisabled
                         ? "border-app-strong bg-app-overlay text-app-dim cursor-not-allowed opacity-60"
                         : "border-app bg-app-surface-alt text-app-secondary active:border-blue-500"
@@ -528,7 +539,7 @@
         {#if selectedPatient || selectedDoctor || selectedNurse}
           <button
             type="button"
-            class="w-full py-2 rounded-xl text-sm font-medium text-app-muted border border-app bg-app-overlay active:bg-app-dim active:scale-95 transition-all"
+            class="btn btn-secondary btn-block"
             on:click={() => { selectedPatient = ""; selectedDoctor = ""; selectedNurse = ""; }}
           >
             Reset Selections
@@ -536,10 +547,8 @@
         {/if}
 
         <button
-          class="w-full py-3 rounded-xl font-bold transition-all
-            {roleVoteValid
-              ? 'bg-blue-600 text-app-primary active:bg-blue-500 active:scale-95'
-              : 'bg-app-surface-alt text-app-dim cursor-not-allowed'}"
+          type="button"
+          class="btn btn-primary btn-block"
           disabled={!roleVoteValid}
           on:click={submitRoleVote}
         >
@@ -649,7 +658,7 @@
             <div class="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
               {#each bodyParts as part}
                 <button
-                  class="px-2 py-1 rounded text-xs font-medium border transition-colors
+                  class="min-h-[44px] px-3 py-1 rounded-lg text-xs font-medium border transition-colors
                     {selectedBodyPart === part
                       ? 'border-amber-500 bg-amber-900/60 text-amber-200'
                       : 'border-app bg-app-surface-alt text-app-muted active:border-amber-500'}"
@@ -671,7 +680,7 @@
             <div class="flex flex-wrap gap-2">
               {#each funnyTests as test}
                 <button
-                  class="px-3 py-2 rounded-xl text-xs font-semibold border transition-colors
+                  class="min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold border transition-colors
                     {selectedTests.includes(test)
                       ? 'border-cyan-400 bg-cyan-900/60 text-cyan-100'
                       : selectedTests.length >= 3
@@ -694,7 +703,7 @@
             <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {#each actions as actionItem}
                 <button
-                  class="px-2 py-3 rounded-xl text-sm font-bold border transition-colors
+                  class="min-h-[44px] px-2 py-3 rounded-xl text-sm font-bold border transition-colors
                     {selectedAction === actionItem
                       ? 'border-amber-500 bg-amber-900/60 text-amber-200'
                       : 'border-app bg-app-surface-alt text-app-muted active:border-amber-500'}"
@@ -708,16 +717,14 @@
         {/if}
 
         {#if submitError}
-          <p class="text-red-400 text-sm text-center">{submitError}</p>
+          <p class="form-error justify-center" role="alert">{submitError}</p>
         {/if}
 
         <button
           type="button"
-          class="w-full py-3 rounded-xl font-bold transition-all
-            {canSubmitEntry && !submitting
-              ? 'bg-amber-600 text-app-primary active:bg-amber-500 active:scale-95'
-              : 'bg-app-surface-alt text-app-dim cursor-not-allowed'}"
+          class="btn btn-warning btn-block"
           disabled={!canSubmitEntry || submitting}
+          aria-busy={submitting}
           on:click={submitEntry}
         >
           {submitting ? 'Submitting...' : 'Submit'}
@@ -796,9 +803,32 @@
     <!-- ── Phase result ─────────────────────────────────────────── -->
     <div class="w-full max-w-sm space-y-4 text-center">
       <p class="text-3xl">{phaseIcons[currentPhase]}</p>
-      <h2 class="text-lg font-black text-emerald-400">{phaseLabels[currentPhase]} Winner!</h2>
+      <h2 class="text-lg font-black text-emerald-400">
+        {phaseLabels[currentPhase]} {tiedWinners.length > 1 ? "— It's a Tie!" : tiedWinners.length === 1 ? "Winner!" : "— No Winner"}
+      </h2>
 
-      {#if phaseWinner}
+      {#if tiedWinners.length > 1}
+        <div class="bg-gradient-to-br from-amber-900/50 to-yellow-900/50 border border-amber-500 rounded-xl p-4 space-y-3">
+          <p class="text-xs text-amber-400 uppercase tracking-widest">
+            {tiedWinners.length}-way tie · {tiedWinners[0].voteCount} vote{tiedWinners[0].voteCount !== 1 ? 's' : ''} each
+          </p>
+          {#each tiedWinners as winner (winner.playerId)}
+            <div class="rounded-lg bg-app-overlay p-3 text-left">
+              <p class="font-bold text-app-primary break-words">"{winner.text}"</p>
+              {#if winner.bodyPart}
+                <p class="text-xs text-app-secondary">📍 {winner.bodyPart}</p>
+              {/if}
+              {#if winner.action}
+                <p class="text-xs text-app-secondary">⚡ {winner.action}</p>
+              {/if}
+              {#if winner.tests && winner.tests.length > 0}
+                <p class="text-xs text-app-secondary">🧪 {winner.tests.join(", ")}</p>
+              {/if}
+              <p class="text-xs text-app-muted">by {getPlayerName(winner.playerId)} · +{phasePoints[winner.playerId] ?? 0}</p>
+            </div>
+          {/each}
+        </div>
+      {:else if phaseWinner}
         <div class="bg-gradient-to-br from-amber-900/50 to-yellow-900/50 border border-amber-500 rounded-xl p-6 space-y-2">
           {#if hasBodyModel(phaseWinner, currentPhase)}
             <MedicalStoryBodyModel
@@ -821,6 +851,8 @@
           <p class="text-sm text-app-secondary">by {getPlayerName(phaseWinner.playerId)}</p>
           <p class="text-amber-300 font-bold">{phaseWinner.voteCount} vote{phaseWinner.voteCount !== 1 ? 's' : ''}</p>
         </div>
+      {:else if phaseResults.length > 0}
+        <p class="text-app-muted">No votes were cast, so nobody wins this phase.</p>
       {:else}
         <p class="text-app-muted">No winner this round.</p>
       {/if}

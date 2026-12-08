@@ -20,6 +20,8 @@
     (): void;
   }
 
+  // The TV can't scroll: two columns of four, then "+N more" (up to 16 duelists).
+  const STANDINGS_SHOWN = 8;
   let subPhase: SubPhase = "waiting";
   let player1Id = "";
   let player2Id = "";
@@ -235,16 +237,16 @@
   }
 </script>
 
-<div class="western-standoff-theme flex flex-1 flex-col bg-[radial-gradient(circle_at_top,rgba(251,191,36,0.18),transparent_35%),linear-gradient(180deg,#1c0f07_0%,#09090b_100%)] p-10 text-white" data-testid="western-standoff-tv" style="--game-accent: #f59e0b; --game-accent-strong: #d97706;">
-  <div class="mb-8 flex items-start justify-between">
+<div class="western-standoff-theme flex min-h-0 flex-1 flex-col overflow-hidden bg-[radial-gradient(circle_at_top,rgba(251,191,36,0.18),transparent_35%),linear-gradient(180deg,#1c0f07_0%,#09090b_100%)] px-[3vw] py-[3vh] text-white" data-testid="western-standoff-tv" style="--game-accent: #f59e0b; --game-accent-strong: #d97706;">
+  <div class="mb-[2vh] flex flex-none items-start justify-between gap-6">
     <div>
       <p class="text-sm uppercase tracking-[0.4em] text-amber-300">Western Standoff</p>
-      <h1 class="mt-2 text-5xl font-black text-white">Bracket Showdown</h1>
+      <h1 class="mt-1 text-[clamp(1.75rem,6vh,3rem)] font-black leading-tight text-white">Bracket Showdown</h1>
       {#if totalPlayers > 0}
-        <p class="mt-3 text-base font-medium text-amber-50/95">{totalPlayers} duelists • {Math.max(1, totalRounds)} rounds • TV follows the full bracket live</p>
+        <p class="mt-1 text-base font-medium text-amber-50/95">{totalPlayers} duelists • {Math.max(1, totalRounds)} rounds • TV follows the full bracket live</p>
       {/if}
     </div>
-    <div class="grid gap-3 text-right">
+    <div class="flex gap-3 text-right">
       <div class="rounded-2xl border border-amber-400/25 bg-black/45 px-5 py-3">
         <p class="text-xs uppercase tracking-widest text-amber-200">Stage</p>
         <p class="text-2xl font-black text-white">{isPractice ? "Practice" : bracketRound || "Waiting"}</p>
@@ -270,10 +272,10 @@
     </div>
 
   {:else if subPhase === "preview" || subPhase === "calibrating" || subPhase === "countdown" || subPhase === "draw" || subPhase === "result"}
-    <div class="grid flex-1 grid-cols-[1fr_auto_1fr] items-center gap-10">
-      <div class="rounded-[2rem] border border-cyan-300/30 bg-black/45 p-8 text-center shadow-2xl">
+    <div class="grid min-h-0 flex-1 grid-cols-[1fr_auto_1fr] items-center gap-10">
+      <div class="rounded-[2rem] border border-cyan-300/30 bg-black/45 p-[3vh] text-center shadow-2xl">
         {#if player1}
-          <div class="mb-4 flex justify-center"><PlayerIcon player={player1} size={72} /></div>
+          <div class="mb-[1.5vh] flex justify-center"><PlayerIcon player={player1} size={64} /></div>
         {/if}
         <p class="text-4xl font-black text-cyan-200">{player1Name}</p>
       </div>
@@ -281,39 +283,40 @@
       <div class="text-center">
         {#if subPhase === "preview"}
           <p class="text-sm uppercase tracking-[0.4em] text-amber-200">{isPractice ? "Practice Duel" : "Up Next"}</p>
-          <p class="mt-4 text-7xl font-black text-white">VS</p>
-          <p class="mt-4 text-xl text-amber-50/95">Stand back-to-back and get set.</p>
+          <p class="mt-[1.5vh] text-7xl font-black text-white">VS</p>
+          <p class="mt-[1.5vh] text-xl text-amber-50/95">Stand back-to-back and get set.</p>
         {:else if subPhase === "calibrating"}
           <p class="text-sm uppercase tracking-[0.4em] text-amber-200">Calibrating</p>
-          <p class="mt-4 text-7xl font-black text-white">{readyCount}/{totalCount}</p>
-          <p class="mt-4 text-xl text-amber-50/95">Lock your facing direction</p>
+          <p class="mt-[1.5vh] text-7xl font-black text-white">{readyCount}/{totalCount}</p>
+          <p class="mt-[1.5vh] text-xl text-amber-50/95">Lock your facing direction</p>
         {:else if subPhase === "countdown"}
           <p class="text-sm uppercase tracking-[0.4em] text-amber-200">Take Three Paces</p>
-          <p class="mt-4 text-8xl font-black text-white">{countdownValue > 0 ? countdownValue : "DRAW"}</p>
+          <p class="mt-[1.5vh] text-8xl font-black text-white">{countdownValue > 0 ? countdownValue : "DRAW"}</p>
         {:else if subPhase === "draw"}
           <p class="text-sm uppercase tracking-[0.4em] text-red-300">Draw!</p>
-          <p class="mt-4 text-8xl font-black {timeRemaining < 2 ? 'text-red-400' : 'text-white'}">{Math.ceil(timeRemaining)}</p>
-          <p class="mt-4 text-xl text-amber-50/95">Turn, aim, fire</p>
+          <p class="mt-[1.5vh] text-8xl font-black {timeRemaining < 2 ? 'text-red-400' : 'text-white'}">{Math.ceil(timeRemaining)}</p>
+          <p class="mt-[1.5vh] text-xl text-amber-50/95">Turn, aim, fire</p>
         {:else if subPhase === "result"}
           <p class="text-sm uppercase tracking-[0.4em] text-green-300">Winner</p>
-          <p class="mt-4 text-5xl font-black text-white">{resultWinnerName}</p>
-          {#if reactionMs > 0}
-            <p class="mt-4 text-xl text-amber-100">Reaction {(reactionMs / 1000).toFixed(2)}s</p>
+          <p class="mt-[1.5vh] text-5xl font-black text-white">{resultWinnerName}</p>
+          <!-- A timeout carries the full draw window as reactionMs, not a real time. -->
+          {#if resultReason === "shot" && reactionMs > 0}
+            <p class="mt-[1.5vh] text-xl text-amber-100">Reaction {(reactionMs / 1000).toFixed(2)}s</p>
           {/if}
-          <p class="mt-4 text-sm uppercase tracking-widest text-amber-300">{resultReason}</p>
+          <p class="mt-[1.5vh] text-sm uppercase tracking-widest text-amber-300">{resultReason}</p>
         {/if}
       </div>
 
-      <div class="rounded-[2rem] border border-orange-300/30 bg-black/45 p-8 text-center shadow-2xl">
+      <div class="rounded-[2rem] border border-orange-300/30 bg-black/45 p-[3vh] text-center shadow-2xl">
         {#if player2}
-          <div class="mb-4 flex justify-center"><PlayerIcon player={player2} size={72} /></div>
+          <div class="mb-[1.5vh] flex justify-center"><PlayerIcon player={player2} size={64} /></div>
         {/if}
         <p class="text-4xl font-black text-orange-200">{player2Name}</p>
       </div>
     </div>
 
     {#if subPhase === "result"}
-      <div class="mt-6 text-center text-lg text-amber-50/95">{resultLoserName} is out of this duel.</div>
+      <div class="mt-[1.5vh] flex-none text-center text-lg text-amber-50/95">{resultLoserName} is out of this duel.</div>
     {/if}
 
   {:else if subPhase === "between_rounds"}
@@ -340,17 +343,17 @@
     </div>
 
   {:else if subPhase === "champion"}
-    <div class="flex flex-1 flex-col items-center justify-center gap-6 text-center">
+    <div class="flex min-h-0 flex-1 flex-col items-center justify-center gap-[1.5vh] text-center">
       <p class="text-sm uppercase tracking-[0.5em] text-yellow-300">Champion</p>
-      <h2 class="text-7xl font-black text-yellow-200">{championName}</h2>
+      <h2 class="text-[clamp(2.5rem,10vh,4.5rem)] font-black leading-tight text-yellow-200">{championName}</h2>
       {#if runnerUpName}
         <p class="text-2xl text-amber-50/95">Runner-up: {runnerUpName}</p>
       {/if}
-      <div class="mt-6 w-full max-w-xl rounded-[2rem] border border-amber-500/25 bg-black/45 p-6">
-        <p class="mb-4 text-xs uppercase tracking-widest text-amber-300">Final standings</p>
-        <div class="space-y-3">
-          {#each sortedPlayers as player, index}
-            <div class="flex items-center gap-4 rounded-2xl bg-white/5 px-4 py-3">
+      <div class="mt-[1vh] w-full {sortedPlayers.length > 4 ? 'max-w-4xl' : 'max-w-xl'} rounded-[2rem] border border-amber-500/25 bg-black/45 p-[2.5vh]">
+        <p class="mb-[1.5vh] text-xs uppercase tracking-widest text-amber-300">Final standings</p>
+        <div class="grid gap-x-4 gap-y-[1vh] {sortedPlayers.length > 4 ? 'grid-cols-2' : ''}">
+          {#each sortedPlayers.slice(0, STANDINGS_SHOWN) as player, index}
+            <div class="flex items-center gap-4 rounded-2xl bg-white/5 px-4 py-[1vh]">
               <span class="w-8 text-center font-mono text-sm text-amber-200">{index + 1}.</span>
               <PlayerIcon player={player} size={28} />
               <span class="flex-1 truncate text-left text-lg {player.id === championId ? 'font-black text-yellow-200' : 'text-white'}">{player.name}</span>
@@ -358,17 +361,20 @@
             </div>
           {/each}
         </div>
+        {#if sortedPlayers.length > STANDINGS_SHOWN}
+          <p class="mt-[1vh] text-sm text-amber-100/80">+{sortedPlayers.length - STANDINGS_SHOWN} more — full standings on everyone's phone</p>
+        {/if}
       </div>
     </div>
   {/if}
 
   {#if subPhase !== "champion"}
-    <div class="mt-8 grid grid-cols-2 gap-6">
-      <div class="rounded-3xl border border-amber-500/20 bg-black/35 p-5">
-        <p class="mb-3 text-xs uppercase tracking-widest text-amber-300">Leaderboard</p>
-        <div class="space-y-2">
+    <div class="mt-[2vh] grid flex-none grid-cols-2 gap-6">
+      <div class="rounded-3xl border border-amber-500/20 bg-black/35 px-5 py-[2vh]">
+        <p class="mb-[1vh] text-xs uppercase tracking-widest text-amber-300">Leaderboard</p>
+        <div class="grid grid-cols-2 gap-x-3 gap-y-[0.8vh]">
           {#each sortedPlayers.slice(0, 6) as player, index}
-            <div class="flex items-center gap-3 rounded-2xl bg-white/5 px-3 py-2">
+            <div class="flex min-w-0 items-center gap-2 rounded-2xl bg-white/5 px-3 py-[0.8vh]">
               <span class="w-6 text-center font-mono text-xs text-amber-200">{index + 1}.</span>
               <PlayerIcon player={player} size={24} />
               <span class="flex-1 truncate text-sm text-white">{player.name}</span>
@@ -378,9 +384,9 @@
         </div>
       </div>
 
-      <div class="rounded-3xl border border-amber-500/20 bg-black/35 p-5">
-        <p class="mb-3 text-xs uppercase tracking-widest text-amber-300">Town bulletin</p>
-        <div class="space-y-3 text-left text-amber-50/95">
+      <div class="rounded-3xl border border-amber-500/20 bg-black/35 px-5 py-[2vh]">
+        <p class="mb-[1vh] text-xs uppercase tracking-widest text-amber-300">Town bulletin</p>
+        <div class="space-y-[1vh] text-left text-amber-50/95">
           <p><span class="font-black text-white">Arena:</span> Face away, take three paces, then turn on the draw.</p>
           <p><span class="font-black text-white">Shot rules:</span> Only fully turned, landscape draw poses count.</p>
           {#if subPhase === "between_rounds" && interRoundMessage}
@@ -397,3 +403,25 @@
     </div>
   {/if}
 </div>
+
+<style>
+  /* Light-mode contrast: global `.light .text-<colour>-<50..300>` rules
+     (!important) darken these tints for light surfaces, but this game keeps
+     its dark western palette in light mode, so they ended up dark-on-dark.
+     Restore the light tints inside the game root (higher specificity wins). */
+  :global(.light) .western-standoff-theme :global(.text-amber-50) { color: #fffbeb !important; }
+  :global(.light) .western-standoff-theme :global(.text-amber-100) { color: #fef3c7 !important; }
+  :global(.light) .western-standoff-theme :global(.text-amber-200) { color: #fde68a !important; }
+  :global(.light) .western-standoff-theme :global(.text-amber-300) { color: #fcd34d !important; }
+  :global(.light) .western-standoff-theme :global(.text-yellow-100) { color: #fef9c3 !important; }
+  :global(.light) .western-standoff-theme :global(.text-yellow-200) { color: #fef08a !important; }
+  :global(.light) .western-standoff-theme :global(.text-yellow-300) { color: #fde047 !important; }
+  :global(.light) .western-standoff-theme :global(.text-green-100) { color: #dcfce7 !important; }
+  :global(.light) .western-standoff-theme :global(.text-green-200) { color: #bbf7d0 !important; }
+  :global(.light) .western-standoff-theme :global(.text-green-300) { color: #86efac !important; }
+  :global(.light) .western-standoff-theme :global(.text-red-200) { color: #fecaca !important; }
+  :global(.light) .western-standoff-theme :global(.text-red-300) { color: #fca5a5 !important; }
+  :global(.light) .western-standoff-theme :global(.text-red-400) { color: #f87171 !important; }
+  :global(.light) .western-standoff-theme :global(.text-orange-200) { color: #fed7aa !important; }
+  :global(.light) .western-standoff-theme :global(.text-cyan-200) { color: #a5f3fc !important; }
+</style>

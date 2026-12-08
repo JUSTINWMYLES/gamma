@@ -39,6 +39,12 @@
     isConnected: true,
     iconDesign: poster.portraitDesign ?? "",
   } satisfies PlayerState;
+
+  // The portrait was a fixed 148 px, but on a phone its grid column is ~95 px
+  // wide, so it spilled over the name. Fit it to the matte it sits in.
+  let matteWidth = 0;
+  $: targetPortraitSize = compact ? 88 : emphasis === "showcase" ? 184 : 148;
+  $: portraitSize = matteWidth > 0 ? Math.max(48, Math.min(targetPortraitSize, matteWidth - 12)) : targetPortraitSize;
 </script>
 
 <div class:compact class:showcase={emphasis === "showcase"} class="poster-shell" class:winner={poster.isWinner}>
@@ -55,8 +61,8 @@
 
     <div class="top-block">
       <div class="portrait-frame">
-        <div class="portrait-matte">
-          <PlayerIcon player={portraitPlayer} size={compact ? 88 : emphasis === "showcase" ? 184 : 148} />
+        <div class="portrait-matte" bind:clientWidth={matteWidth}>
+          <PlayerIcon player={portraitPlayer} size={portraitSize} />
         </div>
       </div>
 

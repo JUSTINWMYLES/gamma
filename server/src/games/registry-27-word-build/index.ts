@@ -16,14 +16,17 @@
  * - Fastest correct team wins the round.
  *
  * Server messages → clients:
- *   "wb_round_setup"   { teams, myTeamId, myFragment, myFragmentIndex, hasDoneButton, roundDurationMs }
- *   "wb_round_go"      { serverTimestamp }
- *   "wb_team_done"     { teamId, timestamp }
+ *   "wb_round_setup"   { teams, myTeamId, myFragment, myFragmentIndex, hasDoneButton, roundDurationMs, remainingMs? }
+ *   "wb_round_go"      { serverTimestamp, roundDurationMs, teams, remainingMs? }
+ *   "wb_team_done"     { teamId, timestamp, elapsedMs }
  *   "wb_round_reveal"  { correctWord, validWords }
- *   "wb_confirm_start" { teamId, durationMs }
- *   "wb_confirm_received" {}
- *   "wb_round_result"  { teamResults, scores }
+ *   "wb_confirm_start" { teamId, durationMs }      (only to holders of teams that pressed Done)
+ *   "wb_confirm_received" { teamId, correct }
+ *   "wb_round_result"  { teamResults, scores, correctWord, validWords }
  *   "round_skipped"    { reason }
+ *
+ * `sendRoundStateSync` replays the current stage (build / confirm / results)
+ * as an idempotent sequence of the messages above, for phones and TVs alike.
  *
  * Client messages ← players:
  *   { action: "wb_done" }
@@ -39,6 +42,8 @@ import {
   assignTeams,
   scoreRoundResults,
   ROUND_DURATION_SECS,
+  MIN_PLAYERS,
+  MAX_PLAYERS,
   type TeamAssignment,
   type TeamResult,
   type WordEntry,
@@ -62,6 +67,9 @@ interface PlayerAssignment {
   hasDoneButton: boolean;
 }
 
+/** build → (Done pressed by both teams / timer) → confirm → results. */
+type RoundStage = "build" | "confirm" | "results";
+
 interface RoundData {
   word: WordEntry;
   teams: TeamAssignment[];
@@ -69,21 +77,29 @@ interface RoundData {
   roundStartMs: number;
   roundDurationMs: number;
 
-  /** Team completion times. */
+  /** Team completion times (server clock). */
   teamDone: Map<string, number>;
 
-  /** Self-report results. */
+  /** Self-report results (only teams that pressed Done may report). */
   teamConfirm: Map<string, boolean>;
 
-  /** Whether the round has ended. */
-  ended: boolean;
+  stage: RoundStage;
+
+  /** Server time the confirm stage ends (0 outside the confirm stage). */
+  confirmEndsAt: number;
+
+  /** Ends the build / confirm wait early; null when nothing is waiting. */
+  resolveStage: (() => void) | null;
+
+  /** Per-player points computed at results (migrated on reconnect). */
+  scores: Map<string, number>;
 }
 
 // ── Input types ───────────────────────────────────────────────────────────────
 
 interface WordBuildInput {
-  action: "wb_done" | "wb_confirm";
-  correct?: boolean;
+  action?: unknown;
+  correct?: unknown;
 }
 
 // ── Game class ────────────────────────────────────────────────────────────────
@@ -100,20 +116,18 @@ export default class WordBuildGame extends BaseGame {
   // (16). Previously the class declared no statics — so GammaRoom enforced
   // nothing, a 4-player lobby started a game that skipped every round, and the
   // GameMeta max of 20 was unreachable behind MAX_LOBBY_PLAYERS=16 anyway.
-  static override minPlayers = 6;
-  static override maxPlayers = 16;
+  static override minPlayers = MIN_PLAYERS;
+  static override maxPlayers = MAX_PLAYERS;
 
   static override activityLevel: "none" | "some" | "full" = "some";
   static override requiresSameRoom = true;
 
   private round: RoundData | null = null;
-  private roundResolve: (() => void) | null = null;
+  /** Reason the current round was skipped (replayed by the state sync). */
+  private skipReason: string | null = null;
   private usedWords: Set<string> = new Set();
   private pendingScores: Map<string, number> = new Map();
   private _extraTimers: ReturnType<typeof setTimeout>[] = [];
-  // S57: confirm-phase poll interval must be cleared on teardown, otherwise it
-  // keeps ticking against the captured (then-nulled) `rd` every 200ms forever.
-  private _extraIntervals: ReturnType<typeof setInterval>[] = [];
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -125,18 +139,28 @@ export default class WordBuildGame extends BaseGame {
   }
 
   protected override async runRound(roundNum: number): Promise<void> {
+    // GX-03 / GX-05 / G27-1: reset every per-round field synchronously, before
+    // the first await. A previous round's (or the practice round's) timers,
+    // round data and unscored points must never reach this round.
+    this._clearExtraTimers();
+    this.round = null;
+    this.skipReason = null;
+    this.pendingScores.clear();
+
     const players = this._activePlayers();
 
-    if (players.length < 6) {
-      this.broadcast("round_skipped", { reason: "Not enough connected players (need 6+)" });
+    if (players.length < MIN_PLAYERS) {
+      this._skipRound(`Not enough connected players (need ${MIN_PLAYERS}+)`);
       return;
     }
 
     // ── 1. Assign teams ───────────────────────────────────────────────────
     const playerIds = players.map((p) => p.id);
     // M35: pass a seeded RNG so team assignment is deterministic per
-    // (roomCode, round) instead of Math.random.
-    const teamRng = seededRng(stringSeed(`${this.room.state.roomCode}:${roundNum}:teams`));
+    // (roomCode, round) instead of Math.random. The practice round gets its
+    // own seed so it doesn't preview round 1's teams.
+    const seedBase = `${this.seedPrefix}:${this.roundSeedKey(roundNum)}`;
+    const teamRng = seededRng(stringSeed(`${seedBase}:teams`));
     const [teamA, teamB] = assignTeams(playerIds, teamRng);
     const teams = [teamA, teamB];
 
@@ -146,11 +170,11 @@ export default class WordBuildGame extends BaseGame {
     const minTeamSize = Math.min(teamA.playerIds.length, teamB.playerIds.length);
     const maxTeamSize = Math.max(teamA.playerIds.length, teamB.playerIds.length);
     // M35: seeded word selection (deterministic per roomCode+round).
-    const wordRng = seededRng(stringSeed(`${this.room.state.roomCode}:${roundNum}:word`));
+    const wordRng = seededRng(stringSeed(`${seedBase}:word`));
     const wordEntry = selectWord(minTeamSize, maxTeamSize, this.usedWords, wordRng);
 
     if (!wordEntry) {
-      this.broadcast("round_skipped", { reason: "No suitable words available" });
+      this._skipRound("No suitable words available");
       return;
     }
 
@@ -161,7 +185,7 @@ export default class WordBuildGame extends BaseGame {
 
     for (const team of teams) {
       const fragments = splitWordIntoFragments(wordEntry.word, team.playerIds.length);
-      const doneRng = seededRng(stringSeed(`${this.room.state.roomCode}:${roundNum}:done:${team.teamId}`));
+      const doneRng = seededRng(stringSeed(`${seedBase}:done:${team.teamId}`));
       const doneButtonIndex = Math.floor(doneRng() * team.playerIds.length);
 
       for (let i = 0; i < team.playerIds.length; i++) {
@@ -177,7 +201,7 @@ export default class WordBuildGame extends BaseGame {
     const now = Date.now();
     const roundDurationMs = ROUND_DURATION_SECS * 1000;
 
-    this.round = {
+    const rd: RoundData = {
       word: wordEntry,
       teams,
       assignments,
@@ -185,63 +209,41 @@ export default class WordBuildGame extends BaseGame {
       roundDurationMs,
       teamDone: new Map(),
       teamConfirm: new Map(),
-      ended: false,
+      stage: "build",
+      confirmEndsAt: 0,
+      resolveStage: null,
+      scores: new Map(),
     };
+    this.round = rd;
 
     // ── 4. Send assignments to each player ────────────────────────────────
     for (const [sessionId, assignment] of assignments) {
-      this.send(sessionId, "wb_round_setup", {
-        teams: teams.map((t) => ({
-          teamId: t.teamId,
-          playerIds: t.playerIds,
-          playerNames: t.playerIds.map((id) => this.room.state.players.get(id)?.name ?? "Unknown"),
-        })),
-        myTeamId: assignment.teamId,
-        myFragment: assignment.fragment.letters,
-        myFragmentIndex: assignment.fragment.index,
-        hasDoneButton: assignment.hasDoneButton,
-        roundDurationMs,
-      });
+      this.send(sessionId, "wb_round_setup", this._setupPayload(rd, assignment));
     }
 
     // Also broadcast to TV/viewer
-    this.broadcast("wb_round_go", {
-      serverTimestamp: now,
-      roundDurationMs,
-      teams: teams.map((t) => ({
-        teamId: t.teamId,
-        playerNames: t.playerIds.map((id) => this.room.state.players.get(id)?.name ?? "Unknown"),
-      })),
-    });
+    this.broadcast("wb_round_go", this._goPayload(rd));
 
     // Set round duration for client timers
     this.room.state.roundDurationSecs = ROUND_DURATION_SECS;
 
     // ── 5. Wait for both teams done or timeout ────────────────────────────
-    await new Promise<void>((resolve) => {
-      this.roundResolve = resolve;
-
-      const timeout = setTimeout(() => {
-        if (this.round && !this.round.ended) {
-          this.round.ended = true;
-          resolve();
-        }
-      }, roundDurationMs);
-
-      this._extraTimers.push(timeout);
-    });
+    // G27-1: the timer belongs to THIS round only and is cleared as soon as
+    // the wait ends, so a fast round can't leave a live 60 s timer behind to
+    // end the next round early.
+    await this._waitForStage(rd, roundDurationMs);
+    if (this.isCancelled() || this.round !== rd) return;
 
     // ── 6. Reveal phase ──────────────────────────────────────────────────
-    this.broadcast("wb_round_reveal", {
-      correctWord: wordEntry.word,
-      validWords: wordEntry.validArrangements,
-    });
+    rd.stage = "confirm";
+    this.broadcast("wb_round_reveal", this._revealPayload(rd));
 
     // ── 7. Confirmation phase ────────────────────────────────────────────
-    await this._runConfirmPhase();
+    await this._runConfirmPhase(rd);
+    if (this.isCancelled() || this.round !== rd) return;
 
     // ── 8. Compute results ───────────────────────────────────────────────
-    this._computeAndBroadcastResults();
+    this._computeAndBroadcastResults(rd);
 
     await this.delay(RESULTS_DISPLAY_MS);
   }
@@ -272,12 +274,9 @@ export default class WordBuildGame extends BaseGame {
 
   override teardown(): void {
     super.teardown();
-    for (const t of this._extraTimers) clearTimeout(t);
-    this._extraTimers = [];
-    for (const i of this._extraIntervals) clearInterval(i);
-    this._extraIntervals = [];
+    this._clearExtraTimers();
     this.round = null;
-    this.roundResolve = null;
+    this.skipReason = null;
     this.pendingScores.clear();
   }
 
@@ -298,6 +297,11 @@ export default class WordBuildGame extends BaseGame {
         }
       }
     }
+    if (this.round?.scores.has(oldId)) {
+      const pts = this.round.scores.get(oldId) ?? 0;
+      this.round.scores.delete(oldId);
+      this.round.scores.set(newId, pts);
+    }
     if (this.pendingScores.has(oldId)) {
       const score = this.pendingScores.get(oldId) ?? 0;
       this.pendingScores.delete(oldId);
@@ -306,43 +310,53 @@ export default class WordBuildGame extends BaseGame {
   }
 
   /**
-   * S52 (theme #1): re-send the player's assignment so a mid-round refresh
-   * resumes with their fragment + done-button instead of a blank "waiting"
-   * screen. `remainingMs` keeps the countdown honest rather than restarting it.
+   * S52 / G27-2 / GX-02: replay the current stage as an idempotent sequence of
+   * the live messages, so a refresh at ANY point of the round resumes:
+   *   build   → assignment (phones) / go signal (TVs) + who already locked in
+   *   confirm → … + the reveal, and the confirm prompt for a Done holder whose
+   *             team finished but hasn't confirmed yet (or its acknowledgement)
+   *   results → … + the round result
+   * `remainingMs` keeps countdowns honest instead of restarting them.
    */
   override sendRoundStateSync(client: Client): void {
+    if (this.skipReason) {
+      client.send("round_skipped", { reason: this.skipReason });
+      return;
+    }
     const rd = this.round;
-    if (!rd || rd.ended) return;
+    if (!rd) return;
 
+    const isDisplay = this.isViewScreenClient(client);
     const assignment = rd.assignments.get(client.sessionId);
-    if (!assignment) return;
+    if (!isDisplay && !assignment) return;
 
-    const teamsPayload = rd.teams.map((t) => ({
-      teamId: t.teamId,
-      playerIds: t.playerIds,
-      playerNames: t.playerIds.map((id) => this.room.state.players.get(id)?.name ?? "Unknown"),
-    }));
+    if (assignment) client.send("wb_round_setup", this._setupPayload(rd, assignment));
+    // The phone ignores wb_round_go and the TV ignores wb_round_setup.
+    if (isDisplay) client.send("wb_round_go", this._goPayload(rd));
 
-    client.send("wb_round_setup", {
-      teams: teamsPayload,
-      myTeamId: assignment.teamId,
-      myFragment: assignment.fragment.letters,
-      myFragmentIndex: assignment.fragment.index,
-      hasDoneButton: assignment.hasDoneButton,
-      roundDurationMs: rd.roundDurationMs,
-      remainingMs: Math.max(0, rd.roundDurationMs - (Date.now() - rd.roundStartMs)),
-    });
+    for (const teamId of rd.teamDone.keys()) {
+      client.send("wb_team_done", this._teamDonePayload(rd, teamId));
+    }
+    if (rd.stage === "build") return;
 
-    // Also replay the TV's go signal (the phone ignores wb_round_go; the TV
-    // ignores wb_round_setup, so one sync payload covers both).
-    client.send("wb_round_go", {
-      serverTimestamp: rd.roundStartMs,
-      roundDurationMs: rd.roundDurationMs,
-      teams: rd.teams.map((t) => ({
-        teamId: t.teamId,
-        playerNames: t.playerIds.map((id) => this.room.state.players.get(id)?.name ?? "Unknown"),
-      })),
-    });
+    client.send("wb_round_reveal", this._revealPayload(rd));
+
+    if (rd.stage === "confirm") {
+      if (assignment?.hasDoneButton && rd.teamDone.has(assignment.teamId)) {
+        const confirmed = rd.teamConfirm.get(assignment.teamId);
+        if (confirmed !== undefined) {
+          client.send("wb_confirm_received", { teamId: assignment.teamId, correct: confirmed });
+        } else {
+          client.send("wb_confirm_start", {
+            teamId: assignment.teamId,
+            durationMs: Math.max(0, rd.confirmEndsAt - Date.now()),
+          });
+        }
+      }
+      return;
+    }
+
+    client.send("wb_round_result", this._resultPayload(rd));
   }
 
   /**
@@ -353,7 +367,7 @@ export default class WordBuildGame extends BaseGame {
    */
   override onPlayerDropped(sessionId: string): void {
     const rd = this.round;
-    if (!rd || rd.ended) return;
+    if (!rd || rd.stage === "results") return;
 
     const droppedAssignment = rd.assignments.get(sessionId);
     rd.assignments.delete(sessionId);
@@ -368,19 +382,10 @@ export default class WordBuildGame extends BaseGame {
       const newHolder = rd.assignments.get(newHolderId);
       if (newHolder) {
         newHolder.hasDoneButton = true;
-        this.send(newHolderId, "wb_round_setup", {
-          teams: rd.teams.map((t) => ({
-            teamId: t.teamId,
-            playerIds: t.playerIds,
-            playerNames: t.playerIds.map((id) => this.room.state.players.get(id)?.name ?? "Unknown"),
-          })),
-          myTeamId: newHolder.teamId,
-          myFragment: newHolder.fragment.letters,
-          myFragmentIndex: newHolder.fragment.index,
-          hasDoneButton: true,
-          roundDurationMs: rd.roundDurationMs,
-          remainingMs: Math.max(0, rd.roundDurationMs - (Date.now() - rd.roundStartMs)),
-        });
+        // Replays the stage too, so a holder handed the button during the
+        // confirm stage gets the confirm prompt.
+        const holderClient = this._findClient(newHolderId);
+        if (holderClient) this.sendRoundStateSync(holderClient);
       }
     }
   }
@@ -389,61 +394,65 @@ export default class WordBuildGame extends BaseGame {
 
   private _handleDone(client: Client): void {
     const rd = this.round;
-    if (!rd || rd.ended) return;
+    if (!rd || rd.stage !== "build") return;
 
     const assignment = rd.assignments.get(client.sessionId);
     if (!assignment || !assignment.hasDoneButton) return;
 
-    // Already done?
-    if (rd.teamDone.has(assignment.teamId)) return;
+    // Already done? Re-send the status so a refreshed holder's UI unsticks.
+    if (rd.teamDone.has(assignment.teamId)) {
+      this.send(client.sessionId, "wb_team_done", this._teamDonePayload(rd, assignment.teamId));
+      return;
+    }
 
     const now = Date.now();
     rd.teamDone.set(assignment.teamId, now);
 
-    this.broadcast("wb_team_done", {
-      teamId: assignment.teamId,
-      timestamp: now,
-    });
+    this.broadcast("wb_team_done", this._teamDonePayload(rd, assignment.teamId));
 
-    // Check if both teams are done
-    if (rd.teamDone.size >= 2) {
-      rd.ended = true;
-      if (this.roundResolve) {
-        this.roundResolve();
-        this.roundResolve = null;
-      }
+    // Both teams locked in → end the build stage now.
+    if (rd.teams.every((t) => rd.teamDone.has(t.teamId))) {
+      rd.resolveStage?.();
     }
   }
 
-  private _handleConfirm(client: Client, correct: boolean | undefined): void {
+  private _handleConfirm(client: Client, correct: unknown): void {
     const rd = this.round;
-    if (!rd) return;
+    if (!rd || rd.stage !== "confirm") return;
 
     const assignment = rd.assignments.get(client.sessionId);
     if (!assignment || !assignment.hasDoneButton) return;
 
-    // Already confirmed?
-    if (rd.teamConfirm.has(assignment.teamId)) return;
+    // G27-3: only a team that actually pressed Done can claim it was correct.
+    if (!rd.teamDone.has(assignment.teamId)) return;
 
-    rd.teamConfirm.set(assignment.teamId, correct === true);
+    // Already confirmed? Re-acknowledge (idempotent) instead of going silent.
+    if (!rd.teamConfirm.has(assignment.teamId)) {
+      rd.teamConfirm.set(assignment.teamId, correct === true);
+    }
 
-    this.send(client.sessionId, "wb_confirm_received", {});
+    this.send(client.sessionId, "wb_confirm_received", {
+      teamId: assignment.teamId,
+      correct: rd.teamConfirm.get(assignment.teamId) === true,
+    });
 
-    // Check if both teams have confirmed
-    if (rd.teamConfirm.size >= 2) {
-      // Will resolve the confirm phase
+    // Every team that finished has confirmed → end the confirm stage now.
+    if ([...rd.teamDone.keys()].every((teamId) => rd.teamConfirm.has(teamId))) {
+      rd.resolveStage?.();
     }
   }
 
   // ── Confirm phase ─────────────────────────────────────────────────────────
 
-  private async _runConfirmPhase(): Promise<void> {
-    const rd = this.round;
-    if (!rd) return;
+  private async _runConfirmPhase(rd: RoundData): Promise<void> {
+    // G27-3: only teams that pressed Done have anything to confirm. If no team
+    // finished there is nothing to wait for.
+    if (rd.teamDone.size === 0) return;
 
-    // Tell each team's "Done" button holder to confirm
-    for (const [, assignment] of rd.assignments) {
-      if (assignment.hasDoneButton) {
+    rd.confirmEndsAt = Date.now() + CONFIRM_DURATION_MS;
+
+    for (const assignment of rd.assignments.values()) {
+      if (assignment.hasDoneButton && rd.teamDone.has(assignment.teamId)) {
         this.send(assignment.sessionId, "wb_confirm_start", {
           teamId: assignment.teamId,
           durationMs: CONFIRM_DURATION_MS,
@@ -451,59 +460,153 @@ export default class WordBuildGame extends BaseGame {
       }
     }
 
-    await new Promise<void>((resolve) => {
-      const checkInterval = setInterval(() => {
-        if (rd.teamConfirm.size >= 2) {
-          clearInterval(checkInterval);
-          resolve();
+    await this._waitForStage(rd, CONFIRM_DURATION_MS);
+    rd.confirmEndsAt = 0;
+  }
+
+  /**
+   * Wait until `rd.resolveStage` is called or `ms` elapses. The timer is owned
+   * by this wait and cleared the moment it settles (G27-1).
+   */
+  private _waitForStage(rd: RoundData, ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const finish = () => {
+        if (timer !== null) {
+          clearTimeout(timer);
+          const i = this._extraTimers.indexOf(timer);
+          if (i !== -1) this._extraTimers.splice(i, 1);
+          timer = null;
         }
-      }, 200);
-      this._extraIntervals.push(checkInterval);
-
-      const timeout = setTimeout(() => {
-        clearInterval(checkInterval);
+        if (rd.resolveStage === finish) rd.resolveStage = null;
         resolve();
-      }, CONFIRM_DURATION_MS);
-
-      this._extraTimers.push(timeout);
+      };
+      rd.resolveStage = finish;
+      timer = setTimeout(finish, ms);
+      this._extraTimers.push(timer);
     });
   }
 
   // ── Results ───────────────────────────────────────────────────────────────
 
-  private _computeAndBroadcastResults(): void {
-    const rd = this.round;
-    if (!rd) return;
-
+  private _computeAndBroadcastResults(rd: RoundData): void {
     const teamResults: TeamResult[] = rd.teams.map((team) => ({
       teamId: team.teamId,
       completionTimeMs: rd.teamDone.get(team.teamId) ?? null,
-      selfReportCorrect: rd.teamConfirm.get(team.teamId) ?? null,
+      selfReportCorrect: rd.teamDone.has(team.teamId)
+        ? rd.teamConfirm.get(team.teamId) ?? null
+        : null,
     }));
 
-    const scores = scoreRoundResults(rd.teams, teamResults);
+    rd.scores = scoreRoundResults(rd.teams, teamResults);
+    rd.stage = "results";
 
     // Store for scoreRound()
     this.pendingScores.clear();
-    for (const [id, pts] of scores.entries()) {
+    for (const [id, pts] of rd.scores.entries()) {
       this.pendingScores.set(id, pts);
     }
 
-    this.broadcast("wb_round_result", {
-      teamResults: teamResults.map((tr) => ({
-        teamId: tr.teamId,
-        completionTimeMs: tr.completionTimeMs,
-        selfReportCorrect: tr.selfReportCorrect,
-        playerNames: rd.teams.find((t) => t.teamId === tr.teamId)
-          ?.playerIds.map((id) => this.room.state.players.get(id)?.name ?? "Unknown") ?? [],
+    this.broadcast("wb_round_result", this._resultPayload(rd));
+  }
+
+  // ── Payload builders (shared by the live flow and the state sync) ────────
+
+  private _teamsPayload(rd: RoundData) {
+    return rd.teams.map((t) => ({
+      teamId: t.teamId,
+      playerIds: [...t.playerIds],
+      playerNames: t.playerIds.map((id) => this._playerName(id)),
+    }));
+  }
+
+  private _remainingBuildMs(rd: RoundData): number {
+    if (rd.stage !== "build") return 0;
+    return Math.max(0, rd.roundDurationMs - (Date.now() - rd.roundStartMs));
+  }
+
+  private _setupPayload(rd: RoundData, assignment: PlayerAssignment) {
+    return {
+      teams: this._teamsPayload(rd),
+      myTeamId: assignment.teamId,
+      myFragment: assignment.fragment.letters,
+      myFragmentIndex: assignment.fragment.index,
+      hasDoneButton: assignment.hasDoneButton,
+      roundDurationMs: rd.roundDurationMs,
+      remainingMs: this._remainingBuildMs(rd),
+    };
+  }
+
+  private _goPayload(rd: RoundData) {
+    return {
+      serverTimestamp: rd.roundStartMs,
+      roundDurationMs: rd.roundDurationMs,
+      remainingMs: this._remainingBuildMs(rd),
+      teams: rd.teams.map((t) => ({
+        teamId: t.teamId,
+        playerNames: t.playerIds.map((id) => this._playerName(id)),
       })),
-      scores: Object.fromEntries(scores),
+    };
+  }
+
+  private _teamDonePayload(rd: RoundData, teamId: string) {
+    const timestamp = rd.teamDone.get(teamId) ?? 0;
+    return { teamId, timestamp, elapsedMs: Math.max(0, timestamp - rd.roundStartMs) };
+  }
+
+  private _revealPayload(rd: RoundData) {
+    return { correctWord: rd.word.word, validWords: rd.word.validArrangements };
+  }
+
+  /**
+   * G27-3: `finished` says whether the team pressed Done; `selfReportCorrect`
+   * is only ever non-null for finished teams; `elapsedMs` is measured on the
+   * server clock (clients used to subtract their own clock from a server
+   * timestamp).
+   */
+  private _resultPayload(rd: RoundData) {
+    return {
+      teamResults: rd.teams.map((team) => {
+        const doneAt = rd.teamDone.get(team.teamId);
+        const finished = doneAt !== undefined;
+        return {
+          teamId: team.teamId,
+          finished,
+          completionTimeMs: finished ? doneAt : null,
+          elapsedMs: finished ? Math.max(0, doneAt - rd.roundStartMs) : null,
+          selfReportCorrect: finished ? rd.teamConfirm.get(team.teamId) ?? null : null,
+          playerNames: team.playerIds.map((id) => this._playerName(id)),
+        };
+      }),
+      scores: Object.fromEntries(rd.scores),
       correctWord: rd.word.word,
       validWords: rd.word.validArrangements,
-    });
+    };
   }
 
   // ── Utilities ─────────────────────────────────────────────────────────────
+
+  private _skipRound(reason: string): void {
+    this.skipReason = reason;
+    this.broadcast("round_skipped", { reason });
+  }
+
+  private _clearExtraTimers(): void {
+    for (const t of this._extraTimers) clearTimeout(t);
+    this._extraTimers = [];
+    if (this.round) this.round.resolveStage = null;
+  }
+
+  private _findClient(sessionId: string): Client | undefined {
+    for (const c of this.room.clients as Iterable<Client>) {
+      if (c.sessionId === sessionId) return c;
+    }
+    return undefined;
+  }
+
+  private _playerName(id: string): string {
+    return this.room.state.players.get(id)?.name ?? "Unknown";
+  }
 
   private _activePlayers() {
     return [...this.room.state.players.values()].filter(

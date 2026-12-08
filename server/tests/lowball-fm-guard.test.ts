@@ -59,8 +59,10 @@ function makeFmRound() {
     picks: new Map<string, number>(),
     entries: new Map(),
     votes: new Map<string, string>(),
-    votingResolve: null,
     browseWriteStartedAt: Date.now(),
+    votingOpen: false,
+    phase: "writing",
+    revealOrder: [] as string[],
   };
 }
 

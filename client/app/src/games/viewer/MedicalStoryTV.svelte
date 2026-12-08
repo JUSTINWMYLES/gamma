@@ -18,7 +18,6 @@
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
-  import { requestRoundState } from "../roundStateSync";
   import MedicalStoryBodyModel from "../../components/MedicalStoryBodyModel.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
 
@@ -86,17 +85,25 @@
   }
 
   // 3D placeholder data
-  let scene3dPlaceholder: { type: string; description: string } | null = null;
+  // The server also sends design notes for future 3D scenes
+  // (scene3dPlaceholder); they're for developers, so the TV doesn't show them.
+  let procedureActions: string[] = [];
 
   // ── Voting phase ─────────────────────────────────────────────────────
   let votingTimeLeft = 0;
   let votingEndTime = 0;
   let votingTimer: ReturnType<typeof setInterval> | null = null;
   let votingSubmissions: VotingSubmission[] = [];
+  $: votingCompact = votingSubmissions.length > 6;
+  const TIES_SHOWN = 6;
 
   // ── Phase result ─────────────────────────────────────────────────────
   let phaseResults: PhaseResult[] = [];
   let phaseWinner: PhaseResult | null = null;
+  /** G43-1: every tied first-place entry (empty when nobody voted). */
+  let tiedWinners: PhaseResult[] = [];
+  /** Phases whose points were already added (a resync replays the result). */
+  let bonusAppliedPhases = new Set<string>();
   let phasePoints: Record<string, number> = {};
 
   // ── Round recap ──────────────────────────────────────────────────────
@@ -191,9 +198,11 @@
     phaseHistory = [];
     phaseResults = [];
     phaseWinner = null;
+    tiedWinners = [];
     phasePoints = {};
     phaseWinners = {};
     liveRoundScoreBonuses = {};
+    bonusAppliedPhases = new Set();
     revealedPhaseWinners = new Set();
     revealedRecapPhases = new Set();
     captureRoundStartScores();
@@ -239,14 +248,15 @@
     history?: PhaseHistoryEntry[];
     tests?: string[];
     promptExamples?: string[];
+    actions?: string[];
   }) {
     subPhase = "submission";
     currentPhase = data.phase;
     submissionEndTime = data.serverTimestamp + data.durationMs;
-    scene3dPlaceholder = data.scene3dPlaceholder ?? null;
     phaseHistory = data.history ?? [];
     funnyTests = data.tests ?? [];
     catchphraseExamples = data.promptExamples ?? [];
+    procedureActions = data.actions ?? [];
 
     // A new submission phase started — all phases in history are from prior reveals
     if (data.history) {
@@ -271,7 +281,6 @@
     currentPhase = data.phase;
     votingEndTime = data.serverTimestamp + data.durationMs;
     votingSubmissions = data.submissions;
-    scene3dPlaceholder = data.scene3dPlaceholder ?? null;
     phaseHistory = data.history ?? phaseHistory;
 
     // Mark prior phases as safe to show (not the current phase)
@@ -296,6 +305,7 @@
     phase: typeof currentPhase;
     results: typeof phaseResults;
     phaseWinner: typeof phaseWinner;
+    phaseWinners?: PhaseResult[];
     points: Record<string, number>;
     scene3dPlaceholder?: { type: string; description: string };
     history?: PhaseHistoryEntry[];
@@ -304,9 +314,13 @@
     currentPhase = data.phase;
     phaseResults = data.results;
     phaseWinner = data.phaseWinner;
+    tiedWinners = data.phaseWinners ?? (data.phaseWinner ? [data.phaseWinner] : []);
     phasePoints = data.points;
-    addLiveRoundScoreBonuses(data.points);
-    scene3dPlaceholder = data.scene3dPlaceholder ?? null;
+    // GX-02: the server may replay this result to a (re)joined TV — idempotent.
+    if (!bonusAppliedPhases.has(data.phase)) {
+      bonusAppliedPhases.add(data.phase);
+      addLiveRoundScoreBonuses(data.points);
+    }
     phaseHistory = data.history ?? phaseHistory;
 
     // Officially reveal this phase's winner in the sidebar
@@ -323,11 +337,14 @@
     history?: PhaseHistoryEntry[];
     recapTimeline?: RecapTimelineEntry[];
   }) {
+    // GX-02: a replayed recap (resync push) must not restart the reveal.
+    const alreadyShowingRecap = subPhase === "round_recap" && recapTimer !== null;
     subPhase = "round_recap";
     phaseWinners = data.phaseWinners;
     liveRoundScoreBonuses = { ...data.scores };
     phaseHistory = data.history ?? phaseHistory;
     recapTimeline = data.recapTimeline ?? [];
+    if (alreadyShowingRecap) return;
     recapStartTime = Date.now();
     revealedRecapPhases = new Set();
 
@@ -432,9 +449,8 @@
   // ── Lifecycle ────────────────────────────────────────────────────────
 
   onMount(() => {
-    // M21 (theme #1): a TV that remounted mid-round missed the phase
-    // broadcasts; ask the server to re-send the current phase.
-    requestRoundState(room);
+    // GX-02: displays never send messages. A TV that (re)joined mid-round
+    // gets the current phase pushed by the server shortly after it joins.
 
     unsubs = [
       room.onMessage("ms_role_phase", onRolePhase),
@@ -490,8 +506,9 @@
     {/each}
   </div>
 
-  <!-- Main content area -->
-  <div class="flex-1 flex flex-col items-center justify-center p-8">
+  <!-- Main content area. A TV can't scroll: every phase below is sized to fit
+       (vh spacing, capped lists) rather than centred and left to spill. -->
+  <div class="flex-1 min-h-0 overflow-hidden flex flex-col items-center justify-center px-8 py-[4vh]">
 
     {#if roundSkipped}
       <!-- ── Round skipped ──────────────────────────────────────── -->
@@ -566,91 +583,91 @@
 
     {:else if subPhase === "submission"}
       <!-- ── Submission phase ───────────────────────────────────── -->
-      <div class="text-center space-y-6 w-full max-w-3xl">
-        <p class="text-6xl">{phaseIcons[currentPhase]}</p>
-        <h2 class="text-4xl font-black text-amber-400">{phaseLabels[currentPhase]}</h2>
-        <p class="text-xl text-app-secondary">{phasePrompts[currentPhase]}</p>
-        {#if getPhaseVoteBoost(currentPhase)}
-          <p class="text-sm font-semibold uppercase tracking-widest text-amber-300">{getPhaseVoteBoost(currentPhase)}</p>
-        {/if}
-
-        <p class="text-6xl font-mono font-black text-app-primary">
-          {Math.ceil(submissionTimeLeft)}
-        </p>
-
-        <p class="text-lg text-app-muted">Submit your answers on your phones!</p>
+      <div class="w-full max-w-4xl {currentPhase === 'complaint' ? 'grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-center gap-[3vw]' : 'space-y-[2.5vh]'} text-center">
+        <div class="space-y-[2vh]">
+          <p class="text-[clamp(2.5rem,8vh,3.75rem)] leading-none">{phaseIcons[currentPhase]}</p>
+          <h2 class="text-4xl font-black text-amber-400">{phaseLabels[currentPhase]}</h2>
+          <p class="text-xl text-app-secondary">{phasePrompts[currentPhase]}</p>
+          {#if getPhaseVoteBoost(currentPhase)}
+            <p class="text-sm font-semibold uppercase tracking-widest text-amber-300">{getPhaseVoteBoost(currentPhase)}</p>
+          {/if}
+          <p class="text-[clamp(2.75rem,9vh,3.75rem)] leading-none font-mono font-black text-app-primary">
+            {Math.ceil(submissionTimeLeft)}
+          </p>
+          <p class="text-lg text-app-muted">Submit your answers on your phones!</p>
+        </div>
 
         {#if currentPhase === "complaint"}
-          <div class="space-y-3">
-            <MedicalStoryBodyModel />
-            <p class="text-sm text-app-muted">
-              {scene3dPlaceholder?.description ?? "Players are choosing a complaint location on the body model."}
-            </p>
+          <div class="space-y-2">
+            <MedicalStoryBodyModel sizeClass="h-[52vh] w-full" />
+            <p class="text-sm text-app-muted">Everyone is picking where it hurts.</p>
           </div>
         {:else if currentPhase === "diagnosis"}
-          <div class="w-full rounded-3xl border border-cyan-700/40 bg-cyan-950/20 px-6 py-8 text-center">
+          <div class="w-full rounded-3xl border border-cyan-700/40 bg-cyan-950/20 px-6 py-[3vh] text-center">
             <p class="text-lg font-semibold text-app-primary">Optional funny tests</p>
-            <div class="mt-4 flex flex-wrap justify-center gap-2">
+            <div class="mt-3 flex flex-wrap justify-center gap-2">
               {#each funnyTests as test}
                 <span class="rounded-full border border-cyan-700/50 bg-cyan-900/40 px-3 py-1 text-sm text-cyan-100">{test}</span>
               {/each}
             </div>
-            <p class="mt-4 text-sm text-app-muted">
-              {scene3dPlaceholder?.description ?? "Players can add up to 3 ridiculous tests to support their fake diagnosis."}
-            </p>
+            <p class="mt-3 text-sm text-app-muted">Up to three ridiculous tests can back up a fake diagnosis.</p>
           </div>
         {:else if currentPhase === "catchphrase"}
-          <div class="w-full rounded-3xl border border-violet-700/40 bg-violet-950/20 px-6 py-8 text-center">
+          <div class="w-full rounded-3xl border border-violet-700/40 bg-violet-950/20 px-6 py-[3vh] text-center">
             <p class="text-lg font-semibold text-app-primary">Prompt examples</p>
             <p class="mt-2 text-3xl font-black text-violet-100">"That's why they call me ..."</p>
             {#if catchphraseExamples.length > 0}
-              <div class="mt-4 flex flex-wrap justify-center gap-2">
+              <div class="mt-3 flex flex-wrap justify-center gap-2">
                 {#each catchphraseExamples as example}
                   <span class="rounded-full border border-violet-700/50 bg-violet-900/40 px-3 py-1 text-sm text-violet-100">{example}</span>
                 {/each}
               </div>
             {/if}
-            <p class="mt-4 text-sm text-app-muted">{scene3dPlaceholder?.description ?? "Players are turning the doctor boast into anything they want."}</p>
+            <p class="mt-3 text-sm text-app-muted">Finish the doctor's boast any way you like.</p>
           </div>
         {:else}
-          <div class="w-full rounded-3xl border border-app bg-white/5 px-6 py-8 text-center shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]">
-            <p class="text-lg font-semibold text-app-primary">Action preview coming next</p>
-            <p class="mt-2 text-sm text-app-muted">
-              {scene3dPlaceholder?.description ?? "Players are picking the emergency procedure action on their phones."}
-            </p>
+          <div class="w-full rounded-3xl border border-app bg-white/5 px-6 py-[3vh] text-center shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]">
+            <p class="text-lg font-semibold text-app-primary">Pick a procedure</p>
+            {#if procedureActions.length > 0}
+              <div class="mt-3 flex flex-wrap justify-center gap-2">
+                {#each procedureActions as actionName}
+                  <span class="rounded-full border border-amber-700/50 bg-amber-900/30 px-3 py-1 text-sm text-amber-100">{actionName}</span>
+                {/each}
+              </div>
+            {/if}
+            <p class="mt-3 text-sm text-app-muted">Each doctor chooses one move and says how it goes.</p>
           </div>
         {/if}
       </div>
 
     {:else if subPhase === "voting"}
       <!-- ── Voting phase ───────────────────────────────────────── -->
-      <div class="text-center space-y-6 w-full max-w-3xl">
-        <p class="text-5xl">{phaseIcons[currentPhase]}</p>
-        <h2 class="text-3xl font-black text-game-accent">Vote: {phaseLabels[currentPhase]}</h2>
-        {#if getPhaseVoteBoost(currentPhase)}
-          <p class="text-sm font-semibold uppercase tracking-widest text-game-accent">{getPhaseVoteBoost(currentPhase)}</p>
-        {/if}
+      <!-- A compact header row and, past six entries, three columns of
+           two-line cards: twelve full cards in two columns ran off the TV. -->
+      <div class="flex w-full max-w-5xl min-h-0 flex-col gap-[2.5vh] text-center">
+        <div class="flex flex-none items-center justify-center gap-6">
+          <p class="text-[clamp(2.25rem,7vh,3rem)] leading-none">{phaseIcons[currentPhase]}</p>
+          <div class="text-left">
+            <h2 class="text-3xl font-black text-game-accent">Vote: {phaseLabels[currentPhase]}</h2>
+            {#if getPhaseVoteBoost(currentPhase)}
+              <p class="text-sm font-semibold uppercase tracking-widest text-game-accent">{getPhaseVoteBoost(currentPhase)}</p>
+            {/if}
+          </div>
+          <p class="text-[clamp(2.25rem,8vh,3rem)] leading-none font-mono font-black text-app-primary">
+            {Math.ceil(votingTimeLeft)}
+          </p>
+        </div>
 
-        <p class="text-5xl font-mono font-black text-app-primary">
-          {Math.ceil(votingTimeLeft)}
-        </p>
-
-        <!-- Show all submissions -->
-        <!-- TODO: Replace with 3D voting scene (Three.js) -->
-        <div class="grid grid-cols-2 gap-4 w-full">
+        <div class="grid w-full min-h-0 {votingCompact ? 'grid-cols-3 gap-[1.2vh]' : 'grid-cols-2 gap-4'}">
           {#each votingSubmissions as sub}
-            <div class="bg-app-surface-alt rounded-2xl p-6 text-left border border-app hover:border-indigo-500 transition-colors">
-              <p class="text-lg font-bold text-app-primary">"{sub.text}"</p>
-              {#if sub.bodyPart}
-                <p class="text-sm text-app-muted mt-1">📍 {sub.bodyPart}</p>
-              {/if}
-              {#if sub.action}
-                <p class="text-sm text-app-muted mt-1">⚡ {sub.action}</p>
-              {/if}
-              {#if sub.tests && sub.tests.length > 0}
-                <p class="text-sm text-app-muted mt-1">🧪 {sub.tests.join(", ")}</p>
-              {/if}
-              <p class="text-xs text-app-faint mt-2">by {getPlayerName(sub.playerId)}</p>
+            <div class="min-w-0 bg-app-surface-alt rounded-2xl text-left border border-app {votingCompact ? 'px-4 py-[1.2vh]' : 'p-6'}">
+              <p class="font-bold text-app-primary line-clamp-2 break-words {votingCompact ? 'text-base' : 'text-lg'}">"{sub.text}"</p>
+              <p class="mt-1 truncate text-sm text-app-muted">
+                {#if sub.bodyPart}📍 {sub.bodyPart}{/if}
+                {#if sub.action}⚡ {sub.action}{/if}
+                {#if sub.tests && sub.tests.length > 0}🧪 {sub.tests.join(", ")}{/if}
+              </p>
+              <p class="truncate text-xs text-app-faint mt-1">by {getPlayerName(sub.playerId)}</p>
             </div>
           {/each}
         </div>
@@ -658,25 +675,54 @@
 
     {:else if subPhase === "phase_result"}
       <!-- ── Phase result ───────────────────────────────────────── -->
-      <div class="text-center space-y-6 w-full max-w-3xl">
-        <p class="text-6xl">{phaseIcons[currentPhase]}</p>
-        <h2 class="text-3xl font-black text-emerald-400">{phaseLabels[currentPhase]} — Winner!</h2>
+      <div class="text-center space-y-[2.5vh] w-full max-w-4xl">
+        <p class="text-[clamp(2.25rem,7vh,3.75rem)] leading-none">{phaseIcons[currentPhase]}</p>
+        <h2 class="text-3xl font-black text-emerald-400">
+          {phaseLabels[currentPhase]} — {tiedWinners.length > 1 ? "It's a Tie!" : tiedWinners.length === 1 ? "Winner!" : "No Winner"}
+        </h2>
 
-        {#if phaseWinner}
+        {#if tiedWinners.length > 1}
+          <div class="w-full max-w-5xl mx-auto space-y-4">
+            <p class="text-lg text-amber-300 font-bold">
+              {tiedWinners.length}-way tie at {tiedWinners[0].voteCount} vote{tiedWinners[0].voteCount !== 1 ? 's' : ''} — every tied entry scores
+            </p>
+            <div class="grid gap-4" style="grid-template-columns: repeat({Math.min(tiedWinners.length, 3)}, minmax(0, 1fr));">
+              {#each tiedWinners.slice(0, TIES_SHOWN) as winner (winner.playerId)}
+                <div class="bg-gradient-to-br from-amber-900/50 to-yellow-900/50 border-2 border-amber-500 rounded-2xl px-6 py-[2.5vh] text-left">
+                  <p class="text-xl font-bold text-app-primary mb-2 line-clamp-3 break-words">"{winner.text}"</p>
+                  {#if winner.bodyPart}
+                    <p class="text-base text-amber-200">📍 {winner.bodyPart}</p>
+                  {/if}
+                  {#if winner.action}
+                    <p class="text-base text-amber-200">⚡ {winner.action}</p>
+                  {/if}
+                  {#if winner.tests && winner.tests.length > 0}
+                    <p class="text-base text-amber-200">🧪 {winner.tests.join(", ")}</p>
+                  {/if}
+                  <p class="text-base text-app-secondary mt-2">by {getPlayerName(winner.playerId)}</p>
+                  <p class="text-lg text-amber-300 font-bold mt-1">+{phasePoints[winner.playerId] ?? 0} pts</p>
+                </div>
+              {/each}
+            </div>
+            {#if tiedWinners.length > TIES_SHOWN}
+              <p class="text-sm text-app-muted">+{tiedWinners.length - TIES_SHOWN} more tied entries also score</p>
+            {/if}
+          </div>
+        {:else if phaseWinner}
           <div
             class="grid gap-6 items-center w-full max-w-5xl mx-auto"
             style={phaseHasBodyModel(currentPhase) && phaseWinner.bodyPart ? "grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);" : ""}
           >
             {#if phaseHasBodyModel(currentPhase) && phaseWinner.bodyPart}
               <div class="space-y-3">
-                <MedicalStoryBodyModel selectedPart={phaseWinner.bodyPart} />
+                <MedicalStoryBodyModel selectedPart={phaseWinner.bodyPart} sizeClass="h-[30vh] w-full" />
                 <p class="text-sm text-app-muted">
                   {getPlayerName(phaseWinner.playerId)} nailed the location: {phaseWinner.bodyPart}
                 </p>
               </div>
             {/if}
-            <div class="bg-gradient-to-br from-amber-900/50 to-yellow-900/50 border-2 border-amber-500 rounded-2xl p-8 inline-block">
-              <p class="text-2xl font-bold text-app-primary mb-2">"{phaseWinner.text}"</p>
+            <div class="bg-gradient-to-br from-amber-900/50 to-yellow-900/50 border-2 border-amber-500 rounded-2xl px-8 py-[3vh] inline-block">
+              <p class="text-2xl font-bold text-app-primary mb-2 line-clamp-3 break-words">"{phaseWinner.text}"</p>
               {#if phaseWinner.bodyPart}
                 <p class="text-lg text-amber-200">📍 {phaseWinner.bodyPart}</p>
               {/if}
@@ -692,21 +738,24 @@
               </p>
             </div>
           </div>
+        {:else if phaseResults.length > 0}
+          <p class="text-xl text-app-muted">No votes were cast, so nobody wins this phase.</p>
         {:else}
           <p class="text-xl text-app-muted">No submissions this phase.</p>
         {/if}
 
-        {#if topPhaseResults.length > 0}
+        <!-- With a tie the cards above already are the top entries. -->
+        {#if topPhaseResults.length > 0 && tiedWinners.length <= 1}
           <div class="w-full max-w-3xl mx-auto space-y-3">
             <p class="text-sm uppercase tracking-widest text-app-muted text-center">Top 3 This Phase</p>
-            <div class="grid gap-3 md:grid-cols-3">
+            <div class="grid gap-3 grid-cols-3">
               {#each topPhaseResults as result, i}
-                <div class={`rounded-2xl border p-4 text-left ${i === 0 ? 'border-amber-500 bg-amber-950/20' : 'border-app bg-app-overlay'}`}>
+                <div class={`min-w-0 rounded-2xl border px-4 py-[1.5vh] text-left ${i === 0 ? 'border-amber-500 bg-amber-950/20' : 'border-app bg-app-overlay'}`}>
                   <div class="flex items-start justify-between gap-3">
                     <p class={`text-xs uppercase tracking-widest ${i === 0 ? 'text-amber-300' : 'text-app-faint'}`}>#{i + 1}</p>
                     <p class="text-sm font-bold text-app-secondary">{result.voteCount}🗳️</p>
                   </div>
-                  <p class="mt-2 text-base font-bold text-app-primary leading-snug">"{result.text}"</p>
+                  <p class="mt-1 text-base font-bold text-app-primary leading-snug line-clamp-2 break-words">"{result.text}"</p>
                   {#if result.bodyPart}
                     <p class="mt-2 text-sm text-app-secondary">📍 {result.bodyPart}</p>
                   {/if}

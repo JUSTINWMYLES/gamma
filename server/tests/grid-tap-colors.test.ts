@@ -10,7 +10,9 @@ import {
   countSequenceErrors,
   buildPlayerGroups,
   getGridLayout,
+  pickNextTarget,
   GRID_COLORS,
+  LANE_COLORS,
   type SpeedTapPlayerResult,
   type ColorSequencePlayerResult,
   type ColorSequenceStep,
@@ -511,11 +513,15 @@ describe("GridTapColorsGame turn timing", () => {
 
     game.activeSpeedTaps.set("p1", {
       playerId: "p1",
-      currentPhoneIndex: 0,
-      sequence: [0],
+      lane: 0,
+      color: null,
+      currentPhoneIndex: -1,
+      previousPhoneIndex: 0,
+      rng: () => 0,
       litAt: 0,
       tapTimesMs: [120],
       startedAt: 0,
+      finishedAt: 120,
       totalTaps: 1,
       completed: true,
     });
@@ -529,11 +535,15 @@ describe("GridTapColorsGame turn timing", () => {
     game.activeSpeedTaps.delete("p1");
     game.activeSpeedTaps.set("p2", {
       playerId: "p2",
+      lane: 0,
+      color: null,
       currentPhoneIndex: 1,
-      sequence: [1, 2],
+      previousPhoneIndex: -1,
+      rng: () => 0,
       litAt: 0,
       tapTimesMs: [],
       startedAt: 0,
+      finishedAt: null,
       totalTaps: 2,
       completed: false,
     });
@@ -579,5 +589,343 @@ describe("GridTapColorsGame turn timing", () => {
       "grid_setup",
       expect.objectContaining({ totalTaps: 10, phoneAssignments: expect.any(Array) }),
     );
+  });
+});
+
+// ── Audit fixes (G10-1..5, GX-02/05/08) ─────────────────────────────────────
+
+describe("assignPhones head-to-head lanes (G10-1)", () => {
+  it("colours phones by lane when racers share the grid", () => {
+    const result = assignPhones(["a", "b", "c", "d", "e", "f", "g", "h"], 2);
+    expect(result.slice(0, 4).every((r) => r.groupIndex === 0 && r.color === LANE_COLORS[0])).toBe(true);
+    expect(result.slice(4).every((r) => r.groupIndex === 1 && r.color === LANE_COLORS[1])).toBe(true);
+  });
+});
+
+describe("pickNextTarget", () => {
+  it("returns -1 when no phone is tappable", () => {
+    expect(pickNextTarget([], 0, () => 0.5)).toBe(-1);
+  });
+
+  it("never repeats the previous phone when another candidate exists", () => {
+    for (const r of [0, 0.3, 0.6, 0.99]) {
+      expect(pickNextTarget([2, 5], 2, () => r)).toBe(5);
+    }
+  });
+
+  it("repeats the only candidate", () => {
+    expect(pickNextTarget([3], 3, () => 0.7)).toBe(3);
+  });
+});
+
+describe("GridTapColorsGame audit fixes", () => {
+  type Sent = { type: string; payload: any };
+
+  function createRoom(playerCount: number, opts: { tv?: boolean } = {}) {
+    const players = new Map<string, any>();
+    const clients: Array<{ sessionId: string; sent: Sent[]; send: (t: string, p: unknown) => void }> = [];
+    const addClient = (sessionId: string) => {
+      const c = {
+        sessionId,
+        sent: [] as Sent[],
+        send(type: string, payload: unknown) {
+          c.sent.push({ type, payload });
+        },
+      };
+      clients.push(c);
+      return c;
+    };
+    for (let i = 0; i < playerCount; i++) {
+      const id = `p${i}`;
+      players.set(id, {
+        id, name: `P${i}`, score: 0, isReady: false, isEliminated: false, isConnected: true, disconnectedAt: 0,
+      });
+      addClient(id);
+    }
+    const viewScreens = new Set<string>();
+    if (opts.tv) {
+      viewScreens.add("tv");
+      addClient("tv");
+    }
+    const room: any = {
+      state: {
+        phase: "in_round",
+        roomCode: "GRID",
+        selectedGame: "registry-10-grid-tap-colors",
+        hostSessionId: "p0",
+        phaseStartedAt: 0,
+        currentRound: 1,
+        isPracticeRound: false,
+        roundDurationSecs: 10,
+        gameConfig: { roundCount: 1, timeLimitSecs: 5, practiceRoundEnabled: false },
+        players,
+      },
+      broadcast: vi.fn((type: string, payload: unknown) => {
+        for (const c of clients) c.send(type, payload);
+      }),
+      clients,
+      getViewScreenSessionIds: () => viewScreens,
+    };
+    return { room, clients, players, addClient, client: (id: string) => clients.find((c) => c.sessionId === id)! };
+  }
+
+  async function loadedGame(playerCount: number, opts: { tv?: boolean } = {}) {
+    const env = createRoom(playerCount, opts);
+    const game = new GridTapColorsGame(env.room) as any;
+    await game.onLoad();
+    return { ...env, game };
+  }
+
+  /** Tap the phone currently lit for `racerId` (from that phone's own session). */
+  function tapFor(game: any, racerId: string) {
+    const run = game.activeSpeedTaps.get(racerId);
+    const owner = game.phoneAssignments[run.currentPhoneIndex].phoneId;
+    game.handleInput({ sessionId: owner }, { action: "tap" });
+  }
+
+  it("G10-1: head-to-head racers chase their own lane-coloured, non-overlapping lights", async () => {
+    vi.useFakeTimers();
+    const { game, clients } = await loadedGame(8, { tv: true });
+    expect(game.concurrentPlayerCount).toBe(2);
+
+    const group = game.playerGroups[0];
+    const done = game._runSpeedTapGroup(group, 1);
+    const [a, b] = group;
+
+    for (let i = 0; i < 4; i++) {
+      const runA = game.activeSpeedTaps.get(a);
+      const runB = game.activeSpeedTaps.get(b);
+      expect(runA.currentPhoneIndex).not.toBe(runB.currentPhoneIndex);
+      expect(game.phoneAssignments[runA.currentPhoneIndex].groupIndex).toBe(0);
+      expect(game.phoneAssignments[runB.currentPhoneIndex].groupIndex).toBe(1);
+
+      // The lit phone shows the racer's lane colour, not the phone's own.
+      const litOwner = clients.find((c) => c.sessionId === game.phoneAssignments[runB.currentPhoneIndex].phoneId)!;
+      const lastLight = [...litOwner.sent].reverse().find((m) => m.type === "grid_phone_light")!;
+      expect(lastLight.payload).toMatchObject({ playerId: b, lit: true, color: LANE_COLORS[1] });
+
+      // Tapping B's phone credits B, never A.
+      tapFor(game, b);
+      expect(game.activeSpeedTaps.get(b).tapTimesMs.length).toBe(i + 1);
+      expect(game.activeSpeedTaps.get(a).tapTimesMs.length).toBe(0);
+    }
+
+    vi.advanceTimersByTime(25_000);
+    await done;
+    game.teardown();
+  });
+
+  it("G10-4: a racer who drops doesn't shift the others' lanes or colours", async () => {
+    vi.useFakeTimers();
+    const { game, players } = await loadedGame(8);
+    const group = game.playerGroups[0];
+    const [a, b] = group;
+    // As _runSpeedTapRound does at the announce.
+    game.currentGroupIndex = 0;
+    game.groupLaneOrder = [...group];
+
+    // `a` leaves between the announce and the start of the race.
+    game.onPlayerDropped(a);
+    players.delete(a);
+    expect(game.playerGroups[0]).not.toContain(a);
+
+    const done = game._runSpeedTapGroup(game.playerGroups[0], 1);
+    const runB = game.activeSpeedTaps.get(b);
+    expect(runB.lane).toBe(1);
+    expect(runB.color).toBe(LANE_COLORS[1]);
+    expect(game.phoneAssignments[runB.currentPhoneIndex].groupIndex).toBe(1);
+    // The resync's lane list agrees with the lights.
+    expect(game._lanes(0)).toEqual([expect.objectContaining({ playerId: b, color: LANE_COLORS[1] })]);
+
+    vi.advanceTimersByTime(25_000);
+    await done;
+    game.teardown();
+  });
+
+  it("G10-1: a tap on a phone nobody is targeting is ignored", async () => {
+    vi.useFakeTimers();
+    const { game } = await loadedGame(8);
+    const group = game.playerGroups[0];
+    void game._runSpeedTapGroup(group, 1);
+    const targeted = new Set([...game.activeSpeedTaps.values()].map((r: any) => r.currentPhoneIndex));
+    const idle = game.phoneAssignments.findIndex((_: unknown, i: number) => !targeted.has(i));
+    game.handleInput({ sessionId: game.phoneAssignments[idle].phoneId }, { action: "tap" });
+    for (const run of game.activeSpeedTaps.values()) expect(run.tapTimesMs).toEqual([]);
+    game.teardown();
+  });
+
+  it("G10-2: a refreshed phone (new session, stale phoneIndex) can still be tapped and is resynced", async () => {
+    vi.useFakeTimers();
+    const { game, players, addClient } = await loadedGame(3);
+    const done = game._runSpeedTapGroup(["p0"], 1);
+    game.syncPhase = "playing";
+    game.currentGroupIndex = 0;
+
+    const run = game.activeSpeedTaps.get("p0");
+    const oldOwner = game.phoneAssignments[run.currentPhoneIndex].phoneId;
+    const newId = `${oldOwner}-new`;
+    // GammaRoom migrates the PlayerState, then notifies the game.
+    const slot = players.get(oldOwner);
+    players.delete(oldOwner);
+    slot.id = newId;
+    players.set(newId, slot);
+    const fresh = addClient(newId);
+    game.onPlayerReconnected(oldOwner, newId);
+
+    game.sendRoundStateSync(fresh);
+    const types = fresh.sent.map((m) => m.type);
+    expect(types).toContain("grid_phone_assignment");
+    const racerId = [...game.activeSpeedTaps.keys()][0];
+    expect(fresh.sent.find((m) => m.type === "grid_phone_light")?.payload).toMatchObject({ playerId: racerId, lit: true });
+
+    // displayNumber was 0 on the remounted phone → phoneIndex -1; still counts.
+    game.handleInput({ sessionId: newId }, { action: "tap", phoneIndex: -1 });
+    expect(game.activeSpeedTaps.get(racerId).tapTimesMs.length).toBe(1);
+
+    vi.advanceTimersByTime(25_000);
+    await done;
+    game.teardown();
+  });
+
+  it("G10-3: disconnected phones are never lit and a target that drops offline is re-targeted", async () => {
+    vi.useFakeTimers();
+    const { game, players } = await loadedGame(4);
+    players.get("p2").isConnected = false;
+    players.get("p2").disconnectedAt = Date.now();
+
+    const done = game._runSpeedTapGroup(["p0"], 1);
+    const run = game.activeSpeedTaps.get("p0");
+    for (let i = 0; i < 3; i++) {
+      expect(game.phoneAssignments[run.currentPhoneIndex].phoneId).not.toBe("p2");
+      tapFor(game, "p0");
+    }
+
+    // The current target's owner disconnects: the watchdog moves the light.
+    const stuckOwner = game.phoneAssignments[run.currentPhoneIndex].phoneId;
+    players.get(stuckOwner).isConnected = false;
+    vi.advanceTimersByTime(600);
+    expect(run.currentPhoneIndex).toBeGreaterThanOrEqual(0);
+    const newOwner = game.phoneAssignments[run.currentPhoneIndex].phoneId;
+    expect([stuckOwner, "p2"]).not.toContain(newOwner);
+
+    // Finishing is still possible: the run completes before the 20 s cap.
+    tapFor(game, "p0");
+    tapFor(game, "p0");
+    const results = await done;
+    expect(results[0]).toMatchObject({ playerId: "p0", completed: true });
+    game.teardown();
+  });
+
+  it("G10-3: a dropped phone's run target is moved immediately", async () => {
+    vi.useFakeTimers();
+    const { game } = await loadedGame(4);
+    void game._runSpeedTapGroup(["p0"], 1);
+    const run = game.activeSpeedTaps.get("p0");
+    while (game.phoneAssignments[run.currentPhoneIndex].phoneId === "p0") tapFor(game, "p0");
+    const owner = game.phoneAssignments[run.currentPhoneIndex].phoneId;
+    game.onPlayerDropped(owner);
+    expect(run.currentPhoneIndex).toBeGreaterThanOrEqual(0);
+    expect(game.phoneAssignments[run.currentPhoneIndex].phoneId).not.toBe(owner);
+    game.teardown();
+  });
+
+  it("G10-4: each racer's completion time is their own finish, not the group's", async () => {
+    vi.useFakeTimers();
+    const { game } = await loadedGame(8);
+    const group = game.playerGroups[0];
+    const [a, b] = group;
+    const done = game._runSpeedTapGroup(group, 1);
+
+    for (let i = 0; i < 5; i++) {
+      vi.advanceTimersByTime(100);
+      tapFor(game, a);
+    }
+    vi.advanceTimersByTime(3_000);
+    for (let i = 0; i < 5; i++) {
+      vi.advanceTimersByTime(100);
+      tapFor(game, b);
+    }
+    const results: any[] = await done;
+    const ra = results.find((r) => r.playerId === a);
+    const rb = results.find((r) => r.playerId === b);
+    expect(ra.completionTimeMs).toBe(500);
+    expect(rb.completionTimeMs).toBe(4_000);
+    game.teardown();
+  });
+
+  it("G10-5: the lit phone carries the active racer's progress", async () => {
+    vi.useFakeTimers();
+    const { game, client } = await loadedGame(3);
+    void game._runSpeedTapGroup(["p0"], 1);
+    tapFor(game, "p0");
+    tapFor(game, "p0");
+    const run = game.activeSpeedTaps.get("p0");
+    const owner = client(game.phoneAssignments[run.currentPhoneIndex].phoneId);
+    const light = [...owner.sent].reverse().find((m) => m.type === "grid_phone_light")!;
+    expect(light.payload).toMatchObject({ playerId: "p0", playerName: "P0", lit: true, tapNumber: 2, totalTaps: 5 });
+    // The confirmation goes to the racer's own phone.
+    expect(client("p0").sent.filter((m) => m.type === "grid_tap_confirmed").length).toBe(2);
+    game.teardown();
+  });
+
+  it("GX-05: practice-round points never reach scores and do not leak into round 1", async () => {
+    vi.useFakeTimers();
+    const { game, room, players } = await loadedGame(2);
+    game.gridSetupComplete = true;
+    room.state.isPracticeRound = true;
+    const practice = game.runRound(1);
+    await vi.advanceTimersByTimeAsync(12_500); // announce + group start for p0
+    for (let i = 0; i < 5; i++) tapFor(game, "p0");
+    await vi.advanceTimersByTimeAsync(120_000);
+    await practice;
+    expect(game.pendingScores.get("p0")).toBeGreaterThan(0);
+
+    // BaseGame skips scoreRound for practice; the next round resets the map.
+    room.state.isPracticeRound = false;
+    void game.runRound(1);
+    expect(game.pendingScores.size).toBe(0);
+    game.scoreRound(1);
+    for (const p of players.values()) expect(p.score).toBe(0);
+    game.teardown();
+  });
+
+  it("GX-02: a TV joining mid-turn gets a display snapshot of the grid", async () => {
+    vi.useFakeTimers();
+    const { game, client } = await loadedGame(8, { tv: true });
+    game.gridSetupComplete = true;
+    void game.runRound(1);
+    await vi.advanceTimersByTimeAsync(12_500); // announce (10 s) + group start (2 s)
+    expect(game.syncPhase).toBe("playing");
+    tapFor(game, game.playerGroups[0][0]);
+
+    const tv = client("tv");
+    tv.sent = [];
+    game.sendRoundStateSync(tv);
+    const types = tv.sent.map((m) => m.type);
+    expect(types).toEqual(expect.arrayContaining([
+      "grid_setup", "grid_round_start", "grid_group_start", "grid_phone_state", "grid_tap_progress",
+    ]));
+    expect(types).not.toContain("grid_phone_light");
+    expect(tv.sent.filter((m) => m.type === "grid_phone_state").length).toBe(2);
+    game.teardown();
+  });
+
+  it("GX-08: a racer refreshing after their turn keeps their round result", async () => {
+    vi.useFakeTimers();
+    const { game } = await loadedGame(2);
+    game.roundResults = [{ playerId: "p0", completionTimeMs: 1000, tapTimesMs: [100], completed: true }];
+    game.pendingScores = new Map([["p0", 300]]);
+    game.onPlayerReconnected("p0", "p0b");
+    expect(game.roundResults[0].playerId).toBe("p0b");
+    expect(game.pendingScores.get("p0b")).toBe(300);
+    expect(game.pendingScores.has("p0")).toBe(false);
+  });
+
+  it("does not reset cumulative scores on load (GX-06)", async () => {
+    const env = createRoom(2);
+    env.players.get("p0").score = 450;
+    const game = new GridTapColorsGame(env.room) as any;
+    await game.onLoad();
+    expect(env.players.get("p0").score).toBe(450);
   });
 });

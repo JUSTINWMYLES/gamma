@@ -2,6 +2,7 @@ import { describe, expect, it, vi, afterEach } from "vitest";
 import { GammaRoom } from "../src/rooms/GammaRoom";
 import { PlayerState } from "../src/schema/PlayerState";
 import { RECONNECT_GRACE_MS } from "../src/config";
+import { initGammaRoomFields } from "./helpers/gammaRoomHarness";
 
 function createPlayer(id: string, name: string, overrides: Partial<PlayerState> = {}) {
   return Object.assign(new PlayerState(), {
@@ -51,6 +52,7 @@ function createRoomHarness() {
   room.viewScreenSessionIds = new Set();
   room._slotCleanupTimers = new Map();
   room.allowReconnection = vi.fn();
+  initGammaRoomFields(room);
 
   return room;
 }

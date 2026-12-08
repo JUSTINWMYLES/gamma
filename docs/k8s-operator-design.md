@@ -140,7 +140,7 @@ metadata:
 spec:
   # ── Server Configuration ──────────────────────────────────────────
   server:
-    image: ghcr.io/gamma/gamma-server:latest  # Required
+    image: ghcr.io/justinwmyles/gamma-server:latest  # Required
     replicas: 2                                 # Default: 1
     port: 2567                                  # Default: 2567
     resources:                                  # Optional, sensible defaults
@@ -158,7 +158,7 @@ spec:
 
   # ── Client Configuration ──────────────────────────────────────────
   client:
-    image: ghcr.io/gamma/gamma-client:latest   # Required
+    image: ghcr.io/justinwmyles/gamma-client:latest   # Required
     replicas: 2                                 # Default: 1
     resources:
       requests:
@@ -525,9 +525,9 @@ the old CRD definition and apply the new one).
 
 ```yaml
 image:
-  repository: ghcr.io/gamma/gamma-operator
-  tag: latest
-  pullPolicy: IfNotPresent
+  repository: ghcr.io/justinwmyles/gamma-operator
+  tag: ""          # INF-08: empty → the chart's appVersion
+  pullPolicy: ""   # empty → Always for "latest", else IfNotPresent
 
 replicaCount: 1
 
@@ -694,7 +694,7 @@ rooms created on the first — see `operator/AGENTS.md` "Single server replica")
 │  │  Port 6379                │  │
 │  │  appendonly yes           │  │
 │  │  maxmemory 200mb         │  │
-│  │  maxmemory-policy allkeys-lru │
+│  │  maxmemory-policy noeviction  │
 │  └─────────┬─────────────────┘  │
 │            │                    │
 │  ┌─────────▼─────────────────┐  │
@@ -714,8 +714,8 @@ data:
   redis.conf: |
     appendonly yes
     appendfsync everysec
-    maxmemory 200mb
-    maxmemory-policy allkeys-lru
+    maxmemory 200mb          # clamped to 80% of the memory limit when unset (INF-12)
+    maxmemory-policy noeviction   # INF-17: never evict queue/lease/presence keys
     tcp-keepalive 60
     timeout 300
 ```

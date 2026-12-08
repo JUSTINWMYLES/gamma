@@ -128,6 +128,7 @@ class WorkerService:
             port=self.config.health_server_port,
             redis_store=self.store,
             health_file=str(self.config.health_file),
+            max_age_seconds=self.config.health_max_age_seconds,
         )
         self._health_server.start()
         self._heartbeat_thread = threading.Thread(
@@ -307,21 +308,7 @@ class WorkerService:
                 model_version=job.model_version or self.config.model_version,
             )
             if updated_job is None:
-                # T19: mark_ready returning None orphans the uploaded artifact.
-                # Clean up the object (best-effort, swallow NoSuchKey) and mark
-                # the job failed_retryable so it re-synthesizes cleanly, rather
-                # than silently returning and leaving the artifact orphaned
-                # while the job is re-queued elsewhere.
-                # NOTE: artifact_key is per-job (UUID-based) today; if content-
-                # hash dedup (T1) is ever wired, this delete would remove a
-                # shared key and must be revisited.
-                LOGGER.warning(
-                    "job %s lease ownership lost after upload; cleaning up "
-                    "orphaned artifact and marking failed_retryable",
-                    job.id,
-                )
-                self._delete_artifact_best_effort(job.artifact_key)
-                self._fail_job(job, "lease ownership lost after artifact upload", retryable=True)
+                self._handle_lost_ownership_after_upload(job)
                 return
             LOGGER.info(
                 "job ready id=%s durationMs=%s artifactBytes=%s chunks=%s",
@@ -340,6 +327,43 @@ class WorkerService:
             self._fail_job(job, str(exc) or exc.__class__.__name__, retryable=True)
         finally:
             self.lease_state.clear(job.id)
+
+    def _handle_lost_ownership_after_upload(self, job: Job) -> None:
+        """mark_ready returned None: this worker no longer owns the job.
+
+        INF-21: the artifact key is per JOB, not per attempt. When our lease
+        expired, lease recovery requeued the job and another worker may already
+        have uploaded to the same key and marked it ready — deleting "our"
+        orphan (the old T19 behaviour) deleted THAT artifact, so a ready job
+        404'd. Only delete when the job itself is gone (room teardown/expiry
+        while we were synthesizing); otherwise the current owner's upload
+        overwrites ours (synthesis is deterministic, T2) or already has.
+
+        No _fail_job here either: mark_failure requires lease ownership, which
+        we just learned we no longer have, so it could only no-op.
+        """
+        try:
+            job_exists = self.store.job_exists(job.id)
+        except Exception:
+            # Can't tell — leave the object; the bucket lifecycle rule and the
+            # API's expiry sweep reap a true orphan, a wrong delete breaks a
+            # ready job.
+            LOGGER.exception("could not check job %s after losing lease; leaving artifact", job.id)
+            return
+        if job_exists:
+            LOGGER.warning(
+                "job %s lease ownership lost after upload; another worker owns it now, "
+                "leaving artifact key=%s in place",
+                job.id,
+                job.artifact_key,
+            )
+            return
+        LOGGER.warning(
+            "job %s was deleted while in flight; removing orphaned artifact key=%s",
+            job.id,
+            job.artifact_key,
+        )
+        self._delete_artifact_best_effort(job.artifact_key)
 
     def _delete_artifact_best_effort(self, artifact_key: str) -> None:
         """Best-effort delete of an orphaned artifact (T19).

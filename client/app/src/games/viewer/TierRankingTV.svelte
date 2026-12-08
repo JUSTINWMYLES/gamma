@@ -6,11 +6,13 @@
    * tier-ranking countdown, and the animated results reveal.
    *
    * Server messages listened:
-   *   tr_category_phase, tr_category_chosen, tr_entry_phase, tr_entry_ack,
+   *   tr_category_phase, tr_category_chosen, tr_entry_phase, tr_entry_progress,
    *   tr_ranking_phase, tr_round_result, round_skipped
+   *
+   * Display-only (GX-02): never sends. A TV that joins/refreshes mid-round is
+   * re-synced by the server pushing the current phase snapshot.
    */
   import { onMount, onDestroy } from "svelte";
-  import { requestRoundState } from "../roundStateSync";
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
@@ -90,8 +92,9 @@
   // ── Results reveal animation ─────────────────────────────────────
   let revealInterval: ReturnType<typeof setInterval> | null = null;
 
-  function startReveal(tiers: FinalTier[]) {
-    revealedCount = 0;
+  function startReveal(tiers: FinalTier[], elapsedMs = 0) {
+    // A mid-reveal resync (elapsedMs > 0) resumes where the room already is.
+    revealedCount = Math.min(tiers.length, Math.max(0, Math.floor(elapsedMs / revealStepMs)));
     finalTiers = tiers;
     if (revealInterval) clearInterval(revealInterval);
     revealInterval = setInterval(() => {
@@ -126,20 +129,25 @@
     category = data.category;
   }
 
-  function onEntryPhase(data: { category: string; durationMs: number }) {
+  function onEntryPhase(data: {
+    category: string;
+    durationMs: number;
+    currentEntryCount?: number;
+    expectedCount?: number;
+  }) {
     category = data.category;
     entryDurationMs = data.durationMs;
     entryStartedAt = Date.now();
-    currentEntryCount = 0;
-    totalPlayers = state.players.size;
+    currentEntryCount = data.currentEntryCount ?? 0;
+    totalPlayers = data.expectedCount ?? state.players.size;
     subPhase = "entry_submit";
     startTimer(entryStartedAt, entryDurationMs);
   }
 
-  function onEntryAck(data: { accepted: boolean; currentEntryCount: number }) {
-    if (data.accepted) {
-      currentEntryCount = data.currentEntryCount;
-    }
+  /** G11-2: broadcast on every accepted entry (the ack only reaches the submitter). */
+  function onEntryProgress(data: { currentEntryCount: number; expectedCount?: number }) {
+    if (typeof data.currentEntryCount === "number") currentEntryCount = data.currentEntryCount;
+    if (typeof data.expectedCount === "number") totalPlayers = data.expectedCount;
   }
 
   function onRankingPhase(data: { items: string[]; category: string; durationMs: number }) {
@@ -157,13 +165,14 @@
     scores: Record<string, number>;
     category: string;
     revealStepMs?: number;
+    elapsedMs?: number;
   }) {
     clearTimer();
     roundScores = data.scores;
     resultCategory = data.category;
     revealStepMs = data.revealStepMs ?? 5000;
     subPhase = "result";
-    startReveal(data.finalTiers);
+    startReveal(data.finalTiers, data.elapsedMs ?? 0);
   }
 
   function onRoundSkipped(data: { reason: string }) {
@@ -174,16 +183,13 @@
 
   // ── Lifecycle ────────────────────────────────────────────────────
   onMount(() => {
-    // M21 (theme #1): if this TV remounted mid-round (page refresh), the
-    // one-shot phase broadcasts already fired. Ask the server to re-send the
-    // current phase.
-    requestRoundState(room);
-
+    // GX-02: a TV that remounted mid-round is re-synced by the server's push
+    // (displays never call room.send).
     unsubs = [
       room.onMessage("tr_category_phase", onCategoryPhase),
       room.onMessage("tr_category_chosen", onCategoryChosen),
       room.onMessage("tr_entry_phase", onEntryPhase),
-      room.onMessage("tr_entry_ack", onEntryAck),
+      room.onMessage("tr_entry_progress", onEntryProgress),
       room.onMessage("tr_ranking_phase", onRankingPhase),
       room.onMessage("tr_round_result", onRoundResult),
       room.onMessage("round_skipped", onRoundSkipped),
@@ -308,7 +314,7 @@
     <div class="w-full max-w-[1200px] space-y-6">
       <div class="grid items-stretch gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
         <div class="space-y-2">
-          <p class="text-sm uppercase tracking-[0.4em] text-amber-300/70">Consensus Tier Board</p>
+          <p class="text-sm uppercase tracking-[0.4em] text-amber-300">Consensus Tier Board</p>
           <p class="text-5xl font-black text-app-primary">{resultCategory}</p>
           <p class="text-lg text-app-secondary">Revealing one item every 5 seconds, from the basement tiers up to the all-time greats.</p>
         </div>

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -24,6 +25,23 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 	replicas := capServerReplicas(instance, instance.Spec.Server.ServerReplicas())
 	port := instance.Spec.Server.ServerPort()
 
+	// INF-13: roll the server whenever an operator-generated credential it
+	// consumes (Redis URL, TTS API token, object-store keys) is rotated.
+	var credentialSecrets []string
+	if instance.Spec.Redis.IsRedisEnabled() {
+		credentialSecrets = append(credentialSecrets, redisAuthSecretName(instance))
+	}
+	if instance.Spec.TTS.IsTTSEnabled() {
+		credentialSecrets = append(credentialSecrets, ttsAPIAuthSecretName(instance))
+	}
+	if instance.Spec.AudioOverlay.UsesObjectStore() {
+		credentialSecrets = append(credentialSecrets, operatorObjectStoreSecretNames(instance)...)
+	}
+	checksum, err := r.authChecksum(ctx, instance, credentialSecrets...)
+	if err != nil {
+		return err
+	}
+
 	deploy := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      serverName,
@@ -35,23 +53,44 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 		deploy.Labels = labels
 
 		// Apply spec.server.annotations to both the Deployment object and its
-		// pod template (D42). The field is documented as "annotations applied to
-		// the server Deployment" but was previously read only by hasColyseusProxy
-		// and never written onto the reconciled resource, so LB/mesh annotations
-		// were silently ignored.
-		annotations := map[string]string{}
-		for k, v := range instance.Spec.Server.Annotations {
-			annotations[k] = v
+		// pod template (D42). INF-02: MERGE them into the live maps instead of
+		// replacing the maps — wholesale replacement stripped the Deployment
+		// controller's `deployment.kubernetes.io/revision` (an endless
+		// operator ↔ controller update loop) and `kubectl rollout restart`'s
+		// pod-template marker (a second, operator-triggered rollout). Keys
+		// removed from the spec are tracked via managedAnnotationsKey and
+		// removed from both maps.
+		specAnnotations := instance.Spec.Server.Annotations
+		previouslyManaged := managedAnnotationKeys(deploy.Annotations)
+		deploy.Annotations = mergeAnnotations(deploy.Annotations, specAnnotations, previouslyManaged...)
+		if len(specAnnotations) > 0 {
+			if deploy.Annotations == nil {
+				deploy.Annotations = map[string]string{}
+			}
+			deploy.Annotations[managedAnnotationsKey] = managedAnnotationTracker(specAnnotations)
+		} else {
+			delete(deploy.Annotations, managedAnnotationsKey)
+			if len(deploy.Annotations) == 0 {
+				deploy.Annotations = nil
+			}
 		}
-		deploy.Annotations = annotations
+		podAnnotations := podTemplateAnnotations(deploy.Spec.Template.Annotations, checksum, specAnnotations, previouslyManaged...)
 
 		// Build environment variables.
 		env := buildServerEnv(instance)
 
-		// When autoscaling is active, do not set replicas (let HPA manage it).
+		// When autoscaling is active the HPA owns the replica count. INF-06:
+		// leaving Replicas nil on an UPDATE does not mean "unchanged" — the
+		// apiserver defaults nil to 1, so every reconcile scaled the server
+		// back to 1 (and killed the rooms on the other pods). Carry the live
+		// value over instead; only a fresh create leaves it nil (→ 1, then the
+		// HPA scales it).
 		var replicaPtr *int32
 		if instance.Spec.Autoscaling == nil || !instance.Spec.Autoscaling.Enabled {
 			replicaPtr = &replicas
+		} else if deploy.Spec.Replicas != nil {
+			live := *deploy.Spec.Replicas
+			replicaPtr = &live
 		}
 
 		maxUnavailable := intstr.FromInt32(0)
@@ -72,12 +111,12 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
 					Labels:      labels,
-					Annotations: annotations,
+					Annotations: podAnnotations,
 				},
 				Spec: corev1.PodSpec{
-					// D20: the grace period must cover the preStop drain
-					// (65s) plus time for the server to shut down after it.
-					TerminationGracePeriodSeconds: int64Ptr(90),
+					// D20/INF-10: the grace period covers the preStop drain
+					// window plus the server's bounded (10s) shutdown.
+					TerminationGracePeriodSeconds: int64Ptr(serverDrainMaxSeconds + 30),
 					SecurityContext:               restrictedPodSecurityContext(nil),
 					Containers: []corev1.Container{
 						{
@@ -120,12 +159,8 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 							Lifecycle: &corev1.Lifecycle{
 								PreStop: &corev1.LifecycleHandler{
 									Exec: &corev1.ExecAction{
-										// D20: drain longer than the reconnect
-										// grace window (RECONNECT_GRACE_SECONDS,
-										// up to 60s) so rolling updates do not
-										// kill sessions that are still
-										// reclaimable.
-										Command: []string{"sh", "-c", "sleep 65"},
+										// INF-10: see serverDrainCommand.
+										Command: serverDrainCommand(port),
 									},
 								},
 							},
@@ -221,20 +256,12 @@ func buildServerEnv(instance *gammav1alpha1.GammaInstance) []corev1.EnvVar {
 		)
 		// D1: source object-store creds from the user SecretRef or the
 		// operator-generated auth Secret (never the baked-in defaults).
-		env = append(env, objectStoreCredEnvVars(objectStoreSecretName(instance))...)
+		env = append(env, objectStoreCredEnvVars(objectStoreSecretName(instance),
+			"AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY", "AUDIO_OVERLAY_OBJECT_STORE_SECRET_KEY")...)
 		env = append(env,
 			corev1.EnvVar{Name: "AUDIO_OVERLAY_OBJECT_STORE_BUCKET", Value: instance.Spec.AudioOverlay.ObjectStore.BucketNameValue()},
 			corev1.EnvVar{Name: "AUDIO_OVERLAY_OBJECT_STORE_PREFIX", Value: instance.Spec.AudioOverlay.ObjectStore.PrefixValue()},
 		)
-
-		for i := range env {
-			switch env[i].Name {
-			case "WEED_S3_ACCESS_KEY":
-				env[i].Name = "AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY"
-			case "WEED_S3_SECRET_KEY":
-				env[i].Name = "AUDIO_OVERLAY_OBJECT_STORE_SECRET_KEY"
-			}
-		}
 	}
 
 	// Append user-supplied env vars.
@@ -297,6 +324,41 @@ func (r *GammaInstanceReconciler) reconcileServerService(ctx context.Context, in
 
 func int64Ptr(i int64) *int64 {
 	return &i
+}
+
+// serverDrainMaxSeconds bounds the server's preStop drain (INF-10).
+const serverDrainMaxSeconds = 300
+
+// serverDrainCommand returns the server container's preStop hook (INF-10).
+//
+// What a rollout actually does: once a pod starts terminating it is removed
+// from the Service endpoints immediately, so NEW connections (including a
+// dropped player's reconnect) land on the replacement pod — which does not
+// host the old pod's rooms (rooms are pod-local). The old pod keeps serving
+// the WebSocket connections it already has until it receives SIGTERM, and the
+// server's SIGTERM handler then disconnects every remaining room. So rollouts
+// cannot preserve "reclaimable" sessions (the old D20 rationale for a fixed
+// `sleep 65` was wrong); the best the pod can do is keep in-progress games
+// alive as long as players are still connected.
+//
+// The hook therefore waits while client connections to the game port remain
+// ESTABLISHED (read from /proc/net/tcp{,6}; busybox sh/awk in the alpine
+// image), returns early once the pod is idle (after a short floor that lets
+// endpoint removal propagate), and gives up after serverDrainMaxSeconds. Any
+// room still connected at that point is ended by the shutdown — schedule
+// server upgrades between sessions. (Idle upstream keep-alive connections from
+// an ingress controller also count until they time out — ~60s for
+// ingress-nginx — so an idle pod may take that long to finish draining.)
+func serverDrainCommand(port int32) []string {
+	script := fmt.Sprintf(`sleep 10
+end=$(( $(date +%%s) + %d ))
+while [ "$(date +%%s)" -lt "$end" ]; do
+  n=$(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk '$4 == "01" && toupper(substr($2, length($2) - 4)) == ":%04X" { c++ } END { print c + 0 }')
+  [ "${n:-0}" -eq 0 ] && exit 0
+  sleep 5
+done
+exit 0`, serverDrainMaxSeconds-10, port)
+	return []string{"sh", "-c", script}
 }
 
 // hasColyseusProxy returns true when the GammaInstance spec indicates a

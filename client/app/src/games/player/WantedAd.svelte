@@ -7,6 +7,7 @@
   import WantedPosterCard, { type WantedPosterViewData } from "../../components/WantedPosterCard.svelte";
   import {
     createEmptyIconDesign,
+    parseIconDesign,
     serializeIconDesign,
     type IconDesign,
   } from "../../../../shared/playerIconDesign";
@@ -15,7 +16,7 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
-  type SubPhase = "waiting" | "character_creation" | "character_submitted" | "submission" | "submitted" | "reveal" | "voting" | "result";
+  type SubPhase = "waiting" | "character_creation" | "character_submitted" | "submission" | "submitted" | "sitting_out" | "reveal" | "voting" | "result";
   type PosterData = WantedPosterViewData & { submittedAt: number };
   type CharacterData = {
     creatorId: string;
@@ -59,6 +60,8 @@
   let reasonInput = "";
   let posterSubmitted = false;
   let posterError = "";
+  /** G28-2: why this player has no poster to write this round. */
+  let sittingOutReason = "";
 
   let revealPoster: PosterData | null = null;
   let revealIndex = 0;
@@ -167,14 +170,21 @@
     startTimerFromEnd(data.serverTimestamp + data.durationMs);
   }
 
-  function onCharacterAck(data: { accepted: boolean; character?: CharacterData; reason?: string }) {
+  function onCharacterAck(data: { accepted: boolean; character?: CharacterData; reason?: string; alreadySubmitted?: boolean }) {
     if (!data.accepted) {
       characterError = data.reason ?? "Character submission failed";
       return;
     }
 
     characterSubmitted = true;
+    characterError = "";
     acceptedCharacter = data.character ?? null;
+    // G28-1: after a refresh the form is empty — show what was turned in.
+    if (data.alreadySubmitted && data.character) {
+      characterNameInput = data.character.name;
+      characterDescriptionInput = data.character.description;
+      characterDesign = parseIconDesign(data.character.portraitDesign) ?? characterDesign;
+    }
     subPhase = "character_submitted";
   }
 
@@ -194,6 +204,12 @@
     startTimerFromEnd(data.serverTimestamp + data.durationMs);
   }
 
+  function onNoAssignment(data: { reason?: string }) {
+    assignedCharacter = null;
+    sittingOutReason = data.reason ?? "";
+    subPhase = "sitting_out";
+  }
+
   function onAssignment(data: { character: CharacterAssignment; durationMs: number; serverTimestamp: number; maxBountyLength: number }) {
     assignedCharacter = data.character;
     maxBountyLength = data.maxBountyLength;
@@ -202,13 +218,20 @@
     startTimerFromEnd(data.serverTimestamp + data.durationMs);
   }
 
-  function onSubmitAck(data: { accepted: boolean; reason?: string }) {
+  function onSubmitAck(data: { accepted: boolean; reason?: string; poster?: PosterData; alreadySubmitted?: boolean }) {
     if (!data.accepted) {
       posterError = data.reason ?? "Poster submission failed";
       return;
     }
 
     posterSubmitted = true;
+    posterError = "";
+    // G28-1: after a refresh the form is empty — show what was turned in.
+    if (data.alreadySubmitted && data.poster) {
+      conditionInput = data.poster.condition;
+      bountyInput = data.poster.bounty;
+      reasonInput = data.poster.reason;
+    }
     subPhase = "submitted";
   }
 
@@ -288,6 +311,7 @@
       room.onMessage("wa_character_progress", onCharacterProgress),
       room.onMessage("wa_submission_start", onSubmissionStart),
       room.onMessage("wa_assignment", onAssignment),
+      room.onMessage("wa_no_assignment", onNoAssignment),
       room.onMessage("wa_submit_ack", onSubmitAck),
       room.onMessage("wa_submission_progress", onSubmissionProgress),
       room.onMessage("wa_reveal_start", onRevealStart),
@@ -344,6 +368,16 @@
     <div class="text-center space-y-4 mt-8">
       <h2 class="text-3xl font-black text-amber-300 tracking-[0.2em]">WANTED AD</h2>
       <p class="text-app-secondary">Waiting for the sheriff to hand out the next assignment...</p>
+    </div>
+
+  {:else if subPhase === "sitting_out"}
+    <div class="text-center space-y-4 mt-8" data-testid="wanted-ad-sitting-out">
+      <h2 class="text-3xl font-black text-amber-300 tracking-[0.2em]">WANTED AD</h2>
+      <p class="text-lg font-bold text-app-primary">No poster for you this round</p>
+      <p class="text-app-secondary">{sittingOutReason || "You didn't turn in an outlaw in time. Sit tight for the reveal and the vote."}</p>
+      {#if totalPlayers > 0}
+        <p class="text-sm text-app-muted">Posters turned in: {submittedCount} / {totalPlayers}</p>
+      {/if}
     </div>
 
   {:else if subPhase === "character_creation" || subPhase === "character_submitted"}
@@ -405,7 +439,7 @@
         {/if}
 
         <button
-          class="w-full rounded-2xl bg-red-500 px-4 py-3 text-lg font-black text-red-950 disabled:opacity-50"
+          class="btn btn-lg btn-block rounded-2xl bg-red-500 font-black text-red-950"
           on:click={submitCharacter}
           disabled={characterSubmitted}
         >{characterSubmitted ? "Character Submitted" : "Send Outlaw To Sheriff"}</button>
@@ -477,7 +511,7 @@
         {/if}
 
         <button
-          class="w-full rounded-2xl bg-amber-500 px-4 py-3 text-lg font-black text-amber-950 disabled:opacity-50"
+          class="btn btn-lg btn-block rounded-2xl bg-amber-500 font-black text-amber-950"
           on:click={submitPoster}
           disabled={posterSubmitted || !assignedCharacter}
         >{posterSubmitted ? "Poster Submitted" : "Pin Poster To Wall"}</button>
@@ -541,7 +575,7 @@
       </div>
 
       <button
-        class="w-full rounded-2xl bg-purple-500 px-4 py-3 text-lg font-black text-purple-950 disabled:opacity-50"
+        class="btn btn-lg btn-block rounded-2xl bg-purple-500 font-black text-purple-950"
         on:click={submitVote}
         disabled={voteSubmitted || !selectedVoteAuthorId}
       >{voteSubmitted ? "Vote Submitted" : selectedVoteAuthorId ? "Submit Vote" : "Choose A Poster To Vote"}</button>

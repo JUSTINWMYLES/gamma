@@ -6,7 +6,7 @@ Party game platform: Colyseus WebSocket server (TypeScript) + Svelte SPA client 
 ## TECH STACK
 | Layer | Technology |
 |-------|-----------|
-| Game server | Colyseus 0.15 + Express, TypeScript, Node 20 |
+| Game server | Colyseus 0.15 + Express, TypeScript, Node 22 LTS |
 | Client | Svelte 4 + Vite, TypeScript (unified phone + TV SPA) |
 | State sync | Colyseus Schema (in-memory only — no persistent DB) |
 | Infra | Docker Compose (dev), Kubernetes via Go operator (prod) |
@@ -26,9 +26,12 @@ gamma/
 │   ├── app/src/        Svelte SPA — screens/, games/, lib/, stores/
 │   └── shared/         colyseusClient.ts, types.ts, playerIconDesign.ts
 ├── operator/           Go k8s operator — GammaInstance CRD
-├── k8s/                Raw manifests + Helm chart
+├── k8s/                CRDs + example GammaInstance manifests
+├── helm/gamma-operator/ Helm chart for the operator (CRD, RBAC, Deployment)
+├── tts/                News Broadcast TTS: api-go/ (Go API), worker/ (Python ONNX)
+├── mobile/             Capacitor iOS/Android shell around client/app/dist
 ├── docs/               ADRs, developer guides
-└── Makefile            make dev / make test-unit / make e2e / make generate
+└── Makefile            make dev / make test-unit / make test-e2e / make generate
 ```
 
 ## CRITICAL CONVENTIONS
@@ -53,9 +56,11 @@ gamma/
 ```bash
 make dev          # start server + client in watch mode
 make test-unit    # vitest server unit tests
-make e2e          # Playwright end-to-end
+make test-e2e     # Playwright end-to-end (starts server + client itself)
 make generate     # regenerate Go deepcopy + CRD manifests (operator)
-make build        # production Docker images
+make build        # build server TypeScript + Svelte bundles (npm run build)
+make docker-build # production Docker images (server, client, tts-api, tts-worker)
+make compose-up   # full local stack via Docker Compose
 ```
 
 ## KEY DOCS

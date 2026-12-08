@@ -4,7 +4,11 @@
   import type { PlayerState } from "../../../../shared/types";
   import CampfireCanvas from "../shared/CampfireCanvas.svelte";
   import { requestRoundState } from "../roundStateSync";
-  import { getCachedMicStream, isMotionPermissionGrantedThisSession } from "../../lib/permissions";
+  import {
+    getCachedMicStream,
+    isMotionPermissionGrantedThisSession,
+    markMotionPermissionGranted,
+  } from "../../lib/permissions";
 
   export let room: Room;
   export let me: PlayerState | undefined;
@@ -27,7 +31,9 @@
 
   // ── Stage / phase state ───────────────────────────────────────────────────
   type FireStage = "strike" | "blow" | "shake" | "extinguish";
-  type GamePhase = "waiting" | "active" | "finished" | "round_end";
+  /** "spectating" (G17-2): not in this round — bracket-eliminated, or no
+   * heat in the current wave. */
+  type GamePhase = "waiting" | "active" | "finished" | "round_end" | "spectating";
 
   let phase: GamePhase = "waiting";
   let myStageIndex = 0;
@@ -120,8 +126,11 @@
           room.send("game_input", { action: "fire_blow", amplitude });
         }
       }, 150);
+      reportSensor("mic", true);
     } catch {
       micMsg = "Could not access microphone.";
+      // G17-1: let the server skip the blow stage instead of leaving us stuck.
+      reportSensor("mic", false);
     }
   }
 
@@ -138,12 +147,80 @@
     micActive = false;
   }
 
+  // ── Sensor status reports (G17-1) ─────────────────────────────────────────
+  // The server only knows the lobby's permission answer. After a mid-game
+  // refresh iOS drops the motion grant (and the cached mic stream), so tell
+  // the server when a sensor can't be used — it then auto-skips that stage
+  // after its grace period instead of leaving us stuck for the whole round.
+  const reportedUnavailable = new Set<"mic" | "motion">();
+
+  function reportSensor(sensor: "mic" | "motion", available: boolean) {
+    if (available === !reportedUnavailable.has(sensor)) return; // no change
+    if (available) reportedUnavailable.delete(sensor);
+    else reportedUnavailable.add(sensor);
+    room.send("game_input", { action: "fire_sensor_status", sensor, available });
+  }
+
   // ── Shake (accelerometer) state ───────────────────────────────────────────
   let motionEnabled = false;
   let motionMsg = "";
   let lastShakeAt = 0;
+  /** Last devicemotion event of any strength — a granted-but-dead sensor
+   * (iOS after a refresh) never fires at all. */
+  let lastMotionEventAt = 0;
+  let shakeStageSince = 0;
+  let motionStalled = false;
+  let motionWatchdog: ReturnType<typeof setInterval> | null = null;
+  const MOTION_STALL_MS = 3000;
+
+  $: canRequestMotion =
+    typeof window !== "undefined" &&
+    typeof (window as unknown as { DeviceMotionEvent?: { requestPermission?: unknown } }).DeviceMotionEvent
+      ?.requestPermission === "function";
+
+  $: if (myStage === "shake" && phase === "active" && !myFinished) {
+    if (shakeStageSince === 0) shakeStageSince = Date.now();
+  } else {
+    shakeStageSince = 0;
+    motionStalled = false;
+  }
+
+  function checkMotionStall() {
+    if (shakeStageSince === 0 || !motionGranted) return;
+    const now = Date.now();
+    const lastSignal = Math.max(lastMotionEventAt, shakeStageSince);
+    const stalled = !motionEnabled || now - lastSignal > MOTION_STALL_MS;
+    if (stalled !== motionStalled) motionStalled = stalled;
+    if (stalled && now - shakeStageSince > MOTION_STALL_MS) reportSensor("motion", false);
+  }
+
+  /** In-game re-grant (iOS requires a user gesture for requestPermission). */
+  async function regrantMotion() {
+    const motion = DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> };
+    try {
+      if (typeof motion.requestPermission === "function") {
+        const result = await motion.requestPermission();
+        if (result !== "granted") {
+          motionMsg = "Motion access was denied — this stage will be skipped.";
+          reportSensor("motion", false);
+          return;
+        }
+        markMotionPermissionGranted();
+      }
+      motionEnabled = true;
+      motionMsg = "Shake detection ready.";
+      motionStalled = false;
+      shakeStageSince = Date.now();
+      reportSensor("motion", true);
+    } catch {
+      motionMsg = "Couldn't enable motion on this device — this stage will be skipped.";
+      reportSensor("motion", false);
+    }
+  }
 
   function onMotion(e: DeviceMotionEvent) {
+    lastMotionEventAt = Date.now();
+    if (motionEnabled && reportedUnavailable.has("motion")) reportSensor("motion", true);
     if (!motionEnabled || myStage !== "shake" || phase !== "active" || myFinished) return;
     const ax = e.accelerationIncludingGravity?.x ?? 0;
     const ay = e.accelerationIncludingGravity?.y ?? 0;
@@ -167,7 +244,7 @@
     // this page session. If the lobby didn't obtain it (e.g. page reloaded
     // mid-game), motion events won't fire.
     if (!isMotionPermissionGrantedThisSession()) {
-      motionMsg = "Motion permission expired. Return to the lobby and re-enable permissions.";
+      motionMsg = "Motion permission was reset. Tap “Enable motion” when you reach the shake stage.";
       return;
     }
     motionEnabled = true;
@@ -242,23 +319,28 @@
       // Find my initial state.
       const previousStage = myStage;
       const myState = d.players.find((p) => p.playerId === me?.id);
-      if (myState) {
-        myStageIndex = myState.stageIndex;
-        myStage = myState.stage as FireStage;
-        myCurrent = myState.current;
-        myTarget = myState.target;
-        // A reconnect re-send carries `finished: true` for players who already
-        // cleared all stages — honour it so a finished player doesn't briefly
-        // see the active-stage UI before the next fire_update.
-        myFinished = myState.finished;
-        if (myState.finished) phase = "finished";
-      } else {
+      if (!myState) {
+        // G17-2: not part of this round (bracket-eliminated, or no heat in
+        // this wave) — no dead STRIKE button.
+        phase = "spectating";
         myStageIndex = 0;
         myStage = "strike";
         myCurrent = 0;
         myTarget = 0;
         myFinished = false;
+        stopMic();
+        startTimer(d.totalDurationMs, d.serverTimestamp);
+        return;
       }
+      myStageIndex = myState.stageIndex;
+      myStage = myState.stage as FireStage;
+      myCurrent = myState.current;
+      myTarget = myState.target;
+      // A reconnect re-send carries `finished: true` for players who already
+      // cleared all stages — honour it so a finished player doesn't briefly
+      // see the active-stage UI before the next fire_update.
+      myFinished = myState.finished;
+      if (myState.finished) phase = "finished";
 
       if (previousStage !== myStage) {
         if (myStage === "blow" && micGranted) {
@@ -311,15 +393,17 @@
     }));
 
     unsubs.push(room.onMessage("fire_round_end", () => {
-      phase = "round_end";
+      if (phase !== "spectating") phase = "round_end";
       clearTimerInterval();
       stopMic();
     }));
 
     window.addEventListener("devicemotion", onMotion);
+    motionWatchdog = setInterval(checkMotionStall, 500);
   });
 
   onDestroy(() => {
+    if (motionWatchdog) clearInterval(motionWatchdog);
     clearTimerInterval();
     stopMic();
     window.removeEventListener("devicemotion", onMotion);
@@ -387,7 +471,7 @@
     <div class="w-full max-w-sm">
       {#if myStage === "strike"}
         <button
-          class="w-full py-5 rounded-xl bg-amber-600 text-app-primary font-black text-xl active:scale-95 active:bg-amber-500 transition-all select-none"
+          class="w-full py-5 rounded-xl bg-amber-600 text-white font-black text-xl active:scale-95 active:bg-amber-500 transition-all select-none"
           style="touch-action:manipulation"
           on:pointerdown|preventDefault={sendStrike}
           on:keydown={(event) => handleTapButtonKeydown(event, sendStrike)}
@@ -414,14 +498,28 @@
               Enable motion in the lobby to use the shake stage.
             </div>
           {/if}
+          {#if motionGranted && motionStalled}
+            {#if canRequestMotion}
+              <!-- G17-1: iOS drops the motion grant on a refresh — re-grant here. -->
+              <button
+                class="btn btn-warning btn-block"
+                data-testid="fire-enable-motion"
+                on:click={regrantMotion}
+              >Enable motion</button>
+            {:else}
+              <p class="text-xs text-center text-app-muted">
+                No motion detected — keep shaking, or this stage will be skipped shortly.
+              </p>
+            {/if}
+          {/if}
           {#if motionMsg}
-            <p class="text-xs text-center {motionEnabled ? 'text-green-400' : 'text-app-muted'}">{motionMsg}</p>
+            <p class="text-xs text-center {motionEnabled && !motionStalled ? 'text-green-400' : 'text-app-muted'}">{motionMsg}</p>
           {/if}
         </div>
 
       {:else if myStage === "extinguish"}
         <button
-          class="w-full py-5 rounded-xl bg-red-600 text-app-primary font-black text-xl active:scale-95 active:bg-red-500 transition-all select-none"
+          class="w-full py-5 rounded-xl bg-red-600 text-white font-black text-xl active:scale-95 active:bg-red-500 transition-all select-none"
           style="touch-action:manipulation"
           on:pointerdown|preventDefault={sendExtinguish}
           on:keydown={(event) => handleTapButtonKeydown(event, sendExtinguish)}
@@ -435,6 +533,14 @@
     <div class="text-center space-y-2">
       <p class="text-2xl font-black text-green-400">All stages complete!</p>
       <p class="text-sm text-app-muted">Waiting for other players...</p>
+    </div>
+
+  {:else if phase === "spectating"}
+    <div class="text-center space-y-2" data-testid="fire-spectating">
+      <p class="text-2xl font-black text-orange-400">
+        {me?.isEliminated ? "You're out of the bracket" : "Sitting out this wave"}
+      </p>
+      <p class="text-sm text-app-muted">Watch the TV — the fire's still burning!</p>
     </div>
 
   {:else if phase === "round_end"}

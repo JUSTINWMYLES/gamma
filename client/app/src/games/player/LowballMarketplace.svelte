@@ -11,9 +11,12 @@
    *            reveal_start, round_result, round_skipped
    *   Funny:   fm_browse_start, fm_pick_confirmed, fm_pick_update,
    *            fm_write_start, fm_write_confirmed, fm_write_update,
-   *            fm_reveal_entry, fm_reveal_done,
-   *            fm_voting_start, fm_vote_confirmed, fm_vote_update,
-   *            fm_result, round_skipped
+   *            fm_reveal_entry, fm_voting_start, fm_vote_confirmed,
+   *            fm_vote_rejected, fm_vote_update, fm_result, round_skipped
+   *
+   * On a mid-round refresh the server's round-state sync replays the current
+   * phase AND this player's own status (bid placed / item picked / message
+   * sent / vote cast), so every handler below must be safe to re-run.
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
@@ -69,6 +72,14 @@
   // ── Classic: Reveal phase ───────────────────────────────────────
 
   let revealReserve = 0;
+  /**
+   * G25-4: the TV reveals the bids one by one (800 ms each) and only then the
+   * seller's minimum. Hold the reserve back on the phone until the same
+   * moment so phones don't spoil the TV's big reveal.
+   */
+  let reserveRevealed = false;
+  let reserveRevealTimer: ReturnType<typeof setTimeout> | null = null;
+  const REVEAL_STEP_MS = 800;
 
   // ── Classic: Results ────────────────────────────────────────────
 
@@ -114,6 +125,8 @@
 
   let fmRevealPlayerName = "";
   let fmRevealItemName = "";
+  let fmRevealIndex = 0;
+  let fmRevealTotal = 0;
 
   let fmVotableEntries: { playerId: string; playerName: string; item: FmItem; message: string }[] = [];
   let fmVotingTimeLeft = 0;
@@ -141,6 +154,7 @@
     if (fmBrowseTimer) { clearInterval(fmBrowseTimer); fmBrowseTimer = null; }
     if (fmWriteTimer) { clearInterval(fmWriteTimer); fmWriteTimer = null; }
     if (fmVotingTimer) { clearInterval(fmVotingTimer); fmVotingTimer = null; }
+    if (reserveRevealTimer) { clearTimeout(reserveRevealTimer); reserveRevealTimer = null; }
   }
 
   function formatPrice(n: number): string {
@@ -241,6 +255,16 @@
     subPhase = "reveal";
     clearAllTimers();
     revealReserve = data.reserve;
+    // Same schedule as the TV: one bid per step, then the reserve.
+    const revealAt = data.serverTimestamp + (data.bids.length + 1) * REVEAL_STEP_MS;
+    const waitMs = Math.max(0, revealAt - Date.now());
+    reserveRevealed = waitMs === 0;
+    if (!reserveRevealed) {
+      reserveRevealTimer = setTimeout(() => {
+        reserveRevealed = true;
+        reserveRevealTimer = null;
+      }, waitMs);
+    }
   }
 
   function onRoundResult(data: {
@@ -279,9 +303,10 @@
     }, 200);
   }
 
-  function onFmPickConfirmed() {
+  function onFmPickConfirmed(data: { itemIndex: number }) {
     // Don't change subPhase here — fm_write_start will follow immediately
     // from the server with the selected item and remaining time.
+    if (typeof data?.itemIndex === "number") fmSelectedIndex = data.itemIndex;
   }
 
   function onFmPickUpdate(data: { picksIn: number; totalPickers: number }) {
@@ -296,10 +321,11 @@
     serverTimestamp: number;
   }) {
     subPhase = "fm_writing";
+    // Keep a draft if this is a resync of the same pick (refresh/reconnect).
+    if (fmWriteItem?.name !== data.item?.name) fmMessageText = "";
     fmWriteItem = data.item;
-    fmMessageText = "";
+    fmSelectedIndex = data.itemIndex;
     fmWriteConfirmed = false;
-    fmWrittenIn = 0;
 
     // Use the remaining time from the shared timer
     fmWriteEndTime = data.serverTimestamp + data.durationMs;
@@ -329,14 +355,15 @@
     playerName: string;
     item: FmItem;
     message: string;
+    index?: number;
+    total?: number;
   }) {
     subPhase = "fm_reveal";
+    clearAllTimers();
     fmRevealPlayerName = data.playerName;
-    fmRevealItemName = data.item.name;
-  }
-
-  function onFmRevealDone() {
-    // Brief transition — voting_start will follow
+    fmRevealItemName = data.item?.name ?? "";
+    fmRevealIndex = typeof data.index === "number" ? data.index : 0;
+    fmRevealTotal = typeof data.total === "number" ? data.total : 0;
   }
 
   function onFmVotingStart(data: {
@@ -361,8 +388,15 @@
     }, 200);
   }
 
-  function onFmVoteConfirmed() {
+  function onFmVoteConfirmed(data: { targetId?: string }) {
     fmVoteConfirmed = true;
+    if (data?.targetId) fmMyVote = data.targetId;
+  }
+
+  /** The server refused the ballot (target left / stale) — let the player pick again. */
+  function onFmVoteRejected() {
+    fmMyVote = null;
+    fmVoteConfirmed = false;
   }
 
   function onFmVoteUpdate(data: { votesIn: number; totalVoters: number }) {
@@ -384,10 +418,6 @@
   // ── Lifecycle ────────────────────────────────────────────────────
 
   onMount(() => {
-    // M21 (theme #1): a refresh mid-round missed the one-shot phase
-    // broadcasts; ask the server to re-send the current phase.
-    requestRoundState(room);
-
     unsubs = [
       // Classic listeners
       room.onMessage("item_listing", onItemListing),
@@ -403,14 +433,19 @@
       room.onMessage("fm_write_confirmed", onFmWriteConfirmed),
       room.onMessage("fm_write_update", onFmWriteUpdate),
       room.onMessage("fm_reveal_entry", onFmRevealEntry),
-      room.onMessage("fm_reveal_done", onFmRevealDone),
       room.onMessage("fm_voting_start", onFmVotingStart),
       room.onMessage("fm_vote_confirmed", onFmVoteConfirmed),
+      room.onMessage("fm_vote_rejected", onFmVoteRejected),
       room.onMessage("fm_vote_update", onFmVoteUpdate),
       room.onMessage("fm_result", onFmResult),
       // Shared
       room.onMessage("round_skipped", onRoundSkipped),
     ];
+
+    // M21 (theme #1): a refresh mid-round missed the one-shot phase
+    // broadcasts; ask the server to re-send the current phase. Sent after the
+    // handlers are registered so the reply can't arrive before them.
+    requestRoundState(room);
   });
 
   onDestroy(() => {
@@ -643,8 +678,7 @@
         </div>
 
         <button
-          class="w-full py-4 rounded-xl text-lg font-bold bg-emerald-600 text-app-primary
-            active:bg-emerald-500 transition-all active:scale-95"
+          class="btn btn-success btn-lg btn-block"
           on:click={placeBid}
         >
           Offer {formatPrice(computedBidAmount)}
@@ -658,9 +692,9 @@
 
   {:else if subPhase === "bid_placed"}
     <div class="text-center space-y-4">
-      <div class="bg-emerald-900 border border-emerald-600 rounded-xl p-4">
-        <p class="text-emerald-200 font-bold">Bid Placed!</p>
-        <p class="text-2xl font-black text-emerald-300 mt-2">{formatPrice(confirmedBidAmount)}</p>
+      <div class="bg-emerald-500/15 border border-emerald-500/60 rounded-xl p-4">
+        <p class="text-emerald-400 font-bold">Bid Placed!</p>
+        <p class="text-2xl font-black text-emerald-400 mt-2">{formatPrice(confirmedBidAmount)}</p>
       </div>
       <p class="text-app-muted">Waiting for other players...</p>
       {#if bidsIn > 0}
@@ -673,10 +707,16 @@
       <h2 class="text-xl font-black text-emerald-400">The Bids Are In!</h2>
       <p class="text-sm text-app-muted">Watch the TV for the dramatic reveal...</p>
 
-      {#if revealReserve > 0}
-        <div class="bg-yellow-900/40 border border-yellow-600 rounded-xl p-3">
+      {#if revealReserve > 0 && reserveRevealed}
+        <div class="bg-yellow-500/15 border border-yellow-600 rounded-xl p-3">
           <p class="text-xs text-yellow-400 uppercase tracking-widest">Seller's Minimum</p>
-          <p class="text-xl font-black text-yellow-200">{formatPrice(revealReserve)}</p>
+          <p class="text-xl font-black text-yellow-400">{formatPrice(revealReserve)}</p>
+        </div>
+      {:else}
+        <div class="flex justify-center gap-1 py-2" aria-label="Revealing offers">
+          <span class="w-2 h-2 bg-emerald-400 rounded-full animate-bounce"></span>
+          <span class="w-2 h-2 bg-emerald-400 rounded-full animate-bounce" style="animation-delay:0.15s"></span>
+          <span class="w-2 h-2 bg-emerald-400 rounded-full animate-bounce" style="animation-delay:0.3s"></span>
         </div>
       {/if}
     </div>
@@ -712,7 +752,7 @@
           <p class="text-2xl font-black {myRanking.accepted ? 'text-emerald-400' : 'text-red-400'}">
             {formatPrice(myRanking.amount)}
           </p>
-          <p class="text-sm mt-1 {myRanking.accepted ? 'text-emerald-300' : 'text-red-300'}">
+          <p class="text-sm mt-1 {myRanking.accepted ? 'text-emerald-400' : 'text-red-400'}">
             {myRanking.accepted
               ? myRanking.rank === 1 ? 'BEST DEAL! Winner!' : `Accepted - Rank #${myRanking.rank}`
               : 'REJECTED - Below reserve'}
@@ -729,7 +769,7 @@
           <p class="text-xs text-app-muted uppercase tracking-widest text-center mb-1">All Bids</p>
           {#each rankings.filter(r => r.accepted) as r}
             <div class="flex items-center gap-2 px-2 py-1.5 rounded-lg
-              {r.playerId === me?.id ? 'bg-emerald-900/30 border border-emerald-700' : ''}">
+              {r.playerId === me?.id ? 'bg-emerald-500/10 border border-emerald-600' : ''}">
               <span class="text-xs text-emerald-400 font-bold w-6">#{r.rank}</span>
               <span class="flex-1 text-sm text-app-primary truncate
                 {r.rank === 1 ? 'font-black' : 'font-medium'}">
@@ -748,7 +788,7 @@
           </div>
           {#each rankings.filter(r => !r.accepted) as r}
             <div class="flex items-center gap-2 px-2 py-1.5 rounded-lg opacity-50
-              {r.playerId === me?.id ? 'bg-red-900/30 border border-red-800' : ''}">
+              {r.playerId === me?.id ? 'bg-red-500/10 border border-red-700' : ''}">
               <span class="text-xs text-red-400 font-bold w-6">x</span>
               <span class="flex-1 text-sm text-app-secondary truncate">{r.playerName}</span>
               <span class="text-sm font-mono text-red-400">{formatPrice(r.amount)}</span>
@@ -782,7 +822,7 @@
             <button
               class="text-left rounded-xl border p-2 transition-all active:scale-[0.98]
                 {fmSelectedIndex === i
-                  ? 'border-emerald-500 bg-emerald-900/30'
+                  ? 'border-emerald-500 bg-emerald-500/10'
                   : 'border-app bg-app-surface-alt active:border-emerald-500'}"
               on:click={() => fmOpenListing(i)}
             >
@@ -804,7 +844,7 @@
               <span class="absolute top-2 right-2 bg-black/60 text-xs text-app-secondary px-2 py-0.5 rounded-full">
                 {fakeViews(listing.imageHint)} views
               </span>
-              <span class="absolute top-2 left-2 bg-emerald-700/80 text-xs text-emerald-200 px-2 py-0.5 rounded-full">
+              <span class="absolute top-2 left-2 bg-emerald-700/90 text-xs text-white px-2 py-0.5 rounded-full">
                 {fakeTimeAgo(listing.imageHint)}
               </span>
             </div>
@@ -853,12 +893,11 @@
               <!-- Action buttons -->
               <div class="grid grid-cols-2 gap-2 pt-1">
                 <button
-                  class="py-3 rounded-lg bg-app-surface-dim text-app-secondary font-bold active:bg-app-dim"
+                  class="btn btn-secondary"
                   on:click={fmBackToGrid}
                 >Back to List</button>
                 <button
-                  class="py-3 rounded-lg font-bold transition-all active:scale-95
-                    bg-emerald-600 text-app-primary active:bg-emerald-500"
+                  class="btn btn-success"
                   on:click={fmConfirmPick}
                 >Send Message</button>
               </div>
@@ -871,9 +910,9 @@
   {:else if subPhase === "fm_picked"}
     <!-- Waiting for others to pick -->
     <div class="text-center space-y-4">
-      <div class="bg-emerald-900 border border-emerald-600 rounded-xl p-4">
-        <p class="text-emerald-200 font-bold text-lg">Item Picked!</p>
-        <p class="text-emerald-400 text-sm mt-1">Waiting for other players...</p>
+      <div class="bg-emerald-500/15 border border-emerald-500/60 rounded-xl p-4">
+        <p class="text-emerald-400 font-bold text-lg">Item Picked!</p>
+        <p class="text-app-secondary text-sm mt-1">Waiting for other players...</p>
       </div>
       {#if fmSelectedIndex != null && fmItems[fmSelectedIndex]}
         <div class="bg-app-surface-alt rounded-xl p-3">
@@ -904,15 +943,14 @@
             <p class="text-xs text-emerald-400">{formatPrice(fmWriteItem.askingPrice)}</p>
           </div>
           <button
-            class="text-xs text-app-muted underline flex-shrink-0 hover:text-app-primary"
+            class="btn btn-ghost btn-sm flex-shrink-0 min-h-[44px]"
             on:click={fmBackToBrowsing}
           >Change</button>
         </div>
       {/if}
 
       <textarea
-        class="w-full h-28 bg-app-surface-alt border border-app rounded-xl p-3
-          text-app-primary placeholder-app resize-none focus:border-emerald-500 focus:outline-none"
+        class="field h-28 resize-none"
         placeholder="Write your funniest message to the seller..."
         maxlength="200"
         bind:value={fmMessageText}
@@ -926,10 +964,7 @@
       </div>
 
       <button
-        class="w-full py-4 rounded-xl text-lg font-bold transition-all active:scale-95
-          {fmMessageText.trim()
-            ? 'bg-emerald-600 text-app-primary active:bg-emerald-500'
-            : 'bg-app-surface-dim text-app-faint cursor-not-allowed'}"
+        class="btn btn-success btn-lg btn-block"
         disabled={!fmMessageText.trim()}
         on:click={fmSubmitMessage}
       >Send Message</button>
@@ -938,9 +973,9 @@
   {:else if subPhase === "fm_written"}
     <!-- Waiting for others to write -->
     <div class="text-center space-y-4">
-      <div class="bg-emerald-900 border border-emerald-600 rounded-xl p-4">
-        <p class="text-emerald-200 font-bold">Message Sent!</p>
-        <p class="text-emerald-400 text-sm mt-1">Waiting for others...</p>
+      <div class="bg-emerald-500/15 border border-emerald-500/60 rounded-xl p-4">
+        <p class="text-emerald-400 font-bold">Message Sent!</p>
+        <p class="text-app-secondary text-sm mt-1">Waiting for others...</p>
       </div>
       {#if fmTotalWriters > 0}
         <p class="text-sm text-app-muted">{fmWrittenIn}/{fmTotalWriters} submitted</p>
@@ -951,6 +986,9 @@
     <!-- Watching messages on TV -->
     <div class="text-center space-y-4">
       <h2 class="text-xl font-black text-emerald-400">Message Reveal!</h2>
+      {#if fmRevealTotal > 0}
+        <p class="eyebrow">Message {fmRevealIndex + 1} of {fmRevealTotal}</p>
+      {/if}
       {#if fmRevealPlayerName}
         <p class="text-lg text-app-secondary">
           <span class="font-bold text-app-primary">{fmRevealPlayerName}</span>
@@ -974,9 +1012,9 @@
       </div>
 
       {#if fmVoteConfirmed}
-        <div class="bg-emerald-900 border border-emerald-600 rounded-xl p-4 text-center">
-          <p class="text-emerald-200 font-bold">Vote submitted!</p>
-          <p class="text-emerald-400 text-sm mt-1">Waiting for others...</p>
+        <div class="bg-emerald-500/15 border border-emerald-500/60 rounded-xl p-4 text-center">
+          <p class="text-emerald-400 font-bold">Vote submitted!</p>
+          <p class="text-app-secondary text-sm mt-1">Waiting for others...</p>
         </div>
       {:else}
         <div class="space-y-2">
@@ -984,7 +1022,7 @@
             <button
               class="w-full text-left px-4 py-3 rounded-xl border transition-colors active:scale-[0.98]
                 {fmMyVote === entry.playerId
-                  ? 'border-emerald-500 bg-emerald-900 text-app-primary'
+                  ? 'border-emerald-500 bg-emerald-500/15 text-app-primary'
                   : 'border-app bg-app-surface-alt text-app-secondary active:border-emerald-500'}"
               on:click={() => fmCastVote(entry.playerId)}
               disabled={!!fmMyVote}
@@ -1020,12 +1058,12 @@
         <!-- Winner highlight -->
         {#if fmResults.winner}
           {@const winnerEntry = fmResults.entries.find((e) => e.playerId === fmResults?.winner)}
-          <div class="bg-yellow-900/60 border border-yellow-500 rounded-xl p-4 text-center">
+          <div class="bg-yellow-500/15 border border-yellow-500 rounded-xl p-4 text-center">
             <p class="text-xs text-yellow-400 uppercase tracking-widest mb-1">Funniest Message</p>
-            <p class="text-2xl font-black text-yellow-200">{winnerEntry?.playerName ?? "???"}</p>
+            <p class="text-2xl font-black text-app-primary">{winnerEntry?.playerName ?? "???"}</p>
             <p class="text-sm text-yellow-400 mt-1">{winnerEntry?.voteCount ?? 0} votes</p>
             {#if winnerEntry?.message}
-              <p class="text-sm text-yellow-100/80 mt-2 italic">"{winnerEntry.message}"</p>
+              <p class="text-sm text-app-secondary mt-2 italic">"{winnerEntry.message}"</p>
             {/if}
           </div>
         {/if}
@@ -1049,7 +1087,7 @@
             <p class="text-xs text-app-muted uppercase tracking-widest text-center">All Messages</p>
             {#each [...fmResults.entries].sort((a, b) => b.voteCount - a.voteCount) as entry, i}
               <div class="bg-app-overlay rounded-xl p-3
-                {entry.playerId === me?.id ? 'border border-emerald-700 bg-emerald-900/20' : 'border border-app'}">
+                {entry.playerId === me?.id ? 'border border-emerald-600 bg-emerald-500/10' : 'border border-app'}">
                 <div class="flex items-center gap-2 mb-1">
                   <span class="text-xs text-app-faint font-mono w-5">#{i + 1}</span>
                   <span class="flex-1 text-sm font-bold text-app-primary truncate">

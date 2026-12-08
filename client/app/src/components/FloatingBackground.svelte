@@ -6,6 +6,10 @@
    * Ported from background.html prototype.
    * Should be shown on main pages through to room/lobby screens,
    * but NOT during actual games.
+   *
+   * 2026 refresh: sits on top of a soft brand "aurora" glow, uses fewer and
+   * fainter shapes so it never competes with text, renders a single static
+   * frame under prefers-reduced-motion, and pauses while the tab is hidden.
    */
   import { onMount, onDestroy } from "svelte";
 
@@ -74,7 +78,7 @@
       type: pick([...SHAPE_TYPES]),
       size: randBetween(8, 22),
       color: pick(palette),
-      alpha: randBetween(0.12, 0.35),
+      alpha: randBetween(0.08, 0.22),
       lineWidth: randBetween(1.2, 2.5),
       rotation: randBetween(0, Math.PI * 2),
       vx: Math.cos(angle) * speed * randBetween(-1.5, 1.5),
@@ -149,19 +153,44 @@
     ctx.restore();
   }
 
-  function animate() {
+  let reducedMotion = false;
+
+  function drawFrame(advance: boolean) {
     if (!ctx) return;
     ctx.clearRect(0, 0, W, H);
     for (const s of shapes) {
-      updateShape(s);
+      if (advance) updateShape(s);
       drawShape(s);
     }
+  }
+
+  function animate() {
+    if (!ctx) return;
+    drawFrame(true);
     animationId = requestAnimationFrame(animate);
+  }
+
+  function start() {
+    cancelAnimationFrame(animationId);
+    if (reducedMotion) {
+      drawFrame(false);
+    } else {
+      animate();
+    }
+  }
+
+  function handleVisibility() {
+    if (document.hidden) {
+      cancelAnimationFrame(animationId);
+    } else {
+      start();
+    }
   }
 
   function handleResize() {
     W = canvas.width = window.innerWidth;
     H = canvas.height = window.innerHeight;
+    if (reducedMotion) drawFrame(false);
   }
 
   // When dark prop changes, update existing shapes' colors
@@ -175,23 +204,29 @@
     W = canvas.width = window.innerWidth;
     H = canvas.height = window.innerHeight;
 
-    const count = Math.min(120, Math.floor((W * H) / 8000));
+    reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+
+    const count = Math.min(56, Math.floor((W * H) / 20000));
     shapes = [];
     for (let i = 0; i < count; i++) {
       shapes.push(createShape());
     }
 
     window.addEventListener("resize", handleResize);
-    animate();
+    document.addEventListener("visibilitychange", handleVisibility);
+    start();
   });
 
   onDestroy(() => {
     cancelAnimationFrame(animationId);
     window.removeEventListener("resize", handleResize);
+    document.removeEventListener("visibilitychange", handleVisibility);
   });
 </script>
 
+<div class="app-aurora" aria-hidden="true"></div>
 <canvas
   bind:this={canvas}
+  aria-hidden="true"
   class="fixed inset-0 w-full h-full pointer-events-none z-0"
 />

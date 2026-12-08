@@ -63,7 +63,7 @@ jobs:
       bump_type: ${{ steps.bump.outputs.bump_type }}
       skip: ${{ steps.bump.outputs.skip }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0  # full history for commit analysis
 
@@ -144,19 +144,24 @@ jobs:
     if: needs.version.outputs.skip != 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Create and push tag
+        env:
+          VERSION: v${{ needs.version.outputs.new_version }}
         run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          VERSION="v${{ needs.version.outputs.new_version }}"
           # D26 + M30: never force-push a release tag (clobbering silently
           # rewrites a published release). Tolerate ONLY the "tag already
           # exists from a re-run" case explicitly; any other failure (e.g. a
           # racing release winning the push) now fails the job loudly instead
           # of being swallowed by `|| true`.
-          if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null 2>&1; then
+          # INF-35: ask the REMOTE — this checkout is a depth-1 clone with no
+          # tags, so the old local `git rev-parse refs/tags/...` never saw an
+          # existing tag and a re-run failed on push.
+          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null 2>&1; then
             echo "Tag $VERSION already exists — skipping (re-run)."
           else
             git tag -a "$VERSION" -m "Release $VERSION"
@@ -189,17 +194,17 @@ jobs:
             context: .
             dockerfile: tts/worker/Dockerfile
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
-      - uses: docker/metadata-action@v5
+      - uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         id: meta
         with:
           images: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
@@ -207,7 +212,7 @@ jobs:
             type=raw,value=${{ needs.version.outputs.new_version }}
             type=raw,value=latest
 
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
@@ -218,48 +223,60 @@ jobs:
           cache-to: type=gha,mode=max
 
   # ── Push Helm chart as an OCI image ────────────────────────────────────────
+  # INF-35: only after every image of this version is pushed — the chart
+  # defaults to the operator image tagged with this version.
   push-helm-oci:
     name: Push Helm Chart (OCI)
-    needs: [version, tag]
+    needs: [version, tag, build-push-images]
     if: needs.version.outputs.skip != 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
 
+      # INF-41: secrets/contexts passed via env, never interpolated into run:.
       - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io \
-            --username "${{ github.actor }}" \
+          echo "$GH_TOKEN" | helm registry login ghcr.io \
+            --username "$ACTOR" \
             --password-stdin
 
+      # INF-08: --app-version makes the chart's default operator image tag
+      # (values image.tag: "" → .Chart.AppVersion) this release's image.
       - name: Package Helm chart
+        env:
+          VERSION: ${{ needs.version.outputs.new_version }}
         run: |
-          VERSION="${{ needs.version.outputs.new_version }}"
           helm package helm/gamma-operator \
             --version "$VERSION" \
             --app-version "$VERSION"
 
       - name: Push Helm chart to GHCR
+        env:
+          VERSION: ${{ needs.version.outputs.new_version }}
+          REPO_OWNER: ${{ github.repository_owner }}
         run: |
-          VERSION="${{ needs.version.outputs.new_version }}"
-          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          OWNER=$(echo "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
           helm push "gamma-operator-${VERSION}.tgz" \
             "oci://ghcr.io/${OWNER}/helm-charts"
 
   # ── Create GitHub release with npm tarball + client build tarball ───────────
+  # INF-35: publish the release last, once its images and chart exist.
   create-release:
     name: Create GitHub Release
-    needs: [version, tag]
+    needs: [version, tag, build-push-images, push-helm-oci]
     if: needs.version.outputs.skip != 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
 
       - name: Install root workspace dependencies
@@ -272,21 +289,22 @@ jobs:
         run: npm run build --workspace=client/app
 
       - name: Set server package version for release asset
-        run: |
-          VERSION="${{ needs.version.outputs.new_version }}"
-          npm pkg set version="$VERSION" --prefix server
+        env:
+          VERSION: ${{ needs.version.outputs.new_version }}
+        run: npm pkg set version="$VERSION" --prefix server
 
       - name: Pack server npm tarball
         working-directory: server
         run: npm pack --pack-destination ..
 
       - name: Create client build tarball
+        env:
+          VERSION: ${{ needs.version.outputs.new_version }}
         run: |
-          VERSION="${{ needs.version.outputs.new_version }}"
           tar -czf "$GITHUB_WORKSPACE/gamma-client-${VERSION}.tar.gz" -C client/app/dist .
 
       - name: Create GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: v${{ needs.version.outputs.new_version }}
           name: v${{ needs.version.outputs.new_version }}

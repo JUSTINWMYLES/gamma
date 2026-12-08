@@ -74,6 +74,7 @@
   let resultWinnerTaps = 0;
   let resultLoserTaps = 0;
   let resultDurationSecs = 0;
+  let resultForfeit = false;
 
   // ── Tournament ───────────────────────────────────────────────────
 
@@ -84,6 +85,7 @@
   // ── Match history ────────────────────────────────────────────────
 
   interface MatchRecord {
+    matchId: string;
     winnerName: string;
     loserName: string;
     winnerTaps: number;
@@ -213,6 +215,8 @@
     standings: { playerId: string; taps: number }[];
   }) {
     subPhase = "match_result";
+    clearTimer();
+    resultForfeit = false;
     multiAdvancingIds = data.advancingIds;
     multiCounts = data.standings.map((s) => ({ playerId: s.playerId, taps: s.taps }));
 
@@ -220,8 +224,10 @@
     const top = sorted[0];
     const bottom = sorted[sorted.length - 1];
     const nameOf = (id: string) => multiPlayers.find((p) => p.id === id)?.name ?? "Unknown";
-    if (top && bottom) {
+    // A resync (GX-02) can replay the same result — keep history idempotent.
+    if (top && bottom && !matchHistory.some((m) => m.matchId === data.matchId)) {
       matchHistory = [...matchHistory, {
+        matchId: data.matchId,
         winnerName: nameOf(top.playerId),
         loserName: nameOf(bottom.playerId),
         winnerTaps: top.taps,
@@ -240,15 +246,21 @@
     winnerTaps: number;
     loserTaps: number;
     durationMs: number;
+    forfeitedPlayerId?: string;
   }) {
     subPhase = "match_result";
+    clearTimer();
     resultWinnerName = data.winnerName;
     resultLoserName = data.loserName;
     resultWinnerTaps = data.winnerTaps;
     resultLoserTaps = data.loserTaps;
     resultDurationSecs = data.durationMs / 1000;
+    resultForfeit = !!data.forfeitedPlayerId;
 
+    // A resync (GX-02) can replay the same result — keep history idempotent.
+    if (matchHistory.some((m) => m.matchId === data.matchId)) return;
     matchHistory = [...matchHistory, {
+      matchId: data.matchId,
       winnerName: data.winnerName,
       loserName: data.loserName,
       winnerTaps: data.winnerTaps,
@@ -598,7 +610,7 @@
         </div>
       {/if}
 
-      <p class="text-app-faint">{resultDurationSecs.toFixed(1)}s match</p>
+      <p class="text-app-faint">{resultForfeit ? "Won by forfeit" : `${resultDurationSecs.toFixed(1)}s match`}</p>
 
       <!-- Recent match history -->
       {#if matchHistory.length > 1}

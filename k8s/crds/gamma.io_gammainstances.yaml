@@ -280,7 +280,8 @@ spec:
                   maxMemory:
                     description: |-
                       MaxMemory sets the Redis maxmemory limit (e.g. "256mb", "1gb").
-                      When empty, defaults to "200mb".
+                      When empty, defaults to "200mb", clamped to 80% of the Redis container
+                      memory limit so a small limit cannot OOM-kill Redis.
                     type: string
                   resources:
                     description: Resource requirements for Redis pods.
@@ -663,7 +664,7 @@ spec:
                       and exposes artifacts.
                     properties:
                       image:
-                        default: ghcr.io/gamma/gamma-tts-api:latest
+                        default: ghcr.io/justinwmyles/gamma-tts-api:latest
                         description: Container image for the Go TTS API.
                         type: string
                       port:
@@ -904,7 +905,7 @@ spec:
                         minimum: 1024
                         type: integer
                       image:
-                        default: ghcr.io/gamma/gamma-tts-worker:latest
+                        default: ghcr.io/justinwmyles/gamma-tts-worker:latest
                         description: Container image for the TTS worker.
                         type: string
                       replicas:

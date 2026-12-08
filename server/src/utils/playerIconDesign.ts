@@ -68,27 +68,88 @@ const ICON_POINT_GRID_MAX = ICON_VIEWBOX_SIZE * ICON_POINT_SCALE;
 const ICON_POINT_GRID_WIDTH = ICON_POINT_GRID_MAX + 1;
 
 /**
- * Accept detailed user-drawn icons, but keep replicated room state bounded.
+ * SRV-02: keep replicated room state small. The client editor already fits
+ * every design into the compact v2 format under 20 000 chars
+ * (`client/shared/playerIconDesign.ts` MAX_ICON_DESIGN_SERIALIZED_LENGTH), so
+ * anything much larger is not from the official client. The raw length is
+ * checked BEFORE `JSON.parse` so oversized payloads cost no parse time, and
+ * the design is stored in the compact form (previously it was expanded to
+ * verbose JSON — a ~4× amplification replicated to every client).
  */
-export const MAX_ICON_DESIGN_INPUT_LENGTH = 750_000;
-export const MAX_ICON_DESIGN_STORED_LENGTH = 2_000_000;
+export const MAX_ICON_DESIGN_INPUT_LENGTH = 32_768;
+export const MAX_ICON_DESIGN_STORED_LENGTH = 32_768;
+/** SRV-02: total point budget across all strokes. */
+export const MAX_ICON_TOTAL_POINTS = 4_096;
+
+/**
+ * SRV-20: every icon color is rendered into a CSS `style=` value on other
+ * players' screens, so only strict hex colors are accepted (the editor only
+ * produces hex). Anything else falls back to the default for that slot.
+ */
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+export function isSafeIconColor(value: unknown): value is string {
+  return typeof value === "string" && HEX_COLOR_RE.test(value);
+}
 
 export function sanitizeIconDesignForStorage(raw: string): string | null {
+  if (typeof raw !== "string") return null;
   if (raw.length === 0) return "";
   if (raw.length > MAX_ICON_DESIGN_INPUT_LENGTH) return null;
 
   try {
     const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const sanitized = sanitizeIconDesign(
       isCompactSerializedIconDesign(parsed)
         ? expandCompactSerializedIconDesign(parsed)
         : parsed as Partial<IconDesign>,
     );
-    const serialized = JSON.stringify(sanitized);
+    const serialized = serializeCompactIconDesign(sanitized);
     return serialized.length <= MAX_ICON_DESIGN_STORED_LENGTH ? serialized : null;
   } catch {
     return null;
   }
+}
+
+/** Mirror of the client's compact v2 serializer (client/shared/playerIconDesign.ts). */
+function serializeCompactIconDesign(design: IconDesign): string {
+  const compactDesign: CompactSerializedIconDesign = {
+    v: SERIALIZED_ICON_FORMAT_VERSION,
+    b: design.bgColor,
+    s: design.strokes.map((stroke) => [
+      stroke.color,
+      stroke.size,
+      encodeCompactStrokePoints(stroke.points),
+    ]),
+  };
+  if (design.stickers.length > 0) {
+    compactDesign.k = design.stickers.map((sticker) => [
+      sticker.emoji,
+      sticker.x,
+      sticker.y,
+      sticker.size,
+    ]);
+  }
+  if (design.text?.value) {
+    compactDesign.t = [
+      design.text.value,
+      design.text.color,
+      design.text.size,
+      design.text.x,
+      design.text.y,
+    ];
+  }
+  return JSON.stringify(compactDesign);
+}
+
+function encodeCompactStrokePoints(points: IconPoint[]): string {
+  return points
+    .map((point) => {
+      const x = clamp(Math.round(point.x * ICON_POINT_SCALE), 0, ICON_POINT_GRID_MAX);
+      const y = clamp(Math.round(point.y * ICON_POINT_SCALE), 0, ICON_POINT_GRID_MAX);
+      return (x * ICON_POINT_GRID_WIDTH + y).toString(36);
+    })
+    .join(".");
 }
 
 function createEmptyIconDesign(bgColor: string = DEFAULT_ICON_BG): IconDesign {
@@ -103,17 +164,15 @@ function createEmptyIconDesign(bgColor: string = DEFAULT_ICON_BG): IconDesign {
 
 function sanitizeIconDesign(input: Partial<IconDesign> | null | undefined): IconDesign {
   const design = createEmptyIconDesign(
-    typeof input?.bgColor === "string" && input.bgColor.length <= 20
-      ? input.bgColor
-      : DEFAULT_ICON_BG,
+    isSafeIconColor(input?.bgColor) ? input!.bgColor : DEFAULT_ICON_BG,
   );
 
   if (Array.isArray(input?.strokes)) {
+    let pointBudget = MAX_ICON_TOTAL_POINTS;
     design.strokes = input.strokes
+      .slice(0, MAX_ICON_STROKES)
       .map((stroke) => ({
-        color: typeof stroke?.color === "string" && stroke.color.length <= 20
-          ? stroke.color
-          : DEFAULT_BRUSH_COLOR,
+        color: isSafeIconColor(stroke?.color) ? stroke.color : DEFAULT_BRUSH_COLOR,
         size: clamp(stroke?.size ?? 6, 2, 24),
         points: Array.isArray(stroke?.points)
           ? stroke.points
@@ -124,8 +183,13 @@ function sanitizeIconDesign(input: Partial<IconDesign> | null | undefined): Icon
               .slice(0, MAX_POINTS_PER_STROKE)
           : [],
       }))
-      .filter((stroke) => stroke.points.length > 0)
-      .slice(0, MAX_ICON_STROKES);
+      .map((stroke) => {
+        // SRV-02: cap total points across the whole design.
+        const kept = stroke.points.slice(0, Math.max(0, pointBudget));
+        pointBudget -= kept.length;
+        return { ...stroke, points: kept };
+      })
+      .filter((stroke) => stroke.points.length > 0);
   }
 
   if (Array.isArray(input?.stickers)) {
@@ -143,9 +207,7 @@ function sanitizeIconDesign(input: Partial<IconDesign> | null | undefined): Icon
   if (input?.text && typeof input.text.value === "string" && input.text.value.trim()) {
     design.text = {
       value: input.text.value.slice(0, 12),
-      color: typeof input.text.color === "string" && input.text.color.length <= 20
-        ? input.text.color
-        : DEFAULT_TEXT_COLOR,
+      color: isSafeIconColor(input.text.color) ? input.text.color : DEFAULT_TEXT_COLOR,
       size: clamp(input.text.size ?? DEFAULT_TEXT_SIZE, 12, 42),
       x: clamp(input.text.x ?? 50, 10, 90),
       y: clamp(input.text.y ?? 58, 10, 90),
@@ -222,6 +284,8 @@ function decodeCompactStrokePoints(raw: unknown): IconPoint[] {
   return points;
 }
 
-function clamp(value: number, min: number, max: number): number {
+function clamp(value: unknown, min: number, max: number): number {
+  // Non-numeric / NaN input (msgpack can carry anything) collapses to `min`.
+  if (typeof value !== "number" || !Number.isFinite(value)) return min;
   return Math.max(min, Math.min(max, value));
 }

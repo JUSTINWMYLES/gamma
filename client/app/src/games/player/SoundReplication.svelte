@@ -8,19 +8,23 @@
    * Server messages listened:
    *   sound_target_play, sound_turn_start, sound_prepare,
    *   sound_countdown, sound_record_start,
-   *   sound_submit_confirmed, sound_player_submitted,
+   *   sound_submit_confirmed, sound_submit_rejected, sound_turn_complete,
    *   sound_scoring, sound_result_reveal, sound_round_leaderboard,
-   *   round_skipped
+   *   sound_round_sync (mid-round snapshot after a refresh), round_skipped
+   *
+   * G06-4: when no TV is connected the phone plays the target sound itself,
+   * and players can replay it on their own phone while nobody is recording.
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
-  import type { PlayerState } from "../../../../shared/types";
+  import type { PlayerState, RoomState } from "../../../../shared/types";
   import { requestRoundState } from "../roundStateSync";
   import { getCachedMicStream, cacheMicStream } from "../../lib/permissions";
   import { createMediaRecorder, pickRecorderMimeType } from "../../lib/recorder";
 
   export let room: Room;
   export let me: PlayerState | undefined;
+  export let state: RoomState | undefined = undefined;
 
   type PermissionAwarePlayer = PlayerState & {
     micPermission?: string;
@@ -108,6 +112,46 @@
 
   let roundSkipped = false;
   let skipReason = "";
+
+  /** Server rejected the last submission (reason shown on the review screen). */
+  let submitError = "";
+
+  // ── Target sound on the phone (G06-4) ───────────────────────────
+  // The TV is the shared speaker; without one the phones play the target.
+
+  $: hasTV = !!(state ?? (room?.state as RoomState | undefined))?.viewScreenConnected;
+
+  let targetAudio: HTMLAudioElement | null = null;
+  let targetPlaying = false;
+  /** "blocked" = autoplay refused (tap to play); "unavailable" = can't play here. */
+  let targetAudioIssue: "" | "blocked" | "unavailable" = "";
+
+  function playTargetLocally() {
+    stopTargetLocally();
+    const audio = new Audio("/whoosh.flac");
+    targetAudio = audio;
+    targetPlaying = true;
+    audio.onended = () => {
+      if (targetAudio === audio) targetPlaying = false;
+    };
+    audio.play().then(
+      () => { targetAudioIssue = ""; },
+      (err: unknown) => {
+        if (targetAudio !== audio) return;
+        targetPlaying = false;
+        targetAudioIssue = (err as { name?: string })?.name === "NotAllowedError" ? "blocked" : "unavailable";
+      },
+    );
+  }
+
+  function stopTargetLocally() {
+    if (!targetAudio) return;
+    targetAudio.onended = null;
+    targetAudio.pause();
+    targetAudio.src = "";
+    targetAudio = null;
+    targetPlaying = false;
+  }
 
   // ── Mic helpers ──────────────────────────────────────────────────
 
@@ -214,6 +258,7 @@
   function submitRecording() {
     if (!audioBase64 || recordingSubmitted) return;
     recordingSubmitted = true;
+    submitError = "";
     // M17: use the duration captured when recording stopped.
     room.send("game_input", {
       action: "submit_recording",
@@ -229,6 +274,7 @@
     if (retriesUsed >= maxRetries || recordingSubmitted) return;
     audioBase64 = "";
     recordingDone = false;
+    submitError = "";
     room.send("game_input", { action: "retry_recording" });
   }
 
@@ -250,6 +296,8 @@
     subPhase = "listening";
     turnOrder = data.turnOrder;
     totalTurns = data.turnOrder.length;
+    // G06-4: no TV to play it — the phone is the speaker.
+    if (!hasTV) playTargetLocally();
   }
 
   function onTurnStart(data: {
@@ -270,6 +318,7 @@
   }
 
   function onPrepare() {
+    stopTargetLocally();
     subPhase = "preparing";
     recordingSubmitted = false;
     audioBase64 = "";
@@ -278,6 +327,8 @@
   }
 
   function onCountdown() {
+    // Never let a replay bleed into the take.
+    stopTargetLocally();
     subPhase = "countdown";
   }
 
@@ -287,8 +338,11 @@
     retriesUsed?: number;
     reviewDurationMs?: number;
     endsAt?: number;
+    remainingMs?: number;
   }) {
+    stopTargetLocally();
     subPhase = "recording";
+    submitError = "";
     maxRetries = data.maxRetries;
     if (data.retriesUsed !== undefined) retriesUsed = data.retriesUsed;
 
@@ -298,7 +352,10 @@
 
     // 2.7: the real turn deadline (recording + review) drives the review
     // countdown and the "didn't submit in time" timeout.
-    turnEndTime = data.endsAt ?? (Date.now() + data.durationMs + (data.reviewDurationMs ?? 8_000));
+    // `remainingMs` is clock-skew-proof; `endsAt` is the server's epoch deadline.
+    turnEndTime = typeof data.remainingMs === "number"
+      ? Date.now() + data.remainingMs
+      : data.endsAt ?? (Date.now() + data.durationMs + (data.reviewDurationMs ?? 8_000));
     turnTimeLeft = Math.max(0, (turnEndTime - Date.now()) / 1000);
 
     if (recordingTimer) clearInterval(recordingTimer);
@@ -322,11 +379,14 @@
 
   function onSubmitConfirmed() {
     subPhase = "submitted";
+    submitError = "";
     clearAllTimers();
   }
 
-  function onPlayerSubmitted() {
-    // Another player submitted — no action needed on phone
+  /** GX-11: the server refused the take — re-enable Submit/Retry and say why. */
+  function onSubmitRejected(data: { reason?: string }) {
+    recordingSubmitted = false;
+    submitError = typeof data?.reason === "string" && data.reason ? data.reason : "Submission rejected";
   }
 
   /** The server finished this turn (submitted or timed out); move on so the
@@ -377,13 +437,75 @@
     skipReason = data.reason;
   }
 
+  type SyncStage =
+    | "idle" | "target" | "prepare" | "countdown" | "recording"
+    | "turn_complete" | "scoring" | "reveal" | "leaderboard" | "skipped";
+
+  /**
+   * M21 / GX-02: idempotent snapshot sent after a refresh. The current
+   * recorder additionally receives `sound_record_start` right after this to
+   * resume their recording/review window.
+   */
+  function onRoundSync(data: {
+    stage: SyncStage;
+    turnOrder: { id: string; name: string }[];
+    currentPlayerId: string;
+    currentPlayerName: string;
+    turnIndex: number;
+    totalTurns: number;
+    submitted: boolean;
+    retriesUsed: number;
+    maxRetries: number;
+    reveal: Parameters<typeof onResultReveal>[0] | null;
+    leaderboard: Parameters<typeof onLeaderboard>[0] | null;
+    skipReason: string;
+  }) {
+    turnOrder = data.turnOrder ?? [];
+    totalTurns = data.totalTurns ?? turnOrder.length;
+    currentTurnPlayerName = data.currentPlayerName ?? "";
+    currentTurnIndex = data.turnIndex ?? 0;
+    const isMe = !!me?.id && data.currentPlayerId === me.id;
+    if (isMe) {
+      retriesUsed = data.retriesUsed ?? 0;
+      maxRetries = data.maxRetries ?? maxRetries;
+    }
+
+    switch (data.stage) {
+      case "skipped":
+        onRoundSkipped({ reason: data.skipReason });
+        break;
+      case "target":
+        subPhase = "listening";
+        break;
+      case "prepare":
+        subPhase = isMe ? "preparing" : "watching_others";
+        break;
+      case "countdown":
+        subPhase = isMe ? "countdown" : "watching_others";
+        break;
+      case "recording":
+        if (!isMe) subPhase = "watching_others";
+        else if (data.submitted) subPhase = "submitted";
+        // else: sound_record_start follows and resumes the window.
+        break;
+      case "turn_complete":
+        subPhase = "watching_others";
+        break;
+      case "scoring":
+        subPhase = "scoring";
+        break;
+      case "reveal":
+        if (data.reveal) onResultReveal(data.reveal);
+        break;
+      case "leaderboard":
+        if (data.leaderboard) onLeaderboard(data.leaderboard);
+        break;
+    }
+  }
+
   // ── Lifecycle ────────────────────────────────────────────────────
 
   onMount(() => {
-    // M21 (theme #1): a refresh mid-turn missed the one-shot broadcasts; ask
-    // the server to re-send the current turn state.
-    requestRoundState(room);
-
     unsubs = [
       room.onMessage("sound_target_play", onTargetPlay),
       room.onMessage("sound_turn_start", onTurnStart),
@@ -391,17 +513,23 @@
       room.onMessage("sound_countdown", onCountdown),
       room.onMessage("sound_record_start", onRecordStart),
       room.onMessage("sound_submit_confirmed", onSubmitConfirmed),
-      room.onMessage("sound_player_submitted", onPlayerSubmitted),
+      room.onMessage("sound_submit_rejected", onSubmitRejected),
       room.onMessage("sound_turn_complete", onTurnComplete),
       room.onMessage("sound_scoring", onScoring),
       room.onMessage("sound_result_reveal", onResultReveal),
       room.onMessage("sound_round_leaderboard", onLeaderboard),
       room.onMessage("round_skipped", onRoundSkipped),
+      room.onMessage("sound_round_sync", onRoundSync),
     ];
+
+    // M21 (theme #1): a refresh mid-turn missed the one-shot broadcasts; ask
+    // the server for a snapshot (handlers above are already registered).
+    requestRoundState(room);
   });
 
   onDestroy(() => {
     clearAllTimers();
+    stopTargetLocally();
     if (mediaRecorder && mediaRecorder.state === "recording") {
       mediaRecorder.stop();
     }
@@ -435,7 +563,9 @@
   {:else if subPhase === "listening"}
     <div class="text-center space-y-4">
       <h2 class="text-2xl font-black text-purple-400">Listen Carefully!</h2>
-      <p class="text-app-secondary">The target sound is playing on the TV...</p>
+      <p class="text-app-secondary">
+        {hasTV ? "The target sound is playing on the TV..." : "The target sound is playing on your phone..."}
+      </p>
 
       <!-- Listening animation -->
       <div class="flex items-end gap-1 h-16 justify-center">
@@ -447,13 +577,27 @@
         {/each}
       </div>
 
+      <!-- G06-4: replay on this phone (nobody is recording yet) -->
+      <button
+        type="button"
+        class="btn {targetAudioIssue === 'blocked' ? 'btn-primary' : 'btn-secondary'}"
+        on:click={playTargetLocally}
+        disabled={targetPlaying}
+        data-testid="sound-play-target"
+      >
+        🔊 {targetPlaying ? "Playing..." : targetAudioIssue === "blocked" ? "Tap to hear the sound" : "Hear it on my phone"}
+      </button>
+      {#if targetAudioIssue === "unavailable"}
+        <p class="text-xs text-app-muted">Sound can't play on this device — listen to the TV.</p>
+      {/if}
+
       <!-- Turn order preview -->
       <div class="mt-4">
         <p class="text-xs text-app-faint uppercase tracking-widest mb-2">Turn Order</p>
         <div class="flex gap-2 justify-center flex-wrap">
           {#each turnOrder as t, i}
             <span class="px-3 py-1 rounded-full text-xs font-semibold
-              {t.id === me?.id ? 'bg-purple-600 text-app-primary' : 'bg-app-surface-alt text-app-muted'}">
+              {t.id === me?.id ? 'bg-purple-600 text-white' : 'bg-app-surface-alt text-app-muted'}">
               {i + 1}. {t.name}
             </span>
           {/each}
@@ -496,6 +640,13 @@
       <div class="w-20 h-20 rounded-full bg-yellow-900 border-4 border-yellow-500 flex items-center justify-center mx-auto animate-pulse">
         <span class="text-3xl">🎵</span>
       </div>
+      <!-- One last listen before the countdown (stops before recording starts). -->
+      <button
+        type="button"
+        class="btn btn-secondary btn-sm"
+        on:click={playTargetLocally}
+        disabled={targetPlaying}
+      >🔊 {targetPlaying ? "Playing..." : "Hear it again"}</button>
     </div>
 
   {:else if subPhase === "countdown"}
@@ -537,7 +688,8 @@
 
         {#if isRecording}
           <button
-            class="px-6 py-3 rounded-xl bg-app-surface-dim text-app-primary font-bold active:bg-app-dim transition-all active:scale-95"
+            type="button"
+            class="btn btn-secondary"
             on:click={stopRecordingEarly}
           >Done Early</button>
         {/if}
@@ -554,10 +706,14 @@
       </p>
       <p class="text-xs text-app-faint">Time left to review &amp; submit</p>
 
+      {#if submitError}
+        <p class="form-error" role="alert">{submitError}</p>
+      {/if}
+
       <div class="flex gap-3 justify-center">
         <button
-          class="flex-1 py-4 rounded-xl text-lg font-bold transition-all active:scale-95
-            bg-green-600 text-app-primary active:bg-green-500"
+          type="button"
+          class="btn btn-success btn-lg flex-1"
           on:click={submitRecording}
           disabled={recordingSubmitted}
         >
@@ -566,9 +722,10 @@
 
         {#if retriesUsed < maxRetries}
           <button
-            class="flex-1 py-4 rounded-xl text-lg font-bold transition-all active:scale-95
-              bg-orange-600 text-app-primary active:bg-orange-500"
+            type="button"
+            class="btn btn-warning btn-lg flex-1"
             on:click={retryRecording}
+            disabled={recordingSubmitted}
           >
             Retry ({maxRetries - retriesUsed} left)
           </button>

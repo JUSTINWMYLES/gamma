@@ -314,16 +314,29 @@ export function normalizeMediaEntry(value: unknown): NormalizedMediaEntry | null
   };
 }
 
-export function isAllowedMediaSelection(
-  media: NormalizedMediaEntry,
-  allowedMediaUrls: Set<string>,
-): boolean {
+/** Stable identity of a media pick: provider + provider asset id. */
+export function mediaSelectionKey(media: Pick<NormalizedMediaEntry, "provider" | "providerAssetId">): string {
+  return `${media.provider}\u0000${media.providerAssetId}`;
+}
+
+/**
+ * G45-3: resolve a client-supplied media pick to the SERVER's own copy of
+ * that entry, or null when the server never offered it. The previous
+ * `isAllowedMediaSelection` trusted the client's URLs: claiming the
+ * `gamma_builtin` provider id (with arbitrary URLs), or pairing one
+ * allowlisted URL with arbitrary others, put any image/video on the TV.
+ * Returning the canonical entry means client-sent URLs are never used.
+ */
+export function resolveAllowedMedia(
+  media: Pick<NormalizedMediaEntry, "provider" | "providerAssetId"> | null | undefined,
+  allowedMedia: ReadonlyMap<string, NormalizedMediaEntry>,
+): NormalizedMediaEntry | null {
+  if (!media) return null;
   if (media.provider === FALLBACK_MEDIA_ENTRY.provider && media.providerAssetId === FALLBACK_MEDIA_ENTRY.providerAssetId) {
-    return true;
+    return { ...FALLBACK_MEDIA_ENTRY };
   }
-  return [media.previewUrl, media.playbackUrl, media.fallbackImageUrl]
-    .filter(Boolean)
-    .some((url) => allowedMediaUrls.has(url));
+  const known = allowedMedia.get(mediaSelectionKey(media));
+  return known ? { ...known } : null;
 }
 
 export function toPublicVoiceOption(value: unknown): VoiceOption | null {

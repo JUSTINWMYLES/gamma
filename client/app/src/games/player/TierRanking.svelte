@@ -4,7 +4,8 @@
    *
    * Server messages listened:
    *   tr_category_phase, tr_category_chosen, tr_entry_phase, tr_entry_ack,
-   *   tr_ranking_phase, tr_rankings_ack, tr_round_result, round_skipped
+   *   tr_entry_progress, tr_ranking_phase, tr_rankings_ack, tr_round_result,
+   *   round_skipped
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
@@ -12,7 +13,9 @@
   import { requestRoundState } from "../roundStateSync";
 
   export let room: Room;
-  export let state: RoomState;
+  // Passed by GameScreen to every game; this one reads everything it needs
+  // from its own messages, so the prop is accepted but unused.
+  export const state: RoomState | undefined = undefined;
   export let me: PlayerState | undefined;
 
   /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
@@ -32,6 +35,11 @@
     | "result";
 
   let subPhase: SubPhase = "waiting";
+
+  /** G11-1: server-issued token for the current round, echoed on submit
+   * (the practice round's `state.currentRound` is 0, which the server never
+   * accepted). */
+  let roundToken: number | null = null;
 
   // ── Category phase ───────────────────────────────────────────────
   let chooserId = "";
@@ -106,8 +114,8 @@
     if (!trimmed || entrySubmitted) return;
     entrySubmitted = true;
     entryRejectedReason = "";
-    // M4/S28: echo the round number so a stale submission is rejected.
-    room.send("game_input", { action: "tr_submit_entry", entry: trimmed, roundToken: state.currentRound });
+    // M4/S28 / G11-1: echo the server's round token so a stale submission is rejected.
+    room.send("game_input", { action: "tr_submit_entry", entry: trimmed, roundToken });
   }
 
   function setTier(item: string, tier: Tier) {
@@ -125,17 +133,23 @@
       item,
       tier: playerTierChoices[item] as Tier,
     }));
-    // M4/S28: echo the round number so a stale submission is rejected.
-    room.send("game_input", { action: "tr_submit_rankings", rankings, roundToken: state.currentRound });
+    // M4/S28 / G11-1: echo the server's round token so a stale submission is rejected.
+    room.send("game_input", { action: "tr_submit_rankings", rankings, roundToken });
   }
 
   // ── Message handlers ─────────────────────────────────────────────
+  function takeRoundToken(token: unknown) {
+    if (typeof token === "number") roundToken = token;
+  }
+
   function onCategoryPhase(data: {
     chooserId: string;
     chooserName: string;
     suggestions: string[];
     durationMs: number;
+    roundToken?: number;
   }) {
+    takeRoundToken(data.roundToken);
     chooserId = data.chooserId;
     chooserName = data.chooserName;
     suggestions = data.suggestions;
@@ -153,7 +167,13 @@
     // Move to entry phase next
   }
 
-  function onEntryPhase(data: { category: string; durationMs: number }) {
+  function onEntryPhase(data: {
+    category: string;
+    durationMs: number;
+    roundToken?: number;
+    currentEntryCount?: number;
+  }) {
+    takeRoundToken(data.roundToken);
     category = data.category;
     entryDurationMs = data.durationMs;
     entryStartedAt = Date.now();
@@ -161,22 +181,30 @@
     entrySubmitted = false;
     entryAccepted = false;
     entryRejectedReason = "";
-    currentEntryCount = 0;
+    currentEntryCount = data.currentEntryCount ?? 0;
     subPhase = "entry_submit";
     startTimer(entryStartedAt, entryDurationMs);
   }
 
-  function onEntryAck(data: { accepted: boolean; reason?: string; currentEntryCount: number }) {
-    currentEntryCount = data.currentEntryCount;
+  function onEntryAck(data: { accepted: boolean; reason?: string; currentEntryCount?: number; entry?: string }) {
+    if (typeof data.currentEntryCount === "number") currentEntryCount = data.currentEntryCount;
     if (data.accepted) {
       entryAccepted = true;
+      entrySubmitted = true;
+      // G11-4: after a resync the input is empty — show the entry the server holds.
+      if (typeof data.entry === "string" && data.entry) entryInput = data.entry;
     } else {
       entrySubmitted = false;
       entryRejectedReason = data.reason ?? "That entry was not accepted.";
     }
   }
 
-  function onRankingPhase(data: { items: string[]; category: string; durationMs: number }) {
+  function onEntryProgress(data: { currentEntryCount: number }) {
+    if (typeof data.currentEntryCount === "number") currentEntryCount = data.currentEntryCount;
+  }
+
+  function onRankingPhase(data: { items: string[]; category: string; durationMs: number; roundToken?: number }) {
+    takeRoundToken(data.roundToken);
     clearTimer();
     rankingItems = data.items;
     category = data.category;
@@ -192,8 +220,19 @@
     startTimer(rankingStartedAt, rankingDurationMs);
   }
 
-  function onRankingsAck() {
-    // Acknowledged — just wait for results
+  function onRankingsAck(data: { rankings?: { item: string; tier: Tier }[] } | undefined) {
+    // G11-4: also sent on a mid-round resync — restore the submitted screen
+    // and this phone's own choices (used for the ✓/✕ marks on the results).
+    rankingsSubmitted = true;
+    if (data && Array.isArray(data.rankings) && data.rankings.length > 0) {
+      const restored: Record<string, Tier | ""> = { ...playerTierChoices };
+      for (const r of data.rankings) {
+        if (r && typeof r.item === "string" && (TIERS as readonly string[]).includes(r.tier)) {
+          restored[r.item] = r.tier;
+        }
+      }
+      playerTierChoices = restored;
+    }
   }
 
   function onRoundResult(data: {
@@ -226,6 +265,7 @@
       room.onMessage("tr_category_chosen", onCategoryChosen),
       room.onMessage("tr_entry_phase", onEntryPhase),
       room.onMessage("tr_entry_ack", onEntryAck),
+      room.onMessage("tr_entry_progress", onEntryProgress),
       room.onMessage("tr_ranking_phase", onRankingPhase),
       room.onMessage("tr_rankings_ack", onRankingsAck),
       room.onMessage("tr_round_result", onRoundResult),
@@ -246,12 +286,35 @@
   $: allRanked = rankingItems.length > 0 && rankingItems.every((item) => playerTierChoices[item]);
   $: myRoundScore = me ? roundScores[me.id] ?? 0 : 0;
 
+  /**
+   * G11-3: mirrors the server's scoring — a pick scores when it is one of the
+   * most popular tiers among the OTHER players' votes (own vote excluded,
+   * ties count for every tied tier).
+   */
+  function matchesOthers(voteCounts: Record<Tier, number>, myVote: Tier | "" | undefined): boolean {
+    if (!myVote) return false;
+    const others: Record<Tier, number> = { ...voteCounts };
+    if ((others[myVote] ?? 0) > 0) others[myVote] -= 1;
+    let best = 0;
+    for (const t of TIERS) best = Math.max(best, others[t] ?? 0);
+    return best > 0 && others[myVote] === best;
+  }
+
   const TIER_COLORS: Record<string, string> = {
     S: "bg-yellow-500 hover:bg-yellow-400",
     A: "bg-green-600 hover:bg-green-500",
     B: "bg-blue-600 hover:bg-blue-500",
     C: "bg-purple-600 hover:bg-purple-500",
     D: "bg-gray-600 hover:bg-gray-500",
+  };
+
+  /** Solid tier colours keep fixed label colours so both themes stay legible. */
+  const TIER_BUTTON_TEXT: Record<string, string> = {
+    S: "text-amber-950",
+    A: "text-white",
+    B: "text-white",
+    C: "text-white",
+    D: "text-white",
   };
 
   const TIER_SELECTED_COLORS: Record<string, string> = {
@@ -293,11 +356,11 @@
           placeholder="Type your own category..."
           bind:value={categoryInput}
           maxlength={60}
-          class="flex-1 px-3 py-2 rounded-xl bg-app-surface-alt border border-app text-app-primary text-sm placeholder-app focus:outline-none focus:border-yellow-400"
+          class="field flex-1 min-w-0"
           on:keydown={(e) => e.key === "Enter" && submitCategory(categoryInput)}
         />
         <button
-          class="px-4 py-2 rounded-xl bg-yellow-500 hover:bg-yellow-400 text-black font-bold text-sm active:scale-95 transition-transform"
+          class="btn btn-warning"
           on:click={() => submitCategory(categoryInput)}
         >Go</button>
       </div>
@@ -308,7 +371,7 @@
         <div class="grid grid-cols-2 gap-2">
           {#each suggestions as suggestion}
             <button
-              class="px-3 py-2 rounded-xl bg-app-surface-alt border border-app text-app-secondary text-sm text-left
+              class="min-h-[44px] px-3 py-2 rounded-xl bg-app-surface-alt border border-app text-app-secondary text-sm text-left
                 hover:border-yellow-500 hover:bg-app-dim active:scale-95 transition-all"
               on:click={() => submitCategory(suggestion)}
             >{suggestion}</button>
@@ -356,8 +419,7 @@
             bind:value={entryInput}
             maxlength={60}
             disabled={entrySubmitted}
-            class="w-full px-4 py-3 rounded-xl bg-app-surface-alt border border-app text-app-primary placeholder-app
-              focus:outline-none focus:border-teal-400 disabled:opacity-50"
+            class="field disabled:opacity-50"
             on:keydown={(e) => e.key === "Enter" && submitEntry()}
           />
 
@@ -366,9 +428,7 @@
           {/if}
 
           <button
-            class="w-full py-3 rounded-xl font-bold text-app-primary
-              bg-teal-600 hover:bg-teal-500 active:scale-95 transition-transform
-              disabled:opacity-40 disabled:cursor-not-allowed"
+            class="btn btn-primary btn-block"
             disabled={!entryInput.trim() || entrySubmitted}
             on:click={submitEntry}
           >Submit Entry</button>
@@ -404,10 +464,11 @@
               <div class="flex gap-1">
                 {#each TIERS as tier}
                   <button
-                    class="flex-1 py-2 rounded-lg text-xs font-black text-app-primary transition-all active:scale-95
+                    class="flex-1 min-h-[44px] py-2 rounded-lg text-base font-black transition-all active:scale-95 {TIER_BUTTON_TEXT[tier]}
                       {playerTierChoices[item] === tier
                         ? TIER_SELECTED_COLORS[tier]
                         : TIER_COLORS[tier] + ' opacity-60'}"
+                    aria-pressed={playerTierChoices[item] === tier}
                     on:click={() => setTier(item, tier)}
                   >{tier}</button>
                 {/each}
@@ -416,10 +477,7 @@
           {/each}
 
           <button
-            class="w-full py-3 rounded-xl font-bold text-app-primary transition-all active:scale-95
-              {allRanked
-                ? 'bg-rose-600 hover:bg-rose-500'
-                : 'bg-app-surface-dim opacity-40 cursor-not-allowed'}"
+            class="btn btn-block {allRanked ? 'btn-primary' : 'btn-secondary'}"
             disabled={!allRanked}
             on:click={submitRankings}
           >
@@ -440,7 +498,7 @@
       <div class="space-y-2">
         {#each finalTiers as { item, tier, voteCounts }}
           {@const myVote = playerTierChoices[item]}
-          {@const didMatch = myVote === tier}
+          {@const didMatch = matchesOthers(voteCounts, myVote)}
           <div class="bg-app-surface-alt rounded-xl p-3 space-y-1 border
             {didMatch ? 'border-green-500/40' : 'border-app'}">
             <div class="flex items-center justify-between">

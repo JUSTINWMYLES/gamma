@@ -192,12 +192,31 @@ export function generateMap(_seed: number): GeneratedMap {
 
 // ── Static exports (built from a fixed seed for determinism in tests) ─────────
 
-/** The map generated for this game session. Re-seeded on each round start. */
-let _currentMap: GeneratedMap = generateMap(42);
+/**
+ * SRV-26: this module state is shared by every room in the process. It is
+ * safe only because the map is static (`generateMap` ignores its seed), so
+ * the map is built once and deep-frozen — no room can mutate what another
+ * room reads. If maps ever become seeded, move the map onto the game
+ * instance instead of re-introducing per-call regeneration here.
+ */
+function deepFreezeMap(map: GeneratedMap): GeneratedMap {
+  Object.freeze(map.tiles);
+  for (const list of [map.spawnPositions, map.guardSpawnPositions, map.patrolPath]) {
+    list.forEach((p) => Object.freeze(p));
+    Object.freeze(list);
+  }
+  Object.freeze(map.guardStart);
+  return Object.freeze(map);
+}
 
-/** Regenerate the game map with a new seed. Called at the start of each game. */
-export function resetMap(seed: number): void {
-  _currentMap = generateMap(seed);
+const _currentMap: GeneratedMap = deepFreezeMap(generateMap(42));
+
+/**
+ * Kept for API compatibility. The map is static, so there is nothing to
+ * regenerate — and regenerating shared state per room would race (SRV-26).
+ */
+export function resetMap(_seed: number): void {
+  /* static map — intentionally a no-op */
 }
 
 export const GAME_MAP: TileMap = {
@@ -219,7 +238,7 @@ export let PATROL_PATH: Vec2[] = _currentMap.patrolPath;
 export let SPAWN_POSITIONS: Vec2[] = _currentMap.spawnPositions;
 export let GUARD_START: Vec2 = _currentMap.guardStart;
 
-/** Re-reads the live map and refreshes the legacy exports. Called after resetMap(). */
+/** Kept for API compatibility; the static map never changes (SRV-26). */
 export function refreshLegacyExports(): void {
   PATROL_PATH = _currentMap.patrolPath;
   SPAWN_POSITIONS = _currentMap.spawnPositions;

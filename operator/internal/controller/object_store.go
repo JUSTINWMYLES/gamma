@@ -6,6 +6,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -82,6 +83,13 @@ func (r *GammaInstanceReconciler) reconcileObjectStoreDeployment(ctx context.Con
 	apiPort := instance.Spec.TTS.ObjectStore.Ports.APIPort()
 	consolePort := instance.Spec.TTS.ObjectStore.Ports.ConsolePort()
 
+	// INF-13: restart SeaweedFS when the operator-generated credentials it
+	// enforces are rotated (clients roll on the same checksum).
+	checksum, err := r.authChecksum(ctx, instance, operatorObjectStoreSecretNames(instance)...)
+	if err != nil {
+		return err
+	}
+
 	deploy := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -94,8 +102,18 @@ func (r *GammaInstanceReconciler) reconcileObjectStoreDeployment(ctx context.Con
 		deploy.Spec = appsv1.DeploymentSpec{
 			Replicas: &replicas,
 			Selector: &metav1.LabelSelector{MatchLabels: selectorLabels},
+			// INF-03: the data PVC is ReadWriteOnce and SeaweedFS is a
+			// single-writer store. The default RollingUpdate surges a second
+			// pod before the old one stops: it either stalls on a Multi-Attach
+			// error (other node) or runs two `weed` processes on one volume
+			// (same node). Recreate stops the old pod first.
+			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				ObjectMeta: metav1.ObjectMeta{
+					Labels: labels,
+					// INF-02: keep foreign template annotations.
+					Annotations: podTemplateAnnotations(deploy.Spec.Template.Annotations, checksum, nil),
+				},
 				Spec: corev1.PodSpec{
 					// D8: restricted Pod Security. fsGroup 1000 makes the /data
 					// PVC group-writable by the non-root seaweedfs process.
@@ -113,7 +131,11 @@ func (r *GammaInstanceReconciler) reconcileObjectStoreDeployment(ctx context.Con
 								fmt.Sprintf("-master.port=%d", consolePort+1),
 								fmt.Sprintf("-filer.port=%d", consolePort),
 							},
-							Env: objectStoreCredEnvVars(objectStoreSecretName(instance)),
+							// INF-05: AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY are the
+							// only env names SeaweedFS reads; with them set it
+							// registers an admin identity and enforces S3 auth.
+							Env: objectStoreCredEnvVars(objectStoreSecretName(instance),
+								objectStoreServerAccessKeyEnv, objectStoreServerSecretKeyEnv),
 							Ports: []corev1.ContainerPort{
 								{Name: "api", ContainerPort: apiPort, Protocol: corev1.ProtocolTCP},
 								{Name: "console", ContainerPort: consolePort, Protocol: corev1.ProtocolTCP},
@@ -158,6 +180,45 @@ func (r *GammaInstanceReconciler) reconcileObjectStoreDeployment(ctx context.Con
 							},
 						},
 					},
+				},
+			},
+		}
+		return nil
+	})
+}
+
+// reconcileObjectStoreNetworkPolicy restricts ingress to the SeaweedFS pod
+// (INF-05, defense in depth on top of the now-enforced S3 credentials): only
+// this instance's own pods (server, TTS API, TTS worker) may reach the S3 API
+// port, and nothing may reach the internal filer/master ports. Enforcement
+// requires a NetworkPolicy-capable CNI; elsewhere the object is inert.
+func (r *GammaInstanceReconciler) reconcileObjectStoreNetworkPolicy(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
+	apiPort := intstr.FromInt32(instance.Spec.TTS.ObjectStore.Ports.APIPort())
+	tcp := corev1.ProtocolTCP
+
+	policy := &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      ttsObjectStoreName(instance),
+			Namespace: instance.Namespace,
+		},
+	}
+
+	return r.createOrUpdate(ctx, instance, policy, func() error {
+		policy.Labels = labelsForComponent(instance, "tts-object-store")
+		policy.Spec = networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: selectorLabelsForComponent(instance, "tts-object-store")},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+			Ingress: []networkingv1.NetworkPolicyIngressRule{
+				{
+					From: []networkingv1.NetworkPolicyPeer{
+						{
+							PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+								"app.kubernetes.io/name":     "gamma",
+								"app.kubernetes.io/instance": instance.Name,
+							}},
+						},
+					},
+					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &apiPort}},
 				},
 			},
 		}

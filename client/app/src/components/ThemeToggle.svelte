@@ -7,7 +7,8 @@
 </script>
 
 <button
-  class="theme-toggle"
+  type="button"
+  class="icon-btn theme-toggle"
   on:click={toggleTheme}
   aria-label={$theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
   title={$theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
@@ -32,23 +33,8 @@
 </button>
 
 <style>
-  .theme-toggle {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 2.5rem;
-    height: 2.5rem;
-    border-radius: 0.75rem;
-    background: var(--bg-surface-alt);
-    color: var(--text-muted);
-    border: 1px solid var(--border-default);
-    cursor: pointer;
-    transition: background 0.2s, color 0.2s, border-color 0.2s;
-  }
-
+  /* Size, surface and focus ring come from the shared `.icon-btn` (44×44). */
   .theme-toggle:hover {
-    background: var(--bg-surface-dim);
-    color: var(--text-primary);
     border-color: var(--border-accent);
   }
 </style>

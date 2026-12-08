@@ -43,6 +43,8 @@ type GameConstructor = {
   new (room: Room<RoomState>): BaseGame;
   requiresTV: boolean;
   supportsBracket: boolean;
+  /** Fixed-tree bracket support (§3.3). */
+  bracketCapable: boolean;
   defaultRoundCount: number;
   minRounds: number;
   maxRounds: number;

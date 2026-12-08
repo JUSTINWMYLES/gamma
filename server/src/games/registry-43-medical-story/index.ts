@@ -29,7 +29,8 @@
  *   "ms_voting_phase"       { phase, submissions, durationMs, serverTimestamp, history }
  *   "ms_vote_ack"           {}
  *   "ms_results_pending"    { phase, history }
- *   "ms_phase_result"       { phase, results, phaseWinner, points, history }
+ *   "ms_phase_result"       { phase, results, phaseWinner, phaseWinners, points, history }
+ *   "ms_role_vote_ack"      {}                 (resync only: role vote already cast)
  *   "ms_round_recap"        { phaseWinners, scores, history, recapTimeline }
  *   "round_skipped"         { reason }
  *
@@ -73,19 +74,38 @@ import { seededRng, stringSeed } from "../../utils/rng";
 
 // ── Input types ───────────────────────────────────────────────────────────────
 
+/** Raw `game_input` payload — every field is untrusted (types unchecked). */
 interface MedicalStoryInput {
-  action: "ms_role_vote" | "ms_submit" | "ms_vote";
+  action?: unknown;
   // role vote
-  patient?: string;
-  doctor?: string;
-  nurse?: string;
+  patient?: unknown;
+  doctor?: unknown;
+  nurse?: unknown;
   // submission
-  text?: string;
-  bodyPart?: string;
-  actionName?: string; // "action" conflicts with the action field
-  tests?: string[];
+  text?: unknown;
+  bodyPart?: unknown;
+  actionName?: unknown; // "action" conflicts with the action field
+  tests?: unknown;
   // vote
-  targetPlayerId?: string;
+  targetPlayerId?: unknown;
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+/** Deep-copy JSON-like data, rewriting every string value/key equal to `oldId`. */
+function replaceIdDeep<T>(value: T, oldId: string, newId: string): T {
+  if (typeof value === "string") return (value === oldId ? newId : value) as T;
+  if (Array.isArray(value)) return value.map((item) => replaceIdDeep(item, oldId, newId)) as T;
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      out[key === oldId ? newId : key] = replaceIdDeep(item, oldId, newId);
+    }
+    return out as T;
+  }
+  return value;
 }
 
 interface PhaseHistoryEntry {
@@ -163,21 +183,39 @@ export default class MedicalStoryGame extends BaseGame {
    */
   private lastSync: { type: string; payload: unknown } | null = null;
 
+  /**
+   * GX-08: oldSessionId → newSessionId for players who refreshed this round.
+   * Other phones still hold the old id from earlier broadcasts (role-vote
+   * player list, voting submissions), so votes naming it are re-targeted.
+   */
+  private idAliases = new Map<string, string>();
+
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
   protected override async onLoad(): Promise<void> {
+    // GX-06: never reset `score` here — the room keeps cumulative playlist
+    // scores and resets them itself when a fresh session starts.
     for (const p of this.room.state.players.values()) {
-      p.score = 0;
       p.isReady = false;
       p.isEliminated = false;
     }
   }
 
   protected override async runRound(roundNum: number): Promise<void> {
+    // GX-03/GX-05: reset per-round state synchronously, before any await —
+    // practice-round points must not be added to round 1, and a sync must
+    // never replay the previous round.
+    this.pendingScores.clear();
+    this.round = null;
+    this.lastSync = null;
+    this.idAliases.clear();
+
     const players = this._activePlayers();
 
     if (players.length < 3) {
-      this.broadcast("round_skipped", { reason: "Not enough connected players (need 3+)" });
+      const payload = { reason: "Not enough connected players (need 3+)" };
+      this.lastSync = { type: "round_skipped", payload };
+      this.broadcast("round_skipped", payload);
       return;
     }
 
@@ -214,7 +252,7 @@ export default class MedicalStoryGame extends BaseGame {
     // Tally or assign randomly if not enough votes
     let roles: Map<string, Role>;
     const roleVotePlayerIds = this._currentRoundPlayerIds();
-    const rolesRng = seededRng(stringSeed(`${this.room.state.roomCode}:${roundNum}:roles`));
+    const rolesRng = seededRng(stringSeed(`${this.seedPrefix}:${this.roundSeedKey(roundNum)}:roles`));
     if (this.round.roleVotes.size > 0) {
       roles = tallyRoleVotes(this.round.roleVotes, roleVotePlayerIds, rolesRng);
     } else {
@@ -333,14 +371,14 @@ export default class MedicalStoryGame extends BaseGame {
         this.pendingScores.set(id, (this.pendingScores.get(id) ?? 0) + pts);
       }
 
-      // S48: computePhasePoints awards all tied first-place players, but the
-      // broadcast previously exposed only results[0] as phaseWinner, so the TV
-      // showed a single winner while several players earned win points. Send
-      // the full tied-winner set (phaseWinners); keep phaseWinner as a
-      // deterministic representative for clients that read the single field.
+      // S48 / G43-1: computePhasePoints awards all tied first-place players,
+      // so clients render the full tied-winner set (phaseWinners); phaseWinner
+      // stays as a deterministic representative for the story recap. With no
+      // votes at all there is no winner — results[0] used to be shown as a
+      // zero-vote "winner".
       const maxVotes = results.length > 0 ? results[0].voteCount : 0;
       const tiedWinners = maxVotes > 0 ? results.filter((r) => r.voteCount === maxVotes) : [];
-      const winner = tiedWinners.length > 0 ? tiedWinners[0] : (results.length > 0 ? results[0] : null);
+      const winner = tiedWinners[0] ?? null;
       this.round.phaseWinners.set(phase, winner);
       this.round.history.push({ phase, winner });
 
@@ -407,7 +445,7 @@ export default class MedicalStoryGame extends BaseGame {
 
   override handleInput(client: Client, data: unknown): void {
     const input = data as MedicalStoryInput;
-    if (!input || !input.action) return;
+    if (!input || typeof input.action !== "string") return;
 
     switch (input.action) {
       case "ms_role_vote":
@@ -439,19 +477,48 @@ export default class MedicalStoryGame extends BaseGame {
     this.roundPlayerIds = [];
     this.pendingScores.clear();
     this.lastSync = null;
+    this.idAliases.clear();
   }
 
   /**
-   * M21 (theme #1): re-send the most recent phase broadcast so a client that
-   * refreshed mid-round resumes the right phase instead of sitting on
-   * "waiting" (the audit's top user complaint for this game).
+   * M21 / GX-02: re-send the most recent phase broadcast (an idempotent,
+   * display-safe snapshot with absolute timers) so a phone or TV that
+   * refreshed mid-round resumes the right phase. Phones additionally get
+   * their own "already voted / submitted" acknowledgements so a refresh
+   * doesn't invite a rejected second attempt.
    */
   override sendRoundStateSync(client: Client): void {
     if (this.room.state.phase !== "in_round" || !this.lastSync) return;
     client.send(this.lastSync.type, this.lastSync.payload);
+    if (this.isViewScreenClient(client)) return;
+
+    const rd = this.round;
+    if (!rd) return;
+    const id = client.sessionId;
+    switch (this.lastSync.type) {
+      case "ms_role_phase":
+        if (rd.roleVotes.has(id)) client.send("ms_role_vote_ack", {});
+        break;
+      case "ms_submission_phase":
+        if (rd.submittedPlayers.has(id)) client.send("ms_submit_ack", { accepted: true });
+        break;
+      case "ms_voting_phase":
+        if (rd.votedPlayers.has(id)) client.send("ms_vote_ack", { targetPlayerId: rd.phaseVotes.get(id) ?? null });
+        break;
+      default:
+        break;
+    }
   }
 
   override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
+    // GX-08: keep cached broadcast payloads and vote targets pointing at the
+    // live session id (they still carried the pre-refresh one).
+    for (const [from, to] of this.idAliases) {
+      if (to === oldId) this.idAliases.set(from, newId);
+    }
+    this.idAliases.set(oldId, newId);
+    if (this.lastSync) this.lastSync = replaceIdDeep(this.lastSync, oldId, newId);
+
     this.roundPlayerIds = this._replacePlayerId(this.roundPlayerIds, oldId, newId);
     this.expectedRoleVotePlayerIds = this._replacePlayerId(this.expectedRoleVotePlayerIds, oldId, newId);
     this.expectedSubmissionPlayerIds = this._replacePlayerId(this.expectedSubmissionPlayerIds, oldId, newId);
@@ -687,21 +754,21 @@ export default class MedicalStoryGame extends BaseGame {
   private _handleRoleVote(client: Client, input: MedicalStoryInput): void {
     const rd = this.round;
     if (!rd || !this.roleVoteResolve) return;
-    if (!input.patient || !input.doctor || !input.nurse) return;
+    // GX-08: the voter's player list may predate another player's refresh.
+    const patient = this._resolveId(asString(input.patient));
+    const doctor = this._resolveId(asString(input.doctor));
+    const nurse = this._resolveId(asString(input.nurse));
+    if (!patient || !doctor || !nurse) return;
 
     // Validate that voted players exist
-    if (!this.expectedRoleVotePlayerIds.includes(input.patient)) return;
-    if (!this.expectedRoleVotePlayerIds.includes(input.doctor)) return;
-    if (!this.expectedRoleVotePlayerIds.includes(input.nurse)) return;
+    if (!this.expectedRoleVotePlayerIds.includes(patient)) return;
+    if (!this.expectedRoleVotePlayerIds.includes(doctor)) return;
+    if (!this.expectedRoleVotePlayerIds.includes(nurse)) return;
 
     // All three must be different
-    if (input.patient === input.doctor || input.patient === input.nurse || input.doctor === input.nurse) return;
+    if (patient === doctor || patient === nurse || doctor === nurse) return;
 
-    rd.roleVotes.set(client.sessionId, {
-      patient: input.patient,
-      doctor: input.doctor,
-      nurse: input.nurse,
-    });
+    rd.roleVotes.set(client.sessionId, { patient, doctor, nurse });
 
     this._checkRoleVotesComplete(this.expectedRoleVotePlayerIds);
   }
@@ -728,7 +795,7 @@ export default class MedicalStoryGame extends BaseGame {
       return;
     }
 
-    const text = normalizeSubmission(input.text ?? "");
+    const text = normalizeSubmission(asString(input.text) ?? "");
     if (!text) {
       this.send(client.sessionId, "ms_submit_ack", {
         accepted: false,
@@ -740,31 +807,36 @@ export default class MedicalStoryGame extends BaseGame {
     const submission: Submission = { playerId: client.sessionId, text };
 
     // Validate body part for complaint phase
+    const bodyPart = asString(input.bodyPart);
     if (rd.currentPhase === "complaint") {
-      if (!input.bodyPart || !isValidBodyPart(input.bodyPart)) {
+      if (!bodyPart || !isValidBodyPart(bodyPart)) {
         this.send(client.sessionId, "ms_submit_ack", {
           accepted: false,
           reason: "Choose a valid body part before submitting.",
         });
         return;
       }
-      submission.bodyPart = input.bodyPart;
+      submission.bodyPart = bodyPart;
     }
 
     if (rd.currentPhase === "diagnosis") {
-      submission.tests = normalizeFunnyTests(input.tests ?? []);
+      const tests = Array.isArray(input.tests)
+        ? input.tests.filter((test): test is string => typeof test === "string")
+        : [];
+      submission.tests = normalizeFunnyTests(tests);
     }
 
     // Validate action for procedure phase
+    const actionName = asString(input.actionName);
     if (rd.currentPhase === "procedure") {
-      if (!input.actionName || !isValidAction(input.actionName)) {
+      if (!actionName || !isValidAction(actionName)) {
         this.send(client.sessionId, "ms_submit_ack", {
           accepted: false,
           reason: "Choose a valid action before submitting.",
         });
         return;
       }
-      submission.action = input.actionName;
+      submission.action = actionName;
     }
 
     rd.submissions.set(client.sessionId, submission);
@@ -782,7 +854,8 @@ export default class MedicalStoryGame extends BaseGame {
     // Already voted
     if (rd.votedPlayers.has(client.sessionId)) return;
 
-    const targetId = input.targetPlayerId;
+    // GX-08: the voting list may predate the author's refresh.
+    const targetId = this._resolveId(asString(input.targetPlayerId));
     if (!targetId) return;
 
     // Can't vote for yourself
@@ -794,7 +867,7 @@ export default class MedicalStoryGame extends BaseGame {
     rd.phaseVotes.set(client.sessionId, targetId);
     rd.votedPlayers.add(client.sessionId);
 
-    this.send(client.sessionId, "ms_vote_ack", {});
+    this.send(client.sessionId, "ms_vote_ack", { targetPlayerId: targetId });
 
     this._checkVotesComplete(this.expectedVotingPlayerIds);
   }
@@ -880,6 +953,16 @@ export default class MedicalStoryGame extends BaseGame {
     return [...this.room.state.players.values()].filter(
       (p) => this.isPlayerActive(p),
     );
+  }
+
+  /** Map a possibly stale (pre-refresh) session id to the live one. */
+  private _resolveId(id: string | undefined): string | undefined {
+    if (!id) return undefined;
+    let current = id;
+    for (let hops = 0; hops < 8 && this.idAliases.has(current); hops++) {
+      current = this.idAliases.get(current)!;
+    }
+    return current;
   }
 
   private _waitBlockingPlayerIds(playerIds: Iterable<string>): string[] {

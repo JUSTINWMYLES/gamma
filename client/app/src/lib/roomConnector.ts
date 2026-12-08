@@ -8,7 +8,13 @@ import type { Room } from "colyseus.js";
 import { Capacitor } from "@capacitor/core";
 import { Preferences } from "@capacitor/preferences";
 import type { RoomState, ClientRole } from "../../../shared/types";
-import { joinRoom, createRoom, joinAsViewer } from "../../../shared/colyseusClient";
+import {
+  joinRoom,
+  createRoom,
+  joinAsViewer,
+  reconnectRoom,
+  JoinAbortedError,
+} from "../../../shared/colyseusClient";
 import {
   DEFAULT_ICON_BG,
   parseIconDesign,
@@ -26,7 +32,16 @@ export interface SessionInfo {
   /** Client-side role (Q7). `"viewer"` maps to the wire role `"view_screen"`
    * via `toWireRole` in client/shared/types.ts. */
   role: ClientRole;
+  /** Colyseus reconnection token of the last live connection (CLI-03). */
+  reconnectionToken?: string;
 }
+
+/** Close codes sent by the server (mirrors server/src/rooms/GammaRoom.ts). */
+export const CLOSE_CODE_SESSION_REPLACED = 4008;
+export const CLOSE_CODE_KICKED = 4010;
+
+/** Why a room connection ended, as seen by the app shell. */
+export type LeaveReason = "kicked" | "replaced" | "dropped";
 
 export interface SavedPlayerProfile {
   name: string;
@@ -34,7 +49,8 @@ export interface SavedPlayerProfile {
 }
 
 function sanitizePlayerName(name: string): string {
-  return name.trim().slice(0, MAX_PLAYER_NAME_LENGTH);
+  // Code-point aware so emoji are never split (mirrors the server, SRV-24).
+  return Array.from(name.trim()).slice(0, MAX_PLAYER_NAME_LENGTH).join("").trim();
 }
 
 function normalizePlayerDrawing(raw: string | null | undefined): string {
@@ -167,7 +183,7 @@ export function applySavedPlayerDrawingToRoom(room: Room<RoomState>): boolean {
 }
 
 export function describeError(e: unknown): string {
-  if (e instanceof Error) return e.message;
+  if (e instanceof Error) return e.message || "Something went wrong.";
 
   if (typeof e === "object" && e !== null) {
     const maybeEvent = e as { type?: string; message?: unknown; constructor?: { name?: string } };
@@ -191,24 +207,38 @@ export function wireRoom(
   r: Room<RoomState>,
   callbacks: {
     onStateChange: (state: RoomState, phase: string) => void;
-    onError: (error: string) => void;
-    onLeave: (error: string, wasKicked: boolean) => void;
+    /** A non-fatal message from the server (e.g. "Waiting for 2 players"). */
+    onServerMessage: (message: string) => void;
+    onLeave: (message: string, reason: LeaveReason) => void;
   },
 ): () => void {
   r.onStateChange((s) => {
     callbacks.onStateChange(s, s.phase);
   });
 
+  // Room-level "error" messages are informational (start blocked, game not
+  // available…). They used to have no listener at all.
+  r.onMessage("error", (payload: { message?: unknown } | undefined) => {
+    if (typeof payload?.message === "string") callbacks.onServerMessage(payload.message);
+  });
+  // The close code drives the outcome; these just avoid "not registered" noise.
+  r.onMessage("kicked", () => {});
+  r.onMessage("session_replaced", () => {});
+
+  // CLI-23: transport errors are always followed by onLeave, which decides
+  // whether to reconnect; logging here avoids a misleading
+  // "Server error undefined: unknown" overlay racing the reconnect.
   r.onError((code: number, msg?: string) => {
-    const error = `Server error ${code}: ${msg ?? "unknown"}`;
-    callbacks.onError(error);
+    console.warn(`[gamma] room error ${code ?? "?"}: ${msg ?? "connection error"}`);
   });
 
   r.onLeave((code: number) => {
-    if (code === 4001) {
-      callbacks.onLeave("You were kicked from the room by the host.", true);
+    if (code === CLOSE_CODE_KICKED) {
+      callbacks.onLeave("You were removed from the room by the host.", "kicked");
+    } else if (code === CLOSE_CODE_SESSION_REPLACED) {
+      callbacks.onLeave("You're now playing from another tab or device.", "replaced");
     } else {
-      callbacks.onLeave("Disconnected from server.", false);
+      callbacks.onLeave("Lost connection to the game server.", "dropped");
     }
   });
 
@@ -217,21 +247,63 @@ export function wireRoom(
   };
 }
 
+/**
+ * CLI-01: the join promise resolves before the first state patch arrives,
+ * so `room.state.roomCode`/`phase` are still defaults at that point (which
+ * meant the host's session was never saved). Wait for real state.
+ */
+export function waitForFirstState(r: Room<RoomState>, timeoutMs = 6000): Promise<RoomState> {
+  return new Promise((resolve, reject) => {
+    if (r.state?.roomCode) {
+      resolve(r.state);
+      return;
+    }
+    const timer = setTimeout(() => {
+      reject(new Error("Timed out waiting for the room to respond."));
+    }, timeoutMs);
+    r.onStateChange.once((s) => {
+      clearTimeout(timer);
+      resolve(s);
+    });
+  });
+}
+
+/** Errors after which retrying a reconnect is pointless. */
+export function isFatalJoinError(e: unknown): boolean {
+  if (e instanceof JoinAbortedError) return /cancelled/i.test(e.message);
+  const code = (e as { code?: unknown })?.code;
+  if (typeof code === "number" && [4002, 4004, 4006, 4009, CLOSE_CODE_KICKED, 4011].includes(code)) return true;
+  const message = describeError(e);
+  return /not found|removed from this room|already taken|in progress/i.test(message);
+}
+
+export { JoinAbortedError };
+
 export async function viewerJoinRoom(
   roomCode: string,
+  signal?: AbortSignal,
 ): Promise<Room<RoomState>> {
-  return joinAsViewer(roomCode);
+  return joinAsViewer(roomCode, signal) as Promise<Room<RoomState>>;
 }
 
 export async function onJoin(
   roomCode: string,
   name: string,
+  signal?: AbortSignal,
 ): Promise<Room<RoomState>> {
-  return joinRoom(roomCode, name);
+  return joinRoom(roomCode, name, signal) as Promise<Room<RoomState>>;
 }
 
 export async function onHost(
   name: string,
+  signal?: AbortSignal,
 ): Promise<Room<RoomState>> {
-  return createRoom(name);
+  return createRoom(name, signal) as Promise<Room<RoomState>>;
+}
+
+export async function onReconnect(
+  reconnectionToken: string,
+  signal?: AbortSignal,
+): Promise<Room<RoomState>> {
+  return reconnectRoom(reconnectionToken, signal) as Promise<Room<RoomState>>;
 }
