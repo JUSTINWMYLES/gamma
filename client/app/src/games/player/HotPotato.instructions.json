@@ -9,7 +9,7 @@
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
         "fontClass": "font-black",
-        "icon": "🥔"
+        "icon": "mark-hot-potato"
       },
       {
         "heading": "Pass It!",
@@ -18,7 +18,7 @@
         "headingColor": "text-orange-300",
         "bodyColor": "text-orange-100",
         "fontClass": "font-bold",
-        "icon": "📲"
+        "icon": "pass"
       },
       {
         "heading": "Accept It!",
@@ -27,7 +27,7 @@
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
         "fontClass": "font-bold",
-        "icon": "👆"
+        "icon": "tap"
       },
       {
         "heading": "Boom!",
@@ -36,7 +36,7 @@
         "headingColor": "text-red-400",
         "bodyColor": "text-red-100",
         "fontClass": "font-black",
-        "icon": "💥"
+        "icon": "boom"
       },
       {
         "heading": "Vote on Delays",
@@ -45,7 +45,7 @@
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-100",
         "fontClass": "font-bold",
-        "icon": "🗳️"
+        "icon": "vote"
       }
     ]
   }

@@ -13,6 +13,7 @@
   import { getViewerGameLoader, type ViewerGameComponent } from "../../games/viewer/registry";
   import BracketTV from "../../games/viewer/BracketTV.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import Icon from "../../components/Icon.svelte";
 
   export let room: Room;
   export let state: RoomState;
@@ -422,7 +423,7 @@
             <span class="flex-1 text-sm truncate">{p.name}</span>
             <span class="text-xs font-mono text-app-secondary">{p.score}</span>
             {#if p.isEliminated}
-              <span class="text-red-400 text-xs">✕</span>
+              <Icon name="close" size="0.9rem" label="Out" />
             {/if}
           </li>
         {/each}

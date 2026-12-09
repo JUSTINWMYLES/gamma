@@ -42,8 +42,13 @@ Session persistence: `App.svelte` saves the session (incl. the Colyseus reconnec
 | `lib/permissions.ts` | Mic stream caching for games (`cacheMicStream`, `getCachedMicStream`, `releaseMicStream`) + iOS motion permission tracking. The lobby consent only obtains the permission and stops its stream. |
 | `lib/deviceLockdown.ts` | Installed at startup via `main.ts`; blocks pinch-zoom only during gameplay (`setZoomLock`), pull-to-refresh and shake-to-undo; keeps the screen awake |
 | `lib/roomConnector.ts` | Join/host/reconnect wiring, `waitForFirstState`, close-code handling |
-| `lib/joinUrl.ts` | TV join link / QR (`?join=CODE`) |
-| `lib/gameCardThemes.ts` | Per-game card + detail theme colours |
+| `lib/joinUrl.ts` | Join link / QR (`?join=CODE`); inside the native app the public URL is derived from the game server, never the WebView's `localhost` origin |
+| `lib/native.ts` | Capacitor shell integration, all no-ops on the web: `isNativeApp`, Android back-button stack (`pushBackHandler`: newest handler first, return `true` to consume), join deep links (`onJoinLink`), `onAppResume`, `hideSplash`, `syncSystemBars`, `setPortraitLock`, `shareInvite`, `getAppVersion`. See `docs/mobile/README.md` |
+| `lib/haptics.ts` | `vibrate(pattern)` for games (full on/off patterns natively) + semantic `tapHaptic` / `successHaptic` / `errorHaptic` / `impactHaptic`. `main.ts` adds a native tap tick to every `.btn`, `.icon-btn`, `.tile-btn`, `[data-haptic]` (opt out with `data-no-haptic`) |
+| `lib/icons.ts` | The custom icon set that replaces interface emoji: one shared sticker palette, each icon drawn as SVG shapes on a 24-unit grid. Render with `components/Icon.svelte` (`mono` for one colour on a coloured button, `onLight` on a surface that stays light) or `components/IconTile.svelte` (pastel tile). `icons.test.ts` checks every slide icon and game mark |
+| `lib/gameMarks.ts` | `gameMark(gameId)`: each game's icon, `mark-<slug>` in `icons.ts` (start-screen ribbon, first instruction slide) |
+| `lib/roomSetupChips.ts` | Icon + label chips for the room-setup answers (phone and TV lobbies) |
+| `lib/gameCardThemes.ts` | Per-game card, detail and TV-lobby theme: accent plus two art backdrops, `bg` (dark mode) and `bgLight` (light mode). Set them as `--art-bg` / `--art-bg-light` and switch on `.light`. The animated art itself is `components/GameCardArt.svelte`; follow the rules in its header (keep the ⓘ / Back corners clear, text ≥ 9 units, animate transform/opacity only, pivot on a translated `<g>`) |
 | `lib/countdown.ts` | Clock-skew-tolerant countdowns |
 | `stores/theme.ts` | Svelte writable store for light/dark theme; persists to `localStorage` |
 
@@ -58,11 +63,26 @@ Use the component classes in `global.css` before hand-rolling styles: `.btn` +
 `.btn-primary|secondary|ghost|danger|success|warning` (`.btn-sm|lg|block`),
 `.icon-btn` (44 px; `.icon-btn-sm` keeps a 44 px hit area), `.panel`, `.field`,
 `.field-label`, `.form-error`, `.chip`, `.eyebrow`, `.spinner`, `.wordmark`.
+2026-12 party refresh additions: solid buttons are tactile (they sit on a
+darker `--btn-edge` and sink when pressed); `.panel` draws a gradient hairline
+in `::before` (don't reuse `::before` on a panel); `.tile-btn` (+ `.tile-pop`,
+`.tile-teal`, `.tile-surface`, with `.tile-icon/.tile-title/.tile-sub/.tile-chevron`)
+for big home-screen actions; `.display-title` (Bebas, with a `.pop` gradient
+word); `.dots-loader`; `.animate-pop-in`, `.animate-shake`. Party colours are
+`--pop-pink|teal|yellow|orange|lime`. White text only goes on the AA-checked
+`--tile-pop-gradient` / `--tile-teal-gradient`; `--pop-gradient` is for large
+gradient text. Component `<style>` blocks use `var(--font-display)`
+(`theme()` only works in `global.css`). On phones `Modal` is a bottom sheet.
 Shared building blocks: `components/Modal.svelte` (accessible dialog — use it
 for every overlay/confirm), `StatusPanel.svelte`, `ToastHost.svelte` +
-`stores/toast.ts`, `StandingsList.svelte` (phone), `TvStandings.svelte` (TV).
+`stores/toast.ts`, `StandingsList.svelte` (phone), `TvStandings.svelte` (TV),
+`Confetti.svelte` (one-shot win burst), `GameMarquee.svelte` (start screen).
 TV screens size type/spacing in `vh`/`clamp()` so they fit 1280×720.
 Interactive targets are ≥ 44 px; text meets WCAG AA in both themes.
+Menus, lobby, setup, results and instruction slides use `Icon` / `IconTile`
+from `lib/icons.ts`, not emoji; add a new icon there rather than an emoji.
+Each slide's `icon` in `*.instructions.json` is an icon name (unknown values
+still render as text). In-game screens still use emoji for now.
 
 ## THEMING / COLORS (C12)
 - All neutral surfaces/text/borders MUST use the semantic `*-app-*` utilities from `global.css` (`bg-app-surface`, `text-app-muted`, `border-app`, …) — never hardcoded Tailwind gray/slate/zinc shades. Light mode is correct by construction this way.

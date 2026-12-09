@@ -31,7 +31,7 @@
     </h2>
   </div>
 
-  <div class="panel w-full max-w-xs p-6 text-center animate-rise-in" style="animation-delay: 80ms">
+  <div class="panel w-full max-w-xs p-6 text-center animate-pop-in" style="animation-delay: 80ms">
     <p class="eyebrow">Your score</p>
     <p class="score wordmark">{me?.score ?? 0}</p>
     {#if me?.isEliminated}
@@ -55,7 +55,7 @@
     font-size: 4.5rem;
     line-height: 1;
     margin-top: 0.25rem;
-    background-image: var(--brand-gradient);
+    background-image: var(--pop-gradient);
     -webkit-background-clip: text;
     background-clip: text;
     color: transparent;

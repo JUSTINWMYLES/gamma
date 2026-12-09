@@ -9,7 +9,7 @@
         "headingColor": "text-cyan-300",
         "bodyColor": "text-cyan-100",
         "fontClass": "font-black",
-        "icon": "🔤"
+        "icon": "mark-word-build"
       },
       {
         "heading": "Teams!",
@@ -18,7 +18,7 @@
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
         "fontClass": "font-bold",
-        "icon": "👥"
+        "icon": "team"
       },
       {
         "heading": "Arrange and Build",
@@ -27,7 +27,7 @@
         "headingColor": "text-green-300",
         "bodyColor": "text-green-100",
         "fontClass": "font-bold",
-        "icon": "📱"
+        "icon": "phone"
       },
       {
         "heading": "Lock It In!",
@@ -36,7 +36,7 @@
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-100",
         "fontClass": "font-black",
-        "icon": "✅"
+        "icon": "check"
       },
       {
         "heading": "Fastest Wins!",
@@ -45,7 +45,7 @@
         "headingColor": "text-rose-300",
         "bodyColor": "text-rose-100",
         "fontClass": "font-bold",
-        "icon": "⏱️"
+        "icon": "timer"
       }
     ]
   }

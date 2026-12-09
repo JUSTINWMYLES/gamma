@@ -12,6 +12,7 @@
   import { GAME_REGISTRY, getGameUnavailableReason } from "../../../shared/types";
   import { createEventDispatcher } from "svelte";
   import GameCardArt from "./GameCardArt.svelte";
+  import Icon from "./Icon.svelte";
   import { getGameCardTheme } from "../lib/gameCardThemes";
 
   export let state: RoomState;
@@ -71,12 +72,12 @@
         aria-describedby={unavailable ? `game-card-why-${game.id}` : undefined}
         on:click={() => handleSelect(game, unavailable)}
       >
-        <span class="card-art" style="background: {theme.bg}">
+        <span class="card-art" style="--art-bg: {theme.bg}; --art-bg-light: {theme.bgLight}">
           <GameCardArt gameId={game.id} accent={theme.accent} />
           {#if unavailable}
             <span class="card-badge" id={`game-card-why-${game.id}`}>{unavailable}</span>
           {:else if selected}
-            <span class="card-badge card-badge-selected">✓ Selected</span>
+            <span class="card-badge card-badge-selected"><Icon name="check" mono />Selected</span>
           {/if}
         </span>
         <span class="card-footer">
@@ -159,6 +160,7 @@
 
   .card-art {
     position: relative;
+    background: var(--art-bg);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -182,7 +184,7 @@
     line-height: 1.25;
     backdrop-filter: blur(4px);
   }
-  .card-badge-selected { background: var(--accent-strong); }
+  .card-badge-selected { display: inline-flex; align-items: center; gap: 4px; background: var(--accent-strong); }
 
   .card-info-btn {
     position: absolute;
@@ -270,6 +272,7 @@
     box-shadow: var(--shadow-sm, 0 1px 3px rgba(22,20,31,0.08));
   }
   :global(.light) .card-footer { background: #ffffff; border-top-color: var(--border-default); }
+  :global(.light) .card-art { background: var(--art-bg-light); }
   :global(.light) .card-name { color: var(--text-primary); }
   :global(.light) .card-desc,
   :global(.light) .card-meta { color: var(--text-muted); }

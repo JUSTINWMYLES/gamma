@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-.PHONY: install dev dev-server dev-client compose-up compose-down compose-logs build docker-build docker-push tts-api-test tts-worker-check tts-worker-test tts-health test test-unit test-e2e test-e2e-headed test-coverage smoke lint helm-lint helm-template helm-install-operator helm-uninstall-operator operator-manifests generate operator-build operator-test operator-docker-build operator-docker-push ios-build clean clean-deps help
+.PHONY: install dev dev-server dev-client compose-up compose-down compose-logs build docker-build docker-push tts-api-test tts-worker-check tts-worker-test tts-health test test-unit test-e2e test-e2e-headed test-coverage smoke lint helm-lint helm-template helm-install-operator helm-uninstall-operator operator-manifests generate operator-build operator-test operator-docker-build operator-docker-push ios-build mobile-assets mobile-sync android-debug clean clean-deps help
 
 # ── Variables ────────────────────────────────────────────────────────────────
 # D52/L3/INF-08: the release workflow pushes to ghcr.io/<repository owner>,
@@ -140,7 +140,9 @@ ios-build: ## Build a signed iOS .ipa for TestFlight (Mac + Xcode required)
 	npm ci
 	# VITE_MOBILE_BUILD (§8.8): phone build — exclude the viewer-only background
 	# music (~89 MB); only the phone-played SFX (whip_crack.wav) ships.
-	VITE_MOBILE_BUILD=1 npm run build --workspace=client/app
+	# The store app defaults to the hosted server (§6.1), same as the Android
+	# release workflow — without it the bundle has no baked-in server.
+	VITE_SERVER_URL=wss://gammagames.xyz VITE_MOBILE_BUILD=1 npm run build --workspace=client/app
 	cd mobile && npx cap sync ios
 	# INF-37: marketing version follows the release tag (v1.2.3 -> 1.2.3)
 	# instead of the script's 1.0.0 default; build number = commit count.
@@ -154,6 +156,19 @@ ios-build: ## Build a signed iOS .ipa for TestFlight (Mac + Xcode required)
 	@echo "Signed .ipa ready: mobile/ios/build/ipa/App.ipa"
 	@echo "Upload to the PRIVATE gamma-deploy repo (never the public repo):"
 	@echo "  gh release create $$VERSION mobile/ios/build/ipa/App.ipa mobile/ios/build/ipa/App.ipa.sha256 --repo JUSTINWMYLES/gamma-deploy --title \"iOS $$VERSION\" --notes \"Signed .ipa for TestFlight upload\""
+
+# ── Mobile (local development) ────────────────────────────────────────────────
+# docs/mobile/README.md covers toolchains, devices and deep links.
+mobile-assets: ## Regenerate app icons + splash screens (mobile/resources/icon-layers.mjs)
+	node mobile/scripts/generate-assets.mjs
+
+mobile-sync: ## Build the phone bundle and copy it into both native projects
+	VITE_SERVER_URL=$${VITE_SERVER_URL:-wss://gammagames.xyz} VITE_MOBILE_BUILD=1 npm run build --workspace=client/app
+	cd mobile && npx cap sync
+
+android-debug: mobile-sync ## Build a debug APK (JDK 21 + Android SDK required)
+	cd mobile/android && ./gradlew assembleDebug
+	@echo "APK: mobile/android/app/build/outputs/apk/debug/app-debug.apk"
 
 # ── Cleanup ───────────────────────────────────────────────────────────────────
 clean: ## Remove build artifacts (NOT dependencies — L10)

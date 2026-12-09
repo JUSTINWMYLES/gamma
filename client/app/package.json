@@ -13,9 +13,13 @@
   },
   "dependencies": {
     "@capacitor-community/keep-awake": "^8.0.1",
+    "@capacitor/app": "^8.1.2",
     "@capacitor/core": "^8.5.0",
     "@capacitor/haptics": "^8.0.2",
     "@capacitor/preferences": "^8.0.1",
+    "@capacitor/screen-orientation": "^8.0.2",
+    "@capacitor/share": "^8.0.3",
+    "@capacitor/splash-screen": "^8.0.2",
     "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
     "@fontsource/bebas-neue": "^5.3.1",
     "@types/three": "^0.183.1",

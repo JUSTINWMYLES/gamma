@@ -11,7 +11,9 @@
  *      set at build time; wss://gammagames.xyz in release builds).
  *   3. `import.meta.env.VITE_SERVER_URL`.
  *   4. `window.__GAMMA_CONFIG__.serverUrl` from the container's /config.js.
- *   5. Auto-derive from window.location (web only).
+ *   5. Native app: the hosted server (HOSTED_SERVER_URL). A WebView's own
+ *      origin (capacitor://localhost, https://localhost) is not a server.
+ *   6. Auto-derive from window.location (web only).
  * Steps 2–4 ignore localhost / in-cluster (`*.svc`) URLs, which a phone on
  * the LAN could never reach.
  *
@@ -36,6 +38,13 @@ const RECLAIM_KEY_STORAGE_KEY = "gamma-reclaim-key";
 
 /** Storage key for the user's custom server address (§6.2). */
 const SERVER_URL_STORAGE_KEY = "gamma-server-url";
+
+/**
+ * The centrally-hosted server the native app talks to by default (§6.1).
+ * Release builds also bake it in via VITE_SERVER_URL; this covers a native
+ * build made without it, which would otherwise derive "localhost".
+ */
+export const HOSTED_SERVER_URL = "wss://gammagames.xyz";
 
 // __SERVER_URL__ is replaced at build time by Vite only when VITE_SERVER_URL is set.
 declare const __SERVER_URL__: string | undefined;
@@ -179,6 +188,12 @@ function resolveServerUrl(): string {
     }
   }
 
+  // Native app with nothing configured: the hosted server, never the
+  // WebView's own localhost origin.
+  if (isNativePlatform()) {
+    return HOSTED_SERVER_URL;
+  }
+
   // Phase C: auto-derive from page origin so LAN/dev and public ingress both
   // work. In Kubernetes, the ingress exposes the Colyseus server under /ws.
   if (typeof window !== "undefined") {
@@ -252,6 +267,15 @@ export async function ensureResolved(): Promise<string> {
 /** The currently resolved server URL (resolves on first call). */
 export async function getServerUrl(): Promise<string> {
   return ensureResolved();
+}
+
+/**
+ * The server URL if it has already been resolved, else null. Synchronous, for
+ * UI that renders after a connection exists (e.g. the invite link inside the
+ * native app, whose own page origin is not a URL other phones can open).
+ */
+export function peekResolvedServerUrl(): string | null {
+  return _resolvedUrl;
 }
 
 /**

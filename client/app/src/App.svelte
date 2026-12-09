@@ -37,7 +37,14 @@
     type LeaveReason,
   } from "./lib/roomConnector";
   import { MusicManager, type TrackId } from "./lib/musicManager";
-  import { vibrate } from "./lib/haptics";
+  import { vibrate, errorHaptic, successHaptic } from "./lib/haptics";
+  import {
+    pushBackHandler,
+    onJoinLink,
+    onAppResume,
+    syncSystemBars,
+    setPortraitLock,
+  } from "./lib/native";
   import { setZoomLock } from "./lib/deviceLockdown";
   import { prefetchPlayerGame } from "./games/player/registry";
   import { prefetchViewerGame } from "./games/viewer/registry";
@@ -77,6 +84,7 @@
   import PlayerRoundEnd from "./screens/player/RoundEndScreen.svelte";
   import PlayerScoreboard from "./screens/player/ScoreboardScreen.svelte";
   import PlayerGameOver from "./screens/player/GameOverScreen.svelte";
+  import Icon from "./components/Icon.svelte";
 
   // ── App state ─────────────────────────────────────────────────────
 
@@ -363,9 +371,13 @@
       playerView = "room";
       rememberActivePlayerSession(code, trimmedName);
       maybeApplySavedDrawing(r);
+      successHaptic();
       return true;
     } catch (e) {
-      if (!signal.aborted) joinError = describeError(e);
+      if (!signal.aborted) {
+        joinError = describeError(e);
+        errorHaptic();
+      }
       return false;
     } finally {
       if (!signal.aborted) joinBusy = false;
@@ -387,9 +399,13 @@
       // CLI-01: state is real now, so the host's session is actually saved.
       rememberActivePlayerSession(r.state.roomCode, trimmedName);
       maybeApplySavedDrawing(r);
+      successHaptic();
     } catch (e) {
       // CLI-24: stay on the host screen with the reason, instead of bouncing.
-      if (!signal.aborted) hostError = describeError(e);
+      if (!signal.aborted) {
+        hostError = describeError(e);
+        errorHaptic();
+      }
     } finally {
       if (!signal.aborted) hostBusy = false;
     }
@@ -450,6 +466,7 @@
   }
 
   function showFatalError(message: string) {
+    errorHaptic();
     cancelPendingConnection();
     cleanupRoomListeners?.();
     cleanupRoomListeners = null;
@@ -542,6 +559,70 @@
     }
   }
 
+  // ── Native shell (lib/native.ts — all no-ops on the web) ─────────
+
+  /**
+   * Android back button, after any open dialog has had its turn: step back
+   * through the app's own screens. In a room it asks before leaving; on the
+   * start screen it falls through and the app is minimised.
+   */
+  function handleAppBack(): boolean {
+    if (showServerSettings) { showServerSettings = false; return true; }
+    if (showLeaveConfirm) { showLeaveConfirm = false; return true; }
+    if (serverVersionError || error) { resetToRoleSelect(); return true; }
+    if (reconnecting) return true; // the panel's own "Give up" button decides
+    if (role === "player") {
+      if (inRoom) { showLeaveConfirm = true; return true; }
+      if (connecting) { resetToPlayerLanding(); return true; }
+      if (playerView === "join" || playerView === "host") {
+        cancelPendingConnection();
+        playerView = "landing";
+        joinError = "";
+        hostError = "";
+        return true;
+      }
+      resetToRoleSelect();
+      return true;
+    }
+    if (role === "viewer") {
+      if (inViewerRoom) { showLeaveConfirm = true; return true; }
+      resetToRoleSelect();
+      return true;
+    }
+    return false;
+  }
+
+  /** The app was opened from a join link (QR code, invite, gammaparty://). */
+  function handleJoinLink(code: string) {
+    if (state?.roomCode?.toUpperCase() === code && (inRoom || reconnecting)) return;
+    if (inRoom || reconnecting) {
+      showToast(`Leave room ${state?.roomCode ?? ""} first, then join ${code}.`, "info");
+      return;
+    }
+    cancelPendingConnection();
+    error = "";
+    joinError = "";
+    role = "player";
+    playerView = "join";
+    joinRoomCodePrefill = code;
+  }
+
+  /**
+   * Back from the background: if the OS closed the socket while the app was
+   * suspended and no close event has reached us yet, start the reconnect flow
+   * now instead of waiting for the next message to fail.
+   */
+  function handleAppResume() {
+    if (!room || leavingVoluntarily || reconnecting) return;
+    if (room.connection && !room.connection.isOpen) {
+      void handleRoomLeave("Connection lost.", "dropped");
+    }
+  }
+
+  const releaseBackHandler = pushBackHandler(handleAppBack);
+  const releaseJoinLinks = onJoinLink(handleJoinLink);
+  const releaseResume = onAppResume(handleAppResume);
+
   onMount(async () => {
     music.bind(musicAudio);
 
@@ -572,6 +653,9 @@
   });
 
   onDestroy(() => {
+    releaseBackHandler();
+    releaseJoinLinks();
+    releaseResume();
     clearTimeout(tvChromeTimer);
     window.removeEventListener("pointerdown", handleMusicInteraction);
     window.removeEventListener("keydown", handleMusicInteraction);
@@ -663,6 +747,11 @@
     if (role === "viewer") prefetchViewerGame(selectedGameId);
     else prefetchPlayerGame(selectedGameId);
   }
+
+  // Native: status-bar icons follow the app theme; phone controllers stay
+  // in portrait (tilt games read the sensors, not the screen rotation).
+  $: syncSystemBars($isDark);
+  $: setPortraitLock(role === "player");
 
   // CLI-19: pinch-zoom is blocked only while a phone is actually playing.
   $: setZoomLock(role === "player" && inRoom && (phase === "countdown" || phase === "in_round"));
@@ -871,7 +960,7 @@
 
         {#if showViewerAttributionBanner}
           <div class="flex-shrink-0 px-3 py-2 text-[11px] text-app-muted bg-app-overlay border-t border-app text-center">
-            <span aria-hidden="true">♪</span> {activeTrackAttribution.replace(/^Music:\s*/, "")}
+            <Icon name="music" size="1.1em" /> {activeTrackAttribution.replace(/^Music:\s*/, "")}
           </div>
         {/if}
       </div>

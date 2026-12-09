@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { PlayerState } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import Icon from "../../components/Icon.svelte";
+  import type { IconName } from "../../lib/icons";
   import { displayRank } from "../../lib/ranking";
   export let sortedPlayers: PlayerState[];
 
@@ -26,10 +28,10 @@
 
   // C5: colours follow the player's resolved RANK, not the visual slot, so
   // two players tied for first both get gold.
-  const PODIUM: Record<number, { bar: string; label: string; medal: string }> = {
-    1: { bar: "linear-gradient(180deg, #fde68a, #f59e0b)", label: "1st", medal: "🥇" },
-    2: { bar: "linear-gradient(180deg, #e5e7eb, #9ca3af)", label: "2nd", medal: "🥈" },
-    3: { bar: "linear-gradient(180deg, #fdba74, #c2410c)", label: "3rd", medal: "🥉" },
+  const PODIUM: Record<number, { bar: string; label: string; medal: IconName }> = {
+    1: { bar: "linear-gradient(180deg, #fde68a, #f59e0b)", label: "1st", medal: "medal-1" },
+    2: { bar: "linear-gradient(180deg, #e5e7eb, #9ca3af)", label: "2nd", medal: "medal-2" },
+    3: { bar: "linear-gradient(180deg, #fdba74, #c2410c)", label: "3rd", medal: "medal-3" },
   };
 </script>
 
@@ -60,7 +62,7 @@
           </div>
           <div class="podium-slot">
             <div class="podium-bar" style="height: {BAR_HEIGHT[rank] ?? 54}%; background: {style.bar};">
-              <span>{style.medal} {style.label}</span>
+              <span class="inline-flex items-center gap-1"><Icon name={style.medal} size="1.5em" onLight />{style.label}</span>
             </div>
           </div>
         </div>

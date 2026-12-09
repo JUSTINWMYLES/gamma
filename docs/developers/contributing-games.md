@@ -241,6 +241,7 @@ npm run dev
 - [ ] Entry added to game registry in the client (fields consistent with server statics)
 - [ ] Phone game controls updated in `client/app/src/`
 - [ ] View screen game rendering updated in `client/app/src/`
+- [ ] Instruction slides in `client/app/src/games/player/<Game>.instructions.json`, with icon names from `client/app/src/lib/icons.ts` (first slide: the game's `mark-<slug>`, drawn in `icons.ts`)
 - [ ] Unit tests in `server/tests/` covering non-trivial logic
 - [ ] `docs/registry/registry-<n>-<slug>.md` design doc created
 - [ ] `npm run build` clean, `npm run test` all passing

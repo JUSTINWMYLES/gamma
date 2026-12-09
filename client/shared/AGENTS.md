@@ -11,7 +11,8 @@ Server URL resolution (async, first match wins — see the file header):
 2. Build-time `__SERVER_URL__` define (only when `VITE_SERVER_URL` is set at build)
 3. `import.meta.env.VITE_SERVER_URL`
 4. `window.__GAMMA_CONFIG__?.serverUrl` — runtime injection via `/config.js` (container deployments)
-5. Auto-derive from the page origin (dev ports → `ws://hostname:2567`, otherwise `wss://hostname/ws`)
+5. Native app: `HOSTED_SERVER_URL` (`wss://gammagames.xyz`). A WebView's origin (`capacitor://localhost`, `https://localhost`) is never a server
+6. Web: auto-derive from the page origin (dev ports → `ws://hostname:2567`, otherwise `wss://hostname/ws`)
 
 Steps 2–4 ignore localhost / `*.svc` URLs that a phone on the LAN could never reach.
 `window.__GAMMA_CONFIG__.publicUrl` (optional) is the web URL TVs show in their join QR code.
@@ -25,6 +26,7 @@ joinAsViewer(code, signal?): Promise<Room>            // join as display (role: 
 reconnectRoom(reconnectionToken, signal?): Promise<Room>
 getReclaimKey(): Promise<string>                      // per-device secret sent as `reclaimKey`
 testServerConnection(url, timeoutMs?): Promise<boolean> // GET /health
+peekResolvedServerUrl(): string | null                // sync; null until resolved (native invite links)
 ```
 Joins are wrapped in `withConnectionTimeout` and accept an `AbortSignal`; a
 join that succeeds after a timeout/cancel is left immediately (no ghost

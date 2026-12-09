@@ -19,6 +19,8 @@
   export let game: GameMeta;
   export let accent: string = "#818cf8";
   export let artBg: string = "#050505";
+  /** Light-mode art background (falls back to the dark one). */
+  export let artBgLight: string = "";
   export let isHost: boolean = false;
   export let isSelected: boolean = false;
   export let unavailableReason: string | null = null;
@@ -48,7 +50,7 @@
     </button>
 
     <!-- Hero art area -->
-    <div class="detail-art" style="background: {artBg}">
+    <div class="detail-art" style="--art-bg: {artBg}; --art-bg-light: {artBgLight || artBg}">
       <GameCardArt gameId={game.id} {accent} />
     </div>
 
@@ -191,13 +193,15 @@
 
   .detail-art {
     width: 100%;
-    height: 160px;
+    /* The top strip keeps the art clear of the Back button. */
+    height: 184px;
     display: flex;
     align-items: center;
     justify-content: center;
     overflow: hidden;
     border-radius: 16px 16px 0 0;
-    padding: 16px;
+    padding: 48px 16px 10px;
+    background: var(--art-bg);
   }
 
   .detail-content {
@@ -363,7 +367,17 @@
   }
 
   :global(.light) .detail-art {
-    filter: brightness(1.8) saturate(0.7);
+    background: var(--art-bg-light);
+  }
+
+  /* The game accent is too light for text on white: title and tags go neutral. */
+  :global(.light) .detail-title {
+    color: var(--text-primary) !important;
+  }
+
+  :global(.light) .detail-tag {
+    color: var(--text-secondary) !important;
+    border-color: var(--border-default) !important;
   }
 
   :global(.light) .back-btn {

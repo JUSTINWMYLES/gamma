@@ -9,7 +9,7 @@
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
         "fontClass": "font-black",
-        "icon": "🏆"
+        "icon": "mark-tier-ranking"
       },
       {
         "heading": "Pick a Category",
@@ -18,7 +18,7 @@
         "headingColor": "text-indigo-300",
         "bodyColor": "text-indigo-100",
         "fontClass": "font-bold",
-        "icon": "🎲"
+        "icon": "dice"
       },
       {
         "heading": "Submit Your Entry",
@@ -27,7 +27,7 @@
         "headingColor": "text-teal-300",
         "bodyColor": "text-teal-100",
         "fontClass": "font-bold",
-        "icon": "✏️"
+        "icon": "pencil"
       },
       {
         "heading": "Tier Rank Everything",
@@ -36,7 +36,7 @@
         "headingColor": "text-rose-300",
         "bodyColor": "text-rose-100",
         "fontClass": "font-black",
-        "icon": "📊"
+        "icon": "chart"
       },
       {
         "heading": "Consensus Wins!",
@@ -45,7 +45,7 @@
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
         "fontClass": "font-bold",
-        "icon": "⭐"
+        "icon": "star"
       }
     ]
   }

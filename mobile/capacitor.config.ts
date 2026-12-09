@@ -25,10 +25,15 @@ import type { CapacitorConfig } from "@capacitor/cli";
 //     wss:// servers.
 const allowLanCleartext = process.env.GAMMA_MOBILE_ALLOW_CLEARTEXT === "1";
 
+/** Brand dark — `--bg-base` in client/app/src/global.css. */
+const BRAND_DARK = "#0c0b14";
+
 const config: CapacitorConfig = {
   appId: "com.gamma.party",
   appName: "Gamma Party",
   webDir: "../client/app/dist",
+  // WebView background before the first paint (no white flash on launch).
+  backgroundColor: BRAND_DARK,
   server: {
     // Bundled mode (default): the SPA ships inside the app. Do NOT set
     // server.url — remote-loading mode carries an App Store rejection risk.
@@ -39,9 +44,28 @@ const config: CapacitorConfig = {
     allowMixedContent: allowLanCleartext,
   },
   ios: {
-    // WKWebView only supports audio/mp4 recording; the app handles the
-    // codec fallback in client/app/src/lib/recorder.ts (§8.1).
-    contentInset: "always",
+    // Edge-to-edge, like Android (Capacitor 8 SystemBars) and the installed
+    // PWA: the page uses viewport-fit=cover and pads itself with
+    // env(safe-area-inset-*), so the scroll view must not add its own insets
+    // ("always" double-pads and makes every full-height screen scroll).
+    contentInset: "never",
+  },
+  plugins: {
+    SplashScreen: {
+      // The app hides the splash as soon as it has rendered (lib/native.ts);
+      // this is only a safety cap if the web bundle is slow to start.
+      launchAutoHide: true,
+      launchShowDuration: 2500,
+      launchFadeOutDuration: 250,
+      backgroundColor: BRAND_DARK,
+      showSpinner: false,
+    },
+    SystemBars: {
+      // Light status-bar icons on the dark launch background; the app then
+      // follows its own light/dark toggle (lib/native.ts → syncSystemBars).
+      style: "DARK",
+      insetsHandling: "css",
+    },
   },
 };
 

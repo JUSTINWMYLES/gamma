@@ -9,7 +9,7 @@
         "headingColor": "text-orange-300",
         "bodyColor": "text-orange-100",
         "fontClass": "font-black",
-        "icon": "🔥"
+        "icon": "mark-fire-match-blow-shake"
       },
       {
         "heading": "Strike the Match",
@@ -18,7 +18,7 @@
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
         "fontClass": "font-bold",
-        "icon": "🪵"
+        "icon": "match"
       },
       {
         "heading": "Blow and Shake",
@@ -27,7 +27,7 @@
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
         "fontClass": "font-bold",
-        "icon": "💨"
+        "icon": "wind"
       },
       {
         "heading": "Extinguish!",
@@ -36,7 +36,7 @@
         "headingColor": "text-blue-300",
         "bodyColor": "text-blue-100",
         "fontClass": "font-black",
-        "icon": "🧯"
+        "icon": "drop"
       }
     ]
   }

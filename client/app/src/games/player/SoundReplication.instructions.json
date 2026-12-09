@@ -9,7 +9,7 @@
         "headingColor": "text-purple-300",
         "bodyColor": "text-purple-100",
         "fontClass": "font-black",
-        "icon": "🔊"
+        "icon": "mark-sound-replication"
       },
       {
         "heading": "Listen Up!",
@@ -18,7 +18,7 @@
         "headingColor": "text-cyan-300",
         "bodyColor": "text-cyan-100",
         "fontClass": "font-bold",
-        "icon": "👂"
+        "icon": "speaker"
       },
       {
         "heading": "Your Turn to Record",
@@ -27,7 +27,7 @@
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
         "fontClass": "font-bold",
-        "icon": "🎤"
+        "icon": "mic"
       },
       {
         "heading": "Get Scored!",
@@ -36,7 +36,7 @@
         "headingColor": "text-emerald-300",
         "bodyColor": "text-emerald-100",
         "fontClass": "font-black",
-        "icon": "📊"
+        "icon": "chart"
       }
     ]
   }

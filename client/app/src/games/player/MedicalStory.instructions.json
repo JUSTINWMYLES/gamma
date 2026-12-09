@@ -9,7 +9,7 @@
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
         "fontClass": "font-black",
-        "icon": "🚑"
+        "icon": "mark-medical-story"
       },
       {
         "heading": "Assign Roles",
@@ -18,7 +18,7 @@
         "headingColor": "text-blue-300",
         "bodyColor": "text-blue-100",
         "fontClass": "font-bold",
-        "icon": "🏥"
+        "icon": "team"
       },
       {
         "heading": "Four Rounds of Chaos",
@@ -27,7 +27,7 @@
         "headingColor": "text-emerald-300",
         "bodyColor": "text-emerald-100",
         "fontClass": "font-bold",
-        "icon": "🩺"
+        "icon": "stethoscope"
       },
       {
         "heading": "Vote for the Funniest",
@@ -36,7 +36,7 @@
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
         "fontClass": "font-bold",
-        "icon": "🗳️"
+        "icon": "vote"
       },
       {
         "heading": "The Best Doctor Wins!",
@@ -45,7 +45,7 @@
         "headingColor": "text-fuchsia-300",
         "bodyColor": "text-fuchsia-100",
         "fontClass": "font-black",
-        "icon": "🏆"
+        "icon": "trophy"
       }
     ]
   }

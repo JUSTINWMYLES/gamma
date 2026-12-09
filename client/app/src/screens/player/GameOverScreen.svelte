@@ -2,7 +2,12 @@
   import type { Room } from "colyseus.js";
   import type { RoomState, PlayerState } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import Icon from "../../components/Icon.svelte";
+  import IconTile from "../../components/IconTile.svelte";
   import StandingsList from "../../components/StandingsList.svelte";
+  import Confetti from "../../components/Confetti.svelte";
+  import { onMount } from "svelte";
+  import { successHaptic } from "../../lib/haptics";
   import { rankOf } from "../../lib/ranking";
   export let room: Room;
   export let state: RoomState;
@@ -22,18 +27,29 @@
   $: myRank = rankOf(sortedPlayers, me?.id);
   $: hasMoreInPlaylist = (state.gameQueue?.length ?? 0) > 0 && (state.queueIndex ?? 0) < (state.gameQueue?.length ?? 0) - 1;
 
+  // Celebrate once, on arrival, if this phone won or shares the win.
+  let celebrate = false;
+  onMount(() => {
+    if (isWinner || (isTopTie && iAmTopScorer)) {
+      celebrate = true;
+      successHaptic();
+    }
+  });
+
   function playAgain() {
     room.send("play_again", {});
   }
 </script>
 
+{#if celebrate}<Confetti />{/if}
+
 <div class="relative z-10 flex flex-1 flex-col items-center gap-6 overflow-y-auto p-6 pb-[calc(env(safe-area-inset-bottom)+1.5rem)]" data-testid="phone-game-over">
-  <div class="text-center animate-rise-in">
+  <div class="hero panel w-full max-w-sm px-6 pb-6 pt-7 text-center animate-pop-in" class:is-win={isWinner || (isTopTie && iAmTopScorer)}>
     {#if isTopTie}
-      <p class="text-6xl" aria-hidden="true">🤝</p>
+      <div class="flex justify-center"><IconTile name="tie" size="5rem" /></div>
       <h1 class="mt-2 text-3xl font-extrabold tracking-tight text-app-primary">Tied for first!</h1>
       {#if iAmTopScorer}
-        <p class="mt-1 font-semibold text-app-accent">You're a co-winner 🎉</p>
+        <p class="mt-1 font-semibold text-app-accent">You're a co-winner <Icon name="party" size="1.2em" /></p>
       {:else}
         <p class="mt-2 flex flex-wrap items-center justify-center gap-1.5 text-app-muted">
           Co-winners:
@@ -41,8 +57,8 @@
         </p>
       {/if}
     {:else if isWinner}
-      <p class="trophy" aria-hidden="true">🏆</p>
-      <h1 class="mt-2 text-4xl font-extrabold tracking-tight text-gradient-brand">You win!</h1>
+      <div class="trophy"><IconTile name="trophy" size="6.5rem" /></div>
+      <h1 class="display-title mt-2 !text-[3.5rem]"><span class="pop">You win!</span></h1>
     {:else}
       <p class="eyebrow">Game over</p>
       <h1 class="mt-2 flex items-center justify-center gap-2 text-2xl font-extrabold text-app-primary">
@@ -50,8 +66,8 @@
         <span>{winner?.name ?? "?"} wins</span>
       </h1>
     {/if}
-    <p class="mt-2 text-lg font-bold text-app-secondary">
-      {me?.score ?? 0} pts{#if myRank > 0 && !isWinner} · finished #{myRank}{/if}
+    <p class="score-pill">
+      <span class="tabular-nums">{me?.score ?? 0}</span> pts{#if myRank > 0 && !isWinner}<span class="opacity-60"> · </span>finished #{myRank}{/if}
     </p>
   </div>
 
@@ -69,9 +85,28 @@
 </div>
 
 <style>
+  .hero.is-win {
+    background:
+      radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--pop-yellow) 22%, transparent), transparent 65%),
+      var(--bg-overlay);
+  }
+  .score-pill {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.25rem;
+    margin-top: 0.9rem;
+    padding: 0.4rem 0.95rem;
+    border-radius: 9999px;
+    font-weight: 800;
+    font-size: 1.05rem;
+    color: var(--text-primary);
+    background: var(--bg-surface-alt);
+    border: 1px solid var(--border-default);
+  }
   .trophy {
-    font-size: 4.5rem;
-    line-height: 1;
+    display: flex;
+    justify-content: center;
+    filter: drop-shadow(0 12px 24px rgba(255, 200, 60, 0.45));
     animation: trophy-pop 700ms cubic-bezier(0.2, 0.8, 0.2, 1.4) both;
   }
   @keyframes trophy-pop {

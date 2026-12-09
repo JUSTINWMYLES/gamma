@@ -45,7 +45,8 @@ export default class MyGame extends BaseGame {
 - TV: `client/app/src/games/viewer/MyGameTV.svelte`
 - Register lazy loaders in `client/app/src/games/player/registry.ts` and `games/viewer/registry.ts` (the GameScreens need no changes)
 - Add a theme to `client/app/src/lib/gameCardThemes.ts` for the lobby card
-- Add instruction JSON: `client/app/src/games/player/MyGame.instructions.json`
+- Add instruction JSON: `client/app/src/games/player/MyGame.instructions.json`; each slide's `icon` is an icon name from `client/app/src/lib/icons.ts`, and the first slide uses the game's mark
+- Draw the game's mark as `mark-<slug>` in `client/app/src/lib/icons.ts` (start-screen ribbon and first slide; `icons.test.ts` fails without it)
 
 ### 3. Test
 ```bash

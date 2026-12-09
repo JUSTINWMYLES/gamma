@@ -1,11 +1,11 @@
 # Gamma Mobile App — Implementation Plan (Android + iOS)
 
-**Status:** Draft for review — *not yet approved, nothing implemented.*
+**Status:** Partly implemented. The Capacitor shell, native plugins, icons and splash, deep links, back button, share sheet and CI build check are in the repo; store accounts, signing, App Links / Universal Links verification and device testing are still open. See [`mobile/README.md`](mobile/README.md) for how to build and what remains. The plan text below is kept as written.
 **Date:** 2026-08-09
 **Scope:** Turn the Gamma web client (Svelte 4 + Vite 5 SPA, Colyseus server) into native iOS + Android applications, end to end: architecture, repo changes, native configuration, CI/CD, store submission.
 **Prepared by:** Claude Code (research + repo audit; no code changed).
 
-> ⚠️ This document is a **plan only**. Phase 0 lists prerequisite changes to the existing repo (several are genuine bugs). No step in this document has been implemented yet.
+> ⚠️ This document was written as a **plan**. Phase 0 lists prerequisite changes to the existing repo (several are genuine bugs). For what has been built since, see the Status line above and [`mobile/README.md`](mobile/README.md).
 
 ---
 

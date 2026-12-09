@@ -9,7 +9,7 @@
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
         "fontClass": "font-black",
-        "icon": "🤠"
+        "icon": "mark-wanted-ad"
       },
       {
         "heading": "Create a Character",
@@ -18,7 +18,7 @@
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
         "fontClass": "font-bold",
-        "icon": "🖍️"
+        "icon": "pencil"
       },
       {
         "heading": "Swap the Outlaws",
@@ -27,7 +27,7 @@
         "headingColor": "text-yellow-200",
         "bodyColor": "text-yellow-100",
         "fontClass": "font-bold",
-        "icon": "🎯"
+        "icon": "target"
       },
       {
         "heading": "Fill In the Poster",
@@ -36,7 +36,7 @@
         "headingColor": "text-emerald-300",
         "bodyColor": "text-emerald-100",
         "fontClass": "font-bold",
-        "icon": "📜"
+        "icon": "poster"
       },
       {
         "heading": "Vote for the Best",
@@ -45,7 +45,7 @@
         "headingColor": "text-fuchsia-300",
         "bodyColor": "text-fuchsia-100",
         "fontClass": "font-black",
-        "icon": "🗳️"
+        "icon": "vote"
       }
     ]
   }

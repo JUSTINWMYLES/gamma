@@ -9,7 +9,7 @@
         "headingColor": "text-sky-300",
         "bodyColor": "text-sky-100",
         "fontClass": "font-black",
-        "icon": "📰"
+        "icon": "mark-news-broadcast"
       },
       {
         "heading": "Pitch The Headline",
@@ -18,7 +18,7 @@
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-100",
         "fontClass": "font-bold",
-        "icon": "✍️"
+        "icon": "pencil"
       },
       {
         "heading": "Swap Stories",
@@ -27,7 +27,7 @@
         "headingColor": "text-cyan-300",
         "bodyColor": "text-cyan-100",
         "fontClass": "font-bold",
-        "icon": "🔀"
+        "icon": "swap"
       },
       {
         "heading": "Build The Broadcast",
@@ -36,7 +36,7 @@
         "headingColor": "text-fuchsia-300",
         "bodyColor": "text-fuchsia-100",
         "fontClass": "font-bold",
-        "icon": "🎙️"
+        "icon": "mic"
       },
       {
         "heading": "Watch And Vote",
@@ -45,7 +45,7 @@
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
         "fontClass": "font-black",
-        "icon": "🗳️"
+        "icon": "vote"
       }
     ]
   }

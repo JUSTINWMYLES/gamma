@@ -8,12 +8,35 @@
   import { getGameCardTheme } from "../../lib/gameCardThemes";
   import PlayerCustomizer from "../../components/PlayerCustomizer.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import Icon from "../../components/Icon.svelte";
+  import IconTile from "../../components/IconTile.svelte";
+  import { activityChip, displayChip, locationChip } from "../../lib/roomSetupChips";
   import Modal from "../../components/Modal.svelte";
   import { markMotionPermissionGranted, isMotionPermissionGrantedThisSession } from "../../lib/permissions";
+  import { buildJoinUrl } from "../../lib/joinUrl";
+  import { shareInvite } from "../../lib/native";
+  import { showToast } from "../../stores/toast";
 
   export let room: Room;
   export let state: RoomState;
   export let me: PlayerState | undefined;
+
+  // ── Invite ───────────────────────────────────────────────────────────────
+  let sharing = false;
+  async function invite() {
+    if (sharing) return;
+    sharing = true;
+    const code = state.roomCode;
+    const url = buildJoinUrl(code);
+    const result = await shareInvite({
+      title: "Join my Gamma party",
+      text: url ? `Join my Gamma party — room code ${code}` : `Join my Gamma party — open Gamma and enter room code ${code}`,
+      url,
+    });
+    sharing = false;
+    if (result === "copied") showToast(url ? "Invite link copied" : `Room code ${code} copied`, "success", 2500);
+    else if (result === "failed") showToast(`Share the room code: ${code}`, "info");
+  }
 
   // ── Player customization panel ───────────────────────────────────────────
   let showCustomizer = false;
@@ -398,8 +421,8 @@
       on:close={skipConsent}
     >
       <ul class="space-y-2 text-sm text-app-secondary">
-        <li class="flex items-start gap-2"><span aria-hidden="true">🎙️</span><span><strong class="text-app-primary">Microphone</strong> — singing, sound and voice games.</span></li>
-        <li class="flex items-start gap-2"><span aria-hidden="true">📳</span><span><strong class="text-app-primary">Motion</strong> — shake, tilt and quick-draw games.</span></li>
+        <li class="flex items-start gap-2"><Icon name="mic" size={20} class="shrink-0" /><span><strong class="text-app-primary">Microphone</strong> — singing, sound and voice games.</span></li>
+        <li class="flex items-start gap-2"><Icon name="motion" size={20} class="shrink-0" /><span><strong class="text-app-primary">Motion</strong> — shake, tilt and quick-draw games.</span></li>
       </ul>
       {#if permissionMessage}
         <p class="form-error mt-4" role="alert">{permissionMessage}</p>
@@ -439,6 +462,7 @@
       game={detailGame}
       accent={dTheme.accent}
       artBg={dTheme.bg}
+      artBgLight={dTheme.bgLight}
       {isHost}
       isSelected={state.selectedGame === detailGame.id}
       unavailableReason={dUnavailable}
@@ -448,9 +472,15 @@
   {/if}
 
   <!-- ── Room code ───────────────────────────────────────────────────── -->
-  <header class="text-center">
-    <p class="eyebrow">Room code</p>
-    <p class="wordmark font-mono room-code" data-testid="lobby-room-code">{state.roomCode}</p>
+  <header class="code-ticket animate-pop-in">
+    <div class="min-w-0">
+      <p class="eyebrow">Room code</p>
+      <p class="wordmark room-code" data-testid="lobby-room-code">{state.roomCode}</p>
+    </div>
+    <button type="button" class="btn btn-secondary btn-sm invite-btn" on:click={invite} disabled={sharing} data-testid="invite-btn">
+      <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4" aria-hidden="true"><path d="M13 4.5a2.5 2.5 0 1 1 .7 1.74L7.94 9.12a2.52 2.52 0 0 1 0 1.76l5.76 2.88a2.5 2.5 0 1 1-.67 1.34l-5.76-2.88a2.5 2.5 0 1 1 0-4.44l5.76-2.88A2.5 2.5 0 0 1 13 4.5Z"/></svg>
+      Invite
+    </button>
   </header>
 
   {#if !setupDone}
@@ -467,14 +497,14 @@
           <h2 id="setup-heading" class="setup-heading">Are you all in the same room?</h2>
           <div class="space-y-3">
             <button type="button" class={`setup-option ${setupOptionClass("location-same")}`} on:click={() => chooseSetupOption("location-same", () => selectLocation("same"))}>
-              <span class="setup-emoji" aria-hidden="true">🏠</span>
+              <IconTile name="home" />
               <span class="text-left">
                 <span class="setup-title">Together</span>
                 <span class="setup-desc">Everyone is in the same physical room</span>
               </span>
             </button>
             <button type="button" class={`setup-option ${setupOptionClass("location-remote")}`} on:click={() => chooseSetupOption("location-remote", () => selectLocation("remote"))}>
-              <span class="setup-emoji" aria-hidden="true">🌍</span>
+              <IconTile name="globe" />
               <span class="text-left">
                 <span class="setup-title">Remote</span>
                 <span class="setup-desc">Players are in different locations</span>
@@ -486,21 +516,21 @@
           <h2 id="setup-heading" class="setup-heading">How active?</h2>
           <div class="space-y-3">
             <button type="button" data-testid="setup-activity-none" class={`setup-option ${setupOptionClass("activity-none")}`} on:click={() => chooseSetupOption("activity-none", () => selectActivity("none"))}>
-              <span class="setup-emoji" aria-hidden="true">🛋️</span>
+              <IconTile name="sofa" />
               <span class="text-left">
                 <span class="setup-title">None</span>
                 <span class="setup-desc">Stay seated — all phone-based games</span>
               </span>
             </button>
             <button type="button" class={`setup-option ${setupOptionClass("activity-some")}`} on:click={() => chooseSetupOption("activity-some", () => selectActivity("some"))}>
-              <span class="setup-emoji" aria-hidden="true">🚶</span>
+              <IconTile name="walk" />
               <span class="text-left">
                 <span class="setup-title">Some</span>
                 <span class="setup-desc">Light movement — passing phones, standing up</span>
               </span>
             </button>
             <button type="button" class={`setup-option ${setupOptionClass("activity-full")}`} on:click={() => chooseSetupOption("activity-full", () => selectActivity("full"))}>
-              <span class="setup-emoji" aria-hidden="true">🏃</span>
+              <IconTile name="run" />
               <span class="text-left">
                 <span class="setup-title">Full</span>
                 <span class="setup-desc">Running, shaking, physical challenges</span>
@@ -512,14 +542,14 @@
           <h2 id="setup-heading" class="setup-heading">Using a shared screen?</h2>
           <div class="space-y-3">
             <button type="button" class={`setup-option ${setupOptionClass("display-yes")}`} on:click={() => chooseSetupOption("display-yes", () => selectDisplay(true))}>
-              <span class="setup-emoji" aria-hidden="true">📺</span>
+              <IconTile name="tv" />
               <span class="text-left">
                 <span class="setup-title">Yes</span>
                 <span class="setup-desc">TV, laptop, or projector as a shared display</span>
               </span>
             </button>
             <button type="button" class={`setup-option ${setupOptionClass("display-no")}`} on:click={() => chooseSetupOption("display-no", () => selectDisplay(false))}>
-              <span class="setup-emoji" aria-hidden="true">📱</span>
+              <IconTile name="phone" />
               <span class="text-left">
                 <span class="setup-title">Phone only</span>
                 <span class="setup-desc">Everyone plays on their own phone — no shared screen</span>
@@ -545,11 +575,9 @@
         {isHost ? "Pick a game" : "Waiting for host…"}
       </h1>
       <div class="mt-2 flex flex-wrap items-center justify-center gap-1.5">
-        <span class="chip">{state.locationMode === "same" ? "🏠 Same room" : "🌍 Remote"}</span>
-        <span class="chip">
-          {state.activityLevel === "none" ? "🛋️ No movement" : state.activityLevel === "some" ? "🚶 Some movement" : "🏃 Full movement"}
-        </span>
-        <span class="chip">{state.hasSecondaryDisplay ? "📺 Shared screen" : "📱 Phones only"}</span>
+        {#each [locationChip(state.locationMode), activityChip(state.activityLevel), displayChip(state.hasSecondaryDisplay)] as chip (chip.icon)}
+          <span class="chip"><Icon name={chip.icon} class="chip-icon" />{chip.label}</span>
+        {/each}
         {#if isHost}
           <button type="button" class="btn btn-ghost btn-sm !min-h-[2.25rem] !px-3" on:click={resetSetup}>Change</button>
         {/if}
@@ -587,7 +615,7 @@
             </span>
             <span class="flex shrink-0 items-center gap-1.5">
               {#if p.id === state.hostSessionId}
-                <span class="chip chip-accent">👑 Host</span>
+                <span class="chip chip-accent"><Icon name="crown" class="chip-icon" />Host</span>
               {:else if p.isReady}
                 <span class="chip chip-success">Ready</span>
               {:else}
@@ -613,8 +641,8 @@
       {#if me}
         <div class="mt-3 flex items-center justify-between gap-2 border-t border-app pt-3 text-xs">
           <span class="flex flex-wrap gap-1.5">
-            <span class="chip {me.micPermission === 'granted' ? 'chip-success' : ''}">🎙️ Mic: {permissionSummary(me.micPermission)}</span>
-            <span class="chip {me.motionPermission === 'granted' ? 'chip-success' : ''}">📳 Motion: {permissionSummary(me.motionPermission)}</span>
+            <span class="chip {me.micPermission === 'granted' ? 'chip-success' : ''}"><Icon name="mic" class="chip-icon" />Mic: {permissionSummary(me.micPermission)}</span>
+            <span class="chip {me.motionPermission === 'granted' ? 'chip-success' : ''}"><Icon name="motion" class="chip-icon" />Motion: {permissionSummary(me.motionPermission)}</span>
           </span>
           {#if me.micPermission !== "granted" || me.motionPermission !== "granted"}
             <button type="button" class="btn btn-ghost btn-sm shrink-0" on:click={() => (showConsent = true)}>Enable</button>
@@ -644,7 +672,7 @@
           aria-pressed={!!me?.isReady}
           on:click={me?.isReady ? unready : ready}
           data-testid="ready-btn"
-        >{me?.isReady ? "Ready ✓ (tap to undo)" : "Ready Up"}</button>
+        >{#if me?.isReady}<Icon name="check" mono size={20} />Ready (tap to undo){:else}Ready Up{/if}</button>
       </div>
     {/if}
 
@@ -797,13 +825,32 @@
 </div>
 
 <style>
-  .room-code {
-    font-size: 2.75rem;
-    line-height: 1;
-    letter-spacing: 0.22em;
-    margin-right: -0.22em;
-    color: var(--text-primary);
+  /* Room code "ticket": the code in big gradient type + an invite button. */
+  .code-ticket {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    width: 100%;
+    max-width: 24rem;
+    padding: 0.85rem 0.9rem 0.85rem 1.25rem;
+    border-radius: var(--radius-lg);
+    background:
+      radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 60%),
+      var(--bg-surface);
+    border: 1px dashed color-mix(in srgb, var(--accent) 45%, var(--border-default));
   }
+  .room-code {
+    font-size: 3rem;
+    line-height: 0.95;
+    letter-spacing: 0.16em;
+    background-image: var(--pop-gradient);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .invite-btn { flex: none; }
 
   .setup-heading {
     margin: 0.25rem 0 1rem;
@@ -835,7 +882,6 @@
     background: var(--accent-glow);
     transform: scale(0.99);
   }
-  .setup-emoji { font-size: 2.25rem; line-height: 1; }
   .setup-title { display: block; font-size: 1.1rem; font-weight: 800; }
   .setup-desc { display: block; font-size: 0.875rem; color: var(--text-muted); }
   .setup-option.is-pending .setup-desc { color: var(--accent-text); }

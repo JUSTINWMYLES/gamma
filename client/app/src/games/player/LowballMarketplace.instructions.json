@@ -9,7 +9,7 @@
         "headingColor": "text-emerald-300",
         "bodyColor": "text-emerald-100",
         "fontClass": "font-black",
-        "icon": "🛒"
+        "icon": "mark-lowball-marketplace"
       },
       {
         "heading": "Browse and Bid",
@@ -18,7 +18,7 @@
         "headingColor": "text-blue-300",
         "bodyColor": "text-blue-100",
         "fontClass": "font-bold",
-        "icon": "💰"
+        "icon": "coin"
       },
       {
         "heading": "Read the Clues",
@@ -27,7 +27,7 @@
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
         "fontClass": "font-bold",
-        "icon": "🔍"
+        "icon": "search"
       },
       {
         "heading": "Closest Accepted Offer Wins",
@@ -36,7 +36,7 @@
         "headingColor": "text-pink-300",
         "bodyColor": "text-pink-100",
         "fontClass": "font-black",
-        "icon": "📉"
+        "icon": "price-down"
       },
       {
         "heading": "Results Matter",
@@ -45,7 +45,7 @@
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-100",
         "fontClass": "font-bold",
-        "icon": "📊"
+        "icon": "chart"
       }
     ],
     "classic": [
@@ -56,7 +56,7 @@
         "headingColor": "text-emerald-300",
         "bodyColor": "text-emerald-100",
         "fontClass": "font-black",
-        "icon": "🛒"
+        "icon": "mark-lowball-marketplace"
       },
       {
         "heading": "Browse and Bid",
@@ -65,7 +65,7 @@
         "headingColor": "text-blue-300",
         "bodyColor": "text-blue-100",
         "fontClass": "font-bold",
-        "icon": "💰"
+        "icon": "coin"
       },
       {
         "heading": "Read the Clues",
@@ -74,7 +74,7 @@
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
         "fontClass": "font-bold",
-        "icon": "🔍"
+        "icon": "search"
       },
       {
         "heading": "Closest Accepted Offer Wins",
@@ -83,7 +83,7 @@
         "headingColor": "text-pink-300",
         "bodyColor": "text-pink-100",
         "fontClass": "font-black",
-        "icon": "📉"
+        "icon": "price-down"
       },
       {
         "heading": "Results Matter",
@@ -92,7 +92,7 @@
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-100",
         "fontClass": "font-bold",
-        "icon": "📊"
+        "icon": "chart"
       }
     ],
     "funny_messages": [
@@ -103,7 +103,7 @@
         "headingColor": "text-emerald-300",
         "bodyColor": "text-emerald-100",
         "fontClass": "font-black",
-        "icon": "📝"
+        "icon": "mark-lowball-marketplace"
       },
       {
         "heading": "Study the Item",
@@ -112,7 +112,7 @@
         "headingColor": "text-blue-300",
         "bodyColor": "text-blue-100",
         "fontClass": "font-bold",
-        "icon": "🔍"
+        "icon": "search"
       },
       {
         "heading": "Write the Pitch",
@@ -121,7 +121,7 @@
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
         "fontClass": "font-bold",
-        "icon": "💬"
+        "icon": "chat"
       },
       {
         "heading": "Watch the Reveal",
@@ -130,7 +130,7 @@
         "headingColor": "text-pink-300",
         "bodyColor": "text-pink-100",
         "fontClass": "font-black",
-        "icon": "🎭"
+        "icon": "eye"
       },
       {
         "heading": "Vote for the Funniest",
@@ -139,7 +139,7 @@
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-100",
         "fontClass": "font-bold",
-        "icon": "🗳️"
+        "icon": "vote"
       }
     ]
   }

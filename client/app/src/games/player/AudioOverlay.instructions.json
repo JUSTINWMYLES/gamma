@@ -9,7 +9,7 @@
         "headingColor": "text-fuchsia-300",
         "bodyColor": "text-pink-100",
         "fontClass": "font-black",
-        "icon": "🎬"
+        "icon": "mark-audio-overlay"
       },
       {
         "heading": "Pick a Category",
@@ -18,7 +18,7 @@
         "headingColor": "text-purple-300",
         "bodyColor": "text-purple-100",
         "fontClass": "font-bold",
-        "icon": "🎯"
+        "icon": "target"
       },
       {
         "heading": "Choose a GIF",
@@ -27,7 +27,7 @@
         "headingColor": "text-teal-300",
         "bodyColor": "text-teal-100",
         "fontClass": "font-bold",
-        "icon": "🔀"
+        "icon": "swap"
       },
       {
         "heading": "Record Your Dub",
@@ -36,7 +36,7 @@
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
         "fontClass": "font-black",
-        "icon": "🎤"
+        "icon": "mic"
       },
       {
         "heading": "Vote for the Best!",
@@ -45,7 +45,7 @@
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
         "fontClass": "font-bold",
-        "icon": "🗳️"
+        "icon": "vote"
       }
     ],
     "randomized": [
@@ -56,7 +56,7 @@
         "headingColor": "text-fuchsia-300",
         "bodyColor": "text-pink-100",
         "fontClass": "font-black",
-        "icon": "🎬"
+        "icon": "mark-audio-overlay"
       },
       {
         "heading": "Pick a Category",
@@ -65,7 +65,7 @@
         "headingColor": "text-purple-300",
         "bodyColor": "text-purple-100",
         "fontClass": "font-bold",
-        "icon": "🎯"
+        "icon": "target"
       },
       {
         "heading": "Choose a GIF",
@@ -74,7 +74,7 @@
         "headingColor": "text-teal-300",
         "bodyColor": "text-teal-100",
         "fontClass": "font-bold",
-        "icon": "🔀"
+        "icon": "swap"
       },
       {
         "heading": "Swap and Dub",
@@ -83,7 +83,7 @@
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
         "fontClass": "font-black",
-        "icon": "🎤"
+        "icon": "mic"
       },
       {
         "heading": "Vote for the Best!",
@@ -92,7 +92,7 @@
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
         "fontClass": "font-bold",
-        "icon": "🗳️"
+        "icon": "vote"
       }
     ],
     "record_own": [
@@ -103,7 +103,7 @@
         "headingColor": "text-fuchsia-300",
         "bodyColor": "text-pink-100",
         "fontClass": "font-black",
-        "icon": "🎬"
+        "icon": "mark-audio-overlay"
       },
       {
         "heading": "Pick a Category",
@@ -112,7 +112,7 @@
         "headingColor": "text-purple-300",
         "bodyColor": "text-purple-100",
         "fontClass": "font-bold",
-        "icon": "🎯"
+        "icon": "target"
       },
       {
         "heading": "Choose a GIF",
@@ -121,7 +121,7 @@
         "headingColor": "text-teal-300",
         "bodyColor": "text-teal-100",
         "fontClass": "font-bold",
-        "icon": "📼"
+        "icon": "film"
       },
       {
         "heading": "Record Your Dub",
@@ -130,7 +130,7 @@
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
         "fontClass": "font-black",
-        "icon": "🎤"
+        "icon": "mic"
       },
       {
         "heading": "Vote for the Best!",
@@ -139,7 +139,7 @@
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
         "fontClass": "font-bold",
-        "icon": "🗳️"
+        "icon": "vote"
       }
     ]
   }

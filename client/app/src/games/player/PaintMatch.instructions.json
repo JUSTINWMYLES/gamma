@@ -9,7 +9,7 @@
         "headingColor": "text-rose-300",
         "bodyColor": "text-rose-100",
         "fontClass": "font-black",
-        "icon": "🎨"
+        "icon": "mark-paint-match"
       },
       {
         "heading": "Five Paints",
@@ -18,7 +18,7 @@
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
         "fontClass": "font-bold",
-        "icon": "🪣"
+        "icon": "palette"
       },
       {
         "heading": "Match the Target",
@@ -27,7 +27,7 @@
         "headingColor": "text-cyan-300",
         "bodyColor": "text-cyan-100",
         "fontClass": "font-bold",
-        "icon": "📺"
+        "icon": "tv"
       },
       {
         "heading": "Submit and Score",
@@ -36,7 +36,7 @@
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-100",
         "fontClass": "font-black",
-        "icon": "🏆"
+        "icon": "trophy"
       }
     ]
   }
