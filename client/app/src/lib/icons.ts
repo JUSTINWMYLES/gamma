@@ -449,6 +449,36 @@ const ICONS = defineIcons({
     tile: "#f59e0b",
   },
   "mark-news-broadcast": { parts: [...towerBody], colors: ["#f87171", K.sun] },
+  "mark-hot-dog-shop": {
+    // Hot dog from the side: back of the bun, the sausage with a mustard
+    // zigzag, the front of the bun.
+    parts: [
+      P("M4 11.5V9.8a3.3 3.3 0 0 1 3.3-3.3h9.4A3.3 3.3 0 0 1 20 9.8v1.7", "g"),
+      R(1.5, 9, 21, 5.2, 2.6, "h"),
+      P("M5 10.9l1.75-1.2 1.75 1.2 1.75-1.2 1.75 1.2 1.75-1.2 1.75 1.2 1.75-1.2 1.75 1.2", "k fat"),
+      P("M3 12.6h18v1.9a4.5 4.5 0 0 1-4.5 4.5h-9A4.5 4.5 0 0 1 3 14.5z", "g"),
+    ],
+    colors: ["#ffd23f", K.peach, "#e2553a"],
+    outline: "#6b2a10",
+    tile: "#ff6b4a",
+  },
+  "mark-bird-flight": {
+    // A bird from above, wings spread: feathered wings, tail fan, body,
+    // head with a beak pointing the way.
+    parts: [
+      P("M10.4 10.4C8 7.6 5 6.1 1.8 6.6c1 1.2 1.3 2 1.6 2.8-.2.9 0 1.7.7 2.3.6.6 1.5.9 2.6 1 .5.9 1.3 1.6 2.5 1.9l1.3.2z", "g"),
+      P("M13.6 10.4C16 7.6 19 6.1 22.2 6.6c-1 1.2-1.3 2-1.6 2.8.2.9 0 1.7-.7 2.3-.6.6-1.5.9-2.6 1-.5.9-1.3 1.6-2.5 1.9l-1.3.2z", "g"),
+      P("M5 8.3c1.8-.3 3.4.4 4.6 1.6M19 8.3c-1.8-.3-3.4.4-4.6 1.6", "dk thin"),
+      P("M10.3 18.2 12 21.8l1.7-3.6z", "f"),
+      P("M12 8.2c1.9 0 3.1 2.1 3.1 5.1S13.9 19 12 19s-3.1-2.7-3.1-5.7 1.2-5.1 3.1-5.1z", "f"),
+      C(12, 7.2, 2.4, "f"),
+      P("M11 5.1 12 3.3l1 1.8z", "h"),
+      C(11.1, 6.9, 0.55, "s s0"),
+      C(12.9, 6.9, 0.55, "s s0"),
+    ],
+    colors: [K.coral, K.sun, K.tangerine],
+    tile: K.sky,
+  },
 });
 
 export type IconName = keyof typeof ICONS;

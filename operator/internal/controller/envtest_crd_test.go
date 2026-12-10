@@ -88,17 +88,48 @@ func TestEnvtest_CRDAdmissionValidations(t *testing.T) {
 	require.True(t, apierrors.IsInvalid(err) || apierrors.IsForbidden(err),
 		"HPA max<min should be rejected at admission, got: %v", err)
 
-	// 3. server.replicas > 1 without the colyseus-proxy annotation is rejected.
+	// 3. server.replicas > 1 with neither per-pod routing (no public server
+	// URL) nor the colyseus-proxy annotation is rejected.
 	multiNoProxy := validEnvtestInstance("multi-noproxy", ns)
 	replicas := int32(3)
 	multiNoProxy.Spec.Server.Replicas = &replicas
 	err = cli.Create(ctx, multiNoProxy)
 	require.True(t, apierrors.IsInvalid(err) || apierrors.IsForbidden(err),
-		"replicas>1 without proxy annotation should be rejected, got: %v", err)
+		"replicas>1 without proxy annotation or public URL should be rejected, got: %v", err)
 
 	// 4. server.replicas > 1 WITH the proxy annotation is accepted.
 	multiProxy := validEnvtestInstance("multi-proxy", ns)
 	multiProxy.Spec.Server.Replicas = &replicas
 	multiProxy.Spec.Server.Annotations = map[string]string{"gamma.io/colyseus-proxy": "true"}
 	require.NoError(t, cli.Create(ctx, multiProxy))
+
+	// 5. Per-pod routing: Redis (the default) plus an Ingress host is accepted…
+	perPodIngress := validEnvtestInstance("multi-ingress", ns)
+	perPodIngress.Spec.Server.Replicas = &replicas
+	perPodIngress.Spec.Redis = gammav1alpha1.RedisSpec{}
+	perPodIngress.Spec.Networking.Ingress = gammav1alpha1.IngressSpec{Enabled: true, Host: "gamma.example.com"}
+	require.NoError(t, cli.Create(ctx, perPodIngress))
+
+	// …and so is Redis plus an explicit client.serverUrl.
+	perPodURL := validEnvtestInstance("multi-url", ns)
+	perPodURL.Spec.Server.Replicas = &replicas
+	perPodURL.Spec.Client.ServerURL = "wss://gamma.example.com/ws"
+	require.NoError(t, cli.Create(ctx, perPodURL))
+
+	// 6. …but not without Redis: other pods could not find the room.
+	perPodNoRedis := validEnvtestInstance("multi-noredis", ns)
+	perPodNoRedis.Spec.Server.Replicas = &replicas
+	perPodNoRedis.Spec.Client.ServerURL = "wss://gamma.example.com/ws"
+	perPodNoRedis.Spec.Redis.Enabled = boolPtr(false)
+	err = cli.Create(ctx, perPodNoRedis)
+	require.True(t, apierrors.IsInvalid(err) || apierrors.IsForbidden(err),
+		"replicas>1 without Redis should be rejected, got: %v", err)
+
+	// 7. An Ingress that is disabled does not count as a public URL.
+	disabledIngress := validEnvtestInstance("multi-ingress-off", ns)
+	disabledIngress.Spec.Server.Replicas = &replicas
+	disabledIngress.Spec.Networking.Ingress = gammav1alpha1.IngressSpec{Enabled: false, Host: "gamma.example.com"}
+	err = cli.Create(ctx, disabledIngress)
+	require.True(t, apierrors.IsInvalid(err) || apierrors.IsForbidden(err),
+		"a disabled Ingress gives no public URL, got: %v", err)
 }

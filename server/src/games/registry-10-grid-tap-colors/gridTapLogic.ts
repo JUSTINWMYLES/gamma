@@ -60,6 +60,13 @@ export interface PhoneAssignment {
   color: GridColor;
   /** Which player group this phone belongs to (0-indexed). */
   groupIndex: number;
+  /**
+   * Where the phone lies on the floor (0-based, top-left first). Numbers run
+   * in reading order, so phone N is the Nth spot left-to-right, top-to-bottom
+   * — but a lane's last row may end early, leaving a gap (see planLaneGrid).
+   */
+  row: number;
+  col: number;
 }
 
 /**
@@ -78,9 +85,10 @@ export function assignPhones(
   phoneIds: string[],
   groupCount: number,
 ): PhoneAssignment[] {
-  const phonesPerGroup = Math.ceil(phoneIds.length / groupCount);
+  const plan = planLaneGrid(phoneIds.length, groupCount);
   return phoneIds.map((phoneId, idx) => {
-    const groupIndex = Math.floor(idx / phonesPerGroup);
+    const cell = plan.cells[idx];
+    const groupIndex = cell.lane;
     return {
       phoneId,
       displayNumber: idx + 1,
@@ -88,6 +96,8 @@ export function assignPhones(
         ? LANE_COLORS[groupIndex % LANE_COLORS.length]
         : GRID_COLORS[idx % GRID_COLORS.length],
       groupIndex,
+      row: cell.row,
+      col: cell.col,
     };
   });
 }
@@ -334,4 +344,100 @@ export function getGridLayout(phoneCount: number): GridLayout {
   if (phoneCount <= 25) return { cols: 5, rows: 5 };
   if (phoneCount <= 30) return { cols: 6, rows: 5 };
   return { cols: 8, rows: 4 };
+}
+
+// ── Lane-aware grid (head-to-head) ───────────────────────────────────────────
+
+/** A lane's band of whole rows (inclusive). */
+export interface GridLaneBand {
+  lane: number;
+  rowStart: number;
+  rowEnd: number;
+}
+
+/** The grid the clients draw: size plus (head-to-head) each lane's rows. */
+export interface LaneGridLayout extends GridLayout {
+  /** One band per lane; a single band covering the grid in solo play. */
+  lanes: GridLaneBand[];
+}
+
+export interface GridCellPlan {
+  row: number;
+  col: number;
+  lane: number;
+}
+
+export interface LaneGridPlan extends LaneGridLayout {
+  /** Cell of phone i (displayNumber i + 1), in reading order. */
+  cells: GridCellPlan[];
+}
+
+/**
+ * Head-to-head row width by the size of the biggest lane. Each lane gets
+ * whole rows of this width, so no row is shared by two racers:
+ *   4 → 4 wide (8 players: 4×2, 16 players: 4×4 — one row per lane)
+ *   5 → 5 wide (9–10 players: 5×2)
+ *   6 → 3 wide (11–12 players: 3×4, each lane a 3×2 block)
+ *   7–8 → 4 wide (13–15 players: 4×4, each lane two rows)
+ */
+const LANE_ROW_WIDTH: Record<number, number> = { 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 3, 7: 4, 8: 4 };
+
+/** Phones per lane, as assignPhones splits them: the first lanes take ceil(n / lanes). */
+export function laneSizes(phoneCount: number, laneCount: number): number[] {
+  const lanes = Math.max(1, Math.floor(laneCount));
+  const per = Math.ceil(phoneCount / lanes);
+  const sizes: number[] = [];
+  for (let i = 0; i < lanes; i++) {
+    const n = Math.max(0, Math.min(per, phoneCount - i * per));
+    if (n > 0) sizes.push(n);
+  }
+  return sizes;
+}
+
+/**
+ * Where every phone goes, lane-aware.
+ *
+ * Solo (one lane): the classic `getGridLayout` grid, filled in reading order.
+ *
+ * Head-to-head: every lane is a clean band of whole rows — lane 0 on top,
+ * then lane 1, … — so each racer works their own block of the floor and the
+ * TV can draw a box round it. Within a lane phones run in reading order and
+ * the lane's last row may end early (a gap on the floor). Because lanes are
+ * stacked by rows, display numbers still run in reading order across the
+ * whole grid, and each lane is one run of numbers ("phones 8–14").
+ */
+export function planLaneGrid(phoneCount: number, laneCount: number): LaneGridPlan {
+  const n = Math.max(0, Math.floor(phoneCount));
+  if (laneCount <= 1 || n === 0) {
+    const { cols, rows } = getGridLayout(n);
+    return {
+      cols,
+      rows,
+      lanes: [{ lane: 0, rowStart: 0, rowEnd: rows - 1 }],
+      cells: Array.from({ length: n }, (_, i) => ({ row: Math.floor(i / cols), col: i % cols, lane: 0 })),
+    };
+  }
+
+  const sizes = laneSizes(n, laneCount);
+  const biggest = Math.max(...sizes);
+  const cols = laneCount >= 4
+    ? biggest // four lanes: one row each (16 players → 4×4)
+    : LANE_ROW_WIDTH[biggest] ?? Math.ceil(biggest / 2);
+  const cells: GridCellPlan[] = [];
+  const lanes: GridLaneBand[] = [];
+  let row = 0;
+  sizes.forEach((size, lane) => {
+    for (let k = 0; k < size; k++) {
+      cells.push({ row: row + Math.floor(k / cols), col: k % cols, lane });
+    }
+    const height = Math.ceil(size / cols);
+    lanes.push({ lane, rowStart: row, rowEnd: row + height - 1 });
+    row += height;
+  });
+  return { cols, rows: row, lanes, cells };
+}
+
+/** The layout payload for clients (`gridLayout` in grid_setup and friends). */
+export function laneGridLayout(plan: LaneGridPlan): LaneGridLayout {
+  return { cols: plan.cols, rows: plan.rows, lanes: plan.lanes.map((b) => ({ ...b })) };
 }

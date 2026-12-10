@@ -23,6 +23,7 @@ const REGISTRY: Record<string, ViewerGameLoader> = {
   "registry-17-fire-match-blow-shake": () => import("./FireMatchBlowShakeTV.svelte").then((m) => m.default),
   "registry-07-hot-potato":            () => import("./HotPotatoTV.svelte").then((m) => m.default),
   "registry-03-tap-speed":             () => import("./TapSpeedTV.svelte").then((m) => m.default),
+  "registry-41-hot-dog-shop":          () => import("./HotDogShopTV.svelte").then((m) => m.default),
   "registry-06-sound-replication":     () => import("./SoundReplicationTV.svelte").then((m) => m.default),
   "registry-04-escape-maze":           () => import("./EscapeMazeTV.svelte").then((m) => m.default),
   "registry-40-paint-match":           () => import("./PaintMatchTV.svelte").then((m) => m.default),
@@ -34,6 +35,7 @@ const REGISTRY: Record<string, ViewerGameLoader> = {
   "registry-28-wanted-ad":             () => import("./WantedAdTV.svelte").then((m) => m.default),
   "registry-44-western-standoff":      () => import("./WesternStandoffTV.svelte").then((m) => m.default),
   "registry-45-news-broadcast":        () => import("./NewsBroadcastTV.svelte").then((m) => m.default),
+  "registry-35-bird-flight":           () => import("./BirdFlightTV.svelte").then((m) => m.default),
 };
 
 export function getViewerGameLoader(gameId: string): ViewerGameLoader | null {

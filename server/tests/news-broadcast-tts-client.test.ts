@@ -19,8 +19,10 @@ import {
   deleteRoomArtifacts,
   fetchAvailableVoices,
   fetchTTSArtifact,
+  fetchVoicePreviewClip,
   getTTSJob,
   isTTSEnabled,
+  MAX_VOICE_PREVIEW_BYTES,
   updateTTSJobPriority,
 } from "../src/games/registry-45-news-broadcast/ttsApiClient";
 
@@ -164,6 +166,47 @@ describe("ttsApiClient", () => {
       expect(textErr.status).toBe(500);
       expect(textErr.error).toBe("boom");
     }
+  });
+
+  it("fetchVoicePreviewClip GETs the voice's curated clip with the token", async () => {
+    process.env.TTS_API_URL = "http://tts.internal:9000/";
+    process.env.TTS_API_TOKEN = "tok";
+    const clip = new Uint8Array([73, 68, 51, 4]);
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(clip, { status: 200, headers: { "content-type": "audio/mpeg" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await fetchVoicePreviewClip("anchor classic/a");
+
+    expect(fetchMock.mock.calls[0][0]).toBe("http://tts.internal:9000/tts/voices/anchor%20classic%2Fa/preview");
+    expect(fetchMock.mock.calls[0][1].headers.get("Authorization")).toBe("Bearer tok");
+    expect(result?.ok).toBe(true);
+    if (result?.ok) expect(Buffer.from(result.bytes)).toEqual(Buffer.from(clip));
+  });
+
+  it("fetchVoicePreviewClip reports a 404 (no curated clip) and refuses oversized clips", async () => {
+    process.env.TTS_API_URL = "http://tts.internal:9000";
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ error: "no curated preview for this voice" }, 404))
+      .mockResolvedValueOnce(new Response(new Uint8Array(MAX_VOICE_PREVIEW_BYTES + 1), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const missing = await fetchVoicePreviewClip("anchor_classic_a");
+    expect(missing).toEqual({ ok: false, status: 404, error: "no curated preview for this voice" });
+
+    const huge = await fetchVoicePreviewClip("anchor_classic_a");
+    expect(huge?.ok).toBe(false);
+    if (huge && !huge.ok) expect(huge.error).toBe("Voice preview too large");
+  });
+
+  it("fetchVoicePreviewClip returns null without calling fetch when TTS is off", async () => {
+    delete process.env.TTS_API_URL;
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect(await fetchVoicePreviewClip("anchor_classic_a")).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("sends Authorization: Bearer <token> when TTS_API_TOKEN is set (D3)", async () => {

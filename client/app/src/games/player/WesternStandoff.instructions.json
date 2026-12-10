@@ -22,7 +22,7 @@
       },
       {
         "heading": "Wait For The Draw",
-        "body": "Take three paces, then hold steady: the draw comes at a random moment. On DRAW! turn all the way around, keep the phone up facing your rival, and hit FIRE.",
+        "body": "Take three paces, then hold steady: the draw comes at a random moment. On DRAW! turn all the way around, keep the phone up facing your rival, and hit FIRE. Turn before the draw and it's a false start: the duel restarts, and a second one loses it.",
         "bgClass": "bg-gradient-to-br from-stone-900 via-orange-950 to-amber-950",
         "headingColor": "text-orange-300",
         "bodyColor": "text-orange-100",
@@ -30,8 +30,17 @@
         "icon": "target"
       },
       {
+        "heading": "Not Dueling? Call It",
+        "body": "Everyone else picks the winner on their phone until the duelists hold steady. Call it right for +10, even after you're knocked out. The TV shows who the crowd is backing.",
+        "bgClass": "bg-gradient-to-br from-amber-950 via-stone-900 to-orange-950",
+        "headingColor": "text-amber-300",
+        "bodyColor": "text-amber-100",
+        "fontClass": "font-bold",
+        "icon": "vote"
+      },
+      {
         "heading": "Clean Shot Only",
-        "body": "A shot only counts after the draw, turned all the way around with your phone raised. No motion sensor? Lock in without it and fire after a 2-second handicap. Duel win 100, bye 50, champion +200, runner-up +100.",
+        "body": "A shot only counts after the draw, turned all the way around with your phone raised. No motion sensor? Lock in without it and fire after a 2-second handicap. Duel win 100, bye 50, champion +200, runner-up +100, right call +10.",
         "bgClass": "bg-gradient-to-br from-red-950 via-orange-950 to-zinc-950",
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",

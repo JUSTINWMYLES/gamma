@@ -1,10 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { accusationArc, accusationCounts, ordinal, phaseRemainingMs, phoneOutcome } from "./oddOneOut";
+import {
+  accusationArc,
+  accusationCounts,
+  ordinal,
+  phaseRemainingMs,
+  phoneOutcome,
+  replayLoop,
+  replayPlayhead,
+  signedPoints,
+  tapTimeLabel,
+  upsertReplay,
+} from "./oddOneOut";
 import type { OooRoundResults, PlayerOutcome } from "./oddOneOut";
 
 const outcome = (o: Partial<PlayerOutcome>): PlayerOutcome => ({
   role: "normal",
   votedFor: null,
+  passed: false,
+  passPoints: 0,
   correct: false,
   windowsDone: 0,
   actionPoints: 0,
@@ -21,6 +34,7 @@ function results(outcomes: Record<string, Partial<PlayerOutcome>>, extra: Partia
   return {
     oddPlayerIds: ["o"],
     votes: {},
+    passes: [],
     scores: {},
     promptPair: { normal: "Touch your nose", odd: "Touch your ear" },
     players: [
@@ -71,6 +85,46 @@ describe("odd one out helpers", () => {
       celebrate: true,
     });
     expect(phoneOutcome(results({ o: { role: "odd", spottedBy: 0, windowsDone: 0 } }), "o").celebrate).toBe(false);
+  });
+
+  it("passes and missing votes", () => {
+    const r = results({
+      a: { passed: true, passPoints: -20 },
+      b: { passPoints: -20 },
+      c: {},
+      o: { role: "odd", spottedBy: 0, windowsDone: 3 },
+    }, { normalVoterCount: 0 });
+    expect(phoneOutcome(r, "a")).toMatchObject({ kind: "passed", headline: "You passed", sting: false });
+    expect(phoneOutcome(r, "b")).toMatchObject({ kind: "novote" });
+    expect(phoneOutcome(r, "b").detail).toContain("counts as a pass");
+    expect(phoneOutcome(r, "c").detail).not.toContain("counts as a pass");
+    // Every normal passed: nobody accused the odd one.
+    expect(phoneOutcome(r, "o")).toMatchObject({ kind: "survived", celebrate: true });
+    expect(phoneOutcome(r, "o").detail).toContain("Nobody accused anyone");
+  });
+
+  it("signed points", () => {
+    expect([20, 0, -20].map(signedPoints)).toEqual(["+20", "+0", "-20"]);
+  });
+
+  it("replay timing: playhead, tap labels, the last-chance loop and late-tap updates", () => {
+    expect(replayPlayhead(1_000, 5, 10_000)).toBe(5_000);
+    expect(replayPlayhead(5_000, 5, 10_000)).toBe(10_000);
+    expect(replayPlayhead(-50, 5, 10_000)).toBe(0);
+    expect(tapTimeLabel(3_240, 10_000)).toBe("3.2 s");
+    expect(tapTimeLabel(10_400, 10_000)).toBe("late");
+
+    // 2× speed + 1 s hold → a 6 s slot per window.
+    expect(replayLoop(0, [], 10_000, 2, 1_000)).toBeNull();
+    expect(replayLoop(2_000, [1, 2, 3], 10_000, 2, 1_000)).toEqual({ window: 1, t: 4_000, pass: 0 });
+    expect(replayLoop(5_500, [1, 2, 3], 10_000, 2, 1_000)).toEqual({ window: 1, t: 10_000, pass: 0 });
+    expect(replayLoop(6_500, [1, 2, 3], 10_000, 2, 1_000)).toEqual({ window: 2, t: 1_000, pass: 1 });
+    expect(replayLoop(18_000, [1, 2, 3], 10_000, 2, 1_000)?.window).toBe(1);
+
+    const w1 = { window: 1, durationMs: 10_000, marks: [], noReport: ["a"] };
+    const w2 = { window: 2, durationMs: 10_000, marks: [], noReport: [] };
+    const w1late = { window: 1, durationMs: 10_000, marks: [{ id: "a", atMs: 10_300 }], noReport: [] };
+    expect(upsertReplay(upsertReplay(upsertReplay([], w1), w2), w1late)).toEqual([w1late, w2]);
   });
 
   it("names every odd player", () => {

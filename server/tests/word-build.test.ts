@@ -7,7 +7,12 @@ import {
   scoreRoundResults,
   teamPointsFor,
   buildDurationSecs,
+  canArrange,
+  arrangementsFor,
+  arrangementsForTeamSize,
+  reconcileTeams,
   WORD_LIST,
+  MAX_ARRANGEMENTS,
   FIRST_CORRECT_POINTS,
   SECOND_CORRECT_POINTS,
   DRAW_POINTS,
@@ -244,7 +249,13 @@ describe("word supply for a full game", () => {
     // dry, whatever mix of player counts the rounds of one game see.
     for (let n = MIN_PLAYERS; n <= MAX_PLAYERS; n++) {
       const [minTeam, maxTeam] = teamSizes(n);
-      const pool = WORD_LIST.filter((e) => e.word.length >= maxTeam && e.word.length <= minTeam * 2);
+      const pool = WORD_LIST.filter(
+        (e) =>
+          e.word.length >= maxTeam &&
+          e.word.length <= minTeam * 2 &&
+          arrangementsForTeamSize(e, minTeam).length <= MAX_ARRANGEMENTS &&
+          arrangementsForTeamSize(e, maxTeam).length <= MAX_ARRANGEMENTS,
+      );
       expect(pool.length, `${n} players`).toBeGreaterThanOrEqual(picksPerGame);
     }
   });
@@ -449,17 +460,135 @@ describe("WORD_LIST", () => {
     }
   });
 
-  it("all words have at most 3 valid arrangements", () => {
-    for (const entry of WORD_LIST) {
-      expect(entry.validArrangements.length).toBeGreaterThanOrEqual(1);
-      expect(entry.validArrangements.length).toBeLessThanOrEqual(3);
-    }
-  });
-
   it("the word itself is included in valid arrangements", () => {
     for (const entry of WORD_LIST) {
       expect(entry.validArrangements).toContain(entry.word);
     }
+  });
+
+  it("every listed alternative is the same letters, and some team size can really spell it", () => {
+    const sorted = (w: string) => [...w].sort().join("");
+    for (const entry of WORD_LIST) {
+      expect(entry.validArrangements[0]).toBe(entry.word);
+      expect(new Set(entry.validArrangements).size).toBe(entry.validArrangements.length);
+      for (const alt of entry.validArrangements.slice(1)) {
+        expect(sorted(alt), `${entry.word} → ${alt}`).toBe(sorted(entry.word));
+        const sizes = [3, 4, 5, 6, 7, 8].filter((n) => n <= entry.word.length);
+        const reachable = sizes.some((n) => arrangementsForTeamSize(entry, n).includes(alt));
+        expect(reachable, `${entry.word} → ${alt}`).toBe(true);
+      }
+    }
+  });
+
+  it("lists the curated alternatives (hand-checked)", () => {
+    const alts = (w: string) => WORD_LIST.find((e) => e.word === w)!.validArrangements.slice(1);
+    expect(alts("OCEAN")).toEqual(["CANOE"]);
+    expect(alts("LEMON")).toEqual(["MELON"]);
+    expect(alts("CLOUD")).toEqual(["COULD"]);
+    expect(alts("SPACE")).toEqual(["CAPES", "PACES"]);
+    expect(alts("PLANET")).toEqual(["PLATEN"]);
+    expect(alts("GARDEN")).toEqual(["DANGER", "GANDER", "RANGED"]);
+    expect(alts("SILVER")).toEqual(["LIVERS", "SLIVER"]);
+    expect(alts("MONSTER")).toEqual(["MENTORS"]);
+    expect(alts("TORNADO")).toEqual(["DONATOR", "ODORANT", "TANDOOR"]);
+    expect(alts("PIZZA")).toEqual([]);
+  });
+});
+
+describe("arrangements", () => {
+  it("canArrange uses every piece exactly once, in any order", () => {
+    expect(canArrange("GANDER", ["GA", "R", "D", "E", "N"])).toBe(true);
+    expect(canArrange("DANGER", ["GA", "R", "D", "E", "N"])).toBe(false); // GA must stay together
+    expect(canArrange("PLANET", ["PL", "AN", "ET"])).toBe(true);
+    expect(canArrange("PLANE", ["PL", "AN", "ET"])).toBe(false); // a piece left over
+    expect(canArrange("AA", ["A", "A"])).toBe(true);
+    expect(canArrange("AB", ["A", "", "B"])).toBe(true);
+  });
+
+  it("which words a team can spell depends on how many pieces it holds", () => {
+    const garden = WORD_LIST.find((e) => e.word === "GARDEN")!;
+    expect(arrangementsForTeamSize(garden, 3)).toEqual(["GARDEN"]);
+    expect(arrangementsForTeamSize(garden, 5)).toEqual(["GARDEN", "GANDER"]);
+    expect(arrangementsForTeamSize(garden, 6)).toEqual(["GARDEN", "DANGER", "GANDER", "RANGED"]);
+    const ocean = WORD_LIST.find((e) => e.word === "OCEAN")!;
+    expect(arrangementsForTeamSize(ocean, 4)).toEqual(["OCEAN"]);
+    expect(arrangementsForTeamSize(ocean, 5)).toEqual(["OCEAN", "CANOE"]);
+    // Merged pieces (after a drop) only lose options.
+    expect(arrangementsFor(ocean, ["OC", "EAN"])).toEqual(["OCEAN"]);
+  });
+
+  it("never deals a word whose pieces allow more than 3 real words (the design's cap)", () => {
+    for (let minTeam = 3; minTeam <= 8; minTeam++) {
+      for (const maxTeam of [minTeam, minTeam + 1]) {
+        if (maxTeam > 8) continue;
+        const usedAllBut = (w: string) => new Set(WORD_LIST.filter((e) => e.word !== w).map((e) => e.word));
+        for (const entry of WORD_LIST) {
+          const picked = selectWord(minTeam, maxTeam, usedAllBut(entry.word), seededRngFor("cap"));
+          if (picked) {
+            expect(arrangementsForTeamSize(picked, minTeam).length).toBeLessThanOrEqual(MAX_ARRANGEMENTS);
+            expect(arrangementsForTeamSize(picked, maxTeam).length).toBeLessThanOrEqual(MAX_ARRANGEMENTS);
+          }
+        }
+      }
+    }
+    const allBut = (w: string) => new Set(WORD_LIST.filter((e) => e.word !== w).map((e) => e.word));
+    expect(selectWord(6, 6, allBut("GARDEN"))).toBeNull(); // 4 words on 6 phones
+    expect(selectWord(5, 5, allBut("GARDEN"))?.word).toBe("GARDEN");
+    expect(selectWord(7, 7, allBut("TORNADO"))).toBeNull();
+  });
+});
+
+describe("reconcileTeams (teams stay together all game)", () => {
+  const rng = () => seededRngFor("reconcile");
+
+  it("draws the teams on the first round", () => {
+    const r = reconcileTeams(null, ["a", "b", "c", "d", "e", "f"], rng());
+    expect(r.drawn).toBe(true);
+    expect(r.teams[0].playerIds).toHaveLength(3);
+    expect(r.teams[1].playerIds).toHaveLength(3);
+  });
+
+  it("keeps everyone on their team from round to round", () => {
+    const prev = [
+      { teamId: "team-a", playerIds: ["a", "b", "c"] },
+      { teamId: "team-b", playerIds: ["d", "e", "f"] },
+    ];
+    const r = reconcileTeams(prev, ["f", "e", "d", "c", "b", "a"], rng());
+    expect(r).toMatchObject({ drawn: false, joined: [], moved: [] });
+    expect(r.teams[0].playerIds).toEqual(["a", "b", "c"]);
+    expect(r.teams[1].playerIds).toEqual(["d", "e", "f"]);
+  });
+
+  it("adds late joiners to the smaller team", () => {
+    const prev = [
+      { teamId: "team-a", playerIds: ["a", "b", "c", "d"] },
+      { teamId: "team-b", playerIds: ["e", "f", "g"] },
+    ];
+    const r = reconcileTeams(prev, ["a", "b", "c", "d", "e", "f", "g", "h"], rng());
+    expect(r.joined).toEqual(["h"]);
+    expect(r.teams[1].playerIds).toEqual(["e", "f", "g", "h"]);
+    expect(r.teams[0].playerIds).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("evens the teams up after drops by moving as few players as possible", () => {
+    const prev = [
+      { teamId: "team-a", playerIds: ["a", "b", "c", "d"] },
+      { teamId: "team-b", playerIds: ["e", "f", "g", "h"] },
+    ];
+    const r = reconcileTeams(prev, ["a", "b", "e", "f", "g", "h"], rng());
+    expect(r.moved).toHaveLength(1);
+    expect(r.teams[0].playerIds).toHaveLength(3);
+    expect(r.teams[1].playerIds).toHaveLength(3);
+    expect(["e", "f", "g", "h"]).toContain(r.moved[0]);
+    expect(r.teams[0].playerIds.slice(0, 2)).toEqual(["a", "b"]);
+  });
+
+  it("redraws if every previous player is gone", () => {
+    const prev = [
+      { teamId: "team-a", playerIds: ["a", "b", "c"] },
+      { teamId: "team-b", playerIds: ["d", "e", "f"] },
+    ];
+    expect(reconcileTeams(prev, ["u", "v", "w", "x", "y", "z"], rng()).drawn).toBe(true);
   });
 });
 
@@ -623,6 +752,9 @@ describe("WordBuildGame round flow", () => {
 
     const r = game.runRound(1);
     const h = holders(game);
+    // Teams are shared with the room, so game over can announce a team win.
+    for (const id of teamOf(game, "team-a")) expect(room.state.players.get(id)?.teamName).toBe("Team A");
+    for (const id of teamOf(game, "team-b")) expect(room.state.players.get(id)?.teamName).toBe("Team B");
     game.handleInput(wbClient(room, h.get("team-a")!), { action: "wb_done" });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(game.round.stage).toBe("confirm");
@@ -953,7 +1085,10 @@ describe("WordBuildGame round flow", () => {
     const other = teamOf(game, "team-a").find((id) => id !== holderA)!;
     game.handleInput(wbClient(room, other), { action: "wb_done" });
     const [, done] = broadcastsOf(room, "wb_team_done")[0];
-    expect(done).toMatchObject({ teamId: "team-a", byName: other.toUpperCase(), elapsedMs: 0 });
+    expect(done).toMatchObject({ teamId: "team-a", byName: other.toUpperCase() });
+    // Real clock: locked in straight away (a busy machine can tick a few ms).
+    expect(done.elapsedMs).toBeGreaterThanOrEqual(0);
+    expect(done.elapsedMs).toBeLessThan(1000);
     game.teardown();
   });
 
@@ -1046,6 +1181,202 @@ describe("WordBuildGame round flow", () => {
     room.clients.push(late);
     game.sendRoundStateSync(late);
     expect(sentTypes(late)).toEqual(["wb_round_go"]);
+    game.teardown();
+  });
+
+  // ── Fixed teams (the design forms the teams once) ─────────────────────────
+
+  function teamSets(game: any): Record<string, string[]> {
+    const out: Record<string, string[]> = {};
+    for (const t of game.round.teams) out[t.teamId] = [...t.playerIds].sort();
+    return out;
+  }
+
+  function addPlayer(room: any, id: string) {
+    room.state.players.set(id, {
+      id,
+      name: id.toUpperCase(),
+      score: 0,
+      isReady: false,
+      isEliminated: false,
+      isConnected: true,
+      disconnectedAt: 0,
+    });
+    room.clients.push({ sessionId: id, send: vi.fn() });
+  }
+
+  it("teams are drawn on the first round (practice included) and kept all game", () => {
+    const ids = ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8"];
+    const room = createWbRoom({ ids, practice: true });
+    const game = new WordBuildGame(room) as any;
+
+    void game.runRound(1); // practice
+    const drawn = teamSets(game);
+    for (const id of ids) expect(lastSent(wbClient(room, id), "wb_round_setup").teamNote).toBe("drawn");
+
+    room.state.isPracticeRound = false;
+    for (let round = 1; round <= 3; round++) {
+      void game.runRound(round);
+      expect(teamSets(game)).toEqual(drawn);
+      for (const id of ids) expect(lastSent(wbClient(room, id), "wb_round_setup").teamNote).toBe("kept");
+    }
+    game.teardown();
+  });
+
+  it("a late joiner goes to the smaller team; drops even the teams up by moving a player", () => {
+    const ids = ["p1", "p2", "p3", "p4", "p5", "p6", "p7"];
+    const room = createWbRoom({ ids });
+    const game = new WordBuildGame(room) as any;
+
+    void game.runRound(1);
+    const first = teamSets(game);
+    expect(first["team-a"]).toHaveLength(4);
+    expect(first["team-b"]).toHaveLength(3);
+
+    addPlayer(room, "p8");
+    void game.runRound(2);
+    const second = teamSets(game);
+    expect(second["team-a"]).toEqual(first["team-a"]);
+    expect(second["team-b"]).toEqual([...first["team-b"], "p8"].sort());
+    expect(lastSent(wbClient(room, "p8"), "wb_round_setup").teamNote).toBe("joined");
+
+    // Two of team B leave for good: 4 v 2 → one of team A moves across.
+    for (const id of first["team-b"].slice(0, 2)) {
+      game.onPlayerDropped(id);
+      room.state.players.delete(id);
+    }
+    void game.runRound(3);
+    const third = teamSets(game);
+    expect(third["team-a"]).toHaveLength(3);
+    expect(third["team-b"]).toHaveLength(3);
+    const movers = third["team-b"].filter((id) => first["team-a"].includes(id));
+    expect(movers).toHaveLength(1);
+    expect(lastSent(wbClient(room, movers[0]), "wb_round_setup").teamNote).toBe("moved");
+    const stayer = third["team-a"][0];
+    expect(lastSent(wbClient(room, stayer), "wb_round_setup").teamNote).toBe("kept");
+    game.teardown();
+  });
+
+  it("a refresh (new session id) keeps the player on their team", () => {
+    const room = createWbRoom();
+    const game = new WordBuildGame(room) as any;
+    void game.runRound(1);
+    const teamOfP1 = game.round.assignments.get("p1").teamId;
+
+    const p1 = room.state.players.get("p1");
+    room.state.players.delete("p1");
+    room.state.players.set("p1b", { ...p1, id: "p1b" });
+    room.clients.push({ sessionId: "p1b", send: vi.fn() });
+    game.onPlayerReconnected("p1", "p1b");
+
+    void game.runRound(2);
+    expect(game.round.assignments.get("p1b").teamId).toBe(teamOfP1);
+    expect(lastSent(wbClient(room, "p1b"), "wb_round_setup").teamNote).toBe("kept");
+    game.teardown();
+  });
+
+  it("team points are banked per team (never for practice) and a resync can't double them", async () => {
+    vi.useFakeTimers();
+    const room = createWbRoom({ practice: true });
+    const game = new WordBuildGame(room) as any;
+
+    async function playRound(round: number) {
+      const r = game.runRound(round);
+      const h = holders(game);
+      game.handleInput(wbClient(room, h.get("team-a")!), { action: "wb_done" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      game.handleInput(wbClient(room, h.get("team-b")!), { action: "wb_done" });
+      await vi.advanceTimersByTimeAsync(0);
+      game.handleInput(wbClient(room, h.get("team-b")!), { action: "wb_confirm", correct: true });
+      game.handleInput(wbClient(room, h.get("team-a")!), { action: "wb_confirm", correct: true });
+      await vi.advanceTimersByTimeAsync(RESULTS_DISPLAY_MS);
+      await r;
+      const calls = broadcastsOf(room, "wb_round_result");
+      return calls[calls.length - 1][1];
+    }
+
+    const practice = await playRound(1);
+    expect(practice.teamTotals).toEqual({ "team-a": 0, "team-b": 0 });
+    // (BaseGame never calls scoreRound for the practice round.)
+
+    room.state.isPracticeRound = false;
+    const r1 = await playRound(1);
+    expect(r1.teamResults.map((t: any) => [t.teamId, t.points, t.total])).toEqual([
+      ["team-a", 100, 100],
+      ["team-b", 50, 50],
+    ]);
+    expect(r1.teamTotals).toEqual({ "team-a": 100, "team-b": 50 });
+    expect(r1.scoredRounds).toBe(1);
+    game.scoreRound(1);
+
+    // A phone refreshing on the round-end screen still sees the same totals.
+    const c = wbClient(room, "p1");
+    c.send.mockClear();
+    game.sendRoundStateSync(c);
+    expect(lastSent(c, "wb_round_result").teamTotals).toEqual({ "team-a": 100, "team-b": 50 });
+
+    const r2 = game.runRound(2);
+    const setup = lastSent(wbClient(room, "p1"), "wb_round_setup");
+    expect(setup).toMatchObject({ teamTotals: { "team-a": 100, "team-b": 50 }, scoredRounds: 1 });
+    expect(broadcastsOf(room, "wb_round_go").at(-1)[1]).toMatchObject({ teamTotals: { "team-a": 100, "team-b": 50 } });
+    game.teardown();
+    void r2;
+  });
+
+  it("the reveal lists every word each team's pieces can spell; claims carry their team's list", async () => {
+    vi.useFakeTimers();
+    const ids = ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9"];
+    const room = createWbRoom({ ids });
+    const game = new WordBuildGame(room) as any;
+    // Only OCEAN left: team A (5 phones, one letter each) can also make
+    // CANOE; team B (4 phones: OC E A N) can't.
+    for (const e of WORD_LIST) if (e.word !== "OCEAN") game.usedWords.add(e.word);
+
+    const r = game.runRound(1);
+    expect(game.round.word.word).toBe("OCEAN");
+    for (const id of holders(game).values()) game.handleInput(wbClient(room, id), { action: "wb_done" });
+    await vi.advanceTimersByTimeAsync(0);
+
+    const [, reveal] = broadcastsOf(room, "wb_round_reveal")[0];
+    expect(reveal).toEqual({
+      correctWord: "OCEAN",
+      validWords: ["OCEAN", "CANOE"],
+      validWordsByTeam: { "team-a": ["OCEAN", "CANOE"], "team-b": ["OCEAN"] },
+    });
+    const [, judging] = broadcastsOf(room, "wb_judging")[0];
+    const claimA = judging.claims.find((c: any) => c.teamId === "team-a");
+    const claimB = judging.claims.find((c: any) => c.teamId === "team-b");
+    expect(claimA.validWords).toEqual(["OCEAN", "CANOE"]);
+    expect(claimB.validWords).toEqual(["OCEAN"]);
+
+    // A refresh during judging gets the same lists back.
+    const c = wbClient(room, "p1");
+    c.send.mockClear();
+    game.sendRoundStateSync(c);
+    expect(lastSent(c, "wb_round_reveal").validWordsByTeam).toEqual(reveal.validWordsByTeam);
+
+    // Drops after the reveal don't shrink a team's list.
+    game.onPlayerDropped(teamOf(game, "team-a")[0]);
+    game.sendRoundStateSync(c);
+    expect(lastSent(c, "wb_round_reveal").validWordsByTeam["team-a"]).toEqual(["OCEAN", "CANOE"]);
+
+    await vi.advanceTimersByTimeAsync(CONFIRM_DURATION_MS);
+    const [, result] = broadcastsOf(room, "wb_round_result")[0];
+    expect(result.validWords).toEqual(["OCEAN", "CANOE"]);
+    expect(result.teamResults.find((t: any) => t.teamId === "team-a").validWords).toEqual(["OCEAN", "CANOE"]);
+    await vi.advanceTimersByTimeAsync(RESULTS_DISPLAY_MS);
+    await r;
+    game.teardown();
+  });
+
+  it("a word whose pieces would allow more than 3 words is never dealt (round skipped instead)", () => {
+    const ids = Array.from({ length: 12 }, (_, i) => `p${i + 1}`); // 6 v 6
+    const room = createWbRoom({ ids });
+    const game = new WordBuildGame(room) as any;
+    for (const e of WORD_LIST) if (e.word !== "GARDEN") game.usedWords.add(e.word);
+    void game.runRound(1);
+    expect(game.round).toBeNull();
+    expect(game.skipReason).toBe("No suitable words available");
     game.teardown();
   });
 });

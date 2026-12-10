@@ -10,7 +10,7 @@ Single Svelte SPA for both phone controller and TV display. Role + phase state i
 - `viewerView`: `"join_code"` | `"room"`
 - Within `"room"`: `state.phase` selects which screen mounts (Lobby / Instructions / Countdown / Game / RoundEnd / Scoreboard / GameOver)
 
-Session persistence: `App.svelte` saves the session (incl. the Colyseus reconnection token) once the first real state arrives, and on an unexpected drop retries for 25 s with backoff — reconnection token first, then name + device reclaim key. Kicks (4010) and "opened elsewhere" (4008) clear the session. `?join=CODE` opens the player join form pre-filled (TV QR code).
+Session persistence: `App.svelte` saves the session (incl. the Colyseus reconnection token) once the first real state arrives, and on an unexpected drop retries for 25 s with backoff — reconnection token first, then name + device reclaim key. Kicks (4010) and "opened elsewhere" (4008) clear the session. When the server drains, a room can move to another server pod: on `room_moved` (or close 4012) the app rejoins by code with the same name and device key, without the reconnection token, behind a "Switching servers…" panel. `?join=CODE` opens the player join form pre-filled (TV QR code).
 
 ## PLAYER vs VIEWER
 | | Player (phone) | Viewer (TV/display) |

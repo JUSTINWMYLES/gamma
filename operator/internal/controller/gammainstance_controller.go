@@ -105,10 +105,10 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	// error — mark Failed and stop (no requeue will ever fix the spec).
 	if requested := instance.Spec.Server.ServerReplicas(); capServerReplicas(instance, requested) != requested {
 		return r.setFailedStatus(ctx, instance, "ServerReplicas", fmt.Errorf(
-			"spec.server.replicas must be 1 unless a @colyseus/proxy layer is deployed; "+
-				"Colyseus rooms live in local memory and multiple replicas cause "+
-				"'seat reservation expired' errors. Set the gamma.io/colyseus-proxy "+
-				"annotation on spec.server.annotations to opt into multi-replica (got %d)",
+			"spec.server.replicas > 1 (got %d) needs per-pod routing — Redis enabled and a public "+
+				"server URL (networking.ingress.host or client.serverUrl) so each pod gets its own "+
+				"path — or a @colyseus/proxy layer (the gamma.io/colyseus-proxy annotation). "+
+				"Colyseus rooms live in local memory, so a client must reach the pod that hosts its room",
 			requested))
 	}
 
@@ -160,7 +160,7 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 		// D18: single-replica Redis with persistent data — block voluntary
 		// disruption of the only replica.
-		if err := r.reconcilePodDisruptionBudget(ctx, instance, redisName(instance), "redis"); err != nil {
+		if err := r.reconcilePodDisruptionBudget(ctx, instance, redisName(instance), "redis", 0); err != nil {
 			return r.transientError(ctx, instance, "RedisPodDisruptionBudget", err)
 		}
 	} else {
@@ -204,7 +204,7 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 		// D18: single-replica SeaweedFS with persistent data — block voluntary
 		// disruption of the only replica.
-		if err := r.reconcilePodDisruptionBudget(ctx, instance, ttsObjectStoreName(instance), "tts-object-store"); err != nil {
+		if err := r.reconcilePodDisruptionBudget(ctx, instance, ttsObjectStoreName(instance), "tts-object-store", 0); err != nil {
 			return r.transientError(ctx, instance, "TTSObjectStorePodDisruptionBudget", err)
 		}
 	} else {
@@ -249,11 +249,27 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	// Step 3: Reconcile Server.
-	if err := r.reconcileServerDeployment(ctx, instance); err != nil {
+	if err := r.reconcileServerWorkload(ctx, instance); err != nil {
 		return r.transientError(ctx, instance, "ServerDeployment", err)
 	}
 	if err := r.reconcileServerService(ctx, instance); err != nil {
 		return r.transientError(ctx, instance, "ServerService", err)
+	}
+	serverRoutes, err := r.serverPodRouteCount(ctx, instance)
+	if err != nil {
+		return r.transientError(ctx, instance, "ServerPodServices", err)
+	}
+	if err := r.reconcileServerPodServices(ctx, instance, serverRoutes); err != nil {
+		return r.transientError(ctx, instance, "ServerPodServices", err)
+	}
+	// Per-pod routing: evictions (node drains) take one server pod at a time,
+	// so the other can take over its rooms.
+	if usesPerPodRouting(instance) {
+		if err := r.reconcilePodDisruptionBudget(ctx, instance, serverName(instance), "server", 1); err != nil {
+			return r.transientError(ctx, instance, "ServerPodDisruptionBudget", err)
+		}
+	} else if err := r.getAndDelete(ctx, instance, clientObjectKey{name: serverName(instance), object: &policyv1.PodDisruptionBudget{}}); err != nil {
+		logger.Error(err, "failed to cleanup server PodDisruptionBudget")
 	}
 
 	// Step 4: Reconcile Client.
@@ -266,7 +282,7 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	// Step 5: Reconcile Ingress.
 	if instance.Spec.Networking.Ingress.Enabled {
-		if err := r.reconcileIngress(ctx, instance); err != nil {
+		if err := r.reconcileIngress(ctx, instance, serverRoutes); err != nil {
 			return r.transientError(ctx, instance, "Ingress", err)
 		}
 	} else {
@@ -461,9 +477,22 @@ func clearRecoveredErrorConditions(conditions *[]metav1.Condition) {
 }
 
 func (r *GammaInstanceReconciler) updateServerStatus(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
-	deploy := &appsv1.Deployment{}
 	name := serverName(instance)
-	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: instance.Namespace}, deploy)
+	var readyReplicas int32
+	var err error
+	if usesPerPodRouting(instance) {
+		sts := &appsv1.StatefulSet{}
+		err = r.Get(ctx, types.NamespacedName{Name: name, Namespace: instance.Namespace}, sts)
+		readyReplicas = sts.Status.ReadyReplicas
+	} else {
+		deploy := &appsv1.Deployment{}
+		err = r.Get(ctx, types.NamespacedName{Name: name, Namespace: instance.Namespace}, deploy)
+		readyReplicas = deploy.Status.ReadyReplicas
+	}
+	wanted := capServerReplicas(instance, instance.Spec.Server.ServerReplicas())
+	if usesPerPodRouting(instance) {
+		wanted = perPodServerReplicas(instance, wanted)
+	}
 	if err != nil {
 		if !errors.IsNotFound(err) {
 			return err
@@ -480,13 +509,13 @@ func (r *GammaInstanceReconciler) updateServerStatus(ctx context.Context, instan
 		return nil
 	}
 
-	instance.Status.ServerReadyReplicas = deploy.Status.ReadyReplicas
+	instance.Status.ServerReadyReplicas = readyReplicas
 	instance.Status.ServerEndpoint = serviceEndpoint(instance, name, instance.Spec.Server.ServerPort())
 	meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
 		Type:               "ServerReady",
-		Status:             conditionStatus(deploy.Status.ReadyReplicas >= instance.Spec.Server.ServerReplicas()),
+		Status:             conditionStatus(readyReplicas >= wanted),
 		Reason:             "DeploymentStatus",
-		Message:            fmt.Sprintf("%d/%d replicas ready", deploy.Status.ReadyReplicas, instance.Spec.Server.ServerReplicas()),
+		Message:            fmt.Sprintf("%d/%d replicas ready", readyReplicas, wanted),
 		LastTransitionTime: metav1.Now(),
 	})
 

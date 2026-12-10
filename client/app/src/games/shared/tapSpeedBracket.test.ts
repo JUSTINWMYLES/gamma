@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { layoutBracketTree, type TreeHeatInput, type TreeLayout } from "./tapSpeedBracket";
+import {
+  REPLAY_TIMING,
+  layoutBracketTree,
+  pathOffsets,
+  planTreeReplay,
+  polylineD,
+  rowIconCenter,
+  travelPoints,
+  type TreeHeatInput,
+  type TreeLayout,
+} from "./tapSpeedBracket";
 
 function heat(
   side: TreeHeatInput["side"],
@@ -128,5 +138,119 @@ describe("layoutBracketTree", () => {
     expect(layoutBracketTree(undefined).nodes).toEqual([]);
     expect(layoutBracketTree({ rounds: [], totalWaves: 0 }).columns).toEqual([]);
     expect(layoutBracketTree(bracket([heat("center", 0, 0, 2, "")], 1)).columns).toHaveLength(1);
+  });
+});
+
+// ── V7: replaying a resolved wave ─────────────────────────────────────────────
+
+/** Fill every opening heat with players, resolve `level` (first entrant wins), promote the winners. */
+function resolveLevel(b: ReturnType<typeof bracket>, level: number): ReturnType<typeof bracket> {
+  const all = b.rounds.flatMap((r) => r.heats);
+  let n = 0;
+  for (const h of all) {
+    if (h.level === 0) h.playerIds = Array.from(h.playerIds, () => `p${n++}`);
+  }
+  for (let l = 0; l <= level; l++) {
+    for (const h of all.filter((x) => x.level === l)) {
+      const ids = Array.from(h.playerIds);
+      const adv = ids.slice(0, h.advancerCount);
+      h.advancingIds = adv;
+      h.status = "complete";
+      const next = all.find((x) => x.id === h.nextHeatId);
+      if (next) {
+        const slots = Array.from(next.playerIds);
+        adv.forEach((id, i) => { slots[h.nextHeatSlot + i] = id; });
+        next.playerIds = slots;
+      }
+    }
+  }
+  return b;
+}
+
+describe("planTreeReplay (V7)", () => {
+  it("16 players: eight winners travel, staggered, then round 2 lights up", () => {
+    const layout = layoutBracketTree(resolveLevel(sixteen(), 0));
+    const plan = planTreeReplay(layout, 0, 1);
+    expect(plan.travels).toHaveLength(8);
+    expect(plan.edgeIds).toHaveLength(8);
+    // Staggered: every heat plays out at its own moment, left and right interleaved.
+    const starts = plan.travels.map((t) => t.startMs);
+    expect(new Set(starts).size).toBe(8);
+    expect(Object.keys(plan.resolveAt)).toHaveLength(8);
+    // Each winner lands in the slot the server put them in.
+    for (const t of plan.travels) {
+      const to = layout.nodes.find((nd) => nd.heat.id === t.toHeatId)!;
+      expect(to.heat.playerIds[t.toRow]).toBe(t.playerId);
+      expect(to.heat.level).toBe(1);
+      expect(t.landMs).toBeGreaterThan(t.startMs);
+      expect(plan.landAt[`${t.toHeatId}:${t.toRow}`]).toBe(t.landMs);
+    }
+    // Round 2's four heats light up after the last landing, and it all fits
+    // in the 4 s between-wave hold (plus the 500 ms light-up).
+    const lit = Object.values(plan.litAt);
+    expect(lit).toHaveLength(4);
+    const lastLand = Math.max(...plan.travels.map((t) => t.landMs));
+    expect(Math.min(...lit)).toBeGreaterThan(lastLand);
+    expect(Math.max(...lit) + 500).toBeLessThan(4000);
+    expect(plan.firstLitMs).toBe(Math.min(...lit));
+  });
+
+  it("5 players: the bye slides straight through the empty column to the final", () => {
+    const layout = layoutBracketTree(resolveLevel(five(), 0));
+    const plan = planTreeReplay(layout, 0, 1);
+    const bye = plan.travels.find((t) => t.fromHeatId === "right-w0-s0")!;
+    const trio = plan.travels.filter((t) => t.fromHeatId === "left-w0-s0");
+    expect(bye.toHeatId).toBe("center-w2-s0");
+    expect(bye.toRow).toBe(1);
+    // A 3p→2 heat sends two chips along one connector (one draws the trail).
+    expect(trio).toHaveLength(2);
+    expect(trio.map((t) => t.toRow)).toEqual([0, 1]);
+    expect(trio.filter((t) => t.drawsTrail)).toHaveLength(1);
+    expect(trio[1].startMs).toBeGreaterThan(trio[0].startMs);
+    // The bye crosses two columns, so it travels longer.
+    expect(bye.durationMs).toBeGreaterThan(trio[0].durationMs);
+    // Only round 2's heat lights; the final (still waiting) does not.
+    expect(Object.keys(plan.litAt)).toEqual(["left-w1-s0"]);
+  });
+
+  it("first showing: nothing travels, the opening wave lights up", () => {
+    const layout = layoutBracketTree(sixteen());
+    const plan = planTreeReplay(layout, -1, 0);
+    expect(plan.travels).toEqual([]);
+    expect(Object.keys(plan.litAt)).toHaveLength(8);
+    expect(plan.firstLitMs).toBeGreaterThan(0);
+  });
+
+  it("reduced motion: no travel, each slot crossfades in after its heat plays out", () => {
+    const layout = layoutBracketTree(resolveLevel(sixteen(), 0));
+    const plan = planTreeReplay(layout, 0, 1, true);
+    for (const t of plan.travels) {
+      expect(t.durationMs).toBe(0);
+      expect(t.landMs).toBe(t.startMs + REPLAY_TIMING.fadeLagMs);
+    }
+  });
+
+  it("routes a chip from the winner's sticker along the connector to its slot", () => {
+    const layout = layoutBracketTree(resolveLevel(sixteen(), 0));
+    const plan = planTreeReplay(layout, 0, 1);
+    const t = plan.travels.find((x) => x.fromHeatId === "right-w0-s1")!;
+    const from = layout.nodes.find((nd) => nd.heat.id === t.fromHeatId)!;
+    const to = layout.nodes.find((nd) => nd.heat.id === t.toHeatId)!;
+    const edge = layout.edges.find((e) => e.id === t.edgeId)!;
+    const g = { boxW: 1200, boxH: 560, rowPx: 47, insetX: 8, iconPx: 29 };
+    const pts = travelPoints(from, to, edge, t.fromRow, t.toRow, g);
+    expect(pts).toHaveLength(6);
+    expect(pts[0]).toEqual(rowIconCenter(from, t.fromRow, g));
+    expect(pts[5]).toEqual(rowIconCenter(to, t.toRow, g));
+    // Right side runs leftwards: from the feeder's left edge to the next card's right edge.
+    expect(pts[1].x).toBeCloseTo(from.x * 1200, 5);
+    expect(pts[4].x).toBeCloseTo((to.x + to.w) * 1200, 5);
+    // Second feeder → slot 1, the lower row of the next card.
+    expect(t.toRow).toBe(1);
+    const offs = pathOffsets(pts, 0.1, REPLAY_TIMING.arriveAt);
+    expect(offs[0]).toBeCloseTo(0.1, 9);
+    expect(offs[5]).toBeCloseTo(REPLAY_TIMING.arriveAt, 9);
+    for (let i = 1; i < offs.length; i++) expect(offs[i]).toBeGreaterThanOrEqual(offs[i - 1]);
+    expect(polylineD(pts.slice(1, 5))).toMatch(/^M[\d.]+ [\d.]+(L[\d.]+ [\d.]+){3}$/);
   });
 });

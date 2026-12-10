@@ -38,6 +38,12 @@
     type SegmentCredits,
     type SegmentPart,
   } from "../shared/newsBroadcast";
+  import {
+    parseVoicePreviewReply,
+    VOICE_PREVIEW_CLIENT_TIMEOUT_MS,
+    VoicePreviewPlayer,
+    type VoicePreviewStatus,
+  } from "../shared/newsBroadcastVoicePreview";
 
   export let room: Room;
   export let state: RoomState;
@@ -203,6 +209,21 @@
   let ttsEnabled = false;
   let selectedVoicePresetId = DEFAULT_VOICE_PRESET_ID;
   let scriptInput = "";
+
+  /** Voice previews (TTS only): each voice's speaker button, and one quiet status line. */
+  let previewStates: Record<string, VoicePreviewStatus> = {};
+  let previewNote = "";
+  /** The voice the player last asked to hear: a clip that loads late only plays for it. */
+  let previewWanted: string | null = null;
+  const previewTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const previewPlayer = new VoicePreviewPlayer((voiceId, playing) => {
+    if (playing) {
+      setPreviewState(voiceId, "playing");
+      previewNote = "";
+    } else if (previewStates[voiceId] === "playing") {
+      setPreviewState(voiceId, "idle");
+    }
+  });
 
   /** The visual this phone has picked (null until a tile is tapped). */
   let pickedMedia: MediaEntry | null = null;
@@ -422,6 +443,96 @@
     queueDraft({ script: scriptInput, voicePresetId: voice.id }, 150);
   }
 
+  // ── Voice previews ───────────────────────────────────────────────────────
+
+  function setPreviewState(voiceId: string, status: VoicePreviewStatus) {
+    previewStates = { ...previewStates, [voiceId]: status };
+  }
+
+  function voiceLabel(voiceId: string): string {
+    return voices.find((voice) => voice.id === voiceId)?.label ?? "That voice";
+  }
+
+  function clearPreviewTimer(voiceId: string) {
+    const timer = previewTimers.get(voiceId);
+    if (timer) clearTimeout(timer);
+    previewTimers.delete(voiceId);
+  }
+
+  function previewUnavailable(voiceId: string) {
+    setPreviewState(voiceId, "unavailable");
+    previewNote = "Preview unavailable";
+    if (previewWanted === voiceId) previewWanted = null;
+  }
+
+  /** Tap on a voice's speaker: stop it, play it, or ask the server for it first. */
+  function togglePreview(voice: VoiceOption) {
+    const status = previewStates[voice.id] ?? "idle";
+    if (status === "playing") {
+      previewWanted = null;
+      previewPlayer.stop();
+      return;
+    }
+    if (status === "loading") return;
+    previewPlayer.stop();
+    previewWanted = voice.id;
+    previewNote = "";
+    if (previewPlayer.has(voice.id)) {
+      void playPreview(voice.id);
+      return;
+    }
+    // Inside this tap, so iOS lets the clip play when it arrives later.
+    previewPlayer.prime();
+    setPreviewState(voice.id, "loading");
+    previewNote = `Warming up ${voice.label}…`;
+    clearPreviewTimer(voice.id);
+    previewTimers.set(voice.id, setTimeout(() => {
+      previewTimers.delete(voice.id);
+      if (previewStates[voice.id] === "loading") previewUnavailable(voice.id);
+    }, VOICE_PREVIEW_CLIENT_TIMEOUT_MS));
+    room.send("game_input", { action: "nb_preview_voice", voicePresetId: voice.id });
+  }
+
+  function previewLabel(label: string, status: VoicePreviewStatus): string {
+    switch (status) {
+      case "loading":
+        return `Loading a preview of ${label}`;
+      case "playing":
+        return `Stop the ${label} preview`;
+      case "unavailable":
+        return `Preview of ${label} unavailable. Tap to try again`;
+      default:
+        return `Hear ${label}`;
+    }
+  }
+
+  async function playPreview(voiceId: string) {
+    const result = await previewPlayer.play(voiceId);
+    if (result === "playing") {
+      if (previewPlayer.playing === voiceId) setPreviewState(voiceId, "playing");
+      return;
+    }
+    if (result === "blocked") {
+      // The browser wants a fresh tap: the clip is here, one more tap plays it.
+      setPreviewState(voiceId, "ready");
+      previewNote = `${voiceLabel(voiceId)} is ready. Tap the speaker to listen.`;
+      return;
+    }
+    previewUnavailable(voiceId);
+  }
+
+  /** Leaving the voice picker: silence the preview and forget pending taps. */
+  function stopPreviews() {
+    previewWanted = null;
+    previewPlayer.stop();
+    for (const timer of previewTimers.values()) clearTimeout(timer);
+    previewTimers.clear();
+    if (Object.keys(previewStates).length > 0) previewStates = {};
+    previewNote = "";
+  }
+
+  $: if (subPhase !== "script_voice_submission") stopPreviews();
+
   function submitHeadline() {
     if (!canSubmitHeadline || headlineSubmitting) return;
     headlineError = "";
@@ -582,6 +693,9 @@
     scriptVoiceError = "";
     scriptVoiceEstimatedSpeechMs = 0;
     autoFiled = null;
+    // A new picker: forget old "unavailable" marks (clips already heard stay cached).
+    previewStates = {};
+    previewNote = "";
     const firstAvailableVoice = voices.find((voice) => voice.available);
     selectedVoicePresetId = firstAvailableVoice?.id ?? DEFAULT_VOICE_PRESET_ID;
     startTimed(data);
@@ -674,6 +788,29 @@
     lastCall = true;
     startStageTimer(data.serverTimestamp, data.durationMs);
     if (!myStageDone) warningHaptic();
+  }
+
+  function onVoicePreview(data: unknown) {
+    const reply = parseVoicePreviewReply(data);
+    if (!reply) return;
+    const voiceId = reply.voicePresetId;
+    clearPreviewTimer(voiceId);
+    const stored = reply.status === "ready" && !!reply.audio
+      && previewPlayer.store(voiceId, reply.audio, reply.mimeType ?? "audio/mpeg");
+    // The picker closed while the clip loaded: keep the clip, change nothing else.
+    if (subPhase !== "script_voice_submission") return;
+    if (reply.status === "rate_limited") {
+      setPreviewState(voiceId, "idle");
+      previewNote = "Easy on the previews. Try again in a few seconds.";
+      if (previewWanted === voiceId) previewWanted = null;
+      return;
+    }
+    if (!stored) {
+      previewUnavailable(voiceId);
+      return;
+    }
+    setPreviewState(voiceId, "idle");
+    if (previewWanted === voiceId) void playPreview(voiceId);
   }
 
   function onAutoFiled(data: { part: SegmentPart | "headline"; used: "draft" | "stand_in" }) {
@@ -861,6 +998,7 @@
       room.onMessage("media_search_results", onMediaSearchResults),
       room.onMessage("stage_last_call", onStageLastCall),
       room.onMessage("nb_autofiled", onAutoFiled),
+      room.onMessage("nb_voice_preview", onVoicePreview),
       room.onMessage("broadcast_buffering_start", onBroadcastBufferingStart),
       room.onMessage("presentation_prepare", onPresentationPrepare),
       room.onMessage("presentation_start", onPresentationStart),
@@ -882,6 +1020,8 @@
 
   onDestroy(() => {
     clearTransientTimers();
+    stopPreviews();
+    previewPlayer.destroy();
     // C22: deregister every room.onMessage handler so stale closures don't run
     // against destroyed state across playlist games / phase remounts.
     for (const unsub of unsubs) unsub();
@@ -1111,27 +1251,60 @@
 
         {#if ttsEnabled && availableVoices.length > 0}
           <div class="panel p-4 space-y-2" data-testid="nb-voice-picker">
-            <p class="field-label">Anchor voice</p>
+            <div class="flex items-baseline justify-between gap-3">
+              <p class="field-label">Anchor voice</p>
+              <p class="text-xs text-app-muted">Tap a speaker to hear it</p>
+            </div>
             <div class="grid gap-2" role="radiogroup" aria-label="Anchor voice">
               {#each availableVoices as voice (voice.id)}
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={voice.id === selectedVoicePresetId}
-                  disabled={scriptVoiceSubmitted}
-                  class="nb-choice flex min-h-[44px] w-full items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 text-left disabled:opacity-60"
-                  class:picked={voice.id === selectedVoicePresetId}
-                  on:click={() => chooseVoice(voice)}
-                  data-testid="nb-voice"
-                >
-                  <span class="min-w-0">
-                    <span class="block font-semibold text-app-primary">{voice.label}</span>
-                    {#if voice.tone}<span class="block text-xs text-app-secondary">{voice.tone}</span>{/if}
-                  </span>
-                  {#if voice.id === selectedVoicePresetId}<Icon name="check" size="1.4em" />{/if}
-                </button>
+                {@const preview = previewStates[voice.id] ?? "idle"}
+                <div class="flex items-center gap-2">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={voice.id === selectedVoicePresetId}
+                    disabled={scriptVoiceSubmitted}
+                    class="nb-choice flex min-h-[44px] min-w-0 flex-1 items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 text-left disabled:opacity-60"
+                    class:picked={voice.id === selectedVoicePresetId}
+                    on:click={() => chooseVoice(voice)}
+                    data-testid="nb-voice"
+                  >
+                    <span class="min-w-0">
+                      <span class="block font-semibold text-app-primary">{voice.label}</span>
+                      {#if voice.tone}<span class="block text-xs text-app-secondary">{voice.tone}</span>{/if}
+                    </span>
+                    {#if voice.id === selectedVoicePresetId}<Icon name="check" size="1.4em" />{/if}
+                  </button>
+                  <!-- Preview: plays on this phone only. -->
+                  <button
+                    type="button"
+                    class="nb-preview icon-btn flex-none"
+                    class:nb-preview-on={preview === "playing"}
+                    class:nb-preview-ready={preview === "ready"}
+                    aria-label={previewLabel(voice.label, preview)}
+                    aria-pressed={preview === "playing"}
+                    aria-busy={preview === "loading"}
+                    on:click={() => togglePreview(voice)}
+                    data-testid="nb-voice-preview"
+                    data-voice-id={voice.id}
+                    data-state={preview}
+                  >
+                    {#if preview === "loading"}
+                      <span class="spinner !h-5 !w-5 !border-2" aria-hidden="true"></span>
+                    {:else if preview === "playing"}
+                      <span class="nb-eq" aria-hidden="true"><span></span><span></span><span></span></span>
+                    {:else if preview === "unavailable"}
+                      <Icon name="speaker-off" size="1.4em" />
+                    {:else}
+                      <Icon name="speaker" size="1.4em" />
+                    {/if}
+                  </button>
+                </div>
               {/each}
             </div>
+            {#if previewNote}
+              <p class="text-xs text-app-muted" role="status" data-testid="nb-voice-preview-status">{previewNote}</p>
+            {/if}
             {#if comingSoonVoices > 0}
               <p class="text-xs text-app-muted">More voices coming soon.</p>
             {/if}
@@ -1527,9 +1700,54 @@
     from { transform: scaleX(0); }
   }
 
+  /* Voice preview speaker: equaliser bars while playing, a ring when the
+   * clip is ready but the browser wants another tap. */
+  .nb-preview { position: relative; }
+  .nb-preview-on {
+    color: #fff;
+    background-color: var(--game-accent);
+    border-color: var(--game-accent);
+  }
+  .nb-preview-on:hover { color: #fff; background-color: var(--game-accent-strong); }
+  .nb-preview-ready::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+    border-radius: 1.1rem;
+    border: 2px solid var(--game-accent);
+    animation: nb-ready 1.2s ease-out infinite;
+    pointer-events: none;
+  }
+  @keyframes nb-ready {
+    from { transform: scale(0.9); opacity: 0.9; }
+    to { transform: scale(1.12); opacity: 0; }
+  }
+  .nb-eq {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 3px;
+    height: 1.1rem;
+  }
+  .nb-eq span {
+    width: 4px;
+    height: 100%;
+    border-radius: 2px;
+    background: currentColor;
+    transform-origin: bottom;
+    animation: nb-eq 0.9s ease-in-out infinite;
+  }
+  .nb-eq span:nth-child(2) { animation-delay: -0.3s; }
+  .nb-eq span:nth-child(3) { animation-delay: -0.6s; }
+  @keyframes nb-eq {
+    0%, 100% { transform: scaleY(0.35); }
+    50% { transform: scaleY(1); }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .nb-flip { animation: nb-fade 200ms both; }
     .nb-ring, .nb-onair-dot { animation: none; }
+    .nb-eq span { animation: none; transform: scaleY(0.7); }
+    .nb-preview-ready::after { animation: none; opacity: 0.8; }
   }
   @keyframes nb-fade {
     from { opacity: 0; }

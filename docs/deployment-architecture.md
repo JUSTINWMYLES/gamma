@@ -57,7 +57,8 @@ the same Pod). This separation is intentional:
 ```
 Namespace: <gammainstance-name>
 │
-├── Deployment: <name>-server    (Colyseus, 1+ replicas)
+├── Deployment: <name>-server    (Colyseus, 1 replica)
+│   │  or, with 2+ replicas: StatefulSet <name>-server (pods -0, -1, …)
 │   └── Pod: gamma-server
 │       └── Container: server   (node server/dist/index.js, port 2567)
 │
@@ -70,6 +71,7 @@ Namespace: <gammainstance-name>
 │       └── Container: redis    (port 6379)
 │
 ├── Service: <name>-server       (ClusterIP, port 2567, sticky sessions)
+├── Service: <name>-server-<n>   (one per server pod, with 2+ replicas)
 ├── Service: <name>-client       (ClusterIP, port 80)
 ├── Service: <name>-redis        (ClusterIP + headless, port 6379)
 │
@@ -100,7 +102,8 @@ Internet
 
 | Path | Upstream Service | Port | Protocol |
 |---|---|---|---|
-| `/ws` (prefix) | `<name>-server` | 2567 | WebSocket |
+| `/ws/p/<n>` (prefix, 2+ server replicas) | `<name>-server-<n>` | 2567 | WebSocket to one pod |
+| `/ws` (prefix) | `<name>-server` | 2567 | WebSocket, matchmaking HTTP |
 | `/` (prefix, catch-all) | `<name>-client` | 80 | HTTP |
 
 ### nginx — two distinct roles
@@ -132,6 +135,29 @@ nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
 ```
 
 User-supplied annotations in the `GammaInstance` spec override these defaults.
+
+### Two server pods: per-pod routing and room hand-off
+
+With `spec.server.replicas: 2` (Redis enabled and an Ingress host or
+`client.serverUrl`), the server runs as a StatefulSet. Each pod advertises
+`<host>/ws/p/<ordinal>` as its Colyseus `publicAddress`. Matchmaking still goes
+through `/ws`, but the WebSocket for a room always opens on the pod that hosts
+it. No proxy is involved.
+
+When a pod is stopped for a rollout or a node drain, it moves each room to the
+other pod at the room's next lobby or results screen: same code, same players,
+host and scores, with a 1–2 s "Switching servers…" on the phones and TV. A
+game in progress finishes first. See
+[ADR-009](adr/009-multi-pod-handoff.md).
+
+The operator sets these server variables; set them yourself outside it:
+
+| Variable | Meaning |
+|---|---|
+| `GAMMA_DRAIN_MAX_SECONDS` | On SIGTERM, how long to keep moving rooms to other pods before exiting (operator: 540). Unset/0: exit at once. |
+| `GAMMA_PUBLIC_ADDRESS` | The address this pod advertises to clients, without scheme, e.g. `gamma.example.com/ws/p/{ordinal}`. |
+| `POD_NAME` | Fills `{ordinal}` from its trailing `-<n>` (StatefulSet pod name). |
+| `STATE_BACKEND=redis`, `REDIS_URL` | Required for more than one server process. |
 
 ### Ingress is optional
 

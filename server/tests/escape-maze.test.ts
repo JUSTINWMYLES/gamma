@@ -8,12 +8,20 @@ import EscapeMazeGame, {
 } from "../src/games/registry-04-escape-maze";
 import {
   DECENT_MOVES_PER_SEC,
+  FOG_VISION_STEPS,
   TILE_WALL,
+  bfs,
+  exploreBudget,
+  exploreMoves,
   findPath,
+  fogMazeParams,
+  generateFogMaze,
   generateMaze,
   mazeParams,
   roundDifficulty,
+  roundVariant,
   routeBudget,
+  visibleTiles,
 } from "../src/games/registry-04-escape-maze/mazeGen";
 
 function createPlayer(id: string, name: string) {
@@ -260,23 +268,26 @@ describe("EscapeMazeGame metadata (P2 / P9 / P13)", () => {
 });
 
 describe("EscapeMazeGame maze generation (P3 / P6)", () => {
-  it("grows the maze each round: 10×7 cells first, 14×10 last", async () => {
+  it("grows the maze each classic round (10×7 cells first, 14×10 last), then plays the fog round", async () => {
     vi.useFakeTimers();
     const room = createRoomStub(["p1"]);
-    room.state.gameConfig.roundCount = 3;
+    room.state.gameConfig.roundCount = 4;
     const game = new EscapeMazeGame(room) as any;
     game.mazeSeed = 321;
 
     const sizes: Array<[number, number]> = [];
-    for (let r = 1; r <= 3; r++) {
+    const variants: string[] = [];
+    for (let r = 1; r <= 4; r++) {
       const round = game.runRound(r);
       await Promise.resolve();
       sizes.push([game.mapW, game.mapH]);
+      variants.push(getLastBroadcastPayload(room, "maze_generated").variant);
       expect(room.state.mapWidth).toBe(game.mapW);
       expect(JSON.parse(room.state.mapTiles)).toHaveLength(game.mapW * game.mapH);
       await finishRound(game, round);
     }
-    expect(sizes).toEqual([[21, 15], [25, 19], [29, 21]]);
+    expect(sizes).toEqual([[21, 15], [25, 19], [29, 21], [23, 17]]);
+    expect(variants).toEqual(["classic", "classic", "classic", "fog"]);
   });
 
   it("plays the practice round on the smallest maze", async () => {
@@ -345,12 +356,24 @@ describe("EscapeMazeGame maze generation (P3 / P6)", () => {
     expect(generateMaze(params, 77).tiles).not.toEqual(generateMaze(params, 78).tiles);
   });
 
-  it("scales difficulty from 0 (first / practice) to 1 (last); one round plays the middle", () => {
+  it("scales difficulty from 0 (first / practice) to 1 (last classic round); one round plays the middle", () => {
+    expect(roundDifficulty(1, 2, false)).toBe(0);
     expect(roundDifficulty(1, 3, false)).toBe(0);
-    expect(roundDifficulty(2, 3, false)).toBe(0.5);
-    expect(roundDifficulty(3, 3, false)).toBe(1);
+    expect(roundDifficulty(2, 3, false)).toBe(1);
+    expect(roundDifficulty(1, 4, false)).toBe(0);
+    expect(roundDifficulty(2, 4, false)).toBe(0.5);
+    expect(roundDifficulty(3, 4, false)).toBe(1);
     expect(roundDifficulty(1, 1, false)).toBe(0.5);
     expect(roundDifficulty(3, 3, true)).toBe(0);
+  });
+
+  it("rotates the fog round in as the final round of a 2+ round game (never practice or one-round games)", () => {
+    expect(roundVariant(1, 1, false)).toBe("classic");
+    expect(roundVariant(1, 2, false)).toBe("classic");
+    expect(roundVariant(2, 2, false)).toBe("fog");
+    expect(roundVariant(4, 5, false)).toBe("classic");
+    expect(roundVariant(5, 5, false)).toBe("fog");
+    expect(roundVariant(1, 2, true)).toBe("classic");
   });
 });
 
@@ -359,7 +382,7 @@ describe("EscapeMazeGame — the biggest maze is beatable in 60 s", () => {
     const budget = routeBudget(60, "individual");
     // 4 moves/s for half of 60 s.
     expect(budget).toBe(120);
-    const params = mazeParams(roundDifficulty(5, 5, false), 60, "individual");
+    const params = mazeParams(roundDifficulty(4, 5, false), 60, "individual");
     expect([params.cellsW, params.cellsH]).toEqual([14, 10]);
     for (let seed = 1; seed <= 200; seed++) {
       const maze = generateMaze(params, seed * 2_654_435 + 1);
@@ -381,14 +404,15 @@ describe("EscapeMazeGame — the biggest maze is beatable in 60 s", () => {
     }
   });
 
-  it("a bot walking the final maze at 4 moves/s escapes with time to spare", async () => {
+  it("a bot walking the biggest maze at 4 moves/s escapes with time to spare", async () => {
     vi.useFakeTimers();
     for (const seed of [1, 99, 4_242, 77_777]) {
       const room = createRoomStub(["p1"]);
       room.state.gameConfig.roundCount = 3;
       const game = new EscapeMazeGame(room) as any;
       game.mazeSeed = seed;
-      const round = game.runRound(3);
+      // Round 2 of 3 is the last classic round (round 3 is the fog round).
+      const round = game.runRound(2);
       await Promise.resolve();
       expect(game.mapW).toBe(29);
 
@@ -1034,5 +1058,264 @@ describe("EscapeMazeGame practice round (GX-05)", () => {
     await Promise.resolve();
     expect(game.mazeTiles).not.toEqual(practiceTiles);
     await finishRound(game, real);
+  });
+});
+
+// ── Fog round ("lights out") + map pieces ──────────────────────────────────────
+
+function sortedNums(list: number[]): number[] {
+  return [...list].sort((a, b) => a - b);
+}
+
+function maskIndices(mask: Uint8Array): number[] {
+  const out: number[] = [];
+  mask.forEach((v, i) => {
+    if (v) out.push(i);
+  });
+  return out;
+}
+
+function fogGame(ids: string[] = ["p1", "p2"], mode: "individual" | "team" = "individual") {
+  const room = createRoomStub(ids, mode);
+  const tv = addDisplay(room);
+  const game = new EscapeMazeGame(room) as any;
+  if (mode === "team") game.gameMode = "team";
+  game.mazeSeed = 4_242;
+  return { room, tv, game };
+}
+
+function startView(game: any): number[] {
+  return sortedNums(visibleTiles(game.mazeTiles, game.mapW, game.mapH, game.startPos.x, game.startPos.y, FOG_VISION_STEPS));
+}
+
+describe("EscapeMazeGame fog round (lights out)", () => {
+  it("plays the final round in the fog and uncovers only the start area at first", async () => {
+    vi.useFakeTimers();
+    const { room, tv, game } = fogGame();
+    const round = game.runRound(2); // round 2 of 2
+    await Promise.resolve();
+
+    expect(getLastBroadcastPayload(room, "maze_generated")).toMatchObject({ variant: "fog", vision: FOG_VISION_STEPS });
+    const view = startView(game);
+    expect(view.length).toBeGreaterThan(0);
+    expect(view.length).toBeLessThan((game.mapW * game.mapH) / 3);
+
+    // The TV gets the stitched map; each phone its own explored tiles.
+    const reveals = sentPayloads(tv, "maze_reveal");
+    expect(reveals).toHaveLength(1);
+    expect(reveals[0].reset).toBe(false);
+    expect(sortedNums(reveals[0].tiles)).toEqual(view);
+    for (const id of ["p1", "p2"]) {
+      const phone = getClient(room, id);
+      expect(sentPayloads(phone, "maze_reveal")).toHaveLength(0);
+      expect(sortedNums(sentPayloads(phone, "maze_seen")[0].tiles)).toEqual(view);
+    }
+
+    await finishRound(game, round);
+  });
+
+  it("classic rounds carry no fog", async () => {
+    vi.useFakeTimers();
+    const { room, tv, game } = fogGame();
+    const round = game.runRound(1);
+    await Promise.resolve();
+    expect(getLastBroadcastPayload(room, "maze_generated")).toMatchObject({ variant: "classic", vision: 0 });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sentPayloads(tv, "maze_reveal")).toHaveLength(0);
+    expect(sentPayloads(getClient(room, "p1"), "maze_seen")).toHaveLength(0);
+    expect(game.playerPositions.get("p1").seen).toBeNull();
+    await finishRound(game, round);
+  });
+
+  it("uncovers what a runner sees as it moves: on its own phone and the TV, not on the other phone", async () => {
+    vi.useFakeTimers();
+    const { room, tv, game } = fogGame();
+    const round = game.runRound(2);
+    await Promise.resolve();
+    const before = startView(game);
+    const p1 = getClient(room, "p1");
+    const p2 = getClient(room, "p2");
+    for (const c of [p1, p2, tv]) c.send.mockClear();
+
+    const move = getFirstWalkableMove(game);
+    game.handleInput(p1, { action: "move", direction: move.direction });
+    await vi.advanceTimersByTimeAsync(100);
+
+    const nowSees = visibleTiles(game.mazeTiles, game.mapW, game.mapH, move.x, move.y, FOG_VISION_STEPS);
+    const fresh = sortedNums(nowSees.filter((t) => !before.includes(t)));
+    expect(fresh.length).toBeGreaterThan(0);
+    expect(sortedNums(sentPayloads(tv, "maze_reveal").flatMap((p: any) => p.tiles))).toEqual(fresh);
+    expect(sortedNums(sentPayloads(p1, "maze_seen").flatMap((p: any) => p.tiles))).toEqual(fresh);
+    expect(sentPayloads(p2, "maze_seen")).toHaveLength(0);
+    expect(maskIndices(game.playerPositions.get("p2").seen)).toEqual(before);
+
+    // p2 walking the same way uncovers nothing new for the TV, but its own map grows.
+    for (const c of [p2, tv]) c.send.mockClear();
+    game.handleInput(p2, { action: "move", direction: move.direction });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(sentPayloads(tv, "maze_reveal")).toHaveLength(0);
+    expect(sortedNums(sentPayloads(p2, "maze_seen").flatMap((p: any) => p.tiles))).toEqual(fresh);
+
+    await finishRound(game, round);
+  });
+
+  it("replays the explored map as a snapshot to a phone or TV that (re)joins mid-round", async () => {
+    vi.useFakeTimers();
+    const { room, tv, game } = fogGame();
+    const round = game.runRound(2);
+    await Promise.resolve();
+    const move = getFirstWalkableMove(game);
+    game.handleInput(getClient(room, "p1"), { action: "move", direction: move.direction });
+    await vi.advanceTimersByTimeAsync(100);
+
+    const phone = getClient(room, "p1");
+    phone.send.mockClear();
+    game.sendRoundStateSync(phone);
+    expect(sentPayloads(phone, "maze_generated")[0]).toMatchObject({ variant: "fog", vision: FOG_VISION_STEPS });
+    expect(sentPayloads(phone, "maze_seen")).toEqual([
+      { tiles: maskIndices(game.playerPositions.get("p1").seen), reset: true },
+    ]);
+    expect(sentPayloads(phone, "maze_reveal")).toHaveLength(0);
+
+    tv.send.mockClear();
+    game.sendRoundStateSync(tv);
+    const snap = sentPayloads(tv, "maze_reveal");
+    expect(snap).toEqual([{ tiles: maskIndices(game.revealed), reset: true }]);
+    const union = new Set([
+      ...maskIndices(game.playerPositions.get("p1").seen),
+      ...maskIndices(game.playerPositions.get("p2").seen),
+    ]);
+    expect(sortedNums([...union])).toEqual(snap[0].tiles);
+    expect(sentPayloads(tv, "maze_seen")).toHaveLength(0);
+
+    // A refresh keeps the runner's explored map (it moves with the position).
+    game.onPlayerReconnected("p1", "p1b");
+    expect(game.playerPositions.get("p1b").seen).toBeInstanceOf(Uint8Array);
+
+    await finishRound(game, round);
+  });
+
+  it("sees along corridors, never through walls", () => {
+    const maze = generateMaze(mazeParams(0.5, 60, "individual"), 99);
+    const { width, height, tiles } = maze;
+    const spots = [maze.start, maze.exit, { x: 5, y: 5 }, { x: 9, y: 7 }];
+    for (const spot of spots) {
+      const vis = new Set(visibleTiles(tiles, width, height, spot.x, spot.y, FOG_VISION_STEPS));
+      const { dist } = bfs(tiles, width, height, spot.y * width + spot.x);
+      const near = (i: number) => dist[i] >= 0 && dist[i] <= FOG_VISION_STEPS;
+      for (let i = 0; i < width * height; i++) {
+        if (near(i)) expect(vis.has(i)).toBe(true);
+        if (!vis.has(i)) continue;
+        // Every visible tile is reachable within the vision, or touches one that is.
+        const x = i % width;
+        const y = Math.floor(i / width);
+        let touches = false;
+        for (let dy = -1; dy <= 1 && !touches; dy++) {
+          for (let dx = -1; dx <= 1 && !touches; dx++) {
+            const nx = x + dx;
+            const ny = y + dy;
+            if (nx >= 0 && ny >= 0 && nx < width && ny < height && near(ny * width + nx)) touches = true;
+          }
+        }
+        expect(touches).toBe(true);
+      }
+    }
+  });
+});
+
+describe("EscapeMazeGame — the fog maze is fair", () => {
+  it("is a mid-size, loopy maze a careful explorer escapes within half of a 60 s clock (solo and team)", () => {
+    expect([fogMazeParams(60, "individual").cellsW, fogMazeParams(60, "individual").cellsH]).toEqual([11, 8]);
+    for (const mode of ["individual", "team"] as const) {
+      const params = fogMazeParams(60, mode);
+      const budget = exploreBudget(60, mode);
+      expect(budget).toBe(mode === "individual" ? 120 : 60);
+      for (let seed = 1; seed <= 60; seed++) {
+        const maze = generateFogMaze(params, seed * 7_919 + 13, FOG_VISION_STEPS, budget);
+        expect(maze.exploreMoves).toBeLessThanOrEqual(budget);
+        expect(maze.exploreMoves).toBeGreaterThanOrEqual(maze.routeLength);
+        expect(maze.exploreMoves).toBe(
+          exploreMoves(maze.tiles, maze.width, maze.height, maze.start, maze.exit, FOG_VISION_STEPS),
+        );
+        expect(maze.routeLength).toBeLessThanOrEqual(params.routeBudget);
+        // At 4 moves/s solo (2 for teams) that's at most half the round.
+        expect((maze.exploreMoves / DECENT_MOVES_PER_SEC[mode]) * 1000).toBeLessThanOrEqual(30_000);
+      }
+    }
+  });
+
+  it("shrinks for a short clock and stays deterministic per seed", () => {
+    const short = fogMazeParams(20, "individual");
+    expect(short.cellsW * short.cellsH).toBeLessThan(11 * 8);
+    const maze = generateFogMaze(short, 5, FOG_VISION_STEPS, exploreBudget(20, "individual"));
+    expect(maze.exploreMoves).toBeLessThanOrEqual(exploreBudget(20, "individual"));
+    const params = fogMazeParams(60, "individual");
+    expect(generateFogMaze(params, 77, FOG_VISION_STEPS, 120)).toEqual(generateFogMaze(params, 77, FOG_VISION_STEPS, 120));
+  });
+});
+
+describe("EscapeMazeGame team fog round: map pieces (map stitching)", () => {
+  it("deals each teammate a different quarter of the real map; together they cover it", async () => {
+    vi.useFakeTimers();
+    const ids = ["p1", "p2", "p3", "p4"];
+    const { room, tv, game } = fogGame(ids, "team");
+    const round = game.runRound(2);
+    await Promise.resolve();
+
+    const sections = ids.map((id) => sentPayloads(getClient(room, id), "maze_role")[0].section);
+    expect(new Set(sections.map((s: any) => s.piece))).toEqual(
+      new Set(["top-left", "top-right", "bottom-left", "bottom-right"]),
+    );
+    for (let y = 0; y < game.mapH; y++) {
+      for (let x = 0; x < game.mapW; x++) {
+        const holders = sections.filter((s: any) => x >= s.x && x < s.x + s.w && y >= s.y && y < s.y + s.h);
+        expect(holders.length).toBeGreaterThanOrEqual(1);
+        // Pieces only share the middle row / column where they join.
+        if (x !== Math.floor(game.mapW / 2) && y !== Math.floor(game.mapH / 2)) expect(holders).toHaveLength(1);
+      }
+    }
+
+    // The TV still uncovers the maze as the team explores; phones hold pieces, not fog.
+    expect(sentPayloads(tv, "maze_reveal")).toHaveLength(1);
+    for (const id of ids) expect(sentPayloads(getClient(room, id), "maze_seen")).toHaveLength(0);
+
+    // A teammate who refreshes gets the same piece back.
+    const phone = getClient(room, "p3");
+    phone.send.mockClear();
+    game.sendRoundStateSync(phone);
+    expect(sentPayloads(phone, "maze_role")[0].section).toEqual(sections[ids.indexOf("p3")]);
+
+    await finishRound(game, round);
+  });
+
+  it("keeps each teammate's piece when someone drops or refreshes", async () => {
+    vi.useFakeTimers();
+    const ids = ["p1", "p2", "p3", "p4"];
+    const { room, game } = fogGame(ids, "team");
+    const round = game.runRound(2);
+    await Promise.resolve();
+    const pieceOf = (id: string) => sentPayloads(getClient(room, id), "maze_role")[0].section;
+    const before = Object.fromEntries(ids.map((id) => [id, pieceOf(id)]));
+
+    game.onPlayerDropped(game.teams[0].memberIds[0]);
+    const survivor = game.teams[0].memberIds[game.teams[0].memberIds.length - 1];
+    const phone = getClient(room, survivor);
+    phone.send.mockClear();
+    game.sendRoundStateSync(phone);
+    expect(sentPayloads(phone, "maze_role")[0].section).toEqual(before[survivor]);
+
+    game.onPlayerReconnected(survivor, "fresh");
+    expect(game.teams[0].sections.get("fresh")).toEqual(before[survivor]);
+
+    await finishRound(game, round);
+  });
+
+  it("classic team rounds hand out no map pieces", async () => {
+    vi.useFakeTimers();
+    const { room, game } = fogGame(["p1", "p2", "p3", "p4"], "team");
+    const round = game.runRound(1);
+    await Promise.resolve();
+    expect(sentPayloads(getClient(room, "p1"), "maze_role")[0].section).toBeNull();
+    await finishRound(game, round);
   });
 });

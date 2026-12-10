@@ -71,6 +71,7 @@ Server → clients:
 | `ms_submit_ack` | `accepted`, `reason?` |
 | `ms_voting_phase` | `phase`, `submissions` (shuffled, no names) |
 | `ms_vote_ack` | `targetPlayerId`, `reason?`, `removedId?` (a rejection keeps the current vote) |
+| `ms_entry_removed` | `phase`, `stage` (`vote` or `pending`), `removedId`, `removedIds` (every id the writer had this round), `entryCount`, `submissions?` (the remaining ballot, during the vote). Sent to everyone when a writer leaves for good while their entry is on screen |
 | `ms_progress` | `stage` (`role`, `submit` or `vote`), `doneIds`, `expectedIds` |
 | `ms_results_pending` | `phase`, `entryCount` (never the winner) |
 | `ms_phase_result` | `phase`, `results`, `phaseWinner`, `phaseWinners`, `canon`, `points`, `roundScores` |
@@ -156,7 +157,11 @@ A phone or TV that refreshes mid-round gets the current phase re-sent, plus prog
 ## Failure Modes & Recovery
 
 - A player who leaves mid-phase is no longer waited for. Their entry, their role and any votes for them are dropped. A departed winner scores nothing, but their line stays in the story.
-- A voter whose pick has left is told to vote again. Role voters get the fresh player list; phase voters see the entry removed. Every vote gets an answer, and a rejection carries a reason.
+- "Leaves" means gone for good: they pressed Leave, or the 30 s reconnect grace ran out. A refresh, a locked screen or a network blip within the grace changes nothing: the entry stays on every ballot (under the player's new session id) and every vote for it stands.
+- A writer who leaves for good during the vote: the server sends `ms_entry_removed` to every phone and the TV at once. The TV's card shrinks, tips, greys out and drops off the grid while the others slide into its place, and the vote subtitle reads "An entry was withdrawn: its writer left" for a few seconds. Phones drop the card at once (a short slide-out) with the same note. The cached ballot loses it, so a phone or TV that resyncs never sees it.
+- Anyone who had voted for it gets `ms_vote_ack` with `removedId` and "The entry you voted for was withdrawn: its writer left. Vote again." and counts as not voted until they vote again. Someone who had only selected it is told to pick another. Role voters whose pick left get the fresh player list. Every vote gets an answer, and a rejection carries a reason.
+- During the drumroll, a withdrawn entry leaves the tally and the TV's face-down fan loses a card (votes for it are void; voting has closed).
+- A withdrawn entry never returns: the room can't re-admit a dropped player mid-game (a fresh join is refused until the lobby), and the server keeps nothing to restore.
 - No entries in a phase: the vote is skipped and the story notes it.
 - Everyone tied for first: each tied entry scores the full 100.
 - Refresh mid-round: the phase, progress and the player's own acks are re-sent. Reconnects keep authorship, votes and canon.
@@ -175,4 +180,5 @@ Server unit tests are in `server/tests/medical-story.test.ts`; the client story 
 - The writing and voting windows follow the lobby time limit, and windows end early when everyone is in.
 - Progress is broadcast for role, submit and vote, and re-sent on resync.
 - The practice round plays the complaint only.
+- A writer who leaves for good mid-vote is withdrawn from every ballot (`ms_entry_removed`, every id they had), the resync ballot loses it, and their voters are asked to vote again. A writer who reconnects inside the grace keeps their entry and its votes; a withdrawn entry never comes back.
 - A skipped round holds its message.

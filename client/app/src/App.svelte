@@ -120,6 +120,8 @@
   let leavingVoluntarily = false;
   let showLeaveConfirm = false;
   let reconnecting = false;
+  /** "moved": following a room to another server rather than recovering a drop. */
+  let reconnectReason: "dropped" | "moved" = "dropped";
   let reconnectAttempt = 0;
   let reconnectionToken = "";
   let viewerRoomCode = "";
@@ -485,7 +487,20 @@
     if (leavingVoluntarily) return;
     cleanupRoomListeners?.();
     cleanupRoomListeners = null;
+    const previous = room;
     room = null;
+
+    if (reason === "moved") {
+      // The server is shutting down and has already moved the room to another
+      // server under the same code: drop the old connection and rejoin there.
+      void previous?.leave(true);
+      const recovered = await runReconnectLoop("moved");
+      if (recovered && message) showToast(message, "info", 7000);
+      if (!recovered && !leavingVoluntarily && !error) {
+        showFatalError("The game server restarted and we couldn't get you back into the room.");
+      }
+      return;
+    }
 
     if (reason !== "dropped") {
       // CLI-24: clear the session right away so a refresh doesn't rejoin.
@@ -503,7 +518,12 @@
     }
   }
 
-  async function runReconnectLoop(): Promise<boolean> {
+  /**
+   * Get back into the room: after a drop (token first, then name + device
+   * key), or after the room moved to another server ("moved": by code only —
+   * the token belongs to the old server's copy of the room).
+   */
+  async function runReconnectLoop(reason: "dropped" | "moved" = "dropped"): Promise<boolean> {
     const isPlayer = role === "player";
     const canRejoin = isPlayer
       ? Boolean(cachedPlayerRoomCode && savedPlayerName)
@@ -511,9 +531,11 @@
     if (!canRejoin) return false;
 
     const signal = beginConnection();
-    const token = reconnectionToken;
-    const deadline = Date.now() + RECONNECT_WINDOW_MS;
+    const token = reason === "moved" ? "" : reconnectionToken;
+    const startedAt = Date.now();
+    const deadline = startedAt + RECONNECT_WINDOW_MS;
     reconnecting = true;
+    reconnectReason = reason;
     reconnectAttempt = 0;
     try {
       while (!signal.aborted && Date.now() < deadline) {
@@ -525,11 +547,14 @@
           if (!(await attachRoom(r, signal))) return false;
           if (isPlayer) rememberActivePlayerSession(cachedPlayerRoomCode, savedPlayerName);
           else rememberViewerSession(viewerRoomCode);
-          showToast("Reconnected", "success", 2500);
+          if (reason === "dropped") showToast("Reconnected", "success", 2500);
           return true;
         } catch (e) {
-          if (signal.aborted || isFatalJoinError(e)) return false;
-          await wait(Math.min(1000 * reconnectAttempt, 4000), signal);
+          // A moving room is briefly in neither place; "not found" is only
+          // final once it has had a few seconds to appear.
+          const settling = reason === "moved" && Date.now() - startedAt < 6000;
+          if (signal.aborted || (isFatalJoinError(e) && !settling)) return false;
+          await wait(Math.min((reason === "moved" ? 400 : 1000) * reconnectAttempt, 4000), signal);
         }
       }
       return false;
@@ -888,8 +913,10 @@
   {:else if reconnecting}
     <StatusPanel
       tone="loading"
-      title="Reconnecting…"
-      message={role === "viewer" ? "Connection lost — reconnecting this display." : "Connection lost — getting your spot back."}
+      title={reconnectReason === "moved" ? "Switching servers…" : "Reconnecting…"}
+      message={reconnectReason === "moved"
+        ? "The game server is restarting — moving your room. One moment."
+        : role === "viewer" ? "Connection lost — reconnecting this display." : "Connection lost — getting your spot back."}
       testId="reconnecting-panel"
     >
       {#if reconnectAttempt > 1}<p class="mt-3 text-xs font-semibold text-app-faint">Attempt {reconnectAttempt}</p>{/if}

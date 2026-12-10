@@ -9,8 +9,11 @@
  * • They swipe ON the yak to shave fur; every on-target swipe clears cells of
  *   a pixel mask that tracks how much fur has been removed.
  * • Slipping off the yak mid-swipe is a miss: the yak is shoved (slides and
- *   turns, the way the swipe pushed it) and drifts back over a few seconds,
- *   and the combo resets.
+ *   turns, the way the swipe pushed it) and starts to wobble, and the combo
+ *   resets. Left alone it only settles slowly; shaking the phone (or holding
+ *   the Steady button when there's no motion sensor) steadies it fast.
+ * • At time's up each phone photographs its own shaved yak (a render, not
+ *   the camera) and the TV shows the photos with the results.
  * • Shaving without slipping builds a combo: every 2 % in a row adds a level,
  *   up to ×1.05 on the fur you shave (shavedPercent.ts). The score is mainly
  *   the % shaved.
@@ -42,6 +45,13 @@
  * last was on the fur, and where it left the yak. The viewport centre is the
  * yak's centre, so (start − centre) × (end − start) is the push's torque.
  *
+ * { action: "steady" } — one jolt: a shake peak (devicemotion) or a tick of
+ *                        the Steady button. Jolts closer than
+ *                        STEADY_MIN_INTERVAL_MS count once.
+ * { action: "yak_photo", image } — during the reveal only, once per round:
+ *                        a small JPEG/WebP/PNG data URL of the phone's own
+ *                        shaved yak, relayed to the displays.
+ *
  * Messages (server → clients)
  * ───────────────────────────
  * "yak_round_start"    { round, participantIds, bracket, rules } → everyone;
@@ -50,15 +60,20 @@
  * "shave_update"       HUD stats (%, rank, score, combo, multiplier) + yak
  *                      pose → the swiping phone
  * "yak_nudge"          { dx, dy, dRotation, yakOffsetX, yakOffsetY, yakRotation,
- *                        combo, comboMax, multiplier, misses } → the swiping
- *                      phone. Pose values are ABSOLUTE at send time and decay
+ *                        wobble, unsteady, combo, comboMax, multiplier,
+ *                        misses } → the swiping phone. Pose values (and
+ *                      wobble / unsteady) are ABSOLUTE at send time and decay
  *                      toward 0 with time constant rules.poseRecoverMs
+ * "yak_steady"         { yakOffsetX, yakOffsetY, yakRotation, wobble,
+ *                        unsteady, steadied, steadies } → the shaking phone,
+ *                      after each accepted jolt (steadied = back to calm)
  * "yak_mask_sync"      { body, head } run-length masks → a phone that
  *                      refreshed mid-round, so its yak shows what it shaved
  * "shave_progress_all" { players } every 500 ms while dirty → displays only
  * "yak_round_over"     { round, practice, players[] (by place) } → everyone,
  *                      when the timer ends; the phase stays in_round for
  *                      REVEAL_HOLD_MS so phones and TV can show the result
+ * "yak_photo"          { playerId, image } → displays only, during the reveal
  */
 
 import { Client } from "@colyseus/core";
@@ -102,13 +117,40 @@ export const NUDGE_ROT = 0.2;
 export const MAX_OFFSET_PX = 90;
 export const MAX_ROTATION = 0.7;
 /**
- * P1: a shove is a setback, not a new normal — the pose decays back to the
- * centre with this time constant (≈ 63 % recovered after it, 95 % after 3×).
- * The phone runs the same decay between messages.
+ * P1: a shove is a setback, not a new normal — the pose (and the wobble)
+ * decay back to the centre with this time constant (≈ 63 % recovered after
+ * it, 95 % after 3×). It is slow on purpose: shaking the phone is the quick
+ * way to steady the yak. The phone and the TV run the same decay between
+ * messages.
  */
-export const POSE_RECOVER_MS = 3000;
+export const POSE_RECOVER_MS = 6000;
+/**
+ * Shake to steady (the design's optional accelerometer mechanic). A slip
+ * rattles the yak: on the phone it teeters on its hooves in proportion to
+ * `wobble` (0–1), which makes the next swipe easier to slip off.
+ */
+export const WOBBLE_PER_MISS = 0.45;
+/**
+ * One jolt (a shake peak, or a tick of the Steady button) keeps this share
+ * of the shove and turn and takes STEADY_WOBBLE_STEP off the wobble. A slip
+ * takes about three jolts to undo, a fully rattled yak four or five.
+ */
+export const STEADY_POSE_KEEP = 0.5;
+export const STEADY_WOBBLE_STEP = 0.3;
+/** Jolts closer together than this count once (a hard shake makes ~5–8 a second). */
+export const STEADY_MIN_INTERVAL_MS = 90;
+/**
+ * The yak counts as steady below this much unsteadiness (the larger of the
+ * wobble, the shove as a share of MAX_OFFSET_PX and the turn as a share of
+ * MAX_ROTATION). A jolt that gets it there snaps it back to the centre.
+ */
+export const STEADY_EPSILON = 0.06;
+/** Photo finish: the longest image data URL accepted (a ~240×180 JPEG is ~12–20 k). */
+export const PHOTO_MAX_CHARS = 60_000;
+const PHOTO_DATA_URL = /^data:image\/(?:jpeg|webp|png);base64,[A-Za-z0-9+/]+={0,2}$/;
 /** P4: how long the "time's up" reveal holds in_round before round_end. */
-export const REVEAL_HOLD_MS = 3500;
+// Long enough for the phones' photo finish (taken ~0.5 s in) to stay up ~4 s.
+export const REVEAL_HOLD_MS = 5000;
 /** Head fur mask resolution relative to the body (G19-3). */
 const HEAD_SCALE = 0.5;
 /** Max points accepted in one batched swipe message. */
@@ -149,12 +191,17 @@ interface PlayerRound {
   lastStrokeId: number | null;
   /** Stable per-player colour slot for the TV (G19-3: not the sort order). */
   slot: number;
-  /** Yak shove (viewport px) and yaw (radians) as of `poseAt`. */
+  /** Yak shove (viewport px), yaw (radians) and wobble (0–1) as of `poseAt`. */
   yakOffsetX: number;
   yakOffsetY: number;
   yakRotation: number;
+  wobble: number;
   /** Date.now() the pose above was set; it decays from there. */
   poseAt: number;
+  /** Date.now() of the last accepted steady jolt. */
+  lastSteadyAt: number;
+  /** How many times this player shook the yak back to calm. */
+  steadies: number;
 }
 
 /** Shared rules, sent once per round so no client keeps its own copy. */
@@ -164,6 +211,10 @@ interface YakRules {
   comboStepPercent: number;
   bonusPerLevel: number;
   poseRecoverMs: number;
+  /** Shake to steady: below this unsteadiness the yak is calm. */
+  steadyEpsilon: number;
+  /** Shake to steady: jolts closer than this count once. */
+  steadyMinIntervalMs: number;
 }
 
 /** Snapshot of the current round's line-up, replayed on resync. */
@@ -202,6 +253,8 @@ const RULES: YakRules = {
   comboStepPercent: COMBO_STEP_PERCENT,
   bonusPerLevel: COMBO_BONUS_PER_LEVEL,
   poseRecoverMs: POSE_RECOVER_MS,
+  steadyEpsilon: STEADY_EPSILON,
+  steadyMinIntervalMs: STEADY_MIN_INTERVAL_MS,
 };
 
 // ── Game class ──────────────────────────────────────────────────────────────
@@ -249,6 +302,8 @@ export default class ShaveYakGame extends BaseGame {
   private roundLive = false;
   /** P4: the reveal being shown (set when the timer fires, until the next round). */
   private roundOver: YakRoundOver | null = null;
+  /** Photo finish: each player's shaved-yak photo this round (reveal only). */
+  private photos = new Map<string, string>();
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -342,6 +397,7 @@ export default class ShaveYakGame extends BaseGame {
   protected override async runRound(round: number): Promise<void> {
     this.playerRounds.clear();
     this.roundOver = null;
+    this.photos.clear();
     this._clearProgressInterval();
     if (this.roundTimer) {
       clearTimeout(this.roundTimer);
@@ -424,13 +480,24 @@ export default class ShaveYakGame extends BaseGame {
   }
 
   override handleInput(client: Client, data: unknown): void {
-    if (this.room.state.phase !== "in_round" || !this.roundLive) return;
+    if (this.room.state.phase !== "in_round") return;
+    if (!data || typeof data !== "object") return;
+    const input = data as Record<string, unknown>;
+
+    // The photo finish arrives during the reveal, after the round stopped.
+    if (input.action === "yak_photo") {
+      this._handlePhoto(client, input.image);
+      return;
+    }
+    if (!this.roundLive) return;
 
     const pr = this.playerRounds.get(client.sessionId);
     if (!pr) return;
 
-    if (!data || typeof data !== "object") return;
-    const input = data as Record<string, unknown>;
+    if (input.action === "steady") {
+      this._handleSteady(client, pr);
+      return;
+    }
     if (input.action !== "swipe") return;
 
     const points = this._parsePoints(input);
@@ -509,6 +576,7 @@ export default class ShaveYakGame extends BaseGame {
     this.roundStart = null;
     this.roundLive = false;
     this.roundOver = null;
+    this.photos.clear();
   }
 
   override onPlayerReconnected(oldId: string, newId: string): void {
@@ -531,6 +599,11 @@ export default class ShaveYakGame extends BaseGame {
     if (this.roundOver) {
       for (const r of this.roundOver.players) if (r.playerId === oldId) r.playerId = newId;
     }
+    const photo = this.photos.get(oldId);
+    if (photo !== undefined) {
+      this.photos.delete(oldId);
+      this.photos.set(newId, photo);
+    }
     this._replaceBracketPlayerId(oldId, newId);
   }
 
@@ -539,7 +612,8 @@ export default class ShaveYakGame extends BaseGame {
    * out player sees the right screen), their HUD stats and yak pose, and P8
    * their shaved masks so the refreshed yak shows what they already shaved.
    * GX-02: displays get the line-up and the all-player progress board.
-   * During the P4 reveal hold everyone gets the result instead.
+   * During the P4 reveal hold everyone gets the result instead (displays the
+   * board first — the reveal stamps its columns — and the photos so far).
    */
   override sendRoundStateSync(client: Client): void {
     if (this.room.state.phase !== "in_round" || !this.roundStart) return;
@@ -550,7 +624,11 @@ export default class ShaveYakGame extends BaseGame {
     if (!this.roundLive && this.roundOver) {
       // During the reveal: the result (and the shaved yak to spin around).
       if (pr) this._sendMaskSync(client, pr);
+      if (isDisplay) client.send("shave_progress_all", this._progressSnapshot());
       client.send("yak_round_over", this.roundOver);
+      if (isDisplay) {
+        for (const [playerId, image] of this.photos) client.send("yak_photo", { playerId, image });
+      }
       return;
     }
     if (isDisplay) {
@@ -608,7 +686,10 @@ export default class ShaveYakGame extends BaseGame {
       yakOffsetX: 0,
       yakOffsetY: 0,
       yakRotation: 0,
+      wobble: 0,
       poseAt: Date.now(),
+      lastSteadyAt: -Infinity,
+      steadies: 0,
     };
   }
 
@@ -659,9 +740,18 @@ export default class ShaveYakGame extends BaseGame {
       combo: pr.combo,
       comboMax: pr.comboMax,
       multiplier: comboMultiplier(pr.combo),
+      ...this._posePayload(pr),
+    };
+  }
+
+  /** The yak's pose as of now (absolute; clients decay it from here). */
+  private _posePayload(pr: PlayerRound) {
+    return {
       yakOffsetX: pr.yakOffsetX,
       yakOffsetY: pr.yakOffsetY,
       yakRotation: pr.yakRotation,
+      wobble: pr.wobble,
+      unsteady: unsteadiness(pr),
     };
   }
 
@@ -707,7 +797,10 @@ export default class ShaveYakGame extends BaseGame {
    *    a turntable seen from above: a clockwise push on screen turns the yak
    *    clockwise (negative yaw). A push straight out from the centre has no
    *    torque; it turns a little the way it was pushed sideways.
-   *  • The pose then drifts back (POSE_RECOVER_MS), so a miss is a setback.
+   *  • It starts to wobble (WOBBLE_PER_MISS, up to 1): the phone makes it
+   *    teeter, so the next swipe slips more easily until it is steadied.
+   *  • The pose drifts back slowly (POSE_RECOVER_MS) — shaking the phone
+   *    steadies it fast (_handleSteady) — so a miss is a setback.
    */
   private _handleMiss(
     client: Client,
@@ -745,6 +838,7 @@ export default class ShaveYakGame extends BaseGame {
     pr.yakOffsetX = clamp(pr.yakOffsetX + ndx, -MAX_OFFSET_PX, MAX_OFFSET_PX);
     pr.yakOffsetY = clamp(pr.yakOffsetY + ndy, -MAX_OFFSET_PX, MAX_OFFSET_PX);
     pr.yakRotation = clamp(pr.yakRotation + rot, -MAX_ROTATION, MAX_ROTATION);
+    pr.wobble = Math.min(1, pr.wobble + WOBBLE_PER_MISS);
     pr.poseAt = now;
 
     // P5: the reset combo rides along, so the phone can show it at once.
@@ -752,9 +846,7 @@ export default class ShaveYakGame extends BaseGame {
       dx: ndx,
       dy: ndy,
       dRotation: rot,
-      yakOffsetX: pr.yakOffsetX,
-      yakOffsetY: pr.yakOffsetY,
-      yakRotation: pr.yakRotation,
+      ...this._posePayload(pr),
       combo: pr.combo,
       comboMax: pr.comboMax,
       multiplier: comboMultiplier(pr.combo),
@@ -762,7 +854,50 @@ export default class ShaveYakGame extends BaseGame {
     });
   }
 
-  /** Let the shove recover: decay the stored pose to `now`. */
+  /**
+   * Shake to steady: one jolt from the phone (a shake peak, or a tick of the
+   * Steady button). It halves what's left of the shove and turn and takes
+   * STEADY_WOBBLE_STEP off the wobble; once the yak is calm enough it snaps
+   * back to the centre and counts as steadied. Nothing to steady → ignored.
+   */
+  private _handleSteady(client: Client, pr: PlayerRound): void {
+    const now = Date.now();
+    if (now - pr.lastSteadyAt < STEADY_MIN_INTERVAL_MS) return;
+    this._decayPose(pr, now);
+    if (unsteadiness(pr) < STEADY_EPSILON) return;
+    pr.lastSteadyAt = now;
+
+    pr.yakOffsetX *= STEADY_POSE_KEEP;
+    pr.yakOffsetY *= STEADY_POSE_KEEP;
+    pr.yakRotation *= STEADY_POSE_KEEP;
+    pr.wobble = Math.max(0, pr.wobble - STEADY_WOBBLE_STEP);
+    const steadied = unsteadiness(pr) < STEADY_EPSILON;
+    if (steadied) {
+      pr.yakOffsetX = 0;
+      pr.yakOffsetY = 0;
+      pr.yakRotation = 0;
+      pr.wobble = 0;
+      pr.steadies++;
+    }
+    this.progressDirty = true;
+    client.send("yak_steady", { ...this._posePayload(pr), steadied, steadies: pr.steadies });
+  }
+
+  /**
+   * Photo finish: a phone's picture of its own shaved yak (rendered from the
+   * game's 3D view, never the camera), accepted once per player during the
+   * reveal and passed to the displays. Anything that isn't a small base64
+   * image data URL is dropped.
+   */
+  private _handlePhoto(client: Client, image: unknown): void {
+    if (this.roundLive || !this.roundOver) return;
+    if (!this.playerRounds.has(client.sessionId) || this.photos.has(client.sessionId)) return;
+    if (typeof image !== "string" || image.length > PHOTO_MAX_CHARS || !PHOTO_DATA_URL.test(image)) return;
+    this.photos.set(client.sessionId, image);
+    this.sendToViewScreens("yak_photo", { playerId: client.sessionId, image });
+  }
+
+  /** Let the shove recover: decay the stored pose (and wobble) to `now`. */
   private _decayPose(pr: PlayerRound, now: number): void {
     const dt = now - pr.poseAt;
     if (dt <= 0) return;
@@ -770,6 +905,7 @@ export default class ShaveYakGame extends BaseGame {
     pr.yakOffsetX *= k;
     pr.yakOffsetY *= k;
     pr.yakRotation *= k;
+    pr.wobble *= k;
     pr.poseAt = now;
   }
 
@@ -785,11 +921,17 @@ export default class ShaveYakGame extends BaseGame {
       combo: number;
       comboMax: number;
       multiplier: number;
+      /** How rattled the yak is now (0–1, decays with rules.poseRecoverMs). */
+      unsteady: number;
+      /** Times the player shook it back to calm (the TV pops "Steady!"). */
+      steadies: number;
     }[] = [];
 
+    const now = Date.now();
     for (const [playerId, pr] of this.playerRounds) {
       const player = this.room.state.players.get(playerId);
       const pct = this._computeLiveShavedPercent(pr);
+      this._decayPose(pr, now);
       players.push({
         playerId,
         playerName: player?.name ?? playerId,
@@ -800,6 +942,8 @@ export default class ShaveYakGame extends BaseGame {
         combo: pr.combo,
         comboMax: pr.comboMax,
         multiplier: comboMultiplier(pr.combo),
+        unsteady: Math.round(unsteadiness(pr) * 100) / 100,
+        steadies: pr.steadies,
       });
     }
     return { players };
@@ -881,6 +1025,22 @@ export default class ShaveYakGame extends BaseGame {
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
+}
+
+/**
+ * How rattled a yak is (0–1): the largest of its wobble, its shove as a share
+ * of MAX_OFFSET_PX and its turn as a share of MAX_ROTATION. Every part decays
+ * by the same factor, so clients can decay this number directly.
+ */
+function unsteadiness(pr: Pick<PlayerRound, "yakOffsetX" | "yakOffsetY" | "yakRotation" | "wobble">): number {
+  return Math.min(
+    1,
+    Math.max(
+      pr.wobble,
+      Math.hypot(pr.yakOffsetX, pr.yakOffsetY) / MAX_OFFSET_PX,
+      Math.abs(pr.yakRotation) / MAX_ROTATION,
+    ),
+  );
 }
 
 /**

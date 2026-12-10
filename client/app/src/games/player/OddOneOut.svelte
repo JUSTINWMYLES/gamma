@@ -11,10 +11,15 @@
    * same vote list (the odd ones vote too, as a decoy). Only the words on the
    * back of the card differ.
    *
+   * Pass / Skip: the vote list ends with "Not sure? Pass" (costs the pass
+   * penalty; not voting at all costs the same). Replay: once a window ends,
+   * "Replay window n" opens a sheet that plays back when everyone tapped
+   * "I did it" in it (the TV plays the same replay in the pause).
+   *
    * Server messages listened:
    *   round_setup, assign_prompt, phase_info, voting_open, window_start,
    *   window_pause, voting_final, vote_confirmed, action_confirmed,
-   *   vote_count_update, round_result, round_skipped
+   *   window_replay, vote_count_update, round_result, round_skipped
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
@@ -25,10 +30,30 @@
   import Icon from "../../components/Icon.svelte";
   import IconTile from "../../components/IconTile.svelte";
   import Confetti from "../../components/Confetti.svelte";
+  import Modal from "../../components/Modal.svelte";
   import type { IconName } from "../../lib/icons";
   import { vibrate, selectionHaptic, successHaptic, errorHaptic } from "../../lib/haptics";
-  import { ordinal, phaseRemainingMs, phoneOutcome } from "../shared/oddOneOut";
-  import type { OooRole, OooRoundResults, OutcomeKind, PhoneOutcome, PlayerOutcome, VoteTarget } from "../shared/oddOneOut";
+  import {
+    ordinal,
+    phaseRemainingMs,
+    phoneOutcome,
+    replayPlayhead,
+    signedPoints,
+    tapTimeLabel,
+    upsertReplay,
+  } from "../shared/oddOneOut";
+  import type {
+    OooReplay,
+    OooRole,
+    OooRoundResults,
+    OutcomeKind,
+    PhoneOutcome,
+    PlayerOutcome,
+    VoteTarget,
+  } from "../shared/oddOneOut";
+
+  /** The phone replay plays a 10 s window in about 3.3 s. */
+  const PHONE_REPLAY_SPEED = 3;
 
   export let room: Room;
   export let state: RoomState;
@@ -49,6 +74,7 @@
   let roundPlayers: VoteTarget[] = [];
   let totalWindows = 3;
   let votingOpensAfterWindow = 1;
+  let passPenalty = 20;
 
   // Secret card
   let myRole: OooRole | "" = "";
@@ -79,8 +105,19 @@
   let selectedSuspect: string | null = null;
   let voteSent = false;
   let myVote: string | null = null;
+  // Pass / Skip
+  let passSelected = false;
+  let myPassed = false;
   let votesIn = 0;
   let totalVoters = 0;
+
+  // Replays of finished windows (who tapped "I did it" when)
+  let replays: OooReplay[] = [];
+  let replayOpen = false;
+  let replayWindow = 0;
+  let replayStartedAt = 0;
+  /** Newest window the player has opened — a newer one gets a "New" chip. */
+  let replaySeen = 0;
 
   // Results
   let results: OooRoundResults | null = null;
@@ -101,10 +138,19 @@
 
   // ── Message handlers ──────────────────────────────────────────────
 
-  function onRoundSetup(data: { players: VoteTarget[]; totalWindows: number; votingOpensAfterWindow: number }) {
+  function onRoundSetup(data: {
+    players: VoteTarget[];
+    totalWindows: number;
+    votingOpensAfterWindow: number;
+    passPenalty?: number;
+  }) {
     roundPlayers = data.players;
     totalWindows = data.totalWindows;
     votingOpensAfterWindow = data.votingOpensAfterWindow;
+    if (typeof data.passPenalty === "number") passPenalty = data.passPenalty;
+    // A new round (or a resync, which re-sends every finished window next).
+    replays = [];
+    replayOpen = false;
   }
 
   function onAssignPrompt(data: { role: string; prompt: string; windowCount: number; acknowledged?: boolean }) {
@@ -125,8 +171,10 @@
     votingOpen = true;
     roundPlayers = data.playerIds;
     myVote = null;
+    myPassed = false;
     voteSent = false;
     selectedSuspect = null;
+    passSelected = false;
     votesIn = 0;
     totalVoters = data.voterCount;
   }
@@ -147,6 +195,8 @@
       // P7: a short buzz on EVERY phone (so it isn't a tell) — "act now".
       void vibrate(30);
       windowCue += 1;
+      // Eyes up: a new window closes the replay sheet.
+      replayOpen = false;
     }
   }
 
@@ -165,12 +215,25 @@
     if (isNew) finalCue += 1;
   }
 
-  function onVoteConfirmed(data: { suspectId?: string } | undefined) {
-    if (!data || typeof data.suspectId !== "string") return;
+  function onVoteConfirmed(data: { suspectId?: string | null; passed?: boolean } | undefined) {
+    if (!data) return;
+    if (data.passed === true) {
+      const fresh = !myPassed;
+      myPassed = true;
+      voteSent = false;
+      if (fresh) selectionHaptic();
+      return;
+    }
+    if (typeof data.suspectId !== "string") return;
     const fresh = myVote === null;
     myVote = data.suspectId;
     voteSent = false;
     if (fresh) successHaptic();
+  }
+
+  function onWindowReplay(data: OooReplay | undefined) {
+    if (!data || typeof data.window !== "number" || !Array.isArray(data.marks) || !Array.isArray(data.noReport)) return;
+    replays = upsertReplay(replays, data);
   }
 
   function onActionConfirmed(data: { window: number; done: number[] }) {
@@ -188,6 +251,7 @@
     results = data;
     votingOpen = false;
     peeking = false;
+    replayOpen = false;
     outcome = phoneOutcome(data, me?.id ?? "");
     if (firstShow) {
       if (outcome.celebrate) successHaptic();
@@ -258,15 +322,52 @@
   }
 
   function selectSuspect(suspectId: string) {
-    if (!votingOpen || myVote || voteSent) return;
+    if (!votingOpen || ballotLocked || voteSent) return;
     selectedSuspect = selectedSuspect === suspectId ? null : suspectId;
+    passSelected = false;
+    selectionHaptic();
+  }
+
+  function selectPass() {
+    if (!votingOpen || ballotLocked || voteSent) return;
+    passSelected = !passSelected;
+    selectedSuspect = null;
     selectionHaptic();
   }
 
   function castVote() {
-    if (!votingOpen || myVote || voteSent || !selectedSuspect) return;
+    if (!votingOpen || ballotLocked || voteSent) return;
+    if (passSelected) {
+      voteSent = true;
+      room.send("game_input", { action: "pass" });
+      return;
+    }
+    if (!selectedSuspect) return;
     voteSent = true;
     room.send("game_input", { action: "vote", suspectId: selectedSuspect });
+  }
+
+  function openReplay(windowNumber?: number) {
+    const target = windowNumber ?? replays[replays.length - 1]?.window ?? 0;
+    if (!target) return;
+    replayWindow = target;
+    replayStartedAt = Date.now();
+    now = replayStartedAt;
+    replaySeen = Math.max(replaySeen, target);
+    replayOpen = true;
+  }
+
+  function replayAgain() {
+    replayStartedAt = Date.now();
+    now = replayStartedAt;
+  }
+
+  function closeReplay() {
+    replayOpen = false;
+  }
+
+  function playerName(id: string): string {
+    return roundPlayers.find((p) => p.id === id)?.name ?? state.players.get(id)?.name ?? "?";
   }
 
   // ── Lifecycle ─────────────────────────────────────────────────────
@@ -289,6 +390,7 @@
       room.onMessage("voting_final", onVotingFinal),
       room.onMessage("vote_confirmed", onVoteConfirmed),
       room.onMessage("action_confirmed", onActionConfirmed),
+      room.onMessage("window_replay", onWindowReplay),
       room.onMessage("vote_count_update", onVoteCountUpdate),
       room.onMessage("round_result", onRoundResult),
       room.onMessage("round_skipped", onRoundSkipped),
@@ -319,6 +421,21 @@
   $: votablePlayers = roundPlayers.filter((p) => p.id !== me?.id);
   $: selectedName = votablePlayers.find((p) => p.id === selectedSuspect)?.name ?? "";
   $: myVoteName = roundPlayers.find((p) => p.id === myVote)?.name ?? "";
+  $: ballotLocked = !!myVote || myPassed;
+  $: lockLabel = passSelected
+    ? `Pass (${signedPoints(-passPenalty)})`
+    : selectedSuspect
+      ? `Lock in: ${selectedName}`
+      : votingOpen
+        ? "Tap a player"
+        : "Watch first";
+
+  // Replay sheet
+  $: latestReplay = replays.length ? replays[replays.length - 1] : null;
+  $: replayIsNew = !!latestReplay && latestReplay.window > replaySeen;
+  $: shownReplay = replays.find((r) => r.window === replayWindow) ?? latestReplay;
+  $: replayT = shownReplay && replayOpen ? replayPlayhead(now - replayStartedAt, PHONE_REPLAY_SPEED, shownReplay.durationMs) : 0;
+  $: replayDone = !!shownReplay && replayT >= shownReplay.durationMs;
   $: readyCount = [...state.players.values()].filter((p) => p.isConnected && p.isReady).length;
   $: connectedCount = [...state.players.values()].filter((p) => p.isConnected).length;
   $: roleWord = myRole === "odd" ? "Odd one out" : "Normal";
@@ -343,6 +460,7 @@
   const OUTCOME_ICON: Record<OutcomeKind, IconName> = {
     caught: "target",
     fooled: "strike",
+    passed: "pass",
     novote: "timer",
     survived: "crown",
     partial: "eye",
@@ -366,12 +484,20 @@
     const rows: BreakdownRow[] = [{ label: `Did your action · ${o.windowsDone}/${windows} windows`, points: o.actionPoints }];
     if (o.role === "odd") {
       const fooled = Math.max(0, r.normalVoterCount - o.spottedBy);
-      rows.push({ label: `Fooled ${fooled} of ${r.normalVoterCount}`, points: o.survivePoints });
+      rows.push({
+        label: r.normalVoterCount > 0 ? `Fooled ${fooled} of ${r.normalVoterCount} voters` : "Nobody accused anyone",
+        points: o.survivePoints,
+      });
     } else if (o.correct) {
       rows.push({ label: "Correct vote", points: o.votePoints });
       if (o.speedRank > 0) rows.push({ label: `Speed bonus · ${ordinal(o.speedRank)} to spot`, points: o.speedPoints });
-    } else {
-      rows.push({ label: o.votedFor ? "Wrong vote" : "No vote", points: 0 });
+    } else if (o.votedFor) {
+      rows.push({ label: "Wrong vote", points: 0 });
+    }
+    if (o.passed) {
+      rows.push({ label: "Passed", points: o.passPoints });
+    } else if (!o.votedFor && (o.passPoints !== 0 || o.role === "normal")) {
+      rows.push({ label: o.passPoints !== 0 ? "No vote · counts as a pass" : "No vote", points: o.passPoints });
     }
     return rows;
   }
@@ -530,6 +656,19 @@
         {/if}
       </button>
 
+      {#if latestReplay}
+        <button
+          type="button"
+          class="btn btn-secondary btn-block ooo-replay-btn"
+          on:click={() => openReplay()}
+          data-testid="ooo-replay-btn"
+          data-window={latestReplay.window}
+        >
+          <Icon name="film" /> Replay window {latestReplay.window}
+          {#if replayIsNew}<span class="chip chip-accent ooo-new" data-testid="ooo-replay-new">New</span>{/if}
+        </button>
+      {/if}
+
       <section class="ooo-vote panel-solid" class:locked={!votingOpen} aria-label="Vote">
         <div class="flex items-center justify-between gap-2">
           <p class="eyebrow">Who's the odd one?</p>
@@ -553,6 +692,15 @@
             </div>
             <Icon name="check" size={26} />
           </div>
+        {:else if myPassed}
+          <div class="ooo-voted passed animate-pop-in" data-testid="ooo-pass-locked">
+            <IconTile name="pass" size="2.75rem" />
+            <div class="min-w-0 flex-1 text-left">
+              <p class="eyebrow">Ballot locked</p>
+              <p class="font-bold text-app-primary">You passed <span class="text-app-muted">({signedPoints(-passPenalty)})</span></p>
+            </div>
+            <Icon name="check" size={26} />
+          </div>
         {:else}
           <div class="ooo-suspects" class:two-col={votablePlayers.length > 6}>
             {#each votablePlayers as p (p.id)}
@@ -570,17 +718,32 @@
                 <span class="truncate">{p.name}</span>
               </button>
             {/each}
+            <!-- Pass / Skip: abstain, at a cost (not voting costs the same) -->
+            <button
+              type="button"
+              class="ooo-pass"
+              class:selected={passSelected}
+              aria-pressed={passSelected}
+              disabled={!votingOpen || voteSent}
+              on:click={selectPass}
+              data-testid="ooo-pass-option"
+            >
+              <Icon name="pass" />
+              <span class="min-w-0 flex-1 truncate">Not sure? Pass</span>
+              <span class="ooo-pass-cost">{signedPoints(-passPenalty)}</span>
+            </button>
           </div>
           <div class="ooo-lock-wrap">
             <button
               type="button"
               class="btn btn-block ooo-cta"
-              disabled={!votingOpen || !selectedSuspect || voteSent}
+              disabled={!votingOpen || (!selectedSuspect && !passSelected) || voteSent}
               on:click={castVote}
               data-testid="ooo-lock-vote-btn"
+              data-pass={passSelected}
             >
-              <Icon name="vote" mono />
-              {selectedSuspect ? `Lock in: ${selectedName}` : votingOpen ? "Tap a player" : "Watch first"}
+              <Icon name={passSelected ? "pass" : "vote"} mono />
+              {lockLabel}
             </button>
           </div>
         {/if}
@@ -603,7 +766,7 @@
         >
           <IconTile name={OUTCOME_ICON[outcome.kind]} size="3.5rem" />
           <p class="ooo-outcome-title">{outcome.headline}</p>
-          <p class="ooo-outcome-points wordmark" class:zero={myTotal <= 0}>+{myTotal}</p>
+          <p class="ooo-outcome-points wordmark" class:zero={myTotal <= 0} class:neg={myTotal < 0}>{signedPoints(myTotal)}</p>
           <p class="text-sm font-semibold text-app-secondary">{outcome.detail}</p>
         </div>
 
@@ -634,7 +797,7 @@
             {#each breakdown as row}
               <li>
                 <span>{row.label}</span>
-                <span class="font-mono font-bold" class:text-app-faint={row.points <= 0}>+{row.points}</span>
+                <span class="font-mono font-bold" class:text-app-faint={row.points === 0} class:ooo-neg={row.points < 0}>{signedPoints(row.points)}</span>
               </li>
             {/each}
           </ul>
@@ -644,6 +807,76 @@
     {#if outcome?.celebrate}
       <Confetti count={60} />
     {/if}
+  {/if}
+
+  {#if replayOpen && shownReplay && playing}
+    <Modal title="Replay · window {shownReplay.window}" testId="ooo-replay-sheet" on:close={closeReplay}>
+      <!-- Portaled to <body>: the game's colours are re-declared on .ooo-rp. -->
+      <div class="ooo-rp" data-window={shownReplay.window} data-done={replayDone}>
+        <p class="text-sm font-semibold text-app-muted">
+          When each player tapped “I did it”. What did you see them do right then?
+        </p>
+
+        {#if replays.length > 1}
+          <div class="ooo-rp-tabs" role="group" aria-label="Choose a window">
+            {#each replays as r (r.window)}
+              <button
+                type="button"
+                class="ooo-rp-tab"
+                class:on={r.window === shownReplay.window}
+                aria-pressed={r.window === shownReplay.window}
+                on:click={() => openReplay(r.window)}
+                data-testid="ooo-replay-tab"
+                data-window={r.window}
+              >Window {r.window}</button>
+            {/each}
+          </div>
+        {/if}
+
+        <div class="ooo-rp-track" aria-hidden="true">
+          <span class="ooo-rp-fill" style="transform: scaleX({replayT / shownReplay.durationMs})"></span>
+          {#each shownReplay.marks as m (m.id)}
+            <span
+              class="ooo-rp-tick"
+              class:lit={m.atMs <= replayT}
+              style="left: {Math.min(100, (m.atMs / shownReplay.durationMs) * 100)}%"
+            ></span>
+          {/each}
+        </div>
+        <div class="ooo-rp-scale" aria-hidden="true"><span>0 s</span><span>5 s</span><span>10 s</span></div>
+
+        <ol class="ooo-rp-list" data-testid="ooo-replay-list">
+          {#each shownReplay.marks as m (m.id)}
+            <li
+              class="ooo-rp-row"
+              class:lit={m.atMs <= replayT || replayDone}
+              data-testid="ooo-replay-mark"
+              data-player-id={m.id}
+            >
+              <span class="ooo-rp-time">{tapTimeLabel(m.atMs, shownReplay.durationMs)}</span>
+              <PlayerIcon player={state.players.get(m.id)} size={26} />
+              <span class="min-w-0 flex-1 truncate">{playerName(m.id)}{m.id === me?.id ? " (you)" : ""}</span>
+            </li>
+          {/each}
+          {#each shownReplay.noReport as id (id)}
+            <li class="ooo-rp-row none" class:lit={replayDone} data-testid="ooo-replay-none" data-player-id={id}>
+              <span class="ooo-rp-time">—</span>
+              <PlayerIcon player={state.players.get(id)} size={26} />
+              <span class="min-w-0 flex-1 truncate">{playerName(id)}{id === me?.id ? " (you)" : ""} · no tap</span>
+            </li>
+          {/each}
+        </ol>
+
+        <div class="ooo-rp-actions">
+          <button type="button" class="btn btn-secondary" on:click={replayAgain} data-testid="ooo-replay-again">
+            <Icon name="refresh" /> Play again
+          </button>
+          <button type="button" class="btn ooo-cta" on:click={closeReplay} data-testid="ooo-replay-close">
+            {votingOpen ? "Back to voting" : "Done"}
+          </button>
+        </div>
+      </div>
+    </Modal>
   {/if}
 </div>
 
@@ -920,6 +1153,46 @@
     bottom: 0.5rem;
     z-index: 1;
   }
+  .ooo-pass {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-height: 2.75rem;
+    padding: 0.4rem 0.7rem;
+    border-radius: var(--radius-sm);
+    border: 2px dashed var(--border-strong, var(--border-default));
+    background: transparent;
+    color: var(--text-secondary);
+    font-weight: 700;
+    text-align: left;
+    transition: transform 120ms ease, border-color 160ms ease, background-color 160ms ease;
+  }
+  .ooo-pass:active:not(:disabled) { transform: scale(0.97); }
+  .ooo-pass.selected {
+    border-style: solid;
+    border-color: var(--game-accent);
+    background: color-mix(in srgb, var(--game-accent) 10%, var(--bg-surface-alt));
+    color: var(--text-primary);
+  }
+  .ooo-pass:disabled { cursor: not-allowed; }
+  .ooo-pass-cost {
+    flex: none;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 0.85rem;
+    font-weight: 800;
+    color: var(--ooo-bad);
+  }
+  .ooo-replay-btn {
+    min-height: 2.75rem;
+    padding: 0.45rem 1rem;
+    font-size: 0.92rem;
+  }
+  .ooo-new {
+    margin-left: 0.15rem;
+    animation: ooo-blink 1.6s ease-in-out infinite;
+  }
+  .ooo-neg { color: var(--ooo-bad); }
   .ooo-voted {
     display: flex;
     align-items: center;
@@ -928,6 +1201,105 @@
     border-radius: var(--radius-md);
     border: 1px solid color-mix(in srgb, var(--game-accent) 45%, var(--border-default));
     background: color-mix(in srgb, var(--game-accent) 10%, var(--bg-surface-alt));
+  }
+
+  .ooo-voted.passed {
+    border-style: dashed;
+    border-color: var(--border-default);
+    background: var(--bg-surface-alt);
+  }
+
+  /* ── Replay sheet (portaled: re-declare the game colours) ─────── */
+  .ooo-rp {
+    --game-accent: #ff6bb0;
+    --game-accent-strong: #be2f84;
+    --ooo-edge: #7d1554;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+  :global(.light) .ooo-rp { --game-accent: #b81d72; }
+  .ooo-rp-tabs { display: flex; gap: 0.4rem; }
+  .ooo-rp-tab {
+    flex: 1;
+    min-height: 2.75rem;
+    border-radius: 9999px;
+    border: 2px solid var(--border-default);
+    background: var(--bg-surface-alt);
+    color: var(--text-secondary);
+    font-weight: 800;
+    font-size: 0.9rem;
+    transition: border-color 160ms ease, background-color 160ms ease;
+  }
+  .ooo-rp-tab.on {
+    border-color: var(--game-accent);
+    color: var(--text-primary);
+    background: color-mix(in srgb, var(--game-accent) 14%, var(--bg-surface-alt));
+  }
+  .ooo-rp-track {
+    position: relative;
+    height: 0.9rem;
+    margin-top: 0.25rem;
+    border-radius: 9999px;
+    background: var(--bg-surface-dim);
+  }
+  .ooo-rp-fill {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: color-mix(in srgb, var(--game-accent) 45%, transparent);
+    transform-origin: left center;
+    transition: transform 100ms linear;
+  }
+  .ooo-rp-tick {
+    position: absolute;
+    top: -0.3rem;
+    bottom: -0.3rem;
+    width: 0.3rem;
+    margin-left: -0.15rem;
+    border-radius: 9999px;
+    background: var(--text-faint);
+    transform: scaleY(0.6);
+    transition: transform 220ms cubic-bezier(0.2, 0.9, 0.3, 1.4), background-color 160ms ease;
+  }
+  .ooo-rp-tick.lit { background: var(--game-accent); transform: scaleY(1); }
+  .ooo-rp-scale {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--text-faint);
+  }
+  .ooo-rp-list { display: flex; flex-direction: column; gap: 0.35rem; }
+  .ooo-rp-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.35rem 0.6rem;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-alt);
+    border: 1px solid var(--border-default);
+    font-weight: 700;
+    color: var(--text-primary);
+    opacity: 0.35;
+    transform: translateX(-0.4rem);
+    transition: opacity 200ms ease, transform 240ms cubic-bezier(0.2, 0.9, 0.3, 1.3), border-color 200ms ease;
+  }
+  .ooo-rp-row.lit { opacity: 1; transform: none; border-color: color-mix(in srgb, var(--game-accent) 55%, var(--border-default)); }
+  .ooo-rp-row.none.lit { opacity: 0.7; border-style: dashed; border-color: var(--border-default); }
+  .ooo-rp-time {
+    flex: none;
+    width: 3.2rem;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 0.85rem;
+    font-weight: 800;
+    color: var(--text-secondary);
+  }
+  .ooo-rp-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+    margin-top: 0.25rem;
   }
 
   /* ── Results ──────────────────────────────────────────────────── */
@@ -966,6 +1338,7 @@
     background: none;
     color: var(--text-faint);
   }
+  .ooo-outcome-points.neg { color: var(--ooo-bad); }
   .ooo-odd-chip {
     display: inline-flex;
     align-items: center;
@@ -1010,6 +1383,8 @@
     .ooo-card.peeking .ooo-front { opacity: 0; }
     .ooo-slim-back,
     .ooo-slim.peeking .ooo-slim-front { transform: none; }
-    .ooo-eye { animation: none; }
+    .ooo-eye,
+    .ooo-new { animation: none; }
+    .ooo-rp-row { transform: none; }
   }
 </style>

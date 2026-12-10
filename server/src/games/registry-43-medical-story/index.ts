@@ -43,6 +43,10 @@
  *   "ms_submit_ack"         { accepted, reason? }
  *   "ms_voting_phase"       { phase, submissions (shuffled), durationMs, serverTimestamp }
  *   "ms_vote_ack"           { targetPlayerId, reason?, removedId? }  (a rejection keeps the current vote)
+ *   "ms_entry_removed"      { phase, stage: "vote" | "pending", removedId, removedIds, entryCount, submissions? }
+ *                           (an author left for good mid-vote or mid-drumroll: their card leaves
+ *                           every ballot; `removedIds` is every id they had this round, `submissions`
+ *                           the remaining ballot during the vote)
  *   "ms_progress"           { stage: "role" | "submit" | "vote", doneIds, expectedIds }
  *   "ms_results_pending"    { phase, entryCount, durationMs, serverTimestamp }  (never the winner)
  *   "ms_phase_result"       { phase, results, phaseWinner, phaseWinners, canon, points, roundScores }
@@ -127,6 +131,9 @@ function replaceIdDeep<T>(value: T, oldId: string, newId: string): T {
   }
   return value;
 }
+
+/** Told to a voter whose pick was withdrawn mid-vote (its writer left). */
+export const ENTRY_WITHDRAWN_REVOTE = "The entry you voted for was withdrawn: its writer left. Vote again.";
 
 /** Catchphrase examples shown under the prompt. */
 const CATCHPHRASE_EXAMPLES = [
@@ -1038,6 +1045,54 @@ export default class MedicalStoryGame extends BaseGame {
     return [...this.room.state.players.values()].filter(
       (p) => this.isPlayerActive(p),
     );
+  }
+
+  /** Every id a player has had this round (a refresh changes it), live id first. */
+  private _idsOf(id: string): string[] {
+    const ids = [id];
+    for (const from of this.idAliases.keys()) {
+      if (from !== id && this._resolveId(from) === id) ids.push(from);
+    }
+    return ids;
+  }
+
+  /**
+   * An author left for good while their entry is on screen (the vote or the
+   * drumroll): take it off every ballot. The cached snapshot loses it too,
+   * so a phone or TV that resyncs never sees it again.
+   */
+  private _withdrawEntry(removedId: string, removedIds: string[]): void {
+    const rd = this.round;
+    const sync = this.lastSync;
+    if (!rd || !rd.currentPhase || !sync) return;
+    const payload = sync.payload as Record<string, unknown>;
+    if (payload.phase !== rd.currentPhase) return;
+    const gone = new Set(removedIds);
+
+    if (sync.type === "ms_voting_phase") {
+      const ballot = Array.isArray(payload.submissions) ? (payload.submissions as { playerId: string }[]) : [];
+      const submissions = ballot.filter((entry) => !gone.has(entry.playerId));
+      if (submissions.length === ballot.length) return;
+      this.lastSync = { type: sync.type, payload: { ...payload, submissions } };
+      this.broadcast("ms_entry_removed", {
+        phase: rd.currentPhase,
+        stage: "vote",
+        removedId,
+        removedIds,
+        entryCount: submissions.length,
+        submissions,
+      });
+    } else if (sync.type === "ms_results_pending") {
+      const entryCount = rd.submissions.size;
+      this.lastSync = { type: sync.type, payload: { ...payload, entryCount } };
+      this.broadcast("ms_entry_removed", {
+        phase: rd.currentPhase,
+        stage: "pending",
+        removedId,
+        removedIds,
+        entryCount,
+      });
+    }
   }
 
   /** Map a possibly stale (pre-refresh) session id to the live one. */

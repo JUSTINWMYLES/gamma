@@ -347,13 +347,20 @@
   $: roundsUiMax = isLowballFunnyMessages
     ? 3
     : GAME_REGISTRY.find((g) => g.id === state.selectedGame)?.maxRounds ?? ROUNDS_UI_MAX;
-  $: timeUiMax = isLowball ? 60 : TIME_MAX_SECS;
+  // Audio Overlay's time is the recording turn, clamped to 20–90 s by the game.
+  $: isAudioOverlay = state.selectedGame === "registry-26-audio-overlay";
+  // Hot Dog Shop's time is the heat length, clamped to 30–45 s by the game.
+  $: isHotDogShop = state.selectedGame === "registry-41-hot-dog-shop";
+  // Bird Flight's time is the flight length, clamped to 30–90 s by the game.
+  $: isBirdFlight = state.selectedGame === "registry-35-bird-flight";
+  $: timeUiMin = isAudioOverlay ? 20 : isHotDogShop || isBirdFlight ? 30 : TIME_MIN_SECS;
+  $: timeUiMax = isLowball ? 60 : isAudioOverlay || isBirdFlight ? 90 : isHotDogShop ? 45 : TIME_MAX_SECS;
   function stepRounds(delta: number) {
     const next = Math.max(1, Math.min(roundsUiMax, state.gameConfig.roundCount + delta));
     if (next !== state.gameConfig.roundCount) updateConfig({ roundCount: next });
   }
   function stepTime(delta: number) {
-    const next = Math.max(TIME_MIN_SECS, Math.min(timeUiMax, state.gameConfig.timeLimitSecs + delta));
+    const next = Math.max(timeUiMin, Math.min(timeUiMax, state.gameConfig.timeLimitSecs + delta));
     if (next !== state.gameConfig.timeLimitSecs) updateConfig({ timeLimitSecs: next });
   }
 
@@ -776,9 +783,9 @@
             </div>
           {:else}
             <div class="config-row">
-              <span class="text-sm font-semibold text-app-secondary" id="cfg-time">{state.selectedGame === "registry-26-audio-overlay" ? "Recording turn" : state.selectedGame === "registry-11-tier-ranking" ? "Ranking time" : state.selectedGame === "registry-27-word-build" ? "Build time" : state.selectedGame === "registry-28-wanted-ad" ? "Poster time" : isLowball ? "Bidding time" : "Time limit"}</span>
+              <span class="text-sm font-semibold text-app-secondary" id="cfg-time">{state.selectedGame === "registry-26-audio-overlay" ? "Recording turn" : state.selectedGame === "registry-41-hot-dog-shop" ? "Heat length" : state.selectedGame === "registry-11-tier-ranking" ? "Ranking time" : state.selectedGame === "registry-27-word-build" ? "Build time" : state.selectedGame === "registry-28-wanted-ad" ? "Poster time" : isLowball ? "Bidding time" : isBirdFlight ? "Flight time" : "Time limit"}</span>
               <span class="stepper" role="group" aria-labelledby="cfg-time">
-                <button type="button" class="icon-btn icon-btn-sm" aria-label="Less time" on:click={() => stepTime(-TIME_STEP_SECS)} disabled={state.gameConfig.timeLimitSecs <= TIME_MIN_SECS}>−</button>
+                <button type="button" class="icon-btn icon-btn-sm" aria-label="Less time" on:click={() => stepTime(-TIME_STEP_SECS)} disabled={state.gameConfig.timeLimitSecs <= timeUiMin}>−</button>
                 <output class="stepper-value" aria-live="polite" data-testid="config-time">{state.gameConfig.timeLimitSecs}s</output>
                 <button type="button" class="icon-btn icon-btn-sm" aria-label="More time" on:click={() => stepTime(TIME_STEP_SECS)} disabled={state.gameConfig.timeLimitSecs >= timeUiMax}>+</button>
               </span>

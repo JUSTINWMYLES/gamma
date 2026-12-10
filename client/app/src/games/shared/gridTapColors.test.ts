@@ -9,8 +9,11 @@ import {
   formatClock,
   formatLaneRange,
   groupAwards,
+  laneBlocks,
+  laneGridFixed,
   laneRange,
   ordinal,
+  phoneCell,
 } from "./gridTapColors";
 
 describe("groupAwards", () => {
@@ -84,5 +87,65 @@ describe("dotScale", () => {
     expect(dotScale(0)).toBeLessThanOrEqual(1.15);
     expect(dotScale(5000)).toBe(0.4);
     expect(dotScale(Number.NaN)).toBe(0.4);
+  });
+});
+
+describe("laneBlocks (lane-aware floor grid)", () => {
+  /** 13 players head-to-head, as the server plans them: 4×4, lane 0 rows 0–1, lane 1 rows 2–3. */
+  const thirteen = () => {
+    const cells: Array<[number, number, number]> = [];
+    for (let k = 0; k < 7; k++) cells.push([Math.floor(k / 4), k % 4, 0]);
+    for (let k = 0; k < 6; k++) cells.push([2 + Math.floor(k / 4), k % 4, 1]);
+    return cells.map(([row, col, lane], i) => ({ displayNumber: i + 1, groupIndex: lane, row, col, color: lane ? "#3b82f6" : "#ef4444" }));
+  };
+  const layout13 = {
+    cols: 4,
+    rows: 4,
+    lanes: [
+      { lane: 0, rowStart: 0, rowEnd: 1 },
+      { lane: 1, rowStart: 2, rowEnd: 3 },
+    ],
+  };
+
+  it("draws one block per lane with each phone at its floor spot", () => {
+    const blocks = laneBlocks(thirteen(), layout13, true);
+    expect(blocks.map((b) => [b.lane, b.rowStart, b.rows])).toEqual([[0, 0, 2], [1, 2, 2]]);
+    expect(blocks[0].range).toEqual({ from: 1, to: 7 });
+    expect(blocks[1].range).toEqual({ from: 8, to: 13 });
+    // Phone 9 is the second spot of lane 1's first row.
+    const nine = blocks[1].cells.find((c) => c.phone.displayNumber === 9)!;
+    expect([nine.row, nine.col]).toEqual([0, 1]);
+    // Lane 0 ends its last row one early; lane 1 two early.
+    expect(blocks[0].empties).toEqual([{ row: 1, col: 3 }]);
+    expect(blocks[1].empties).toEqual([{ row: 1, col: 2 }, { row: 1, col: 3 }]);
+  });
+
+  it("solo play is a single block over the whole grid", () => {
+    const phones = Array.from({ length: 5 }, (_, i) => ({ displayNumber: i + 1, groupIndex: 0 }));
+    const blocks = laneBlocks(phones, { cols: 3, rows: 2 }, false);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].lane).toBe(-1);
+    expect(blocks[0].cells.map((c) => [c.row, c.col])).toEqual([[0, 0], [0, 1], [0, 2], [1, 0], [1, 1]]);
+    expect(blocks[0].empties).toEqual([{ row: 1, col: 2 }]);
+  });
+
+  it("derives bands from the phones when the layout carries none", () => {
+    const blocks = laneBlocks(thirteen(), { cols: 4, rows: 4 }, true);
+    expect(blocks.map((b) => [b.lane, b.rowStart, b.rows])).toEqual([[0, 0, 2], [1, 2, 2]]);
+  });
+
+  it("falls back to reading order when a phone has no position", () => {
+    expect(phoneCell({ displayNumber: 6, groupIndex: 0 }, 5, 4)).toEqual({ row: 1, col: 1 });
+    expect(phoneCell({ displayNumber: 6, groupIndex: 0, row: 3, col: 0 }, 5, 4)).toEqual({ row: 3, col: 0 });
+  });
+
+  it("sizes the fixed gaps: banded grids pay padding and block gaps instead of row gaps", () => {
+    const blocks = laneBlocks(thirteen(), layout13, true);
+    expect(laneGridFixed(blocks, 4)).toEqual({
+      v: "calc(2 * var(--gap) + 4 * var(--bpad) + 1 * var(--bgap))",
+      h: "calc(3 * var(--gap) + 2 * var(--bpad))",
+    });
+    const solo = laneBlocks([{ displayNumber: 1, groupIndex: 0 }, { displayNumber: 2, groupIndex: 0 }], { cols: 2, rows: 1 }, false);
+    expect(laneGridFixed(solo, 2)).toEqual({ v: "calc(0 * var(--gap))", h: "calc(1 * var(--gap))" });
   });
 });

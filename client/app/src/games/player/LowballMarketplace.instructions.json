@@ -125,12 +125,12 @@
       },
       {
         "heading": "The Reveal",
-        "body": "Each message is read out as Buyer #1, #2 and so on, on the TV or on your phones if there's no TV. Names stay hidden until the results.",
+        "body": "Messages are read out one by one as Buyer #1, #2 and so on (on the TV, or your phones without one). Tap Ha!, Savage or Cheap! while one is up. The most-reacted message is crowd favourite: bragging rights, no points.",
         "bgClass": "bg-gradient-to-br from-pink-900 via-rose-900 to-red-900",
         "headingColor": "text-pink-300",
         "bodyColor": "text-pink-100",
         "fontClass": "font-black",
-        "icon": "eye"
+        "icon": "party"
       },
       {
         "heading": "Vote for the Funniest",

@@ -3,7 +3,7 @@
   import type { Room } from "colyseus.js";
   import type { PlayerState, RoomState } from "../../../../shared/types";
   import { markMotionPermissionGranted } from "../../lib/permissions";
-  import { errorHaptic, impactHaptic, successHaptic, vibrate } from "../../lib/haptics";
+  import { errorHaptic, impactHaptic, selectionHaptic, successHaptic, vibrate, warningHaptic } from "../../lib/haptics";
   import { requestRoundState } from "../roundStateSync";
   import RevolverModel from "../../components/RevolverModel.svelte";
   import Icon from "../../components/Icon.svelte";
@@ -11,10 +11,13 @@
   import PlayerIcon from "../../components/PlayerIcon.svelte";
   import Confetti from "../../components/Confetti.svelte";
   import WesternStandoffGrip from "../shared/WesternStandoffGrip.svelte";
+  import WesternStandoffPick from "../shared/WesternStandoffPick.svelte";
   import {
+    FALSE_START_HOLD_MS,
     MIN_TURN_DELTA_DEG,
     facingHeadingDeg,
     isCalibrationPose,
+    isFalseStartPose,
     isPhoneRaised,
     validateShotPose,
   } from "../shared/westernStandoffPose";
@@ -30,6 +33,7 @@
     | "preview"
     | "calibrating"
     | "countdown"
+    | "foul"
     | "draw"
     | "between_duels"
     | "resolved"
@@ -39,6 +43,11 @@
     | "skipped";
 
   type Unsubscribe = () => void;
+  type PickSide = 0 | 1 | 2;
+  /** How this phone's "Who wins?" pick went in the last duel. */
+  type PickOutcome = "" | "right" | "wrong" | "none" | "void";
+  interface PicksMessage { matchId?: string; side1?: string[]; side2?: string[]; locked?: boolean; bonus?: number }
+  interface PickVerdict { settled?: boolean; correctIds?: string[]; wrongIds?: string[]; bonus?: number }
 
   /** No valid orientation event this long after listening → offer the no-motion lock-in. */
   const SENSOR_GRACE_MS = 1_500;
@@ -48,7 +57,13 @@
     shot: "Clean shot",
     timeout: "Out of time",
     disconnect: "Rival left",
+    foul: "Two false starts",
   };
+
+  function reasonLabel(reason: string, foulIds: string[]): string {
+    if (reason === "foul" && foulIds.length >= 2) return "False starts · tiebreak";
+    return REASON_LABEL[reason] ?? reason;
+  }
 
   let subPhase: SubPhase = "intro";
   let bracketRound = 0;
@@ -104,6 +119,31 @@
   let drawKey = 0;
   /** Bumped on each FIRE tap: the button's muzzle flash. */
   let shotKey = 0;
+  // ── "Who wins?" (spectators) ──
+  let duelP1Id = "";
+  let duelP2Id = "";
+  let duelP1Name = "";
+  let duelP2Name = "";
+  let pickSide1: string[] = [];
+  let pickSide2: string[] = [];
+  let picksLocked = false;
+  let pickBonus = 0;
+  /** Tapped but not yet echoed by the server's split. */
+  let pendingPick: PickSide = 0;
+  let pickOutcome: PickOutcome = "";
+  let pickOutcomeBonus = 0;
+  // ── False starts (duelists) ──
+  let strikes: Record<string, number> = {};
+  let strikesToLose = 2;
+  let steadyRestart = 0;
+  let falseStartOffenders: string[] = [];
+  let falseStartDouble = false;
+  /** Bumped on each "False start!" so its shake restarts. */
+  let falseStartKey = 0;
+  let falseStartTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Sent this early turn already (cleared when the player faces away again). */
+  let falseStartReported = false;
+  let resultFoulIds: string[] = [];
   let reducedMotion = false;
   let unsubs: Unsubscribe[] = [];
 
@@ -118,10 +158,41 @@
   $: canCalibrateWithMotion = orientationSeen && isCalibrationPose(latestOrientation);
   $: turnPercent = liveTurnDeg === null ? 0 : Math.min(100, (liveTurnDeg / 180) * 100);
   $: targetPercent = (MIN_TURN_DELTA_DEG / 180) * 100;
-  /** Turned toward the rival before the draw — a nudge, not a rule the server enforces. */
-  $: turnedEarly = subPhase === "countdown" && isInMatch && turnedAround;
-  $: showRevolver = subPhase === "intro" || subPhase === "waiting" || subPhase === "preview" || subPhase === "between_duels";
-  $: inDuelControls = isInMatch && (subPhase === "calibrating" || subPhase === "countdown" || subPhase === "draw");
+  /** Turned toward the rival before the draw: warn at once… */
+  $: turnedEarly = (subPhase === "countdown" || subPhase === "foul") && isInMatch && turnedAround;
+  /** …and in a pose that could fire, held FALSE_START_HOLD_MS, it's a false start (the server rules). */
+  $: earlyFiringPose = subPhase === "countdown" && isInMatch && !noMotionMode && !!calibrationBaseline && orientationSeen
+    && isFalseStartPose(calibrationBaseline, latestOrientation);
+  $: watchFalseStart(earlyFiringPose);
+  $: myStrikes = strikes[myId] ?? 0;
+  $: rivalStrikes = opponentId ? strikes[opponentId] ?? 0 : 0;
+  $: falseStartWho = falseStartDouble ? "both" : falseStartOffenders.includes(myId) ? "me" : "rival";
+  $: falseStartNames = falseStartOffenders.map((id) => state.players.get(id)?.name ?? "A duelist").join(" & ");
+  $: showRevolver = subPhase === "intro" || subPhase === "waiting" || subPhase === "between_duels" || (subPhase === "preview" && isInMatch);
+  $: inDuelControls = isInMatch && (subPhase === "calibrating" || subPhase === "countdown" || subPhase === "foul" || subPhase === "draw");
+  /** Spectators: the "Who wins?" view from the preview to the draw. */
+  $: spectating = !isInMatch && !!duelP1Id && (subPhase === "preview" || subPhase === "calibrating" || subPhase === "countdown" || subPhase === "foul" || subPhase === "draw");
+  $: serverPick = (pickSide1.includes(myId) ? 1 : pickSide2.includes(myId) ? 2 : 0) as PickSide;
+  $: myPick = picksLocked ? serverPick : pendingPick || serverPick;
+  $: canPick = spectating && !picksLocked && !!me && (subPhase === "preview" || subPhase === "calibrating" || (subPhase === "countdown" && !steady));
+  $: spectateEyebrow = subPhase === "preview"
+    ? isPractice ? "Practice duel" : "Up next"
+    : subPhase === "calibrating"
+      ? "Duelists locking in"
+      : subPhase === "countdown"
+        ? steady ? "Hold it…" : "Three paces"
+        : subPhase === "foul"
+          ? "Called off"
+          : "Watch the TV";
+  $: foulCopy = falseStartWho === "both"
+    ? "You both turned before the draw. No strike this time: face away again."
+    : falseStartWho === "me"
+      ? myStrikes >= strikesToLose - 1
+        ? "You turned before the draw. One more and you lose this duel."
+        : "You turned before the draw."
+      : `${falseStartNames} turned before the draw. Stay facing away: Steady… restarts.`;
+  $: duelP1 = duelP1Id ? state.players.get(duelP1Id) : undefined;
+  $: duelP2 = duelP2Id ? state.players.get(duelP2Id) : undefined;
   $: canPromptMotion = motionPermissionRequesters().length > 0;
   $: opponent = opponentId ? state.players.get(opponentId) : undefined;
 
@@ -177,9 +248,40 @@
     }
   }
 
+  function clearFalseStartTimer() {
+    if (falseStartTimer) {
+      clearTimeout(falseStartTimer);
+      falseStartTimer = null;
+    }
+  }
+
+  /**
+   * Server-enforced false start: once the player has been turned round (in a
+   * pose that could fire) for FALSE_START_HOLD_MS before the draw, report it
+   * with the current reading. The server re-checks the pose and rules.
+   */
+  function watchFalseStart(turned: boolean) {
+    if (!turned) {
+      clearFalseStartTimer();
+      falseStartReported = false;
+      return;
+    }
+    if (falseStartReported || falseStartTimer) return;
+    falseStartTimer = setTimeout(() => {
+      falseStartTimer = null;
+      const baseline = calibrationBaseline;
+      if (subPhase !== "countdown" || !isInMatch || noMotionMode || !baseline || falseStartReported) return;
+      const pose = currentOrientation();
+      if (!isFalseStartPose(baseline, pose)) return;
+      falseStartReported = true;
+      room.send("game_input", { action: "standoff_false_start", ...pose });
+    }, FALSE_START_HOLD_MS);
+  }
+
   function clearTimers() {
     clearCountdown();
     clearHandicapTimer();
+    clearFalseStartTimer();
     if (timerInterval) {
       clearInterval(timerInterval);
       timerInterval = null;
@@ -236,8 +338,25 @@
     invalidMessage = "";
     invalidReason = "";
     steady = false;
+    strikes = {};
+    steadyRestart = 0;
+    falseStartOffenders = [];
+    falseStartDouble = false;
+    falseStartReported = false;
+    resultFoulIds = [];
+    clearFalseStartTimer();
     detachMotionListener();
     stopAudio();
+  }
+
+  function resetPicks() {
+    pickSide1 = [];
+    pickSide2 = [];
+    picksLocked = false;
+    pickBonus = 0;
+    pendingPick = 0;
+    pickOutcome = "";
+    pickOutcomeBonus = 0;
   }
 
   function startPreviewTimer(durationMs: number) {
@@ -404,6 +523,11 @@
     runnerUpId = "";
     runnerUpName = "";
     duelNames = `${data.player1Name} vs ${data.player2Name}`;
+    duelP1Id = data.player1Id;
+    duelP2Id = data.player2Id;
+    duelP1Name = data.player1Name;
+    duelP2Name = data.player2Name;
+    resetPicks();
 
     if (myId === data.player1Id) {
       isInMatch = true;
@@ -469,15 +593,64 @@
     }, 1000);
   }
 
-  function handleSteady() {
+  function handleSteady(data: { restart?: number; strikes?: Record<string, number>; strikesToLose?: number } = {}) {
     clearCountdown();
+    clearFalseStartTimer();
+    falseStartReported = false;
     countdownValue = 0;
     steady = true;
+    steadyRestart = data.restart ?? 0;
+    if (data.strikes) strikes = { ...data.strikes };
+    if (data.strikesToLose) strikesToLose = data.strikesToLose;
     if (subPhase !== "countdown") subPhase = "countdown";
   }
 
-  function handleDraw(data: { timeoutMs: number; serverTimestamp?: number }) {
+  function handlePicks(data: PicksMessage) {
+    pickSide1 = Array.isArray(data.side1) ? data.side1.filter((id) => typeof id === "string") : [];
+    pickSide2 = Array.isArray(data.side2) ? data.side2.filter((id) => typeof id === "string") : [];
+    picksLocked = data.locked === true;
+    pickBonus = data.bonus ?? 0;
+    const confirmed: PickSide = pickSide1.includes(myId) ? 1 : pickSide2.includes(myId) ? 2 : 0;
+    if (picksLocked || confirmed === pendingPick) pendingPick = 0;
+  }
+
+  /** The server called a false start (one duelist, or both) and will restart "Steady…". */
+  function handleFalseStart(data: {
+    offenderIds?: string[];
+    double?: boolean;
+    strikes?: Record<string, number>;
+    strikesToLose?: number;
+  }) {
     clearTimers();
+    steady = false;
+    countdownValue = 0;
+    falseStartReported = false;
+    falseStartOffenders = Array.isArray(data.offenderIds) ? data.offenderIds : [];
+    falseStartDouble = data.double === true;
+    strikes = { ...(data.strikes ?? {}) };
+    if (data.strikesToLose) strikesToLose = data.strikesToLose;
+    falseStartKey += 1;
+    subPhase = "foul";
+    if (isInMatch) {
+      if (falseStartDouble || falseStartOffenders.includes(myId)) {
+        errorHaptic();
+        void vibrate([120, 60, 120]);
+      } else {
+        warningHaptic();
+      }
+    }
+  }
+
+  function pickWinner(side: 1 | 2) {
+    if (!canPick || myPick === side) return;
+    pendingPick = side;
+    selectionHaptic();
+    room.send("game_input", { action: "standoff_pick", side });
+  }
+
+  function handleDraw(data: { timeoutMs: number; serverTimestamp?: number; strikes?: Record<string, number> }) {
+    clearTimers();
+    if (data.strikes) strikes = { ...data.strikes };
     invalidMessage = "";
     invalidReason = "";
     const fresh = data.timeoutMs >= LIVE_DUEL_MS - 1_000;
@@ -524,15 +697,35 @@
     isPractice: boolean;
     winnerName?: string;
     loserName?: string;
+    foulIds?: string[];
+    picks?: PickVerdict;
   }) {
     clearTimers();
     stopAudio();
     detachMotionListener();
+    const wasDuelist = isInMatch;
     isInMatch = false;
     reactionMs = data.reactionMs;
     resultReason = data.reason;
+    resultFoulIds = Array.isArray(data.foulIds) ? data.foulIds : [];
     invalidMessage = "";
     wonLastDuel = data.winnerId === myId;
+    const foulDouble = data.reason === "foul" && resultFoulIds.length >= 2;
+
+    // "Who wins?" verdict for a spectator.
+    const verdict = data.picks;
+    const picked = myPick !== 0 || (verdict?.correctIds ?? []).includes(myId) || (verdict?.wrongIds ?? []).includes(myId);
+    pickOutcomeBonus = verdict?.bonus ?? 0;
+    pickOutcome = wasDuelist
+      ? ""
+      : !picked
+        ? "none"
+        : !verdict?.settled
+          ? "void"
+          : (verdict.correctIds ?? []).includes(myId)
+            ? "right"
+            : "wrong";
+    if (pickOutcome === "right") successHaptic();
 
     if (data.winnerId === myId) {
       eliminatedLocally = false;
@@ -545,7 +738,9 @@
           ? "Practice duel ended on a disconnect."
           : data.reason === "timeout"
             ? "Nobody landed a clean shot in time."
-            : `${data.winnerName ?? "Your rival"} drew first. It's only practice!`;
+            : data.reason === "foul"
+              ? "False starts decided it. Face away until DRAW! next time."
+              : `${data.winnerName ?? "Your rival"} drew first. It's only practice!`;
         subPhase = "resolved";
       } else {
         eliminatedLocally = true;
@@ -553,12 +748,18 @@
           ? "You were out of the duel too long."
           : data.reason === "timeout"
             ? "Time ran out before a clean shot — the tiebreak went their way."
-            : `${data.winnerName ?? "Your rival"} drew first.`;
+            : data.reason === "foul"
+              ? foulDouble
+                ? "You both kept turning early — the tiebreak went their way."
+                : "Two false starts: you turned before the draw."
+              : `${data.winnerName ?? "Your rival"} drew first.`;
         subPhase = "eliminated";
         impactHaptic("heavy");
       }
     } else {
-      resultText = `${data.winnerName ?? "Winner"} beat ${data.loserName ?? "their rival"}.`;
+      resultText = data.reason === "foul" && !foulDouble
+        ? `${data.winnerName ?? "Winner"} wins — ${data.loserName ?? "their rival"} false-started twice.`
+        : `${data.winnerName ?? "Winner"} beat ${data.loserName ?? "their rival"}.`;
       subPhase = "between_duels";
     }
   }
@@ -569,6 +770,7 @@
     detachMotionListener();
     isInMatch = false;
     bracketRound = data.newRound;
+    pickOutcome = "";
     resultText = `Round ${data.newRound} is forming — ${data.remainingPlayers} duelists left.`;
     invalidMessage = "";
     resultReason = "";
@@ -698,6 +900,8 @@
       room.onMessage("standoff_calibration_saved", handleCalibrationSaved),
       room.onMessage("standoff_paces_countdown", handleCountdown),
       room.onMessage("standoff_steady", handleSteady),
+      room.onMessage("standoff_picks", handlePicks),
+      room.onMessage("standoff_false_start", handleFalseStart),
       room.onMessage("standoff_draw", handleDraw),
       room.onMessage("standoff_invalid_shot", handleInvalidShot),
       room.onMessage("standoff_match_result", handleResult),
@@ -761,6 +965,44 @@
         {#if resultText}<p class="ws-muted">{resultText}</p>{/if}
       </section>
 
+    {:else if spectating}
+      <!-- Not in this duel: call the winner ("Who wins?"), then watch the TV. -->
+      <section class="ws-stack" data-testid="standoff-spectate" data-stage={subPhase}>
+        <div class="ws-spectate-head">
+          <p class="ws-eyebrow">{spectateEyebrow}</p>
+          {#if subPhase === "draw"}
+            <p class="ws-draw-word">Draw!</p>
+          {:else if subPhase === "foul"}
+            {#key falseStartKey}
+              <p class="ws-foul-word ws-foul-word-sm" class:ws-foul-slam={!reducedMotion}>False start!</p>
+            {/key}
+            <p class="ws-muted">{falseStartDouble ? "Both duelists turned early. Restarting…" : `${falseStartNames} turned early. Restarting…`}</p>
+          {:else if subPhase === "countdown" && steady}
+            <p class="ws-steady ws-steady-sm">Steady…</p>
+          {:else if subPhase === "countdown"}
+            <p class="ws-muted">The duelists are pacing apart.</p>
+          {:else if subPhase === "calibrating"}
+            <p class="ws-muted">Back-to-back · ready {readyCount}/{totalReady}</p>
+          {:else}
+            <p class="ws-muted">Duel starts in {Math.ceil(timeRemaining)}s</p>
+          {/if}
+        </div>
+        <WesternStandoffPick
+          p1={duelP1}
+          p2={duelP2}
+          p1Name={duelP1Name}
+          p2Name={duelP2Name}
+          side1Count={pickSide1.length}
+          side2Count={pickSide2.length}
+          {myPick}
+          open={canPick}
+          locked={picksLocked}
+          bonus={pickBonus}
+          {isPractice}
+          on:pick={(event) => pickWinner(event.detail)}
+        />
+      </section>
+
     {:else if subPhase === "preview"}
       <section class="ws-card ws-center animate-rise-in" data-testid="standoff-preview">
         {#if isInMatch}
@@ -781,7 +1023,6 @@
         {:else}
           <p class="ws-eyebrow">Up next</p>
           <h2 class="ws-title">{duelNames}</h2>
-          <p class="ws-text">Watch the TV while the duelists get in place.</p>
         {/if}
       </section>
 
@@ -803,19 +1044,12 @@
             </div>
           {/if}
         </section>
-      {:else}
-        <section class="ws-card ws-center animate-rise-in">
-          <p class="ws-eyebrow">Calibrating</p>
-          <h2 class="ws-title">{duelNames}</h2>
-          <p class="ws-text">The duelists are locking in, back-to-back.</p>
-          <p class="ws-chip"><Icon name="check" size={18} /> Ready {readyCount}/{totalReady}</p>
-        </section>
       {/if}
 
     {:else if subPhase === "countdown"}
       {#if isInMatch}
         <section class="ws-stack ws-center" data-testid="standoff-countdown">
-          <p class="ws-eyebrow">{steady ? "Hold it…" : "Take three paces"}</p>
+          <p class="ws-eyebrow">{steady ? (steadyRestart > 0 ? "Again… hold it" : "Hold it…") : "Take three paces"}</p>
           {#if steady}
             <p class="ws-steady" data-testid="standoff-steady">Steady…</p>
           {:else}
@@ -824,19 +1058,43 @@
             {/key}
           {/if}
           {#if turnedEarly}
-            <p class="ws-warn animate-shake" role="alert">Not yet! Face away until the draw.</p>
+            <p class="ws-warn animate-shake" role="alert" data-testid="standoff-turn-warning">Not yet! Turn back: turning early is a false start.</p>
           {:else}
             <p class="ws-text">{noMotionMode ? "Listen for the draw." : "Keep facing away. Turn on the DRAW."}</p>
           {/if}
+          {#if myStrikes > 0 || rivalStrikes > 0}
+            <div class="ws-strikes" data-testid="standoff-strikes">
+              {#if myStrikes > 0}
+                <span class="ws-chip ws-chip-red"><Icon name="flag" size={16} /> {myStrikes} false start{myStrikes === 1 ? "" : "s"}{myStrikes >= strikesToLose - 1 ? ": one more loses" : ""}</span>
+              {/if}
+              {#if rivalStrikes > 0}
+                <span class="ws-chip"><Icon name="flag" size={16} /> {opponentName}: {rivalStrikes} false start{rivalStrikes === 1 ? "" : "s"}</span>
+              {/if}
+            </div>
+          {/if}
           {#if !noMotionMode}<WesternStandoffGrip compact />{/if}
         </section>
-      {:else}
-        <section class="ws-card ws-center">
-          <p class="ws-eyebrow">{steady ? "Steady…" : "Three paces"}</p>
-          <h2 class="ws-title">{duelNames}</h2>
-          <p class="ws-text">Watch the TV for the draw.</p>
-        </section>
       {/if}
+
+    {:else if subPhase === "foul" && isInMatch}
+      <section class="ws-stack ws-center" data-testid="standoff-false-start" data-who={falseStartWho}>
+        <p class="ws-eyebrow">{falseStartWho === "rival" ? "Hold your fire" : "Called off"}</p>
+        {#key falseStartKey}
+          <p class="ws-foul-word" class:ws-foul-slam={!reducedMotion}>False start!</p>
+        {/key}
+        <p class="ws-text">{foulCopy}</p>
+        {#if myStrikes > 0}
+          <span class="ws-chip ws-chip-red" data-testid="standoff-my-strikes"><Icon name="flag" size={16} /> Strike {myStrikes} of {strikesToLose}</span>
+        {/if}
+        {#if !noMotionMode}
+          {#if turnedEarly}
+            <p class="ws-warn" role="alert">Turn back: face away from {opponentName}.</p>
+          {:else}
+            <p class="ws-ok"><Icon name="check" size={18} /> Facing away. Steady… restarts in a moment.</p>
+          {/if}
+          <WesternStandoffGrip compact />
+        {/if}
+      </section>
 
     {:else if subPhase === "draw"}
       {#if isInMatch}
@@ -871,18 +1129,30 @@
             </div>
           {/key}
         </section>
-      {:else}
-        <section class="ws-card ws-center">
-          <p class="ws-draw-word">Draw!</p>
-          <h2 class="ws-title">{duelNames}</h2>
-          <p class="ws-text">Watch the TV!</p>
-        </section>
       {/if}
 
     {:else if subPhase === "between_duels"}
       <section class="ws-card ws-center animate-rise-in" data-testid="standoff-between">
         <h2 class="ws-title">Next duel loading</h2>
         <p class="ws-text">{resultText || "Watch the TV while the next pair steps up."}</p>
+        {#if pickOutcome}
+          <span
+            class="ws-chip animate-pop-in"
+            class:ws-chip-gold={pickOutcome === "right"}
+            data-testid="standoff-pick-result"
+            data-outcome={pickOutcome}
+          >
+            {#if pickOutcome === "right"}
+              <Icon name="star" size={18} /> You called it!{pickOutcomeBonus > 0 ? ` +${pickOutcomeBonus}` : ""}
+            {:else if pickOutcome === "wrong"}
+              <Icon name="vote" size={18} /> Not your pick this time
+            {:else if pickOutcome === "void"}
+              <Icon name="vote" size={18} /> No draw, so picks don't count
+            {:else}
+              <Icon name="vote" size={18} /> Pick a winner next duel{pickBonus > 0 ? ` for +${pickBonus}` : ""}
+            {/if}
+          </span>
+        {/if}
         {#if myBye}
           <span class="ws-chip ws-chip-gold" data-testid="standoff-bye"><Icon name="pass" size={18} /> Free pass this round · +50</span>
         {/if}
@@ -896,7 +1166,7 @@
         {#if resultReason === "shot" && reactionMs > 0}
           <p class="ws-big-number">{(reactionMs / 1000).toFixed(2)}s</p>
         {/if}
-        {#if resultReason}<span class="ws-chip">{REASON_LABEL[resultReason] ?? resultReason}</span>{/if}
+        {#if resultReason}<span class="ws-chip">{reasonLabel(resultReason, resultFoulIds)}</span>{/if}
         {#if wonLastDuel && !isPractice}<p class="ws-muted">+100 points — you advance.</p>{/if}
       </section>
 
@@ -905,7 +1175,10 @@
         <IconTile name="strike" size="4rem" />
         <h2 class="ws-title">Out of the bracket</h2>
         <p class="ws-text">{resultText || "Your duel is over. Watch the rest on the TV."}</p>
-        {#if resultReason}<span class="ws-chip">{REASON_LABEL[resultReason] ?? resultReason}</span>{/if}
+        {#if resultReason}<span class="ws-chip">{reasonLabel(resultReason, resultFoulIds)}</span>{/if}
+        {#if !isPractice && totalBracketRounds > 0 && bracketRound < totalBracketRounds}
+          <p class="ws-muted">Stick around: call the winners of the next duels for points.</p>
+        {/if}
       </section>
 
     {:else if subPhase === "champion"}
@@ -984,7 +1257,7 @@
             Waiting for motion sensor…
           {/if}
         </button>
-      {:else if subPhase === "countdown"}
+      {:else if subPhase === "countdown" || subPhase === "foul"}
         <button type="button" class="btn btn-lg btn-block btn-secondary ws-dock-btn ws-fire-idle" disabled aria-disabled="true">
           Wait for the draw…
         </button>
@@ -1141,6 +1414,41 @@
     color: #fff;
   }
 
+  .ws-spectate-head { display: flex; flex-direction: column; align-items: center; gap: 0.3rem; text-align: center; }
+  .ws-steady-sm { font-size: 3rem; }
+  .ws-strikes { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.45rem; }
+  .ws-ok {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.5rem 0.9rem;
+    border-radius: 0.9rem;
+    background: rgba(34, 197, 94, 0.18);
+    border: 1px solid rgba(134, 239, 172, 0.55);
+    font-weight: 800;
+    color: #fff;
+  }
+  /* "False start!": red stamp, slammed in like DRAW! but tilted the other way. */
+  .ws-foul-word {
+    font-family: var(--font-display);
+    font-size: 3.6rem;
+    line-height: 0.95;
+    letter-spacing: 0.04em;
+    color: #fff4e0;
+    -webkit-text-stroke: 2px #b91c1c;
+    paint-order: stroke fill;
+    text-shadow: 0 0 24px rgba(220, 38, 38, 0.65);
+  }
+  .ws-foul-word-sm { font-size: 2.6rem; }
+  .ws-foul-slam { animation: ws-foul-slam 460ms cubic-bezier(0.2, 0.9, 0.3, 1.25) both; }
+  @keyframes ws-foul-slam {
+    0% { opacity: 0; transform: scale(1.5) rotate(4deg); }
+    55% { opacity: 1; transform: scale(0.95) rotate(-2deg); }
+    75% { transform: translateX(-6px) rotate(1deg); }
+    90% { transform: translateX(4px); }
+    100% { opacity: 1; transform: none; }
+  }
+
   .ws-draw-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
   .ws-draw-word {
     font-family: var(--font-display);
@@ -1282,6 +1590,6 @@
 
   @media (prefers-reduced-motion: reduce) {
     .ws-red-flash, .ws-bang { display: none; }
-    .ws-steady, .ws-check-nag { animation: none; }
+    .ws-steady, .ws-check-nag, .ws-foul-slam { animation: none; }
   }
 </style>

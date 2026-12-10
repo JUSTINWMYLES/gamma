@@ -58,6 +58,7 @@ import {
   updateTTSJobPriority,
 } from "./ttsApiClient";
 import { stringSeed } from "../../utils/rng";
+import { VOICE_PREVIEW_RATE_MAX, VOICE_PREVIEW_RATE_WINDOW_MS, voicePreviewCache } from "./voicePreviews";
 
 type Stage =
   | "headline_submission"
@@ -195,6 +196,8 @@ export default class NewsBroadcastGame extends BaseGame {
   /** Cancellable sleeps: resolved (not leaked) on teardown so async work
    * re-checks `_live()` and exits instead of hanging forever (G45-1). */
   private sleepers = new Set<{ timer: ReturnType<typeof setTimeout>; resolve: () => void }>();
+  /** Voice-preview request times per session id (rate limit). */
+  private voicePreviewRequests = new Map<string, number[]>();
 
   protected override async onLoad(): Promise<void> {
     // GX-06: never reset `score` here — the room keeps cumulative playlist
@@ -220,6 +223,7 @@ export default class NewsBroadcastGame extends BaseGame {
     this.session = null;
     this.stageSnapshot = null;
     this.progressSnapshot = null;
+    this.voicePreviewRequests.clear();
 
     const players = this._activePlayers();
     if (players.length < MIN_PLAYERS) {
@@ -485,6 +489,11 @@ export default class NewsBroadcastGame extends BaseGame {
       case "nb_vote":
         this._handleVote(client.sessionId, asString(input.targetId) ?? "");
         return;
+      case "nb_preview_voice":
+        // Previews play on the phone only; a display never asks for one.
+        if (this.isViewScreenClient(client)) return;
+        this._detach(this._handleVoicePreview(client.sessionId, asString(input.voicePresetId) ?? ""), "voice preview");
+        return;
     }
   }
 
@@ -495,6 +504,7 @@ export default class NewsBroadcastGame extends BaseGame {
     this.stageSnapshot = null;
     this.progressSnapshot = null;
     this.pendingScores.clear();
+    this.voicePreviewRequests.clear();
     // Wake every pending sleep so in-flight async work observes `_live()`
     // === false and exits, instead of awaiting a cleared timer forever.
     for (const sleeper of this.sleepers) {
@@ -520,6 +530,8 @@ export default class NewsBroadcastGame extends BaseGame {
   }
 
   override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
+    // A refresh must not reset the preview rate limit.
+    this._moveMapValue(this.voicePreviewRequests, oldId, newId);
     if (this.pendingScores.has(oldId)) {
       const points = this.pendingScores.get(oldId) ?? 0;
       this.pendingScores.delete(oldId);
@@ -578,6 +590,7 @@ export default class NewsBroadcastGame extends BaseGame {
   }
 
   override onPlayerDropped(sessionId: string): void {
+    this.voicePreviewRequests.delete(sessionId);
     const session = this.session;
     if (!session) return;
     // Stop wait gates from stalling on a session that can never respond.
@@ -1363,6 +1376,59 @@ export default class NewsBroadcastGame extends BaseGame {
       votesIn: session.votedPlayers.size,
       totalVoters: this._activePlayers().length,
     });
+  }
+
+  /**
+   * `nb_preview_voice {voicePresetId}`: a phone wants to hear a voice. The
+   * reply is private, `nb_voice_preview {voicePresetId, status}` with status
+   * "ready" (plus base64 `audio`, `mimeType`, `source`), "unavailable" (TTS
+   * off or failing, unknown voice, picker closed) or "rate_limited". Clips
+   * come from the process-wide `voicePreviewCache`, so only a voice's first
+   * preview waits on the TTS API.
+   */
+  private async _handleVoicePreview(sessionId: string, rawVoiceId: string): Promise<void> {
+    const session = this.session;
+    if (!session || !session.expectedPlayerIds.includes(sessionId)) return;
+    const voicePresetId = rawVoiceId.trim().slice(0, 64);
+    const reply = (payload: Record<string, unknown>) => {
+      if (!this._live(session)) return;
+      // A phone that refreshed while the clip loaded answers to a new id.
+      this.send(session.idAliases.get(sessionId) ?? sessionId, "nb_voice_preview", { voicePresetId, ...payload });
+    };
+
+    const voice = session.voices.find((option) => option.id === voicePresetId && option.available);
+    if (session.stage !== "script_voice_submission" || !isTTSEnabled() || !voice) {
+      reply({ status: "unavailable" });
+      return;
+    }
+    if (!this._allowVoicePreview(sessionId)) {
+      reply({ status: "rate_limited" });
+      return;
+    }
+
+    const result = await voicePreviewCache.get(voice);
+    if (!result.ok) {
+      reply({ status: "unavailable" });
+      return;
+    }
+    reply({
+      status: "ready",
+      audio: result.clip.audioBase64,
+      mimeType: result.clip.mimeType,
+      source: result.clip.source,
+    });
+  }
+
+  /** Sliding-window rate limit on one player's preview requests. */
+  private _allowVoicePreview(sessionId: string): boolean {
+    const now = Date.now();
+    const recent = (this.voicePreviewRequests.get(sessionId) ?? []).filter(
+      (at) => now - at < VOICE_PREVIEW_RATE_WINDOW_MS,
+    );
+    const allowed = recent.length < VOICE_PREVIEW_RATE_MAX;
+    if (allowed) recent.push(now);
+    this.voicePreviewRequests.set(sessionId, recent);
+    return allowed;
   }
 
   private async _deleteRoomArtifactsIfNeeded(): Promise<void> {

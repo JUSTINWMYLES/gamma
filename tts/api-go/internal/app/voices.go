@@ -127,6 +127,7 @@ func (r *VoiceRegistry) rebuildLocked() {
 		default:
 			resolved.AvailabilityReason = "unknown voice source"
 		}
+		resolved.PreviewAvailable = r.resolvePreviewFile(voice.PreviewPath) != ""
 
 		voices[resolved.ID] = resolved
 		ordered = append(ordered, resolved)
@@ -138,6 +139,44 @@ func (r *VoiceRegistry) rebuildLocked() {
 
 	r.voices = voices
 	r.ordered = ordered
+}
+
+// maxPreviewClipBytes bounds a curated preview clip: a few seconds of speech.
+// It matches the Node server's MAX_VOICE_PREVIEW_BYTES, which refuses
+// anything larger.
+const maxPreviewClipBytes int64 = 512 << 10
+
+// resolvePreviewFile returns the path of a curated preview clip, or
+// "" when the manifest names none, the path leaves the manifest directory, or
+// the file is missing, not a regular file, empty or larger than
+// maxPreviewClipBytes.
+func (r *VoiceRegistry) resolvePreviewFile(previewPath string) string {
+	if strings.TrimSpace(previewPath) == "" || filepath.IsAbs(previewPath) {
+		return ""
+	}
+	fullPath := filepath.Join(r.manifestDir, previewPath)
+	rel, err := filepath.Rel(r.manifestDir, fullPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	info, err := os.Stat(fullPath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxPreviewClipBytes {
+		return ""
+	}
+	return fullPath
+}
+
+// PreviewFile returns the curated preview clip of an available voice. The
+// file is checked again here because it may have gone since the last rebuild.
+func (r *VoiceRegistry) PreviewFile(id string) (string, bool) {
+	r.mu.RLock()
+	voice, ok := r.voices[id]
+	r.mu.RUnlock()
+	if !ok || !voice.Available || !voice.PreviewAvailable {
+		return "", false
+	}
+	path := r.resolvePreviewFile(voice.PreviewPath)
+	return path, path != ""
 }
 
 func (r *VoiceRegistry) List() []VoicePreset {

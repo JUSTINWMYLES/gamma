@@ -5,7 +5,7 @@
   import { requestRoundState } from "../roundStateSync";
   import Icon from "../../components/Icon.svelte";
   import Confetti from "../../components/Confetti.svelte";
-  import { impactHaptic, successHaptic } from "../../lib/haptics";
+  import { impactHaptic, successHaptic, vibrate } from "../../lib/haptics";
   import {
     clamp01,
     formatAwardValue,
@@ -13,11 +13,23 @@
     formatLaneRange,
     formatSeconds,
     groupAwards,
+    laneBlocks,
     laneRange,
     ordinal,
     type GridCategoryWinner,
+    type GridLayoutInfo,
     type GridPlacement,
   } from "../shared/gridTapColors";
+  import {
+    gridSoundEnabled,
+    installGridAudioUnlock,
+    playCountBeep,
+    playPrizeChime,
+    playTapBlip,
+    playWrongBuzz,
+    setGridSoundEnabled,
+    unlockGridAudio,
+  } from "../shared/gridTapFx";
 
   export let room: Room;
   export let state: RoomState;
@@ -62,13 +74,19 @@
   interface Assignment {
     displayNumber: number;
     groupIndex: number;
+    /** Floor spot (lane-aware grid); missing = reading order. */
+    row?: number;
+    col?: number;
+    color?: string;
   }
 
   let subPhase: SubPhase = "setup";
   let displayNumber = 0;
   let myColor = "";
   let totalTaps = 10;
-  let gridLayout = { cols: 2, rows: 1 };
+  let gridLayout: GridLayoutInfo = { cols: 2, rows: 1 };
+  /** Racers per turn (1 = solo; 2/4 = head-to-head lanes). */
+  let concurrentPlayers = 1;
   let assignments: Assignment[] = [];
   let isLit = false;
   let litColor = "";
@@ -105,10 +123,29 @@
   let now = Date.now();
   let ticker: ReturnType<typeof setInterval> | null = null;
 
+  /** Sound (gridTapFx): this phone's own switch, remembered on the device. */
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  let beepTimers: ReturnType<typeof setTimeout>[] = [];
+  let chimedFor = "";
+
+  /** The current group's run, for telling a wrong-cell slap from a stray touch. */
+  let runActive = false;
+  let goAt = 0;
+  let runEndsAt = 0;
+  /** This phone was lit (or tapped) moments ago: a follow-through slap isn't a miss. */
+  let lastLitAt = 0;
+  let missLockedUntil = 0;
+  let missKey = 0;
+  let missing = false;
+  let missTimer: ReturnType<typeof setTimeout> | null = null;
+  const MISS_MS = 460;
+
   $: isHost = me?.id === state.hostSessionId;
   $: myId = me?.id ?? "";
   $: phoneCount = assignments.length || gridLayout.cols * gridLayout.rows;
-  $: mapCells = Array.from({ length: gridLayout.cols * gridLayout.rows }, (_, i) => i);
+  $: mapBlocks = laneBlocks(assignments, gridLayout, concurrentPlayers > 1);
+  $: myAssignment = assignments.find((a) => a.displayNumber === displayNumber);
   $: placementLeftMs = Math.max(0, placementEndsAt - now);
   $: announceLeft = Math.max(0, Math.ceil((announceEndsAt - now) / 1000));
   $: litProgress = clamp01(litTapCount / (litTotalTaps || totalTaps || 1));
@@ -122,13 +159,21 @@
 
   function onSetup(data: {
     totalTaps: number;
-    gridLayout?: { cols: number; rows: number };
+    concurrentPlayers?: number;
+    gridLayout?: GridLayoutInfo;
     phoneAssignments?: Assignment[];
   }) {
     totalTaps = data.totalTaps;
+    concurrentPlayers = data.concurrentPlayers ?? concurrentPlayers;
     if (data.gridLayout) gridLayout = data.gridLayout;
     if (Array.isArray(data.phoneAssignments)) {
-      assignments = data.phoneAssignments.map((a) => ({ displayNumber: a.displayNumber, groupIndex: a.groupIndex }));
+      assignments = data.phoneAssignments.map((a) => ({
+        displayNumber: a.displayNumber,
+        groupIndex: a.groupIndex,
+        row: a.row,
+        col: a.col,
+        color: a.color,
+      }));
     }
     subPhase = "setup";
   }
@@ -136,7 +181,7 @@
   function onPhoneAssignment(data: {
     displayNumber: number;
     color: string;
-    gridLayout?: { cols: number; rows: number };
+    gridLayout?: GridLayoutInfo;
   }) {
     displayNumber = data.displayNumber;
     myColor = data.color;
@@ -150,10 +195,13 @@
     subPhase = "waiting_admin";
   }
 
-  function onRoundStart(data: { round?: number; totalTaps: number; practice?: boolean }) {
+  function onRoundStart(data: { round?: number; totalTaps: number; practice?: boolean; concurrentPlayers?: number }) {
     totalTaps = data.totalTaps;
     isPractice = !!data.practice;
     currentRound = data.round ?? currentRound;
+    concurrentPlayers = data.concurrentPlayers ?? concurrentPlayers;
+    runActive = false;
+    clearBeeps();
     myTapCount = 0;
     lastTapTimeMs = 0;
     isLit = false;
@@ -173,7 +221,7 @@
     playerNames: string[];
     lanes?: Lane[];
     readyDurationMs: number;
-    gridLayout?: { cols: number; rows: number };
+    gridLayout?: GridLayoutInfo;
   }) {
     announceLanes = data.lanes ?? data.playerIds.map((playerId, i) => ({
       playerId,
@@ -190,7 +238,13 @@
     subPhase = "player_announce";
   }
 
-  function onGroupStart(data: { playerIds: string[]; lanes?: Lane[] }) {
+  function onGroupStart(data: {
+    playerIds: string[];
+    lanes?: Lane[];
+    startsInMs?: number;
+    runEndsInMs?: number;
+    runCapMs?: number;
+  }) {
     isMyTurn = data.playerIds.includes(myId);
     const mine = myLaneOf(data.lanes);
     myLaneColor = mine?.color ?? null;
@@ -200,6 +254,37 @@
     isLit = false;
     litColor = "";
     subPhase = isMyTurn ? "countdown" : "waiting";
+    const t = Date.now();
+    goAt = t + Math.max(0, data.startsInMs ?? 0);
+    runEndsAt = t + Math.max(0, data.runEndsInMs ?? data.runCapMs ?? 20_000);
+    runActive = true;
+    // The floor counts down too: phones that can light up this run beep
+    // 3 · 2 · 1 · GO (head-to-head, only the racing lanes).
+    const racingLanes = (data.lanes ?? []).map((l) => l.lane).filter((l): l is number => typeof l === "number");
+    const myBlock = myAssignment?.groupIndex;
+    const inRace = concurrentPlayers <= 1 || racingLanes.length === 0 || myBlock === undefined || racingLanes.includes(myBlock);
+    if (inRace && (data.startsInMs ?? 0) > 0) scheduleBeeps(goAt);
+  }
+
+  function clearBeeps(): void {
+    for (const timer of beepTimers) clearTimeout(timer);
+    beepTimers = [];
+  }
+
+  /** 3 · 2 · 1 · GO in step with the TV (only the beats still ahead). */
+  function scheduleBeeps(go: number): void {
+    clearBeeps();
+    const t = Date.now();
+    for (const k of [3, 2, 1, 0]) {
+      const delay = go - k * 1000 - t;
+      if (delay < -150) continue;
+      beepTimers.push(setTimeout(() => playCountBeep(k === 0), Math.max(0, delay)));
+    }
+  }
+
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setGridSoundEnabled(soundOn);
   }
 
   function onPhoneLight(data: {
@@ -212,6 +297,7 @@
   }) {
     isLit = data.lit;
     litColor = data.color;
+    lastLitAt = Date.now();
     if (data.lit) {
       litPlayerName = data.playerName ?? "";
       litTapCount = data.tapNumber ?? 0;
@@ -252,6 +338,8 @@
   function onGroupResults(data: { results: GroupResult[] }) {
     groupResults = data.results ?? [];
     isLit = false;
+    runActive = false;
+    clearBeeps();
     subPhase = "group_results";
   }
 
@@ -266,8 +354,16 @@
     categoryWinners = data.categoryWinners ?? [];
     placements = data.placements ?? [];
     isLit = false;
+    runActive = false;
+    clearBeeps();
     subPhase = "round_scores";
-    if (!isPractice && categoryWinners.some((w) => w.playerId === myId)) successHaptic();
+    // A prize: haptic plus a chime, once per round (a resync doesn't replay it).
+    const key = `${currentRound}:${isPractice}`;
+    if (!isPractice && categoryWinners.some((w) => w.playerId === myId) && chimedFor !== key) {
+      chimedFor = key;
+      successHaptic();
+      playPrizeChime();
+    }
   }
 
   function handlePhoneTap() {
@@ -277,10 +373,14 @@
     const t = Date.now();
     if (t < tapLockedUntil) return;
     tapLockedUntil = t + 250;
+    lastLitAt = t;
     room.send("game_input", {
       action: "tap",
       phoneIndex: displayNumber - 1,
     });
+    // A quiet blip that climbs through the run (this is tap n of the run).
+    unlockGridAudio();
+    playTapBlip(litTapCount + 1, litTotalTaps || totalTaps);
     // P6: answer the slap instantly — the server's unlight follows a beat later.
     flashColor = litColor;
     flashKey += 1;
@@ -291,6 +391,29 @@
       flashTimer = null;
     }, FLASH_MS);
     impactHaptic("medium");
+  }
+
+  /**
+   * An unlit phone slapped mid-run: the wrong cell. Buzz here at once and
+   * tell the server (the TV marks the cell; nobody's run changes). Ignores
+   * the follow-through of a real tap and stray touches outside the run.
+   */
+  function handleMissTap() {
+    const t = Date.now();
+    if (!runActive || isLit || t < goAt || t > runEndsAt) return;
+    if (t - lastLitAt < 400 || t < missLockedUntil) return;
+    missLockedUntil = t + 400;
+    unlockGridAudio();
+    playWrongBuzz();
+    void vibrate([30, 40, 30]);
+    missKey += 1;
+    missing = true;
+    if (missTimer) clearTimeout(missTimer);
+    missTimer = setTimeout(() => {
+      missing = false;
+      missTimer = null;
+    }, MISS_MS);
+    room.send("game_input", { action: "tap", phoneIndex: displayNumber - 1 });
   }
 
   function handleAdminGridReady() {
@@ -319,6 +442,8 @@
       room.onMessage("grid_waiting_for_admin", onWaitingForAdmin),
     ];
     ticker = setInterval(() => (now = Date.now()), 250);
+    soundOn = gridSoundEnabled();
+    removeAudioUnlock = installGridAudioUnlock();
     // G10-2: a phone remounted mid-round (refresh/reconnect) gets its grid
     // number, the current turn and any light it is showing re-sent.
     requestRoundState(room);
@@ -327,6 +452,9 @@
   onDestroy(() => {
     if (ticker) clearInterval(ticker);
     if (flashTimer) clearTimeout(flashTimer);
+    if (missTimer) clearTimeout(missTimer);
+    clearBeeps();
+    removeAudioUnlock?.();
     // C9: deregister every room.onMessage handler so stale closures don't run
     // against destroyed state across playlist games / phase remounts.
     for (const unsub of unsubs) unsub();
@@ -352,19 +480,30 @@
       <p class="gtc-place-copy">
         Position <strong>{displayNumber || "?"}</strong> of {phoneCount} · face up, screen on
       </p>
+      <!-- Lane-aware mini-map: every phone at its floor spot; head-to-head,
+           each lane is a boxed block of rows in its colour. -->
       <div
         class="gtc-map"
+        class:banded={concurrentPlayers > 1}
         style="--cols: {gridLayout.cols}"
         role="img"
-        aria-label={`Grid map: this phone goes at position ${displayNumber}`}
+        aria-label={`Grid map: this phone goes at position ${displayNumber}${myAssignment && concurrentPlayers > 1 ? `, in the lane of ${formatLaneRange(laneRange(assignments, myAssignment.groupIndex))}` : ""}`}
+        data-testid="grid-mini-map"
       >
-        {#each mapCells as i}
-          <span
-            class="gtc-map-cell"
-            class:me={i === displayNumber - 1}
-            class:empty={i >= phoneCount}
-            style={i === displayNumber - 1 ? `--c: ${myColor || "var(--game-accent)"}` : ""}
-          >{i < phoneCount ? i + 1 : ""}</span>
+        {#each mapBlocks as b (b.lane)}
+          <div class="gtc-map-band" style="--band-rows: {b.rows}; --c: {b.cells[0]?.phone.color ?? 'var(--border-strong)'}">
+            {#each b.cells as cell (cell.phone.displayNumber)}
+              {@const isMe = cell.phone.displayNumber === displayNumber}
+              <span
+                class="gtc-map-cell"
+                class:me={isMe}
+                style="grid-row: {cell.row + 1}; grid-column: {cell.col + 1};{isMe ? ` --c: ${myColor || 'var(--game-accent)'};` : ''}"
+              >{cell.phone.displayNumber}</span>
+            {/each}
+            {#each b.empties as e (`${e.row}:${e.col}`)}
+              <span class="gtc-map-cell empty" style="grid-row: {e.row + 1}; grid-column: {e.col + 1}"></span>
+            {/each}
+          </div>
         {/each}
       </div>
 
@@ -498,6 +637,40 @@
     </div>
   {/if}
 
+  {#if subPhase === "setup" || subPhase === "waiting_admin" || subPhase === "round_scores"}
+    <!-- This phone's sound switch (tap blips, wrong-cell buzz, countdown, prize chime). -->
+    <button
+      type="button"
+      class="btn btn-ghost btn-sm gtc-sound"
+      aria-pressed={soundOn}
+      on:click={toggleSound}
+      data-testid="grid-sound"
+      data-sound={soundOn ? "on" : "off"}
+    >
+      <Icon name={soundOn ? "speaker" : "speaker-off"} size="1.2em" />
+      {soundOn ? "Sound on" : "Sound off"}
+    </button>
+  {/if}
+
+  {#if runActive && !isLit && (subPhase === "waiting" || subPhase === "countdown")}
+    <!-- Mid-run, a slap on an unlit phone is the wrong cell: it buzzes. -->
+    <!-- svelte-ignore a11y-no-static-element-interactions -->
+    <div
+      class="gtc-miss-catch"
+      on:touchstart|preventDefault={handleMissTap}
+      on:mousedown={handleMissTap}
+      data-testid="grid-miss-area"
+    ></div>
+  {/if}
+
+  {#if missing}
+    {#key missKey}
+      <div class="gtc-miss" aria-hidden="true" data-testid="grid-miss-flash">
+        <span class="gtc-miss-x"><Icon name="close" size="34vw" /></span>
+      </div>
+    {/key}
+  {/if}
+
   {#if showPhoneChip}
     <span class="chip gtc-phone-chip" data-testid="grid-phone-number"><span class="gtc-dot" style="--c: {myColor}"></span>Phone {displayNumber}</span>
   {/if}
@@ -563,7 +736,7 @@
   .gtc-num-tile {
     display: grid;
     place-items: center;
-    width: min(70vw, 17rem);
+    width: min(70vw, 17rem, 30vh);
     aspect-ratio: 1;
     border-radius: 2rem;
     background: var(--c);
@@ -571,16 +744,29 @@
   }
   .gtc-num-tile span {
     font-family: var(--font-display);
-    font-size: min(40vw, 9rem);
+    font-size: min(40vw, 9rem, 17vh);
     line-height: 1;
     color: var(--gtc-ink);
   }
   .gtc-place-copy { font-size: 0.95rem; color: var(--text-secondary); }
   .gtc-place-copy strong { color: var(--text-primary); }
   .gtc-map {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .gtc-map-band {
     display: grid;
     grid-template-columns: repeat(var(--cols), 1.75rem);
+    grid-template-rows: repeat(var(--band-rows), 1.75rem);
     gap: 0.3rem;
+    border-radius: 0.6rem;
+  }
+  .gtc-map.banded .gtc-map-band {
+    padding: 0.25rem;
+    background: color-mix(in srgb, var(--c) 10%, transparent);
+    box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--c) 65%, transparent);
   }
   .gtc-map-cell {
     display: grid;
@@ -593,7 +779,7 @@
     background: var(--bg-surface-alt);
     border: 1px solid var(--border-default);
   }
-  .gtc-map-cell.empty { background: transparent; border-style: dashed; }
+  .gtc-map-cell.empty { background: transparent; border-style: dashed; opacity: 0.6; }
   .gtc-map-cell.me {
     color: var(--gtc-ink);
     background: var(--c);
@@ -683,6 +869,29 @@
   .gtc-award-line.mine { box-shadow: inset 0 0 0 2px var(--pop-yellow); }
 
   .gtc-phone-chip { position: absolute; bottom: 0.75rem; left: 50%; transform: translateX(-50%); }
+  /* Bottom-right, in the strip kept free for the "Phone N" chip (which is centred). */
+  .gtc-sound { position: absolute; bottom: 0.4rem; right: 0.5rem; z-index: 2; min-height: 2.75rem; }
+
+  /* ── Wrong cell (an unlit phone slapped mid-run) ────────────────── */
+  .gtc-miss-catch { position: absolute; inset: 0; z-index: 1; touch-action: none; -webkit-tap-highlight-color: transparent; }
+  .gtc-miss {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+    background: color-mix(in srgb, #f43f5e 22%, transparent);
+    animation: gtc-fade-out 300ms ease-out 160ms both;
+  }
+  .gtc-miss-x { display: inline-flex; animation: gtc-shake 300ms ease-out both; }
+  @keyframes gtc-shake {
+    0% { transform: scale(0.6); }
+    25% { transform: scale(1.08) translateX(-8%) rotate(-6deg); }
+    50% { transform: translateX(7%) rotate(5deg); }
+    75% { transform: translateX(-4%) rotate(-2deg); }
+    100% { transform: none; }
+  }
 
   /* ── Lit phone: full-screen colour (P6, §4.2) ───────────────────── */
   .gtc-lit {
@@ -767,5 +976,7 @@
     .gtc-flash,
     .gtc-flash-check { animation: none !important; }
     .gtc-flash-white { display: none; }
+    .gtc-miss,
+    .gtc-miss-x { animation: none !important; }
   }
 </style>

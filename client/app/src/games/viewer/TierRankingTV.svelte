@@ -18,6 +18,10 @@
    *   tr_category_phase, tr_category_chosen, tr_entry_phase, tr_entry_progress,
    *   tr_ranking_phase, tr_ranking_progress, tr_round_result, round_skipped
    *
+   * Sounds (`tierRankingFx.ts`): a tick as each stamp lands, a whoosh as a
+   * chip flies to its row, a fanfare on the podium. The corner switch is
+   * local to this TV.
+   *
    * Display-only (GX-02): never sends. A TV that joins/refreshes mid-round is
    * re-synced by the server pushing the current phase snapshot.
    */
@@ -48,6 +52,14 @@
     type RoundResult,
     type TierResult,
   } from "../shared/tierRanking";
+  import {
+    installTierAudioUnlock,
+    playLandWhoosh,
+    playPodiumFanfare,
+    playRevealTick,
+    setTierSoundEnabled,
+    tierSoundEnabled,
+  } from "../shared/tierRankingFx";
 
   export let room: Room;
   export let state: RoomState;
@@ -88,6 +100,55 @@
   let resultTick: ReturnType<typeof setInterval> | null = null;
   /** The full board holds this long after the last item lands, before the podium. */
   const BOARD_HOLD_MS = 3000;
+  /** S-tier gold: confetti in `--pop-yellow` with two deeper golds for depth. */
+  const TIER_CONFETTI = ["var(--pop-yellow)", "#ffe680", "#f5b700", "#ffc93d"];
+
+  // ── Sounds (local to this TV; never sent anywhere) ───────────────
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  /** Only events this recent make a sound, so a resync or a remount never replays old ones. */
+  const FX_FRESH_MS = 1200;
+  /** What has already sounded in this round's reveal (a resync of the same round keeps it). */
+  let fx = { key: "", stampIdx: -1, landed: 0, podium: false };
+
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setTierSoundEnabled(soundOn);
+  }
+
+  /**
+   * Called on every results tick: a tick as each item's stamp lands, a whoosh
+   * as a chip leaves centre stage for its row, and a fanfare when the podium
+   * appears. Each fires once per item/round, and only if it just happened.
+   */
+  function fxCheck(): void {
+    const r = result;
+    if (!r) return;
+    const key = `${state.currentRound}|${r.category}|${r.revealEndMs}`;
+    if (key !== fx.key) fx = { key, stampIdx: -1, landed: 0, podium: false };
+    const cur = revealCursor(r.revealAtMs, r.revealEndMs, elapsed);
+
+    if (cur.landed > fx.landed) {
+      fx.landed = cur.landed;
+      const landedAt = cur.done ? r.revealEndMs : r.revealAtMs[cur.index] ?? 0;
+      if (elapsed - landedAt < FX_FRESH_MS) playLandWhoosh();
+    }
+
+    if (!cur.done && cur.index >= 0 && cur.index !== fx.stampIdx) {
+      const item = r.finalTiers[cur.index];
+      const delay = item ? stampDelayMs(item.tier, cur.stepMs) : 0;
+      if (item && cur.sinceStepMs >= delay) {
+        fx.stampIdx = cur.index;
+        if (cur.sinceStepMs - delay < FX_FRESH_MS) playRevealTick(item.tiers.length > 0 ? item.tier : null);
+      }
+    }
+
+    const podiumAt = r.revealEndMs + BOARD_HOLD_MS;
+    if (!fx.podium && elapsed >= podiumAt) {
+      fx.podium = true;
+      if (elapsed - podiumAt < FX_FRESH_MS && Object.values(r.scores).some((p) => p > 0)) playPodiumFanfare();
+    }
+  }
 
   // ── Round skipped ────────────────────────────────────────────────
   let roundSkipped = false;
@@ -214,7 +275,9 @@
     clearResultTick();
     resultTick = setInterval(() => {
       elapsed = Date.now() - resultsStartedAt;
+      fxCheck();
     }, 100);
+    fxCheck();
   }
 
   function onRoundSkipped(data: { reason: string }) {
@@ -239,12 +302,15 @@
       room.onMessage("tr_round_result", onRoundResult),
       room.onMessage("round_skipped", onRoundSkipped),
     ];
+    soundOn = tierSoundEnabled();
+    removeAudioUnlock = installTierAudioUnlock();
   });
 
   onDestroy(() => {
     clearTimer();
     clearSlot();
     clearResultTick();
+    removeAudioUnlock?.();
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
@@ -576,7 +642,7 @@
                     {/if}
                   </div>
                 </div>
-                {#if stamped && isS && !reducedMotion}<Confetti count={80} duration={2.8} />{/if}
+                {#if stamped && isS && !reducedMotion}<Confetti count={80} duration={2.8} colors={TIER_CONFETTI} />{/if}
               {/key}
             {/if}
           </div>
@@ -624,16 +690,55 @@
           {/if}
           {#if result.practice}<p class="tv-unfinished">Practice round: these points don't count.</p>{/if}
         </div>
-        {#if !reducedMotion && podium[0] && podium[0].points > 0}<Confetti count={60} />{/if}
+        {#if !reducedMotion && podium[0] && podium[0].points > 0}<Confetti count={60} colors={TIER_CONFETTI} />{/if}
       {/if}
     </div>
   {/if}
+
+  <!-- This TV's sound switch: local only (never sent), tucked in the corner. -->
+  <button
+    type="button"
+    class="tv-sound"
+    aria-pressed={soundOn}
+    aria-label={soundOn ? "Sound on (click to mute)" : "Sound off (click to unmute)"}
+    title={soundOn ? "Sound on" : "Sound off"}
+    on:click={toggleSound}
+    data-testid="tr-tv-sound-toggle"
+    data-sound={soundOn ? "on" : "off"}
+  >
+    <Icon name={soundOn ? "speaker" : "speaker-off"} size="60%" />
+  </button>
 </div>
 
 <style>
   .tr-tv {
+    position: relative;
     padding: 2.5vh 3vw;
   }
+
+  /* Sound switch: bottom-right, inside the page padding, quiet until hovered. */
+  .tv-sound {
+    position: absolute;
+    right: max(0.6vw, 6px);
+    bottom: max(0.8vh, 6px);
+    z-index: 45;
+    display: grid;
+    place-items: center;
+    width: clamp(2.25rem, 4.6vh, 3rem);
+    height: clamp(2.25rem, 4.6vh, 3rem);
+    border-radius: 9999px;
+    background: var(--bg-overlay);
+    border: 1px solid var(--border-default);
+    color: var(--text-muted);
+    opacity: 0.55;
+    transition: opacity 160ms ease, transform 120ms ease;
+  }
+  .tv-sound::after { content: ""; position: absolute; inset: -5px; }
+  .tv-sound:hover,
+  .tv-sound:focus-visible { opacity: 1; }
+  .tv-sound:focus-visible { outline: none; box-shadow: var(--ring-focus); }
+  .tv-sound:active { transform: scale(0.94); }
+  .tv-sound[aria-pressed="false"] { opacity: 0.8; }
 
   /* ── Shared type ─────────────────────────────────────────────── */
   .tv-center {

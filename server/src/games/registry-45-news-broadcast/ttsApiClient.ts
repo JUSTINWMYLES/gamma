@@ -157,34 +157,53 @@ export async function deleteRoomArtifacts(roomId: string): Promise<void> {
   });
 }
 
+/** Read an audio response body, refusing anything over `maxBytes`. */
+async function readAudioResponse(res: Response, maxBytes: number, label: string): Promise<TTSArtifactFetchResult> {
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status,
+      error: (await readErrorMessage(res)) ?? `${label} request failed with status ${res.status}`,
+    };
+  }
+  const declared = Number(res.headers.get("content-length") ?? "0");
+  if (declared > maxBytes) {
+    return { ok: false, status: 502, error: `${label} too large` };
+  }
+  const bytes = Buffer.from(await res.arrayBuffer());
+  if (bytes.byteLength > maxBytes) {
+    return { ok: false, status: 502, error: `${label} too large` };
+  }
+  return {
+    ok: true,
+    status: res.status,
+    bytes,
+    contentType: res.headers.get("content-type") ?? "audio/mpeg",
+    cacheControl: res.headers.get("cache-control") ?? undefined,
+  };
+}
+
 export async function fetchTTSArtifact(jobId: string): Promise<TTSArtifactFetchResult | null> {
   return request<TTSArtifactFetchResult>(
     `/tts/jobs/${encodeURIComponent(jobId)}/artifact`,
     undefined,
-    async (res) => {
-      if (!res.ok) {
-        return {
-          ok: false,
-          status: res.status,
-          error: (await readErrorMessage(res)) ?? `TTS artifact request failed with status ${res.status}`,
-        };
-      }
-      const declared = Number(res.headers.get("content-length") ?? "0");
-      if (declared > MAX_TTS_ARTIFACT_BYTES) {
-        return { ok: false, status: 502, error: "TTS artifact too large" };
-      }
-      const bytes = Buffer.from(await res.arrayBuffer());
-      if (bytes.byteLength > MAX_TTS_ARTIFACT_BYTES) {
-        return { ok: false, status: 502, error: "TTS artifact too large" };
-      }
-      return {
-        ok: true,
-        status: res.status,
-        bytes,
-        contentType: res.headers.get("content-type") ?? "audio/mpeg",
-        cacheControl: res.headers.get("cache-control") ?? undefined,
-      };
-    },
+    (res) => readAudioResponse(res, MAX_TTS_ARTIFACT_BYTES, "TTS artifact"),
+  );
+}
+
+/** Largest curated voice preview clip the game will take (a few seconds of speech). */
+export const MAX_VOICE_PREVIEW_BYTES = 512 * 1024;
+
+/**
+ * The curated preview clip the voices manifest packages for a voice
+ * (`previewPath`), served by the TTS API at `GET /tts/voices/:id/preview`.
+ * A 404 means the voice has none: the caller synthesises a preview instead.
+ */
+export async function fetchVoicePreviewClip(voicePresetId: string): Promise<TTSArtifactFetchResult | null> {
+  return request<TTSArtifactFetchResult>(
+    `/tts/voices/${encodeURIComponent(voicePresetId)}/preview`,
+    undefined,
+    (res) => readAudioResponse(res, MAX_VOICE_PREVIEW_BYTES, "Voice preview"),
   );
 }
 

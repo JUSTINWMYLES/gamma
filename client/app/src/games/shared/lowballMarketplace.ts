@@ -8,6 +8,7 @@
  * "photo" on the fake ad), not interface chrome.
  */
 import { countdownElapsedMs } from "../../lib/countdown";
+import type { IconName } from "../../lib/icons";
 
 // ── Wire types ──────────────────────────────────────────────────────────────
 
@@ -106,10 +107,15 @@ export interface FmResultEntry {
   message: string;
   voteCount: number;
   points: number;
+  /** P5: reactions the message got while it was revealed (cosmetic). */
+  reactions: number;
+  reactionCounts: Record<FmReactionKind, number>;
 }
 
 export interface FmResults {
   winners: string[];
+  /** P5: author(s) of the most-reacted message: a badge, never points. */
+  crowdFavourites: string[];
   votingSkipped: FmVotingSkipped;
   scores: Record<string, number>;
   entries: FmResultEntry[];
@@ -129,6 +135,116 @@ export const FM_REVEAL_MESSAGE_AT_MS = 2_500;
 export const FM_TYPING_AT_MS = 900;
 /** …and after it: the seller's reply sticker. */
 export const FM_SELLER_REPLY_AT_MS = 5_500;
+
+// ── "Ha!" reactions during the FM reveal (P5) ───────────────────────────────
+
+export type FmReactionKind = "ha" | "savage" | "cheap";
+
+/** `fm_reaction`: one accepted reaction (`used` = that reactor's count on this message). */
+export interface FmReactionMsg {
+  index: number;
+  kind: FmReactionKind;
+  playerId: string;
+  total: number;
+  used: number;
+}
+
+/** `fm_reaction_sync`: the on-screen message's tally on a resync (`used` = mine). */
+export interface FmReactionSyncMsg {
+  index: number;
+  counts: Record<FmReactionKind, number>;
+  total: number;
+  used: number;
+}
+
+/** The three reaction buttons, in order. Labels are text; icons from lib/icons. */
+export const FM_REACTIONS: readonly { kind: FmReactionKind; label: string; icon: IconName }[] = [
+  { kind: "ha", label: "Ha!", icon: "party" },
+  { kind: "savage", label: "Savage", icon: "flame" },
+  { kind: "cheap", label: "Cheap!", icon: "price-down" },
+];
+
+/** Same limits as the server: one per 400 ms, ten per player per message. */
+export const FM_REACTION_COOLDOWN_MS = 400;
+export const FM_REACTION_CAP_PER_ENTRY = 10;
+/**
+ * The phone waits a little longer than the server between taps, so network
+ * jitter doesn't squeeze two taps under the server's 400 ms and drop one.
+ */
+export const FM_REACTION_CLIENT_GAP_MS = 450;
+
+export function isReactionKind(value: unknown): value is FmReactionKind {
+  return value === "ha" || value === "savage" || value === "cheap";
+}
+
+export function reactionMeta(kind: FmReactionKind): (typeof FM_REACTIONS)[number] {
+  return FM_REACTIONS.find((r) => r.kind === kind) ?? FM_REACTIONS[0];
+}
+
+/** "Ha! 3 · Cheap! 1": the kinds that were used, most first. */
+export function reactionSummary(counts: Partial<Record<FmReactionKind, number>> | undefined): string {
+  if (!counts) return "";
+  return FM_REACTIONS.map((r) => ({ label: r.label, n: counts[r.kind] ?? 0 }))
+    .filter((r) => r.n > 0)
+    .sort((a, b) => b.n - a.n)
+    .map((r) => `${r.label} ${r.n}`)
+    .join(" · ");
+}
+
+/**
+ * Whether this phone may send a reaction now (mirrors the server's checks
+ * that a phone can know: the message is up and not its own, under the cap,
+ * and past the client gap since the last tap).
+ */
+export function canReact(opts: {
+  open: boolean;
+  used: number;
+  lastAtMs: number;
+  nowMs: number;
+  cap?: number;
+  gapMs?: number;
+}): boolean {
+  const cap = opts.cap ?? FM_REACTION_CAP_PER_ENTRY;
+  const gap = opts.gapMs ?? FM_REACTION_CLIENT_GAP_MS;
+  return opts.open && opts.used < cap && opts.nowMs - opts.lastAtMs >= gap;
+}
+
+/**
+ * Float pool (TV/phone): the first slot whose last float has finished by
+ * `nowMs`, or -1 when every slot is busy — the reaction is then dropped
+ * rather than piling up more DOM (capped + pooled).
+ */
+export function freeFloatSlot(busyUntil: readonly number[], nowMs: number): number {
+  for (let i = 0; i < busyUntil.length; i++) if (busyUntil[i] <= nowMs) return i;
+  return -1;
+}
+
+/** Evenly spread positions in [0, 1) for the n-th float (golden-ratio steps). */
+export function floatSpread(n: number): number {
+  const v = (n * 0.6180339887498949) % 1;
+  return v < 0 ? v + 1 : v;
+}
+
+/** The results' crowd favourite entries (P5), in results order. */
+export function crowdFavouritesOf(r: FmResults): FmResultEntry[] {
+  const ids = Array.isArray(r.crowdFavourites) ? r.crowdFavourites : [];
+  return r.entries.filter((e) => ids.includes(e.playerId));
+}
+
+/** Normalise an `fm_result` payload (fields an older server may lack). */
+export function normaliseFmResults(data: FmResults): FmResults {
+  return {
+    ...data,
+    winners: Array.isArray(data.winners) ? data.winners : [],
+    crowdFavourites: Array.isArray(data.crowdFavourites) ? data.crowdFavourites : [],
+    votingSkipped: data.votingSkipped ?? null,
+    entries: (Array.isArray(data.entries) ? data.entries : []).map((e) => ({
+      ...e,
+      reactions: Number.isFinite(e.reactions) ? e.reactions : 0,
+      reactionCounts: e.reactionCounts ?? { ha: 0, savage: 0, cheap: 0 },
+    })),
+  };
+}
 
 // ── Skew-safe phase clock (I) ───────────────────────────────────────────────
 

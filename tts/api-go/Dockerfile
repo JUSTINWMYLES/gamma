@@ -1,5 +1,5 @@
 # D5: base images pinned to registry digests — refresh digest when bumping tags.
-FROM golang:1.25-alpine@sha256:56961d79ea8129efddcc0b8643fd8a5416b4e6228cfd477e3fd61deb2672c587 AS builder
+FROM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS builder
 WORKDIR /src
 COPY tts/api-go/go.mod tts/api-go/go.sum ./
 RUN go mod download

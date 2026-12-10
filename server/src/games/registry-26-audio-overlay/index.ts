@@ -6,9 +6,12 @@
  * else's pick, records a dub over it in secret, then the TV plays every dub
  * and everyone votes for the best.
  *
- * Game flow (single round = full session):
+ * Game flow (one round; the host picks 1–5 rounds in the lobby):
  * ─────────────────────────────────────────
- *   0. CATEGORY_SELECTION (30s) — Random player picks a category.
+ *   0. CATEGORY_SELECTION (30s) — A player picks a category. Each round a
+ *      different player chooses (everyone gets a turn before anyone repeats),
+ *      and a category played earlier in the game can't be picked again
+ *      ("Anything Goes" always can).
  *   1. GIF_SELECTION  (120s) — Everyone picks a clip. The pool starts with the
  *      category's search on Klipy; with no Klipy key, or when a search comes
  *      back empty or fails, it is the built-in stock clips (`stockClips.ts`).
@@ -20,7 +23,19 @@
  *      clip restarts from its first frame together with the audio.
  *   5. VOTING  (≥30s)        — The TV replays every dub as a numbered reel;
  *      players vote by number (can't vote for themselves).
- *   6. RESULTS                — Names revealed, scores shown.
+ *   6. RESULTS                — Names revealed, the round's points and the
+ *      game's running totals. After the last of several rounds, the final
+ *      standings and every round's winning dub (`game_final`).
+ *
+ * Across rounds
+ * ─────────────
+ * Every round deals fresh clips: a clip dubbed earlier in the game (practice
+ * included) is never offered, searched up or auto-assigned again, and no
+ * two players hold the same clip in one round (`clip_taken`). The 18 stock
+ * clips can run out in a big room or a long game; then the pool is topped
+ * up with the clips used longest ago (`recycled: true`), never more than
+ * needed. Scores add up per round; `round_result` carries this round's
+ * points (`scores`) and the game's totals (`totals`, `standings`).
  *
  * Clip sourcing
  * ─────────────
@@ -30,10 +45,10 @@
  * for lack of GIFs.
  *
  * Server messages → clients:
- *   "category_selection_start" { chooserId, chooserName, categories, durationMs, serverTimestamp }
+ *   "category_selection_start" { chooserId, chooserName, categories[{…, played, playedRound?}], durationMs, serverTimestamp, round, totalRounds, practice }
  *   "category_chosen"          { category, chooserName }
- *   "gif_selection_start"      { gifs, category, searchTerm, durationMs, serverTimestamp, totalSelectors, selectorIds, searchMode }
- *   "gif_selection_update"     { submitted, total }
+ *   "gif_selection_start"      { gifs, category, searchTerm, durationMs, serverTimestamp, totalSelectors, selectorIds, searchMode, round, totalRounds, practice, recycled, taken }
+ *   "gif_selection_update"     { submitted, total, taken }                 (taken: clips someone holds this round)
  *   "gif_selection_confirmed"  { gifUrl }                                  (to the picker)
  *   "gif_selection_rejected"   { reason }                                  (to the picker)
  *   "gif_search_results"       { gifs, query, error?, fallback? }          (to the searcher)
@@ -48,7 +63,9 @@
  *   "vote_confirmed"           { targetId, entryNumber? }                  (to the voter)
  *   "vote_rejected"            { reason }                                  (to the voter)
  *   "vote_count_update"        { votesIn, totalVoters }
- *   "round_result"             { winner, scores, entries, category }
+ *   "round_result"             { winner, scores, entries, category, round, totalRounds, practice, finalRound, totals, standings[{playerId, playerName, roundPoints, total, rank}] }
+ *   "game_final"               { totalRounds, standings[{playerId, playerName, total, roundsWon, rank}], champions, history[RoundHistoryEntry], durationMs, serverTimestamp }
+ *                              (after the last round, only when the game had 2+ rounds)
  *   "round_skipped"            { reason }
  *
  * Client messages ← players:
@@ -83,6 +100,7 @@ import {
   sanitizeGifLabel,
 } from "./audioOverlayLogic";
 import {
+  STOCK_CLIPS,
   getStockClip,
   isStockClipId,
   searchStockClips,
@@ -133,6 +151,15 @@ const VOTING_REEL_GAP_MS = 1_500;
 const VOTING_AFTER_REEL_MS = 10_000;
 /** Results display (ms) — long enough for the TV to replay the winning dub. */
 const RESULTS_DISPLAY_MS = 12_000;
+/** Final standings after the last of several rounds (ms). */
+const FINAL_RESULTS_DISPLAY_MS = 10_000;
+/**
+ * Most rounds in one game. Each round is a full show (pick, dub, playback,
+ * vote: about 5–8 minutes), and 5 rounds use 5 of the 6 themed categories.
+ */
+const MAX_ROUNDS = 5;
+/** Spare clips beyond one per picker when the stock pool has to be topped up. */
+const STOCK_POOL_SPARE = 2;
 
 /** G26-3: min spacing between one player's GIF API searches (ms). Requests
  *  arriving sooner are coalesced — only the latest query runs. */
@@ -177,6 +204,13 @@ export interface CategoryInfo {
   name: string;
   icon: string;
   description: string;
+}
+
+/** A category as offered to the chooser: played earlier in the game or not. */
+interface CategoryChoice extends CategoryInfo {
+  played: boolean;
+  /** The round it was played in (0 = the practice round). */
+  playedRound?: number;
 }
 
 type AudioOverlayMode = "randomized" | "record_own";
@@ -379,6 +413,7 @@ type SessionStage =
 
 interface RoundResults {
   winner: string | null;
+  /** This round's points (what `scoreRound` banks). */
   scores: Record<string, number>;
   category: string;
   entries: {
@@ -389,6 +424,45 @@ interface RoundResults {
     gifLabel: string;
     voteCount: number;
   }[];
+}
+
+/** One row of the running standings. */
+interface StandingRow {
+  playerId: string;
+  playerName: string;
+  /** Points this round (0 in the practice round's standings). */
+  roundPoints: number;
+  /** This game's total after this round. */
+  total: number;
+  /** 1-based; tied totals share a rank. */
+  rank: number;
+}
+
+/** `round_result`: the round's results plus where the game stands. */
+interface RoundResultPayload extends RoundResults {
+  /** Display round (0 = the practice round). */
+  round: number;
+  totalRounds: number;
+  practice: boolean;
+  /** The last scored round of the game. */
+  finalRound: boolean;
+  /** playerId → this game's total after this round. */
+  totals: Record<string, number>;
+  standings: StandingRow[];
+}
+
+/** One scored round, as the final results tell it. */
+interface RoundHistoryEntry {
+  round: number;
+  category: { id: string; name: string; icon: string };
+  /** Everyone tied on the most votes (empty when nobody voted). */
+  winnerIds: string[];
+  winnerNames: string[];
+  /** The winning dub's clip (the first tied winner's). */
+  gifUrl: string | null;
+  gifLabel: string | null;
+  entryNumber: number | null;
+  votes: number;
 }
 
 /** G26-3: per-player GIF search throttle state. */
@@ -455,7 +529,7 @@ interface SessionData {
   /** G26-3: normalised query → results, for repeated searches. */
   gifSearchCache: Map<string, GifEntry[]>;
   /** Results broadcast at the end of the round; `scoreRound` applies these. */
-  finalResults: RoundResults | null;
+  finalResults: RoundResultPayload | null;
   /** Which GIF each player selected in phase 1. */
   selections: Map<string, GifSelection>;
   /** Shuffled assignments for recording. */
@@ -476,6 +550,8 @@ interface SessionData {
   rng: () => number;
   /** Where clips come from this round: Klipy GIFs, or stock clips only. */
   searchMode?: "klipy" | "stock";
+  /** How many players pick a clip this round (sizes the stock pool). */
+  selectorCount?: number;
   /** How many dubs were numbered for playback ("Dub #n of N"). */
   entryCount?: number;
 }
@@ -488,7 +564,7 @@ export default class AudioOverlayGame extends BaseGame {
   static override supportsBracket = false;
   static override defaultRoundCount = 1;
   static override minRounds = 1;
-  static override maxRounds = 1;
+  static override maxRounds = MAX_ROUNDS;
   static override hasInstructionsPhase = true;
   static override instructionsDelivery = "broadcast" as const;
   // The lobby's "Time limit" is the recording turn per player.
@@ -517,6 +593,21 @@ export default class AudioOverlayGame extends BaseGame {
    * are resolved through here (as Lowball and Wanted Ad do).
    */
   private idAliases = new Map<string, string>();
+  // ── Across the rounds of one game (onLoad resets them) ──────────────────
+  /** Clips dubbed earlier in this game, practice included: url → the order
+   *  of the round that used it (1, 2, …), so the oldest recycle first. */
+  private usedClips = new Map<string, number>();
+  /** Categories played earlier in this game → their display round (0 = practice). */
+  private playedCategories = new Map<GifCategory, number>();
+  /** Who has chosen a category; everyone gets a turn before anyone repeats. */
+  private pastChoosers: string[] = [];
+  /** This game's points per player (scored rounds only). */
+  private gameTotals = new Map<string, number>();
+  /** Every scored round's winner, for the final results. */
+  private roundHistory: RoundHistoryEntry[] = [];
+  /** Rounds started in this game, practice included. */
+  private roundsStarted = 0;
+
   /** GIF search backend (a field so tests can stub the network). */
   private gifSearch: (query: string) => Promise<GifSearchResult> = searchKlipyGifs;
   /** Whether a GIF service is configured (a field so tests can flip it). */
@@ -548,17 +639,39 @@ export default class AudioOverlayGame extends BaseGame {
       p.isReady = false;
       p.isEliminated = false;
     }
+    this.usedClips.clear();
+    this.playedCategories.clear();
+    this.pastChoosers = [];
+    this.gameTotals.clear();
+    this.roundHistory = [];
+    this.roundsStarted = 0;
+  }
+
+  /** The rounds this game plays (the room clamps it too; capped here for safety). */
+  private totalRounds(): number {
+    const raw = Math.round(Number(this.room.state.gameConfig.roundCount));
+    return Number.isFinite(raw) ? Math.min(MAX_ROUNDS, Math.max(1, raw)) : 1;
   }
 
   /**
-   * The entire game runs as a single "round" since the flow
-   * (category → select → record → playback → vote) is one continuous session.
+   * One round is a whole show: category → pick → record → playback → vote →
+   * results. The host picks how many rounds (1–5); each deals fresh clips
+   * and a new category, and the scores add up.
    */
   protected override async runRound(round: number): Promise<void> {
     // GX-03 / GX-05: forget the previous (e.g. practice) round synchronously,
     // before the first await, so a sync request can't replay it and a skipped
     // round can't re-score the old session.
     this._resetRoundState();
+
+    this.roundsStarted += 1;
+    const roundOrder = this.roundsStarted;
+    const practice = this.isPracticeRoundNow();
+    const roundInfo = {
+      round: practice ? 0 : round,
+      totalRounds: this.totalRounds(),
+      practice,
+    };
 
     const players = this._recordingEligiblePlayers();
     const mode = this.currentMode();
@@ -569,8 +682,8 @@ export default class AudioOverlayGame extends BaseGame {
 
     const rng = this._createSessionRng(round);
 
-    // Pick a random player to choose the category
-    const chooser = players[this._randomIndex(players.length, rng)];
+    // A different player chooses each round (everyone before anyone repeats).
+    const chooser = this._pickChooser(players, rng);
 
     this.session = {
       categoryChooserId: chooser.id,
@@ -590,6 +703,7 @@ export default class AudioOverlayGame extends BaseGame {
       votingEligibleVoterIds: new Set(),
       rng,
       searchMode: this.gifServiceConfigured() ? "klipy" : "stock",
+      selectorCount: players.length,
     };
     const session = this.session;
     const isLive = () => this.session === session && !this.isCancelled();
@@ -600,20 +714,25 @@ export default class AudioOverlayGame extends BaseGame {
     this._broadcastPhase("category_selection_start", {
       chooserId: chooser.id,
       chooserName: chooser.name,
-      categories: CATEGORIES,
+      categories: this._categoryChoices(),
       durationMs: CATEGORY_SELECTION_DURATION_MS,
       serverTimestamp: Date.now(),
+      ...roundInfo,
     });
 
     await this._waitForCategoryOrTimeout(CATEGORY_SELECTION_DURATION_MS);
     if (!isLive()) return; // Room disposed during wait
 
-    // Auto-pick random category if chooser didn't pick
+    // Auto-pick if the chooser didn't: a themed category not played yet
+    // this game ("Anything Goes" once they're all used).
     if (!session.chosenCategory) {
-      // Pick a random non-"any" category for variety
-      const pickable = CATEGORIES.filter((c) => c.id !== "any");
-      const auto = pickable[this._randomIndex(pickable.length, session.rng)];
-      session.chosenCategory = auto.id;
+      const pickable = CATEGORIES.filter((c) => c.id !== "any" && !this.playedCategories.has(c.id));
+      session.chosenCategory = pickable.length > 0
+        ? pickable[this._randomIndex(pickable.length, session.rng)].id
+        : "any";
+    }
+    if (session.chosenCategory !== "any") {
+      this.playedCategories.set(session.chosenCategory, roundInfo.round);
     }
 
     const chosenCategoryInfo = CATEGORIES.find(
@@ -633,13 +752,15 @@ export default class AudioOverlayGame extends BaseGame {
     // Auto-search with the category's search term to give players initial
     // results. M12: retry a transient Klipy failure. With no GIF service (no
     // key) or nothing found, the pool is the built-in stock clips, so the
-    // round always has something to dub.
+    // round always has something to dub. Clips dubbed in an earlier round
+    // of this game are left out.
     const searchTerm = CATEGORY_SEARCH_TERMS[session.chosenCategory] ?? CATEGORY_SEARCH_TERMS["any"];
     let initialGifs: GifEntry[] = [];
+    let recycled = false;
     for (let attempt = 0; attempt < GIF_INITIAL_SEARCH_RETRIES && initialGifs.length === 0; attempt++) {
       const result = await this._safeGifSearch(searchTerm);
       if (!isLive()) return; // Room disposed during API call
-      initialGifs = this._registerAllowedGifs(session, result.gifs);
+      initialGifs = this._registerAllowedGifs(session, this._freshOnly(result.gifs));
       if (result.ok) this._cacheGifSearch(session, searchTerm, initialGifs);
       // No service at all, or the service answered "nothing": don't retry.
       if (result.unavailable || result.ok) break;
@@ -650,10 +771,9 @@ export default class AudioOverlayGame extends BaseGame {
     }
     const initialIsStock = initialGifs.length === 0;
     if (initialIsStock) {
-      initialGifs = this._registerAllowedGifs(
-        session,
-        stockClipPool(session.chosenCategory, session.rng),
-      );
+      const stock = this._stockPool(session.chosenCategory, players.length, session.rng);
+      initialGifs = this._registerAllowedGifs(session, stock.gifs);
+      recycled = stock.recycled;
     }
 
     // Reset ready flags for selection tracking
@@ -672,6 +792,10 @@ export default class AudioOverlayGame extends BaseGame {
       totalSelectors: players.length,
       selectorIds: players.map((p) => p.id),
       searchMode: session.searchMode,
+      ...roundInfo,
+      // Some clips from earlier rounds are back: the stock clips ran out.
+      recycled,
+      taken: [],
     });
 
     await this._waitForAllSelectionsOrTimeout(GIF_SELECTION_DURATION_MS);
@@ -683,21 +807,30 @@ export default class AudioOverlayGame extends BaseGame {
     this._clearGifSearchStates();
 
     // Auto-assign a clip to anyone who didn't pick: one of the category's
-    // stock clips, or one of the top results of the category's GIF search.
-    const autoPool = initialIsStock
-      ? stockClipsForCategory(session.chosenCategory).map((clip) => clip.id)
+    // stock clips, or one of the top results of the category's GIF search,
+    // never one somebody already holds or one dubbed earlier in the game.
+    const freshInPool = new Set(initialGifs.map((gif) => gif.url));
+    const preferred = initialIsStock
+      ? stockClipsForCategory(session.chosenCategory)
+        .map((clip) => clip.id)
+        .filter((id) => freshInPool.has(id) && !this.usedClips.has(id))
       : initialGifs.slice(0, 8).map((gif) => gif.url);
 
     for (const p of players) {
       if (!session.selections.has(p.id) && this.isPlayerActive(p)) {
-        const randomUrl = autoPool[this._randomIndex(autoPool.length, session.rng)];
+        const url = this._autoPickClip(session, preferred, initialGifs.map((gif) => gif.url));
         session.selections.set(p.id, {
           playerId: p.id,
           playerName: p.name,
-          gifUrl: randomUrl,
-          gifLabel: session.allowedGifs.get(randomUrl) ?? DEFAULT_GIF_LABEL,
+          gifUrl: url,
+          gifLabel: session.allowedGifs.get(url) ?? DEFAULT_GIF_LABEL,
         });
       }
+    }
+
+    // These clips are now spent for the rest of the game.
+    for (const selection of session.selections.values()) {
+      this.usedClips.set(selection.gifUrl, roundOrder);
     }
 
     // ── Phase 2: Redistribution ─────────────────────────────────────────
@@ -826,10 +959,17 @@ export default class AudioOverlayGame extends BaseGame {
 
     // ── Phase 6: Results ────────────────────────────────────────────────
     // `scoreRound` applies exactly what is shown here.
-    const results = this._computeResults();
+    const results = this._roundResultPayload(this._computeResults(), chosenCategoryInfo, roundInfo);
     session.finalResults = results;
     this._broadcastPhase("round_result", results);
     await this.delay(RESULTS_DISPLAY_MS);
+    if (!isLive()) return;
+
+    // ── Final standings after the last of several rounds ────────────────
+    if (results.finalRound && results.totalRounds > 1) {
+      this._broadcastPhase("game_final", this._gameFinalPayload(results));
+      await this.delay(FINAL_RESULTS_DISPLAY_MS);
+    }
   }
 
   protected override scoreRound(_round: number): void {
@@ -839,6 +979,7 @@ export default class AudioOverlayGame extends BaseGame {
       const player = this.room.state.players.get(playerId);
       if (player && points > 0) {
         player.score += points;
+        this.gameTotals.set(playerId, (this.gameTotals.get(playerId) ?? 0) + points);
       }
     }
   }
@@ -923,6 +1064,11 @@ export default class AudioOverlayGame extends BaseGame {
     for (const [from, to] of this.idAliases) {
       if (to === oldId) this.idAliases.set(from, newId);
     }
+
+    // Game-long records: totals, the chooser rotation and round winners.
+    this._moveMapValue(this.gameTotals, oldId, newId);
+    this.pastChoosers = this.pastChoosers.map((id) => (id === oldId ? newId : id));
+    this.roundHistory = remapSessionId(this.roundHistory, oldId, newId);
 
     // Carry the search quota and spacing over (a reconnect used to grant a
     // fresh 30 searches with no throttle). The pending query and its timer
@@ -1030,10 +1176,7 @@ export default class AudioOverlayGame extends BaseGame {
     if (!session) return;
     switch (snapshot.type) {
       case "gif_selection_start": {
-        client.send("gif_selection_update", {
-          submitted: session.selections.size,
-          total: this._recordingEligiblePlayers().length,
-        });
+        client.send("gif_selection_update", this._selectionProgress(session));
         const selection = isDisplay ? undefined : session.selections.get(sessionId);
         if (selection) client.send("gif_selection_confirmed", { gifUrl: selection.gifUrl });
         break;
@@ -1184,9 +1327,10 @@ export default class AudioOverlayGame extends BaseGame {
     if (client.sessionId !== this.session.categoryChooserId) return;
     // Already chosen
     if (this.session.chosenCategory) return;
-    // Validate category
+    // Validate category: one played earlier in this game is spent
+    // ("Anything Goes" never is).
     const valid = CATEGORIES.find((c) => c.id === category);
-    if (!valid) return;
+    if (!valid || this.playedCategories.has(valid.id)) return;
 
     this.session.chosenCategory = valid.id;
 
@@ -1220,6 +1364,14 @@ export default class AudioOverlayGame extends BaseGame {
     }
     const label = session.allowedGifs.get(gifUrl) ?? DEFAULT_GIF_LABEL;
 
+    // One clip, one dubber: someone else already holds this one this round.
+    for (const selection of session.selections.values()) {
+      if (selection.gifUrl === gifUrl && selection.playerId !== sessionId) {
+        reject("clip_taken");
+        return;
+      }
+    }
+
     // Already selected? Overwrite (let them change their mind)
     session.selections.set(sessionId, {
       playerId: sessionId,
@@ -1231,11 +1383,17 @@ export default class AudioOverlayGame extends BaseGame {
 
     this.send(sessionId, "gif_selection_confirmed", { gifUrl });
 
-    // Broadcast progress
-    this.broadcast("gif_selection_update", {
+    // Broadcast progress, and which clips are now spoken for.
+    this.broadcast("gif_selection_update", this._selectionProgress(session));
+  }
+
+  /** `gif_selection_update`: picks in, and the clips players hold this round. */
+  private _selectionProgress(session: SessionData): { submitted: number; total: number; taken: string[] } {
+    return {
       submitted: session.selections.size,
       total: this._recordingEligiblePlayers().length,
-    });
+      taken: [...new Set([...session.selections.values()].map((selection) => selection.gifUrl))],
+    };
   }
 
   /**
@@ -1329,7 +1487,7 @@ export default class AudioOverlayGame extends BaseGame {
     const result = await this._safeGifSearch(query);
     if (this.isCancelled() || !session || this.session !== session) return;
 
-    const gifs = this._registerAllowedGifs(session, result.gifs);
+    const gifs = this._registerAllowedGifs(session, this._freshOnly(result.gifs));
     if (result.ok) this._cacheGifSearch(session, query, gifs);
 
     if (session.stage !== "gif_selection") {
@@ -1351,13 +1509,71 @@ export default class AudioOverlayGame extends BaseGame {
       this.send(sessionId, "gif_search_results", { gifs, query });
       return;
     }
-    const matches = this._registerAllowedGifs(session, searchStockClips(query));
+    const matches = this._registerAllowedGifs(session, this._freshOnly(searchStockClips(query)));
     if (matches.length > 0) {
       this.send(sessionId, "gif_search_results", { gifs: matches, query });
       return;
     }
-    const pool = this._registerAllowedGifs(session, stockClipPool(session.chosenCategory));
+    const pool = this._registerAllowedGifs(
+      session,
+      this._stockPool(session.chosenCategory, session.selectorCount ?? 1).gifs,
+    );
     this.send(sessionId, "gif_search_results", { gifs: pool, query, fallback: true });
+  }
+
+  /** Leave out clips dubbed in an earlier round of this game. */
+  private _freshOnly(gifs: GifEntry[]): GifEntry[] {
+    return gifs.filter((gif) => !!gif && !this.usedClips.has(gif.url));
+  }
+
+  /**
+   * The stock clips for a round: the category's own first, then the rest,
+   * all fresh. When fewer fresh clips are left than pickers (plus a couple
+   * spare), the pool is topped up with the clips used longest ago.
+   */
+  private _stockPool(
+    category: string | null | undefined,
+    pickers: number,
+    rng?: () => number,
+  ): { gifs: GifEntry[]; recycled: boolean } {
+    const all = stockClipPool(category, rng);
+    const fresh = all.filter((gif) => !this.usedClips.has(gif.url));
+    const wanted = Math.max(1, pickers) + STOCK_POOL_SPARE;
+    if (fresh.length >= wanted) return { gifs: fresh, recycled: false };
+    const oldestFirst = all
+      .filter((gif) => this.usedClips.has(gif.url))
+      .sort((a, b) => (this.usedClips.get(a.url) ?? 0) - (this.usedClips.get(b.url) ?? 0));
+    const topUp = oldestFirst.slice(0, wanted - fresh.length);
+    return { gifs: [...fresh, ...topUp], recycled: topUp.length > 0 };
+  }
+
+  /**
+   * A clip for a player who didn't pick: from `preferred` (the category's
+   * best), else the round's pool, else any stock clip, always one nobody
+   * holds this round; fresh before recycled.
+   */
+  private _autoPickClip(session: SessionData, preferred: string[], pool: string[]): string {
+    const taken = new Set([...session.selections.values()].map((selection) => selection.gifUrl));
+    const stock = this._stockPool(session.chosenCategory, STOCK_CLIPS.length).gifs.map((gif) => gif.url);
+    const tiers = [
+      preferred,
+      pool.filter((url) => !this.usedClips.has(url)),
+      pool,
+      stock,
+    ];
+    let url: string | undefined;
+    for (const tier of tiers) {
+      const open = tier.filter((candidate) => !taken.has(candidate));
+      if (open.length > 0) {
+        url = open[this._randomIndex(open.length, session.rng)];
+        break;
+      }
+    }
+    // A room bigger than every clip there is (can't happen with 12 players
+    // and 18 stock clips): share one rather than leave a player out.
+    url ??= stock[this._randomIndex(stock.length, session.rng)];
+    this._registerAllowedGifs(session, [{ url, label: session.allowedGifs.get(url) ?? DEFAULT_GIF_LABEL }]);
+    return url;
   }
 
   /** Run the GIF backend without ever throwing. */
@@ -1830,6 +2046,126 @@ export default class AudioOverlayGame extends BaseGame {
       category: this.session.chosenCategory ?? "any",
       entries,
     };
+  }
+
+  // ── Across rounds ─────────────────────────────────────────────────────────
+
+  /** This round's chooser: someone who hasn't chosen yet this game, seeded. */
+  private _pickChooser<T extends { id: string }>(players: T[], rng: () => number): T {
+    const chosen = new Set(this.pastChoosers);
+    let pool = players.filter((p) => !chosen.has(p.id));
+    if (pool.length === 0) {
+      // Everyone has had a turn: start the rotation again.
+      this.pastChoosers = [];
+      pool = players;
+    }
+    const chooser = pool[this._randomIndex(pool.length, rng)];
+    this.pastChoosers.push(chooser.id);
+    return chooser;
+  }
+
+  /** The categories as offered this round: the ones played earlier are spent. */
+  private _categoryChoices(): CategoryChoice[] {
+    return CATEGORIES.map((category) => {
+      const playedRound = this.playedCategories.get(category.id);
+      return playedRound === undefined
+        ? { ...category, played: false }
+        : { ...category, played: true, playedRound };
+    });
+  }
+
+  /**
+   * The round's results plus where the game stands: this round's points,
+   * the game's totals after it, and the standings. In the practice round
+   * the totals stay as they were (practice scores nothing). A scored round
+   * also goes into the history the final results tell.
+   */
+  private _roundResultPayload(
+    results: RoundResults,
+    category: CategoryInfo,
+    info: { round: number; totalRounds: number; practice: boolean },
+  ): RoundResultPayload {
+    const totals: Record<string, number> = {};
+    const ids = new Set([...this.gameTotals.keys(), ...Object.keys(results.scores)]);
+    for (const id of ids) {
+      if (!this.room.state.players.has(id)) continue;
+      const earned = info.practice ? 0 : (results.scores[id] ?? 0);
+      totals[id] = (this.gameTotals.get(id) ?? 0) + earned;
+    }
+    const standings = this._rank(
+      Object.entries(totals).map(([playerId, total]) => ({
+        playerId,
+        playerName: this.room.state.players.get(playerId)?.name ?? "Player",
+        roundPoints: info.practice ? 0 : (results.scores[playerId] ?? 0),
+        total,
+      })),
+      (row) => row.roundPoints,
+    );
+
+    if (!info.practice) {
+      const top = Math.max(0, ...results.entries.map((entry) => entry.voteCount));
+      const winners = top > 0
+        ? results.entries
+          .filter((entry) => entry.voteCount === top)
+          .sort((a, b) => (a.playerId === results.winner ? -1 : b.playerId === results.winner ? 1 : 0))
+        : [];
+      const lead = winners[0];
+      this.roundHistory.push({
+        round: info.round,
+        category: { id: category.id, name: category.name, icon: category.icon },
+        winnerIds: winners.map((entry) => entry.playerId),
+        winnerNames: winners.map((entry) => entry.playerName),
+        gifUrl: lead?.gifUrl ?? null,
+        gifLabel: lead?.gifLabel ?? null,
+        entryNumber: lead?.entryNumber ?? null,
+        votes: top,
+      });
+    }
+
+    return {
+      ...results,
+      ...info,
+      finalRound: !info.practice && info.round >= info.totalRounds,
+      totals,
+      standings,
+    };
+  }
+
+  /** After the last of several rounds: the final standings and every round's winner. */
+  private _gameFinalPayload(results: RoundResultPayload) {
+    const roundsWon = (id: string) => this.roundHistory.filter((entry) => entry.winnerIds.includes(id)).length;
+    const standings = this._rank(
+      results.standings.map(({ playerId, playerName, total }) => ({
+        playerId,
+        playerName,
+        total,
+        roundsWon: roundsWon(playerId),
+      })),
+      (row) => row.roundsWon,
+    );
+    return {
+      totalRounds: results.totalRounds,
+      standings,
+      champions: standings.filter((row) => row.rank === 1 && row.total > 0).map((row) => row.playerId),
+      history: this.roundHistory.map((entry) => ({ ...entry })),
+      durationMs: FINAL_RESULTS_DISPLAY_MS,
+      serverTimestamp: Date.now(),
+    };
+  }
+
+  /** Sort by total (then `tiebreak`, then name) and number the ranks; equal totals share one. */
+  private _rank<T extends { playerName: string; total: number }>(
+    rows: T[],
+    tiebreak: (row: T) => number,
+  ): (T & { rank: number })[] {
+    const sorted = [...rows].sort(
+      (a, b) => b.total - a.total || tiebreak(b) - tiebreak(a) || a.playerName.localeCompare(b.playerName),
+    );
+    let rank = 0;
+    return sorted.map((row, i) => {
+      if (i === 0 || row.total !== sorted[i - 1].total) rank = i + 1;
+      return { ...row, rank };
+    });
   }
 
   /**

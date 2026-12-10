@@ -5,7 +5,10 @@
    * The phone lies on the table as one big letter tile. It shows its letters
    * and how many pieces the team has, never where its piece goes: working
    * out the order is the puzzle. Any teammate can lock the team in; the
-   * other team then judges the word.
+   * other team then judges the word. Teams stay together all game, so the
+   * phone says once when this player's team was drawn, joined or changed,
+   * and the result shows the running team totals. The reveal lists every
+   * other real word the team's pieces could spell (each one counts).
    *
    * Server messages listened:
    *   wb_round_setup, wb_round_go, wb_teams_update, wb_team_done,
@@ -21,16 +24,21 @@
   import WordBuildWord from "../shared/WordBuildWord.svelte";
   import { errorHaptic, impactHaptic, successHaptic } from "../../lib/haptics";
   import {
+    alsoCountsLine,
     claimLine,
     formatSecs,
     fragmentFontSize,
+    judgeWordsLine,
     mergeClaim,
     phoneOutcome,
     piecesLabel,
     remainingMsAtArrival,
     teamLabel,
+    teamNoteText,
+    totalsLine,
     verdictSummary,
   } from "../shared/wordBuild";
+  import type { WbTeamNote } from "../shared/wordBuild";
   import type {
     WbClaim,
     WbGoMsg,
@@ -83,8 +91,17 @@
   let notice = "";
   let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
+  // ── Fixed teams ─────────────────────────────────────────────────
+  /** How this phone's team came about this round (shown once, briefly). */
+  let teamNote: WbTeamNote = "kept";
+  let teamNoteMsg = "";
+  let teamNoteTimer: ReturnType<typeof setTimeout> | null = null;
+
   // ── Reveal / judging ────────────────────────────────────────────
   let correctWord = "";
+  /** The real words each team's pieces can spell (every one counts). */
+  let validWordsByTeam: Record<string, string[]> = {};
+  let validWords: string[] = [];
   let claims: WbClaim[] = [];
   /** Verdicts this phone sent, by claimed team (shown until the echo). */
   let sentVerdicts: Record<string, boolean> = {};
@@ -137,6 +154,8 @@
     doneByTeam = {};
     shakeKey = 0;
     correctWord = "";
+    validWordsByTeam = {};
+    validWords = [];
     claims = [];
     sentVerdicts = {};
     result = null;
@@ -146,10 +165,18 @@
   }
 
   // ── Message handlers ────────────────────────────────────────────
+  function showTeamNote(note: WbTeamNote | undefined, teamId: string) {
+    teamNote = note ?? "kept";
+    teamNoteMsg = teamNoteText(note, teamId);
+    if (teamNoteTimer) clearTimeout(teamNoteTimer);
+    teamNoteTimer = teamNoteMsg ? setTimeout(() => (teamNoteMsg = ""), 8000) : null;
+  }
+
   function onRoundSetup(data: WbSetupMsg) {
     if (data.serverTimestamp !== roundKey) {
       resetRound(data.serverTimestamp);
       subPhase = "playing";
+      showTeamNote(data.teamNote, data.myTeamId);
     } else if (subPhase === "waiting" || subPhase === "spectating") {
       subPhase = "playing";
     }
@@ -201,6 +228,8 @@
 
   function onRoundReveal(data: WbRevealMsg) {
     correctWord = data.correctWord;
+    validWords = data.validWords ?? [];
+    validWordsByTeam = data.validWordsByTeam ?? {};
     buildDeadline = 0;
     buildLeftMs = 0;
     if (subPhase !== "result") subPhase = "reveal";
@@ -220,6 +249,8 @@
     const first = result === null;
     result = data;
     correctWord = data.correctWord;
+    validWords = data.validWords ?? validWords;
+    validWordsByTeam = data.validWordsByTeam ?? validWordsByTeam;
     practice = !!data.practice || practice;
     judgeDeadline = 0;
     subPhase = "result";
@@ -257,6 +288,7 @@
   onDestroy(() => {
     if (ticker) clearInterval(ticker);
     if (noticeTimer) clearTimeout(noticeTimer);
+    if (teamNoteTimer) clearTimeout(teamNoteTimer);
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
@@ -288,6 +320,8 @@
   $: judgeClaims = myTeamId ? claims.filter((c) => c.judgeTeamId === myTeamId) : [];
   $: judgeSecs = Math.ceil(judgeLeftMs / 1000);
   $: outcome = result ? phoneOutcome(result, myTeamId) : null;
+  $: alsoCounts = alsoCountsLine(correctWord, validWordsByTeam, validWords);
+  $: resultTotals = result && !practice ? totalsLine(result.teamTotals) : "";
   $: myTeamClass = myTeamId === "team-b" ? "team-b" : "team-a";
 </script>
 
@@ -339,6 +373,10 @@
     {/if}
     {#if notice}
       <p class="wb-notice" role="status" data-testid="wb-drop-notice"><Icon name="swap" size="1.2em" /> {notice}</p>
+    {:else if teamNoteMsg}
+      <p class="wb-notice" role="status" data-testid="wb-team-note" data-note={teamNote}>
+        <Icon name={teamNote === "drawn" ? "team" : "swap"} size="1.2em" /> {teamNoteMsg}
+      </p>
     {/if}
 
     <!-- The letters: the whole phone, readable from standing height -->
@@ -390,12 +428,18 @@
     <div class="wb-stack" data-testid="wb-reveal">
       <p class="eyebrow">The word was</p>
       <WordBuildWord word={correctWord} testid="wb-reveal-word" />
+      {#if alsoCounts}
+        <p class="wb-also" data-testid="wb-also-counts">{alsoCounts}</p>
+      {/if}
 
       {#each judgeClaims as c (c.teamId)}
         {@const line = claimLine(c)}
         <section class="panel wb-judge animate-rise-in" data-testid="wb-judge-card" data-claim-team={c.teamId}>
           <p class="eyebrow">{c.selfJudge ? "Check your own word" : "You're the judge"}</p>
           <h3 class="wb-judge-q">Did {c.selfJudge ? "your team" : teamLabel(c.teamId)} spell it?</h3>
+          {#if judgeWordsLine(c.validWords)}
+            <p class="wb-judge-words" data-testid="wb-judge-words">{judgeWordsLine(c.validWords)} Another real word from these letters? Your call.</p>
+          {/if}
           <p class="text-sm text-app-muted">
             {#if c.selfJudge}
               Nobody's left on {teamLabel(otherTeamId)} to check — be honest, the TV shows your answer.
@@ -461,6 +505,9 @@
       {/if}
 
       <WordBuildWord word={correctWord} animate={false} />
+      {#if alsoCounts}
+        <p class="wb-also" data-testid="wb-result-also-counts">{alsoCounts}</p>
+      {/if}
 
       <ul class="wb-rows">
         {#each result.teamResults as tr (tr.teamId)}
@@ -472,6 +519,9 @@
           </li>
         {/each}
       </ul>
+      {#if resultTotals}
+        <p class="wb-totals" data-testid="wb-team-totals"><Icon name="trophy" size="1.15em" /> Game so far: {resultTotals}</p>
+      {/if}
     </div>
   {/if}
 </div>
@@ -772,6 +822,26 @@
   @keyframes wb-stamp-soft {
     from { opacity: 0; transform: rotate(-4deg) scale(1.35); }
     to { opacity: 1; transform: rotate(-4deg) scale(1); }
+  }
+
+  .wb-also {
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+    margin-top: -0.25rem;
+  }
+  .wb-judge-words {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+  .wb-totals {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--text-secondary);
   }
 
   /* ── Result ────────────────────────────────────────────────── */

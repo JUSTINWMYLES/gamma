@@ -16,8 +16,16 @@
    *            reveal_start, round_result, round_skipped
    *   Funny:   fm_browse_start, fm_deadline, fm_pick_confirmed, fm_pick_update,
    *            fm_write_start, fm_write_confirmed, fm_write_update,
-   *            fm_reveal_entry, fm_voting_start, fm_vote_confirmed,
-   *            fm_vote_rejected, fm_vote_update, fm_result, round_skipped
+   *            fm_reveal_entry, fm_reaction, fm_reaction_sync,
+   *            fm_voting_start, fm_vote_confirmed, fm_vote_rejected,
+   *            fm_vote_update, fm_result, round_skipped
+   *
+   * P5 reactions: while an FM message is up (not your own), the phone shows
+   * "Ha!" / "Savage" / "Cheap!" buttons. Each tap sends
+   * `fm_react {kind, index}` (throttled like the server: one per 450 ms here,
+   * 400 ms there, at most 10 per message) and floats a pill up from the
+   * button. With no TV the phone also floats everyone else's reactions and
+   * pops quietly for its own (lowballFx, with an on/off switch).
    *
    * On a mid-round refresh the server's round-state sync replays the current
    * phase AND this player's own status (bid placed / item picked / message
@@ -31,16 +39,27 @@
   import IconTile from "../../components/IconTile.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
   import Confetti from "../../components/Confetti.svelte";
+  import LowballReactionFloats from "../shared/LowballReactionFloats.svelte";
   import { errorHaptic, impactHaptic, selectionHaptic, successHaptic, warningHaptic } from "../../lib/haptics";
   import {
+    lowballSoundEnabled,
+    playReactionPop,
+    setLowballSoundEnabled,
+    unlockLowballAudio,
+  } from "../shared/lowballFx";
+  import {
+    FM_REACTIONS,
+    FM_REACTION_CAP_PER_ENTRY,
     FM_REVEAL_MESSAGE_AT_MS,
     FM_SELLER_REPLY_AT_MS,
     FM_TYPING_AT_MS,
     VOTING_SKIPPED_COPY,
     bidsShown,
+    canReact,
     classicPointsBreakdown,
     classicTimeline,
     classicVerdict,
+    crowdFavouritesOf,
     emojiFor,
     fakeCondition,
     fakeLocation,
@@ -54,10 +73,13 @@
     fmOutcome,
     fmPointsBreakdown,
     formatPrice,
+    isReactionKind,
+    normaliseFmResults,
     nudgeStep,
     offerBounds,
     percentOfAsking,
     phaseClock,
+    reactionSummary,
     revealRankings,
     sellerReply,
   } from "../shared/lowballMarketplace";
@@ -67,6 +89,9 @@
     ClassicRevealTimeline,
     FmBallotEntry,
     FmItem,
+    FmReactionKind,
+    FmReactionMsg,
+    FmReactionSyncMsg,
     FmResultEntry,
     FmResults,
     FmRevealMsg,
@@ -225,6 +250,50 @@
   $: fmReplyShown = fmRevealElapsed >= FM_SELLER_REPLY_AT_MS;
   $: fmRevealIsMine = !!fmReveal && fmReveal.playerId === me?.id;
 
+  // ── FM reactions (P5) ───────────────────────────────────────────
+
+  /** My accepted-or-sent reactions on the message on screen (cap 10). */
+  let fmReactUsed = 0;
+  let fmReactLastAt = -Infinity;
+  /** Everyone's reactions on the message on screen. */
+  let fmReactTotal = 0;
+  let fmFloats: LowballReactionFloats | null = null;
+  let fmSoundOn = true;
+  /** Which button just fired (a quick bump). */
+  let fmReactBump: { kind: FmReactionKind; n: number } | null = null;
+
+  $: fmReactOpen = subPhase === "fm_reveal" && !!fmReveal && !fmRevealIsMine && fmMessageShown;
+  $: fmReactLeft = Math.max(0, FM_REACTION_CAP_PER_ENTRY - fmReactUsed);
+
+  function fmReact(kind: FmReactionKind, slot: number) {
+    if (!fmReveal) return;
+    const t = Date.now();
+    if (!canReact({ open: fmReactOpen, used: fmReactUsed, lastAtMs: fmReactLastAt, nowMs: t })) return;
+    fmReactLastAt = t;
+    fmReactUsed += 1;
+    fmReactTotal += 1;
+    room.send("game_input", { action: "fm_react", kind, index: fmReveal.index });
+    fmFloats?.spawn(kind, (slot * 2 + 1) / (FM_REACTIONS.length * 2));
+    fmReactBump = { kind, n: (fmReactBump?.n ?? 0) + 1 };
+    selectionHaptic();
+    // The tap is the user gesture that unlocks audio; with a TV the room
+    // hears the TV's pop, so the phone stays quiet.
+    if (!tvConnected) {
+      unlockLowballAudio();
+      playReactionPop(kind);
+    }
+  }
+
+  function toggleSound() {
+    fmSoundOn = !fmSoundOn;
+    setLowballSoundEnabled(fmSoundOn);
+  }
+
+  /** Re-keys a button's face on each of its taps (replays the bump). */
+  function bumpKey(kind: FmReactionKind): number {
+    return fmReactBump && fmReactBump.kind === kind ? fmReactBump.n : 0;
+  }
+
   let fmBallot: FmBallotEntry[] = [];
   let fmVotingClock: PhaseClock | null = null;
   let fmSelected: string | null = null;
@@ -241,6 +310,10 @@
   let fmResults: FmResults | null = null;
   $: fmMine = fmResults ? fmOutcome(fmResults, me?.id) : null;
   $: fmWinnerEntries = fmResults ? winnersOf(fmResults) : [];
+  /** P5: crowd favourites (most reactions) — a badge, never points. */
+  $: fmCrowdIds = fmResults?.crowdFavourites ?? [];
+  $: fmCrowdOnly = fmResults ? crowdFavouritesOf(fmResults).filter((e) => !fmResults?.winners.includes(e.playerId)) : [];
+  $: fmMineIsCrowd = !!me && fmCrowdIds.includes(me.id);
   $: fmSkipCopy = fmResults && fmResults.votingSkipped ? VOTING_SKIPPED_COPY[fmResults.votingSkipped] : null;
 
   function winnersOf(r: FmResults): FmResultEntry[] {
@@ -434,9 +507,35 @@
   }
 
   function onFmRevealEntry(data: FmRevealMsg) {
+    // A new message starts a fresh reaction count (a resync of the same one
+    // keeps it; `fm_reaction_sync` follows with the server's numbers).
+    if (subPhase !== "fm_reveal" || fmReveal?.index !== data.index) {
+      fmReactUsed = 0;
+      fmReactTotal = 0;
+      fmReactBump = null;
+    }
     subPhase = "fm_reveal";
     fmReveal = data;
     fmRevealClock = phaseClock(data.serverTimestamp, data.durationMs ?? 9_500);
+  }
+
+  /** P5: a reaction landed (mine echoed back, or someone else's). */
+  function onFmReaction(data: FmReactionMsg) {
+    if (subPhase !== "fm_reveal" || !fmReveal || data?.index !== fmReveal.index || !isReactionKind(data.kind)) return;
+    if (Number.isFinite(data.total)) fmReactTotal = Math.max(fmReactTotal, data.total);
+    if (data.playerId === me?.id) {
+      fmReactUsed = Math.max(fmReactUsed, data.used);
+      return;
+    }
+    // With a TV the floats play there; without one this phone is the screen.
+    if (!tvConnected) fmFloats?.spawn(data.kind);
+  }
+
+  /** P5: refreshed mid-reveal — the server's tally and my own count. */
+  function onFmReactionSync(data: FmReactionSyncMsg) {
+    if (!fmReveal || data?.index !== fmReveal.index) return;
+    fmReactTotal = Number.isFinite(data.total) ? data.total : fmReactTotal;
+    fmReactUsed = Number.isFinite(data.used) ? data.used : fmReactUsed;
   }
 
   function onFmVotingStart(data: { durationMs: number; serverTimestamp: number; totalVoters: number; entries: FmBallotEntry[] }) {
@@ -481,7 +580,7 @@
 
   function onFmResult(data: FmResults) {
     subPhase = "fm_results";
-    fmResults = { ...data, winners: Array.isArray(data.winners) ? data.winners : [], votingSkipped: data.votingSkipped ?? null };
+    fmResults = normaliseFmResults(data);
     const kind = fmOutcome(fmResults, me?.id).kind;
     if (kind === "won" || kind === "tied") successHaptic();
   }
@@ -495,6 +594,7 @@
 
   onMount(() => {
     ticker = setInterval(() => { now = Date.now(); }, 200);
+    fmSoundOn = lowballSoundEnabled();
     unsubs = [
       // Classic listeners
       room.onMessage("item_listing", onItemListing),
@@ -511,6 +611,8 @@
       room.onMessage("fm_write_confirmed", onFmWriteConfirmed),
       room.onMessage("fm_write_update", onFmWriteUpdate),
       room.onMessage("fm_reveal_entry", onFmRevealEntry),
+      room.onMessage("fm_reaction", onFmReaction),
+      room.onMessage("fm_reaction_sync", onFmReactionSync),
       room.onMessage("fm_voting_start", onFmVotingStart),
       room.onMessage("fm_vote_confirmed", onFmVoteConfirmed),
       room.onMessage("fm_vote_rejected", onFmVoteRejected),
@@ -1020,6 +1122,70 @@
       </section>
     {/if}
 
+    <!-- P5: "Ha!" reactions. Floats rise from here over the card above. -->
+    <section class="lb-col lb-react-zone" data-testid="lb-fm-reactions" aria-label="React to this message">
+      <div class="lb-react-floats">
+        <LowballReactionFloats
+          bind:this={fmFloats}
+          slots={tvConnected ? 8 : 12}
+          rise="7rem"
+          size="0.95rem"
+          lifeMs={1_100}
+          band={[0.12, 0.88]}
+          testid="lb-fm-floats"
+        />
+      </div>
+      {#if fmRevealIsMine}
+        <p class="lb-react-mine panel-solid" data-testid="lb-fm-react-mine">
+          <Icon name="party" size="1.4rem" />
+          <span>No reacting to your own message — {tvConnected ? "watch the TV" : "watch them roll in"}.</span>
+        </p>
+      {:else}
+        <div class="lb-react-row">
+          {#each FM_REACTIONS as r, i (r.kind)}
+            <button
+              type="button"
+              class="btn btn-secondary lb-react {r.kind}"
+              disabled={!fmReactOpen || fmReactLeft === 0}
+              on:click={() => fmReact(r.kind, i)}
+              data-testid="lb-fm-react"
+              data-kind={r.kind}
+            >
+              {#key bumpKey(r.kind)}
+                <span class="lb-react-face"><Icon name={r.icon} size="1.7rem" /></span>
+              {/key}
+              <span>{r.label}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+      <div class="lb-react-meta">
+        <p class="min-w-0 flex-1 text-xs font-semibold text-app-muted" data-testid="lb-fm-react-hint">
+          {#if fmRevealIsMine}Reactions so far
+          {:else if !fmMessageShown}Reactions open when the message lands
+          {:else if fmReactLeft === 0}That's your {FM_REACTION_CAP_PER_ENTRY} — save some for the next one
+          {:else}Tap to react · {fmReactLeft} left{/if}
+        </p>
+        {#if fmReactTotal > 0}
+          {#key fmReactTotal}
+            <span class="chip lb-react-total" data-testid="lb-fm-react-total" aria-label={`${fmReactTotal} reactions`}>
+              <span class="chip-icon"><Icon name="party" /></span>{fmReactTotal}
+            </span>
+          {/key}
+        {/if}
+        {#if !tvConnected}
+          <button
+            type="button"
+            class="icon-btn icon-btn-sm"
+            aria-pressed={fmSoundOn}
+            aria-label={fmSoundOn ? "Reaction sounds on" : "Reaction sounds off"}
+            on:click={toggleSound}
+            data-testid="lb-fx-toggle"
+          ><Icon name={fmSoundOn ? "speaker" : "speaker-off"} /></button>
+        {/if}
+      </div>
+    </section>
+
   {:else if subPhase === "fm_voting"}
     <section class="lb-col" data-testid="lb-fm-vote">
       <div class="flex items-center justify-between gap-3">
@@ -1101,12 +1267,34 @@
                 <p class="truncate font-black text-app-primary">{w.playerName} <span class="text-xs font-semibold text-app-muted">was Buyer #{w.buyerNo}</span></p>
                 <p class="text-sm italic text-app-secondary">“{w.message}”</p>
                 <p class="text-xs font-bold lb-gold-text">{w.voteCount} vote{w.voteCount === 1 ? "" : "s"} · re: {w.itemName}</p>
+                {#if fmCrowdIds.includes(w.playerId)}
+                  <span class="chip lb-crowd-chip mt-1" data-testid="lb-fm-crowd-badge">
+                    <span class="chip-icon"><Icon name="party" /></span>Crowd favourite · {w.reactions} reaction{w.reactions === 1 ? "" : "s"}
+                  </span>
+                {/if}
               </div>
             </div>
           {/each}
         </div>
       {:else if !fmSkipCopy && fmResults.entries.length > 0}
         <p class="lb-note panel-solid text-sm text-app-secondary">No votes landed this round — everyone keeps their participation points.</p>
+      {/if}
+
+      {#if fmCrowdOnly.length > 0}
+        <div class="lb-crowd panel-solid animate-pop-in" data-testid="lb-fm-crowd">
+          <p class="lb-crowd-title"><Icon name="party" /> Crowd favourite{fmCrowdOnly.length > 1 ? "s" : ""}</p>
+          {#each fmCrowdOnly as c (c.playerId)}
+            <div class="lb-winner-row">
+              <PlayerIcon player={playerFor(c.playerId)} size={30} />
+              <div class="min-w-0 flex-1 text-left">
+                <p class="truncate font-black text-app-primary">{c.playerName} <span class="text-xs font-semibold text-app-muted">was Buyer #{c.buyerNo}</span></p>
+                <p class="text-sm italic text-app-secondary">“{c.message}”</p>
+                <p class="text-xs font-bold lb-crowd-text">{c.reactions} reaction{c.reactions === 1 ? "" : "s"} · {reactionSummary(c.reactionCounts)}</p>
+              </div>
+            </div>
+          {/each}
+          <p class="text-xs text-app-faint">The most reactions during the reveal. Bragging rights only — no points.</p>
+        </div>
       {/if}
 
       {#if fmMine}
@@ -1122,6 +1310,11 @@
                   {line.label} +{line.points}
                 </span>
               {/each}
+              {#if fmMine.entry.reactions > 0}
+                <span class="chip lb-crowd-chip" data-testid="lb-fm-my-reactions">
+                  <span class="chip-icon"><Icon name="party" /></span>{fmMineIsCrowd ? "Crowd favourite · " : ""}{fmMine.entry.reactions} reaction{fmMine.entry.reactions === 1 ? "" : "s"}
+                </span>
+              {/if}
             </div>
           {:else}
             <p class="text-xs text-app-muted">No message this round.</p>
@@ -1139,6 +1332,13 @@
                   {entry.playerName} <span class="font-semibold text-app-faint">· Buyer #{entry.buyerNo}</span>
                 </span>
                 {#if fmResults.winners.includes(entry.playerId)}<Icon name="crown" label="Funniest" />{/if}
+                {#if entry.reactions > 0}
+                  <span
+                    class="lb-react-count"
+                    class:crowd={fmCrowdIds.includes(entry.playerId)}
+                    aria-label={`${entry.reactions} reactions${fmCrowdIds.includes(entry.playerId) ? ", crowd favourite" : ""}`}
+                  ><Icon name="party" /> {entry.reactions}</span>
+                {/if}
                 <span class="text-xs font-bold text-game-accent">{entry.voteCount} vote{entry.voteCount === 1 ? "" : "s"}</span>
                 <span class="lb-row-pts">+{entry.points}</span>
               </div>
@@ -1163,6 +1363,7 @@
     --lb-gold: #ffd84d;
     --lb-gold-text: #ffd84d;
     --lb-orange: var(--pop-orange);
+    --lb-crowd: var(--pop-pink);
     flex: 1;
     min-height: 0;
     width: 100%;
@@ -1179,6 +1380,7 @@
     --lb-bad: #b91c1c;
     --lb-gold-text: #8a5a00;
     --lb-orange: #c2410c;
+    --lb-crowd: #be185d;
   }
   /* Centred when short, scrolls from the top when long. */
   .lb-body {
@@ -1650,7 +1852,73 @@
   }
   .lb-msg-row.mine { border: 2px solid var(--game-accent); }
 
+  /* ── FM reactions (P5) ────────────────────────────────────────── */
+  .lb-react-zone { position: relative; margin-top: 1rem; gap: 0.5rem; }
+  /* Floats start two-thirds up the buttons and rise over the card above. */
+  .lb-react-floats { position: absolute; left: 0; right: 0; top: 1.4rem; height: 0; z-index: 3; }
+  .lb-react-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.6rem; }
+  .lb-react {
+    flex-direction: column;
+    gap: 0.2rem;
+    min-height: 4.5rem;
+    padding: 0.55rem 0.4rem;
+    font-size: 0.95rem;
+    touch-action: manipulation;
+  }
+  .lb-react.ha {
+    background-color: color-mix(in srgb, var(--pop-pink) 16%, var(--bg-surface-alt));
+    border-color: color-mix(in srgb, var(--pop-pink) 50%, var(--border-default));
+  }
+  .lb-react.savage {
+    background-color: color-mix(in srgb, var(--pop-orange) 16%, var(--bg-surface-alt));
+    border-color: color-mix(in srgb, var(--pop-orange) 50%, var(--border-default));
+  }
+  .lb-react.cheap {
+    background-color: color-mix(in srgb, var(--pop-teal) 16%, var(--bg-surface-alt));
+    border-color: color-mix(in srgb, var(--pop-teal) 50%, var(--border-default));
+  }
+  .lb-react-face { display: inline-flex; animation: lb-react-bump 260ms cubic-bezier(0.2, 0.9, 0.3, 1.4) both; }
+  .lb-react-mine {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-height: 4.5rem;
+    padding: 0.75rem 1rem;
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+  }
+  .lb-react-meta { display: flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; }
+  .lb-react-total { color: var(--lb-crowd); font-weight: 800; animation: lb-react-bump 220ms ease-out both; }
+  .lb-react-count { display: inline-flex; align-items: center; gap: 0.2rem; font-size: 0.75rem; font-weight: 800; color: var(--text-muted); }
+  .lb-react-count.crowd { color: var(--lb-crowd); }
+  .lb-crowd {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 1rem;
+    border-width: 2px;
+    border-color: color-mix(in srgb, var(--pop-pink) 55%, var(--border-default));
+  }
+  .lb-crowd-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-family: var(--font-display);
+    font-size: 1.6rem;
+    line-height: 1;
+    letter-spacing: 0.03em;
+    color: var(--text-primary);
+  }
+  .lb-crowd-text { color: var(--lb-crowd); }
+  .lb-crowd-chip { border-color: color-mix(in srgb, var(--pop-pink) 45%, var(--border-default)); }
+
   /* ── Motion (transform/opacity only; reduced motion collapses it globally) */
+  @keyframes lb-react-bump {
+    0% { transform: scale(1.3); }
+    100% { transform: scale(1); }
+  }
   @keyframes lb-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
   @keyframes lb-bump { from { transform: scale(1.06); } to { transform: scale(1); } }
   @keyframes lb-stamp {

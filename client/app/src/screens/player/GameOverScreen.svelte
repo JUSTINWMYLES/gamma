@@ -8,7 +8,7 @@
   import Confetti from "../../components/Confetti.svelte";
   import { onMount } from "svelte";
   import { successHaptic } from "../../lib/haptics";
-  import { rankOf } from "../../lib/ranking";
+  import { rankOf, teamWinName } from "../../lib/ranking";
   export let room: Room;
   export let state: RoomState;
   export let me: PlayerState | undefined;
@@ -21,6 +21,8 @@
   $: topScore = winner?.score ?? 0;
   $: topScorers = sortedPlayers.filter((p) => p.score === topScore);
   $: isTopTie = topScorers.length > 1;
+  // Team games: teammates share the top score — a team win, not a tie.
+  $: teamWin = teamWinName(sortedPlayers);
   $: iAmTopScorer = topScorers.some((p) => p.id === me?.id);
   $: isWinner = !isTopTie && winner?.id === me?.id;
   $: isHost = me?.id === state.hostSessionId;
@@ -45,7 +47,17 @@
 
 <div class="relative z-10 flex flex-1 flex-col items-center gap-6 overflow-y-auto p-6 pb-[calc(env(safe-area-inset-bottom)+1.5rem)]" data-testid="phone-game-over">
   <div class="hero panel w-full max-w-sm px-6 pb-6 pt-7 text-center animate-pop-in" class:is-win={isWinner || (isTopTie && iAmTopScorer)}>
-    {#if isTopTie}
+    {#if teamWin && iAmTopScorer}
+      <div class="trophy"><IconTile name="trophy" size="6.5rem" /></div>
+      <h1 class="display-title mt-2 !text-[2.6rem]"><span class="pop">Your team wins!</span></h1>
+      <p class="mt-1 font-semibold text-app-accent" data-testid="game-over-team-name">{teamWin}</p>
+    {:else if teamWin}
+      <p class="eyebrow">Game over</p>
+      <h1 class="mt-2 text-2xl font-extrabold text-app-primary" data-testid="game-over-team-name">{teamWin} wins</h1>
+      <p class="mt-2 flex flex-wrap items-center justify-center gap-1.5 text-app-muted">
+        {#each topScorers as t, idx}{#if idx > 0}<span>,</span>{/if}<PlayerIcon player={t} size={24} /><span class="font-semibold text-app-primary">{t.name}</span>{/each}
+      </p>
+    {:else if isTopTie}
       <div class="flex justify-center"><IconTile name="tie" size="5rem" /></div>
       <h1 class="mt-2 text-3xl font-extrabold tracking-tight text-app-primary">Tied for first!</h1>
       {#if iAmTopScorer}

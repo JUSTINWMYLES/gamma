@@ -12,10 +12,16 @@
    *     texture); a drag that starts beside the yak turns the camera
    *     (OrbitControls; two fingers on the grass also zoom)
    *   - Slipping off the yak mid-swipe is a miss: the server shoves the yak
-   *     (whole-group pose only) and it drifts back to the centre
+   *     (whole-group pose only) and it starts to wobble — it teeters on its
+   *     hooves, so the next swipe slips more easily. Left alone it settles
+   *     slowly; shaking the phone (devicemotion) steadies it fast, and a
+   *     phone without motion gets a "Hold to steady" button instead
    *   - Fur clippings fall from the razor; "+N %" floaters, a rank ladder and
    *     a combo multiplier on the HUD; a "time's up" reveal that turns the
    *     camera once around the shaved yak
+   *   - Photo finish: at time's up the phone renders one three-quarter view
+   *     of its shaved yak (the same scene, renderer and lights — never the
+   *     camera) and sends a small JPEG for the TV's results
    *
    * THE YAK'S LOOK IS FROZEN: YAK_W / YAK_H / SHAVE_RADIUS, createFurCanvas(),
    * eraseSwipeLine(), buildYak(), the renderer settings (createRenderer) and
@@ -38,6 +44,7 @@
   import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
   import Icon from "../../components/Icon.svelte";
   import { errorHaptic, impactHaptic, successHaptic } from "../../lib/haptics";
+  import { markMotionPermissionGranted } from "../../lib/permissions";
 
   export let room: Room;
   export let state: RoomState;
@@ -72,12 +79,16 @@
   const SHOVE_PX_PER_UNIT = 150;
   /** Fallback until yak_round_start brings the server's rules. */
   const DEFAULT_POSE_RECOVER_MS = 3000;
-  /** Camera: orbit target, default direction, and the portrait fit (P7). */
+  /**
+   * Camera: orbit target and the phone's view, exactly as the yak was always
+   * shown (it must not change). Only the photo finish fits the whole body.
+   */
   const CAMERA_TARGET = new THREE.Vector3(0, 0.3, 0);
-  const CAMERA_DIR = new THREE.Vector3(0, 1.2, 3.5).normalize();
+  const CAMERA_HOME = new THREE.Vector3(0, 1.5, 3.5);
+  const CAMERA_DIR = CAMERA_HOME.clone().sub(CAMERA_TARGET).normalize();
   const CAMERA_BASE_DISTANCE = Math.hypot(1.2, 3.5);
   const CAMERA_FOV = 50;
-  /** Half the fur body's width (1.42) plus a margin, kept inside the view. */
+  /** Half the fur body's width (1.42) plus a margin, kept inside the photo. */
   const FIT_HALF_WIDTH = 1.42 * 1.12;
   /** Reveal (P4): when the slow turn around the yak starts and how long it takes. */
   const REVEAL_SPIN_DELAY_MS = 450;
@@ -86,6 +97,36 @@
   const DRAG_TURN_PX = 12;
   /** Floaters and rank pops only follow fresh local shaving (not a resync). */
   const LIVE_FEEDBACK_MS = 800;
+  /**
+   * Shake to steady: a wobbly yak teeters on its hooves — a roll about the
+   * ground under it plus a small extra yaw (whole-group pose only). Radians
+   * at full wobble; reduced motion gets a still lean instead of the sway.
+   */
+  const WOBBLE_ROLL = 0.2;
+  const WOBBLE_YAW = 0.14;
+  const WOBBLE_LEAN = 0.12;
+  const WOBBLE_HZ = 1.2;
+  /** A shake peak: |accelerationIncludingGravity| above ARM, re-armed below REARM (m/s²). */
+  const SHAKE_ARM = 15;
+  const SHAKE_REARM = 11.5;
+  /** Motion counts as working while events keep arriving this recently. */
+  const MOTION_LIVE_MS = 1500;
+  /** Holding the Steady button sends a jolt this often. */
+  const STEADY_HOLD_REPEAT_MS = 200;
+  /** Fallbacks until yak_round_start brings the server's rules. */
+  const DEFAULT_STEADY_EPSILON = 0.06;
+  const DEFAULT_STEADY_MIN_INTERVAL_MS = 90;
+  /** Photo finish: taken this long after time's up (the yak has settled). */
+  const PHOTO_DELAY_MS = 500;
+  const PHOTO_W = 240;
+  const PHOTO_H = 180;
+  /** Must match the server's PHOTO_MAX_CHARS. */
+  const PHOTO_MAX_CHARS = 60_000;
+  /** The photo's three-quarter view: the default camera direction turned this far. */
+  const PHOTO_TURN = 0.6;
+  const Y_AXIS = new THREE.Vector3(0, 1, 0);
+  /** The yak teeters about the ground point under its middle. */
+  const WOBBLE_PIVOT = new THREE.Vector3(0, GROUND_Y, 0);
 
   type Rank = "S" | "A" | "B" | "C" | "D";
   const RANK_ORDER: Rank[] = ["S", "A", "B", "C", "D"];
@@ -100,6 +141,16 @@
     comboStepPercent: number;
     bonusPerLevel: number;
     poseRecoverMs: number;
+    steadyEpsilon?: number;
+    steadyMinIntervalMs?: number;
+  }
+  /** Pose fields of shave_update / yak_nudge / yak_steady (absolute at send time). */
+  interface PoseMessage {
+    yakOffsetX?: unknown;
+    yakOffsetY?: unknown;
+    yakRotation?: unknown;
+    wobble?: unknown;
+    unsteady?: unknown;
   }
   interface RoundResult {
     playerId: string;
@@ -154,13 +205,54 @@
     typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 
   // ── Yak pose (P1) ─────────────────────────────────────────────────────
-  /** Server pose (viewport px + yaw) as of `at`; it decays toward 0. */
-  let pose = { x: 0, y: 0, rot: 0, at: 0 };
+  /**
+   * Server pose (viewport px + yaw), wobble (0–1) and overall unsteadiness
+   * (0–1) as of `at`; all decay toward 0 by the same factor.
+   */
+  let pose = { x: 0, y: 0, rot: 0, wobble: 0, unsteady: 0, at: 0 };
   let hopAt = -Infinity;
   const poseTarget = new THREE.Vector3();
   const camForward = new THREE.Vector3();
   const camRight = new THREE.Vector3();
   const yakCentre = new THREE.Vector3();
+  /** The eased shove (position and yaw) before the wobble is added on top. */
+  const basePos = new THREE.Vector3();
+  let baseYaw = 0;
+  let wobbleShown = 0;
+  const pivotTurned = new THREE.Vector3();
+
+  // ── Shake to steady ───────────────────────────────────────────────────
+  /** How rattled the yak is now (0–1), refreshed ten times a second. */
+  let steadyLevel = 0;
+  /** True while devicemotion events with data keep arriving. */
+  let motionLive = false;
+  let lastMotionAt = -Infinity;
+  let shakeArmed = true;
+  let lastSteadySentAt = -Infinity;
+  /** Replays the icon's jolt wiggle on every jolt sent. */
+  let joltKey = 0;
+  let steadyPopKey = 0;
+  let steadyPopVisible = false;
+  let steadyPopTimer: ReturnType<typeof setTimeout> | null = null;
+  let holdTimer: ReturnType<typeof setInterval> | null = null;
+  let motionNote = "";
+  type MotionPermissionApi = { requestPermission?: () => Promise<string> };
+  const hasMotionApi = typeof DeviceMotionEvent !== "undefined";
+  /**
+   * iOS gates motion behind requestPermission() from a tap, per page session.
+   * The lobby asks once; if no motion arrives here (skipped, or lost on a
+   * reload) the Steady button offers to ask again.
+   */
+  const canRequestMotion =
+    hasMotionApi && typeof (DeviceMotionEvent as unknown as MotionPermissionApi).requestPermission === "function";
+
+  // ── Photo finish ──────────────────────────────────────────────────────
+  /** performance.now() at which to take the photo (null = none due). */
+  let photoAt: number | null = null;
+  const photoCamera = new THREE.PerspectiveCamera(CAMERA_FOV, 1, 0.1, 100);
+  const photoDir = new THREE.Vector3();
+  const photoBox = new THREE.Box3();
+  const photoCorner = new THREE.Vector3();
 
   // ── Three.js refs ─────────────────────────────────────────────────────
   let containerEl: HTMLDivElement;
@@ -855,9 +947,110 @@
     return typeof v === "string" && (RANK_ORDER as string[]).includes(v);
   }
 
-  function setPose(x: unknown, y: unknown, rot: unknown) {
+  /** The server's absolute pose (null = back to the centre, calm). */
+  function setPose(d: PoseMessage | null) {
     const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-    pose = { x: num(x), y: num(y), rot: num(rot), at: performance.now() };
+    const unit = (v: unknown) => Math.max(0, Math.min(1, num(v)));
+    pose = {
+      x: num(d?.yakOffsetX),
+      y: num(d?.yakOffsetY),
+      rot: num(d?.yakRotation),
+      wobble: unit(d?.wobble),
+      unsteady: unit(d?.unsteady),
+      at: performance.now(),
+    };
+    refreshSteadyLevel(pose.at);
+  }
+
+  function poseDecay(now: number): number {
+    const recover = rules?.poseRecoverMs ?? DEFAULT_POSE_RECOVER_MS;
+    return Math.exp(-Math.max(0, now - pose.at) / recover);
+  }
+
+  function refreshSteadyLevel(now: number) {
+    const level = Math.round(pose.unsteady * poseDecay(now) * 100) / 100;
+    if (level !== steadyLevel) steadyLevel = level;
+  }
+
+  // ── Shake to steady ───────────────────────────────────────────────────
+  /** One jolt to the server, if the yak needs steadying (throttled like the server). */
+  function sendSteady(): boolean {
+    const now = performance.now();
+    if (!participating || !roundReady || result) return false;
+    if (pose.unsteady * poseDecay(now) < steadyEps) return false;
+    const gap = (rules?.steadyMinIntervalMs ?? DEFAULT_STEADY_MIN_INTERVAL_MS) + 15;
+    if (now - lastSteadySentAt < gap) return false;
+    lastSteadySentAt = now;
+    room.send("game_input", { action: "steady" });
+    joltKey++;
+    impactHaptic("light");
+    return true;
+  }
+
+  /** A shake peak (with hysteresis, so one shake is one jolt) steadies the yak. */
+  function onDeviceMotion(e: DeviceMotionEvent) {
+    const a = e.accelerationIncludingGravity;
+    if (!a || (a.x == null && a.y == null && a.z == null)) return;
+    lastMotionAt = performance.now();
+    if (!motionLive) motionLive = true;
+    const mag = Math.hypot(a.x ?? 0, a.y ?? 0, a.z ?? 0);
+    if (shakeArmed && mag > SHAKE_ARM) {
+      shakeArmed = false;
+      sendSteady();
+    } else if (!shakeArmed && mag < SHAKE_REARM) {
+      shakeArmed = true;
+    }
+  }
+
+  /** No motion: holding the button jolts every STEADY_HOLD_REPEAT_MS. */
+  function startHold() {
+    stopHold();
+    sendSteady();
+    holdTimer = setInterval(() => {
+      if (!sendSteady() && pose.unsteady * poseDecay(performance.now()) < steadyEps) stopHold();
+    }, STEADY_HOLD_REPEAT_MS);
+  }
+
+  function stopHold() {
+    if (holdTimer) clearInterval(holdTimer);
+    holdTimer = null;
+  }
+
+  function onSteadyKey(e: KeyboardEvent) {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    sendSteady();
+  }
+
+  /** iOS: motion was skipped or lost this page session — ask from this tap. */
+  async function enableMotion() {
+    const motion = hasMotionApi ? (DeviceMotionEvent as unknown as MotionPermissionApi) : null;
+    try {
+      const answer = typeof motion?.requestPermission === "function" ? await motion.requestPermission() : "granted";
+      if (answer === "granted") {
+        markMotionPermissionGranted(); // other motion games skip the prompt now
+        motionNote = "";
+      } else {
+        motionNote = "Motion is blocked on this phone — hold the button instead.";
+      }
+    } catch {
+      motionNote = "Couldn't turn on motion — hold the button instead.";
+    }
+  }
+
+  function onYakSteady(data: PoseMessage & { steadied?: unknown }) {
+    if (!data || result) return;
+    setPose(data);
+    if (data.steadied === true) {
+      stopHold();
+      steadyPopKey++;
+      steadyPopVisible = true;
+      if (steadyPopTimer) clearTimeout(steadyPopTimer);
+      steadyPopTimer = setTimeout(() => {
+        steadyPopVisible = false;
+      }, 1100);
+      successHaptic();
+    }
   }
 
   function setCombo(next: number, nextMultiplier: number, anim: "pop" | "shake") {
@@ -877,15 +1070,12 @@
     }, 700);
   }
 
-  function onShaveUpdate(data: {
+  function onShaveUpdate(data: PoseMessage & {
     shavedPercent: number;
     score: number;
     combo: number;
     multiplier?: number;
     rank?: string;
-    yakOffsetX?: number;
-    yakOffsetY?: number;
-    yakRotation?: number;
   }) {
     if (!data || typeof data.shavedPercent !== "number" || result) return;
     const live = performance.now() - lastPointerAt < LIVE_FEEDBACK_MS;
@@ -894,7 +1084,7 @@
     score = data.score;
     if (isRank(data.rank)) rank = data.rank;
     if (typeof data.combo === "number") setCombo(data.combo, data.multiplier ?? 1, "pop");
-    setPose(data.yakOffsetX, data.yakOffsetY, data.yakRotation);
+    setPose(data);
 
     // "+N %" at the finger for every whole percent gained (P1-2).
     if (!live) {
@@ -910,17 +1100,14 @@
     }
   }
 
-  function onYakNudge(data: {
-    yakOffsetX?: number;
-    yakOffsetY?: number;
-    yakRotation?: number;
+  function onYakNudge(data: PoseMessage & {
     combo?: number;
     multiplier?: number;
   }) {
     if (!data || result) return;
-    // P1: the server's ABSOLUTE pose; animate() eases toward it and lets it
-    // drift back to the centre. A little hop sells the shove.
-    setPose(data.yakOffsetX, data.yakOffsetY, data.yakRotation);
+    // P1: the server's ABSOLUTE pose; animate() eases toward it, sways it by
+    // the wobble and lets it drift back to the centre. A hop sells the shove.
+    setPose(data);
     hopAt = performance.now();
     // P5: the combo resets on the miss itself, not on the next hit.
     if (typeof data.combo === "number") setCombo(data.combo, data.multiplier ?? 1, "shake");
@@ -943,7 +1130,8 @@
       lastFloaterPct = 0;
       result = null;
       revealAt = null;
-      setPose(0, 0, 0);
+      photoAt = null;
+      setPose(null);
     }
     participating = data.participantIds.includes(room.sessionId);
     bracketInfo = data.bracket ?? null;
@@ -969,8 +1157,11 @@
     if (isRank(mine.rank)) rank = mine.rank;
     score = mine.score;
     floaters = [];
-    setPose(0, 0, 0); // the yak settles back to the middle for its close-up
+    stopHold();
+    setPose(null); // the yak settles back to the middle (and calms) for its close-up
     if (controls) controls.enabled = false;
+    // Photo finish: once it has settled, photograph the shaved yak for the TV.
+    if (renderer && !webglFailed) photoAt = performance.now() + PHOTO_DELAY_MS;
     if (camera && !reducedMotion) {
       revealSpherical = new THREE.Spherical().setFromVector3(camera.position.clone().sub(CAMERA_TARGET));
       revealAt = performance.now();
@@ -1026,28 +1217,18 @@
     texture.needsUpdate = true;
   }
 
-  // ── Camera (P7) ───────────────────────────────────────────────────────
-  /** Far enough that the fur body fits the width of a portrait view. */
+  // ── Photo camera ──────────────────────────────────────────────────────
+  /** Far enough that the fur body fits the photo's width (the live view is untouched). */
   function fittedDistance(aspect: number): number {
     const tanHalfW = Math.tan(THREE.MathUtils.degToRad(CAMERA_FOV / 2)) * Math.max(0.2, aspect);
     return Math.max(CAMERA_BASE_DISTANCE, FIT_HALF_WIDTH / tanHalfW);
   }
 
-  /** Dolly along the current (or the default) direction to the fitted distance. */
-  function applyCameraFit(keepDirection: boolean) {
-    const d = fittedDistance(camera.aspect);
-    const dir = keepDirection ? camera.position.clone().sub(CAMERA_TARGET).normalize() : CAMERA_DIR;
-    camera.position.copy(CAMERA_TARGET).addScaledVector(dir, d);
-    camera.lookAt(CAMERA_TARGET);
-    if (controls) controls.maxDistance = Math.max(6, d * 1.25);
-  }
-
   // ── Animation loop ────────────────────────────────────────────────────
-  /** P1: ease the whole yak toward its (decaying) shove; pose only. */
+  /** P1: ease the whole yak toward its (decaying) shove and sway it by its wobble; pose only. */
   function updatePose(now: number) {
     if (!yakGroup) return;
-    const recover = rules?.poseRecoverMs ?? DEFAULT_POSE_RECOVER_MS;
-    const k = Math.exp(-Math.max(0, now - pose.at) / recover);
+    const k = poseDecay(now);
     // Screen right → the camera's right on the ground; screen down → toward
     // the camera. The yak skids across the grass and never leaves it.
     camera.getWorldDirection(camForward);
@@ -1061,8 +1242,109 @@
       .addScaledVector(camForward, -(pose.y * k) / SHOVE_PX_PER_UNIT);
     const hop = (now - hopAt) / 280;
     poseTarget.y = !reducedMotion && hop >= 0 && hop < 1 ? 0.09 * Math.sin(Math.PI * hop) : 0;
-    yakGroup.position.lerp(poseTarget, 0.22);
-    yakGroup.rotation.y += (pose.rot * k - yakGroup.rotation.y) * 0.22;
+    basePos.lerp(poseTarget, 0.22);
+    baseYaw += (pose.rot * k - baseYaw) * 0.22;
+
+    // Shake to steady: a rattled yak teeters on its hooves — it rolls about
+    // the ground under it, with a small extra yaw. Reduced motion: a still
+    // lean that eases away as the yak calms.
+    wobbleShown += (pose.wobble * k - wobbleShown) * 0.12;
+    let roll = 0;
+    let wiggle = 0;
+    if (wobbleShown > 0.002) {
+      if (reducedMotion) {
+        roll = WOBBLE_LEAN * wobbleShown;
+      } else {
+        const phase = (now / 1000) * Math.PI * 2 * WOBBLE_HZ;
+        roll = WOBBLE_ROLL * wobbleShown * Math.sin(phase);
+        wiggle = WOBBLE_YAW * wobbleShown * Math.sin(phase * 0.6 + 1);
+      }
+    }
+    yakGroup.rotation.set(0, baseYaw + wiggle, roll);
+    // Keep the hooves planted: turn about the pivot, not the yak's origin.
+    pivotTurned.copy(WOBBLE_PIVOT).applyEuler(yakGroup.rotation);
+    yakGroup.position.copy(basePos).add(WOBBLE_PIVOT).sub(pivotTurned);
+  }
+
+  /**
+   * Photo finish: render one three-quarter view of the settled, shaved yak
+   * from the default framing, copy it into a small JPEG and send it for the
+   * TV. Same scene, renderer, lights and materials as the game view — only
+   * the viewpoint differs, like a turn of the camera. The frame the player
+   * sees is rendered straight after this in the same task, so the photo
+   * view never reaches the screen (and no renderer setting changes).
+   */
+  function takePhoto() {
+    if (!renderer || !scene || !yakGroup) return;
+    try {
+      const src = renderer.domElement;
+      const W = src.width;
+      const H = src.height;
+      if (W === 0 || H === 0) return;
+      photoCamera.aspect = W / H;
+      photoCamera.updateProjectionMatrix();
+      photoDir.copy(CAMERA_DIR).applyAxisAngle(Y_AXIS, PHOTO_TURN);
+      photoCamera.position.copy(CAMERA_TARGET).addScaledVector(photoDir, fittedDistance(photoCamera.aspect));
+      photoCamera.lookAt(CAMERA_TARGET);
+      photoCamera.updateMatrixWorld();
+      renderer.render(scene, photoCamera);
+
+      // Crop to the yak's projected bounding box, at the photo's 4:3.
+      photoBox.setFromObject(yakGroup);
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (let i = 0; i < 8; i++) {
+        photoCorner
+          .set(
+            i & 1 ? photoBox.max.x : photoBox.min.x,
+            i & 2 ? photoBox.max.y : photoBox.min.y,
+            i & 4 ? photoBox.max.z : photoBox.min.z,
+          )
+          .project(photoCamera);
+        const px = ((photoCorner.x + 1) / 2) * W;
+        const py = ((1 - photoCorner.y) / 2) * H;
+        minX = Math.min(minX, px);
+        maxX = Math.max(maxX, px);
+        minY = Math.min(minY, py);
+        maxY = Math.max(maxY, py);
+      }
+      const aspect = PHOTO_W / PHOTO_H;
+      let sw = Math.max(1, (maxX - minX) * 1.08);
+      let sh = Math.max(1, (maxY - minY) * 1.08);
+      if (sw / sh < aspect) sw = sh * aspect;
+      else sh = sw / aspect;
+      if (sw > W) {
+        sw = W;
+        sh = sw / aspect;
+      }
+      if (sh > H) {
+        sh = H;
+        sw = sh * aspect;
+      }
+      const sx = Math.min(Math.max(0, (minX + maxX) / 2 - sw / 2), W - sw);
+      const sy = Math.min(Math.max(0, (minY + maxY) / 2 - sh / 2), H - sh);
+
+      const out = document.createElement("canvas");
+      out.width = PHOTO_W;
+      out.height = PHOTO_H;
+      const ctx = out.getContext("2d");
+      if (!ctx) return;
+      // The game's sky behind the (transparent) 3D view.
+      const sky = ctx.createLinearGradient(0, 0, 0, PHOTO_H);
+      sky.addColorStop(0, "#0c4a6e");
+      sky.addColorStop(1, "#064e3b");
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, PHOTO_W, PHOTO_H);
+      ctx.drawImage(src, sx, sy, sw, sh, 0, 0, PHOTO_W, PHOTO_H);
+      let image = out.toDataURL("image/jpeg", 0.78);
+      if (image.length > PHOTO_MAX_CHARS) image = out.toDataURL("image/jpeg", 0.5);
+      if (!image.startsWith("data:image/jpeg;base64,") || image.length > PHOTO_MAX_CHARS) return;
+      room.send("game_input", { action: "yak_photo", image });
+    } catch (err) {
+      console.warn("[ShaveYak] photo finish failed:", err);
+    }
   }
 
   function easeInOutCubic(t: number): number {
@@ -1089,6 +1371,10 @@
     if (revealAt !== null) spinCamera(now);
     else controls.update();
     updateClippings(now, dt);
+    if (photoAt !== null && now >= photoAt) {
+      photoAt = null;
+      takePhoto(); // must stay before the frame below, in the same task
+    }
     renderer.render(scene, camera);
   }
 
@@ -1103,7 +1389,6 @@
     camera.aspect = nw / nh;
     camera.updateProjectionMatrix();
     renderer.setSize(nw, nh);
-    if (revealAt === null) applyCameraFit(true);
     updateContainerRect();
   }
 
@@ -1119,13 +1404,22 @@
       room.onMessage("yak_round_start", onYakRoundStart),
       room.onMessage("yak_round_over", onYakRoundOver),
       room.onMessage("yak_mask_sync", onMaskSync),
+      room.onMessage("yak_steady", onYakSteady),
     ];
 
-    // Timer
+    // Timer, the steady meter and whether motion is coming in
     timerInterval = setInterval(() => {
       const elapsed = (Date.now() - state.phaseStartedAt) / 1000;
       timeLeft = Math.max(0, state.roundDurationSecs - elapsed);
+      const now = performance.now();
+      refreshSteadyLevel(now);
+      const live = now - lastMotionAt < MOTION_LIVE_MS;
+      if (live !== motionLive) motionLive = live;
     }, 100);
+
+    // Shake to steady: listen whenever the game is on screen. Phones without
+    // motion (or with it blocked) never fire, and get the Steady button.
+    window.addEventListener("devicemotion", onDeviceMotion);
 
     // Setup Three.js
     const w = containerEl.clientWidth;
@@ -1153,10 +1447,10 @@
     fillLight.position.set(-2, 1, -2);
     scene.add(fillLight);
 
-    // Camera — same direction as always; dollied out so a portrait phone
-    // sees the whole body (P7).
+    // Camera — the original view of the yak, unchanged.
     camera = new THREE.PerspectiveCamera(CAMERA_FOV, h > 0 ? w / h : 0.6, 0.1, 100);
-    applyCameraFit(false);
+    camera.position.copy(CAMERA_HOME);
+    camera.lookAt(CAMERA_TARGET);
 
     // Controls — a drag that starts beside the yak turns it; two fingers on
     // the grass zoom and turn.
@@ -1165,7 +1459,7 @@
     controls.enableDamping = true;
     controls.dampingFactor = 0.1;
     controls.minDistance = 1.5;
-    controls.maxDistance = Math.max(6, fittedDistance(camera.aspect) * 1.25);
+    controls.maxDistance = 6;
     controls.maxPolarAngle = Math.PI * 0.85;
     controls.touches = {
       ONE: THREE.TOUCH.ROTATE, // switched off for a finger that lands on fur
@@ -1225,6 +1519,9 @@
   onDestroy(() => {
     cancelAnimationFrame(animFrameId);
     clearInterval(timerInterval);
+    window.removeEventListener("devicemotion", onDeviceMotion);
+    stopHold();
+    if (steadyPopTimer) clearTimeout(steadyPopTimer);
     controls?.dispose();
     if (furTexture) furTexture.dispose();
     if (headFurTexture) headFurTexture.dispose();
@@ -1281,7 +1578,12 @@
   $: rungs = rules ? rules.ranks.filter((r) => r.min > 0 && r.min < 100) : [];
   $: fill = Math.max(0, Math.min(1, shavedPercent / 100));
   $: bestMultiplier = result && rules ? 1 + Math.min(result.comboMax, rules.comboCap) * rules.bonusPerLevel : 1;
-  $: showHint = participating && !result && !webglFailed && !hasShaved && !hasTurned;
+  $: steadyEps = rules?.steadyEpsilon ?? DEFAULT_STEADY_EPSILON;
+  /** Shake to steady: the prompt (or the button) shows while the yak is rattled. */
+  $: showSteady = participating && roundReady && !result && !webglFailed && steadyLevel >= steadyEps;
+  $: if (!showSteady && holdTimer) stopHold();
+  $: showEnableMotion = !motionLive && canRequestMotion && !motionNote;
+  $: showHint = participating && !result && !webglFailed && !hasShaved && !hasTurned && !showSteady;
 </script>
 
 <div
@@ -1388,6 +1690,64 @@
           <span>Swipe fur to shave · Drag grass to turn</span>
         </span>
       </div>
+    {/if}
+
+    <!-- Shake to steady: after a slip the yak wobbles until it's steadied.
+         Motion working → a prompt (shake the phone); otherwise a button to
+         hold. The meter is how rattled the yak still is. -->
+    {#if showSteady}
+      <div
+        class="steady"
+        data-testid="yak-steady"
+        data-mode={motionLive ? "shake" : "button"}
+        data-level={steadyLevel.toFixed(2)}
+      >
+        {#if motionLive}
+          <div class="steady-card" role="status">
+            {#key joltKey}
+              <span class="steady-icon" class:jolt={joltKey > 0}><Icon name="motion" size={26} /></span>
+            {/key}
+            <span class="steady-body">
+              <span class="steady-title">Wobbly! Shake to steady</span>
+              <span class="steady-meter" aria-hidden="true"><span style="transform: scaleX({steadyLevel});"></span></span>
+            </span>
+          </div>
+        {:else}
+          <button
+            type="button"
+            class="steady-card steady-btn"
+            data-testid="yak-steady-btn"
+            aria-label="Wobbly yak: hold to steady it"
+            on:pointerdown|preventDefault={startHold}
+            on:pointerup={stopHold}
+            on:pointercancel={stopHold}
+            on:pointerleave={stopHold}
+            on:keydown={onSteadyKey}
+            on:contextmenu|preventDefault
+          >
+            {#key joltKey}
+              <span class="steady-icon" class:jolt={joltKey > 0}><Icon name="tap" size={26} /></span>
+            {/key}
+            <span class="steady-body">
+              <span class="steady-title">Wobbly! Hold to steady</span>
+              <span class="steady-meter" aria-hidden="true"><span style="transform: scaleX({steadyLevel});"></span></span>
+            </span>
+          </button>
+          {#if showEnableMotion}
+            <button type="button" class="btn btn-secondary btn-sm steady-extra" data-testid="yak-enable-motion" on:click={enableMotion}>
+              <Icon name="motion" size={18} /> Shake instead: turn on motion
+            </button>
+          {/if}
+          {#if motionNote}<p class="steady-note">{motionNote}</p>{/if}
+        {/if}
+      </div>
+    {/if}
+
+    <!-- Steadied: the yak is back in the middle and calm -->
+    {#if steadyPopVisible && !result}
+      {#key steadyPopKey}
+        <div class="steady-pop" data-testid="yak-steady-pop" role="status">Steady!</div>
+      {/key}
     {/if}
 
     {#if webglFailed}
@@ -1705,8 +2065,140 @@
     color: rgba(255, 255, 255, 0.85);
   }
 
+  /* Shake to steady: a fixed dark card over the grass (reads in both themes,
+     like the reveal card); a pink meter of how rattled the yak still is. */
+  .steady {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0.9rem;
+    z-index: 12;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0 1rem;
+    pointer-events: none;
+    animation: rise-in 300ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+  .steady-card {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    width: 100%;
+    max-width: 20rem;
+    min-height: 3.4rem;
+    padding: 0.55rem 0.9rem;
+    border-radius: 18px;
+    border: 2px solid var(--pop-pink);
+    background: rgba(10, 12, 28, 0.86);
+    color: #fff;
+    text-align: left;
+    pointer-events: none;
+  }
+  .steady-btn {
+    pointer-events: auto;
+    cursor: pointer;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    transition: transform 120ms ease-out;
+  }
+  .steady-btn:active {
+    transform: translateY(1px) scale(0.98);
+  }
+  .steady-btn:focus-visible {
+    outline: 3px solid #ffd84d;
+    outline-offset: 2px;
+  }
+  .steady-icon {
+    display: inline-grid;
+    flex: none;
+  }
+  .steady-icon.jolt {
+    animation: yak-jolt 280ms ease-out both;
+  }
+  @keyframes yak-jolt {
+    0% { transform: rotate(0) scale(1); }
+    30% { transform: rotate(-16deg) scale(1.15); }
+    65% { transform: rotate(12deg) scale(1.05); }
+    100% { transform: rotate(0) scale(1); }
+  }
+  .steady-body {
+    display: block;
+    flex: 1;
+    min-width: 0;
+  }
+  .steady-title {
+    display: block;
+    font-family: var(--font-display);
+    font-size: 1.3rem;
+    line-height: 1.05;
+    letter-spacing: 0.03em;
+  }
+  .steady-meter {
+    position: relative;
+    display: block;
+    height: 0.55rem;
+    margin-top: 0.3rem;
+    border-radius: 9999px;
+    background: rgba(255, 255, 255, 0.18);
+    overflow: hidden;
+  }
+  .steady-meter > span {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: var(--pop-pink);
+    transform-origin: left center;
+    transition: transform 160ms ease-out;
+  }
+  .steady-extra {
+    pointer-events: auto;
+  }
+  .steady-note {
+    padding: 0.2rem 0.7rem;
+    border-radius: 9999px;
+    background: rgba(0, 0, 0, 0.68);
+    color: #fff;
+    font-size: 0.75rem;
+    font-weight: 700;
+  }
+  .steady-pop {
+    position: absolute;
+    left: 50%;
+    top: 14%;
+    z-index: 17;
+    pointer-events: none;
+    font-family: var(--font-display);
+    font-size: 2.4rem;
+    line-height: 1;
+    letter-spacing: 0.04em;
+    padding: 0.1em 0.45em 0.02em;
+    color: #062a1b;
+    background: #40f0a0;
+    border: 3px solid #16141f;
+    border-radius: 14px;
+    box-shadow: 0 5px 0 rgba(22, 20, 31, 0.35);
+    animation: yak-steady-pop 1100ms cubic-bezier(0.2, 0.9, 0.3, 1.4) both;
+  }
+  @keyframes yak-steady-pop {
+    0% { opacity: 0; transform: translateX(-50%) rotate(-3deg) scale(0.6); }
+    18% { opacity: 1; transform: translateX(-50%) rotate(-3deg) scale(1.08); }
+    32% { opacity: 1; transform: translateX(-50%) rotate(-3deg) scale(1); }
+    80% { opacity: 1; transform: translateX(-50%) rotate(-3deg) scale(1); }
+    100% { opacity: 0; transform: translateX(-50%) rotate(-3deg) scale(1); }
+  }
+
   /* Reduced motion: no shakes or pops; the miss flash shows still for 400 ms. */
   @media (prefers-reduced-motion: reduce) {
+    /* The global rule would jump to the last (invisible) frame: show it still. */
+    .steady-pop {
+      animation: none !important;
+      opacity: 1;
+      transform: translateX(-50%) rotate(-3deg);
+    }
     .miss-vignette {
       animation: yak-vignette-still 400ms steps(1, end) both !important;
       animation-duration: 400ms !important;

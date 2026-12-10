@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import LowballGame, {
+  FM_REACTION_CAP_PER_ENTRY,
+  FM_REACTION_COOLDOWN_MS,
   FM_REVEAL_ENTRY_MS,
+  FM_REVEAL_MESSAGE_AT_MS,
   FM_RUSH_REMAINING_MS,
   FM_WRITE_DURATION_MS,
   ITEM_CATALOGUE,
@@ -110,6 +113,10 @@ function seedFmRound(game: any, phase: "writing" | "reveal" | "voting" | "result
     votingOpen: phase === "voting",
     phase,
     revealOrder: [] as string[],
+    revealIndex: -1,
+    revealEntryAt: 0,
+    reactions: new Map(),
+    reactionLastAt: new Map<string, number>(),
   };
   return game.fmRoundData;
 }
@@ -822,5 +829,265 @@ describe("Lowball Funny Messages votes (F)", () => {
     game.scoreRound(1);
     expect(room.state.players.get("p1").score).toBe(25);
     expect(room.state.players.get("p3").score).toBe(0);
+  });
+});
+
+// ── P5: "Ha!" reactions during the FM reveal ─────────────────────────────────
+
+/**
+ * An FM round mid-reveal: p1, p2 and p3 sent messages (reveal order p1, p2,
+ * p3), entry `index` went up `sinceMs` ago. Fake timers, so Date.now is ours.
+ */
+function seedReveal(ids: string[] = ["p1", "p2", "p3", "p4"], index = 0, sinceMs = FM_REVEAL_MESSAGE_AT_MS) {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000_000);
+  const room = createRoomStub(ids, { gameMode: "funny_messages", tvIds: ["tv"] });
+  const game = new LowballGame(room) as any;
+  const rd = seedFmRound(game, "reveal");
+  addEntry(game, "p1", 0, "one");
+  addEntry(game, "p2", 1, "two");
+  addEntry(game, "p3", 2, "three");
+  rd.revealIndex = index;
+  rd.revealEntryAt = Date.now() - sinceMs;
+  game.lastSync = {
+    type: "fm_reveal_entry",
+    payload: { playerId: rd.revealOrder[index], buyerNo: index + 1, index, total: 3, serverTimestamp: rd.revealEntryAt },
+  };
+  const react = (id: string, kind = "ha", i = index) =>
+    game.handleInput(client(room, id), { action: "fm_react", kind, index: i });
+  return { room, game, rd, react };
+}
+
+describe("Lowball FM reactions (P5)", () => {
+  it("broadcasts an accepted reaction with the running total and the reactor's count", () => {
+    const { room, rd, react } = seedReveal();
+    react("p2", "ha");
+    react("p3", "savage");
+    react("p4", "cheap");
+    const sent = broadcastsOf(room, "fm_reaction");
+    expect(sent).toEqual([
+      { index: 0, kind: "ha", playerId: "p2", total: 1, used: 1 },
+      { index: 0, kind: "savage", playerId: "p3", total: 2, used: 1 },
+      { index: 0, kind: "cheap", playerId: "p4", total: 3, used: 1 },
+    ]);
+    expect(rd.reactions.get("p1").counts).toEqual({ ha: 1, savage: 1, cheap: 1 });
+  });
+
+  it("never lets the author react to their own message", () => {
+    const { room, rd, react } = seedReveal();
+    react("p1"); // p1 wrote entry 0
+    expect(broadcastsOf(room, "fm_reaction")).toHaveLength(0);
+    expect(rd.reactions.size).toBe(0);
+  });
+
+  it("rate-limits each player to one reaction per 400 ms", () => {
+    const { room, react } = seedReveal();
+    react("p2");
+    react("p2"); // same instant: dropped
+    vi.advanceTimersByTime(FM_REACTION_COOLDOWN_MS - 1);
+    react("p2"); // still inside the window: dropped
+    react("p3"); // someone else: fine
+    vi.advanceTimersByTime(1);
+    react("p2"); // 400 ms after the first: counts
+    expect(broadcastsOf(room, "fm_reaction").map((r) => r.playerId)).toEqual(["p2", "p3", "p2"]);
+  });
+
+  it("caps each player's reactions per message, and the cap resets for the next message", () => {
+    const { room, game, rd, react } = seedReveal();
+    for (let i = 0; i < FM_REACTION_CAP_PER_ENTRY + 5; i++) {
+      react("p2");
+      vi.advanceTimersByTime(FM_REACTION_COOLDOWN_MS);
+    }
+    const mine = broadcastsOf(room, "fm_reaction").filter((r) => r.playerId === "p2");
+    expect(mine).toHaveLength(FM_REACTION_CAP_PER_ENTRY);
+    expect(mine.at(-1).used).toBe(FM_REACTION_CAP_PER_ENTRY);
+
+    // Next message (p2's own): p2 can't react; p3 can, from zero.
+    rd.revealIndex = 1;
+    rd.revealEntryAt = Date.now() - FM_REVEAL_MESSAGE_AT_MS;
+    react("p2", "ha", 1);
+    react("p3", "ha", 1);
+    expect(broadcastsOf(room, "fm_reaction").at(-1)).toMatchObject({ index: 1, playerId: "p3", used: 1, total: 1 });
+    expect(rd.reactions.get("p2").byPlayer.has("p2")).toBe(false);
+    void game;
+  });
+
+  it("only counts toward the message on screen, once its bubble has landed", () => {
+    // Entry 0 went up 1 s ago: the bubble lands at 2.5 s, reactions open at 1.5 s.
+    const { room, rd, react } = seedReveal(undefined, 0, 1_000);
+    react("p2");
+    expect(broadcastsOf(room, "fm_reaction")).toHaveLength(0);
+    vi.advanceTimersByTime(FM_REVEAL_MESSAGE_AT_MS - 1_000 - 1_000); // 1.5 s in: the slack opens
+    react("p2");
+    expect(broadcastsOf(room, "fm_reaction")).toHaveLength(1);
+
+    // A tap aimed at the previous/next message (in flight across the switch).
+    vi.advanceTimersByTime(FM_REACTION_COOLDOWN_MS);
+    react("p3", "ha", 1);
+    react("p3", "ha", -1);
+    expect(broadcastsOf(room, "fm_reaction")).toHaveLength(1);
+    expect(rd.reactions.get("p1").counts.ha).toBe(1);
+  });
+
+  it("ignores reactions outside the reveal, bad kinds, bad indexes and non-players", () => {
+    const { room, game, rd, react } = seedReveal();
+    react("p2", "lol");
+    react("p2", 3 as unknown as string);
+    react("p2", "ha", 0.5);
+    react("tv"); // a display (never a player)
+    // `index` missing or wrongly typed.
+    expect(() => {
+      game.handleInput(client(room, "p3"), { action: "fm_react", kind: "ha" });
+      game.handleInput(client(room, "p3"), { action: "fm_react", kind: "ha", index: "0" });
+    }).not.toThrow();
+    expect(broadcastsOf(room, "fm_reaction")).toHaveLength(0);
+
+    for (const phase of ["writing", "voting", "results"] as const) {
+      rd.phase = phase;
+      react("p2");
+    }
+    expect(broadcastsOf(room, "fm_reaction")).toHaveLength(0);
+  });
+
+  it("counts reactions per message on the results; the crowd favourite is a badge, never points", () => {
+    const { rd, game, react } = seedReveal();
+    // Entry 0 (p1): p2 mashes 4×. Entry 1 (p2): p1, p3, p4 once each = 3 from 3 people.
+    for (let i = 0; i < 4; i++) {
+      react("p2", i % 2 ? "savage" : "ha");
+      vi.advanceTimersByTime(FM_REACTION_COOLDOWN_MS);
+    }
+    rd.revealIndex = 1;
+    rd.revealEntryAt = Date.now() - FM_REVEAL_MESSAGE_AT_MS;
+    react("p1", "ha", 1);
+    react("p3", "cheap", 1);
+    react("p4", "ha", 1);
+    rd.revealIndex = -1;
+    rd.phase = "voting";
+    rd.votes.set("p2", "p3");
+    rd.votes.set("p4", "p3");
+
+    const result = game._computeFmResults();
+    const by = (id: string) => result.entries.find((e: { playerId: string }) => e.playerId === id);
+    expect(by("p1")).toMatchObject({ reactions: 4, reactionCounts: { ha: 2, savage: 2, cheap: 0 } });
+    expect(by("p2")).toMatchObject({ reactions: 3, reactionCounts: { ha: 2, savage: 0, cheap: 1 } });
+    expect(by("p3")).toMatchObject({ reactions: 0, reactionCounts: { ha: 0, savage: 0, cheap: 0 } });
+    expect(result.crowdFavourites).toEqual(["p1"]);
+    // Scores and the vote winner ignore reactions entirely.
+    expect(result.winners).toEqual(["p3"]);
+    expect(result.scores).toEqual({ p1: 25, p2: 25, p3: 25 + 2 * 50 + 100, p4: 0 });
+  });
+
+  it("breaks a crowd-favourite tie by distinct reactors, then shares it; none without reactions", () => {
+    const { rd, game, react } = seedReveal();
+    // Entry 0 (p1): p2 twice. Entry 1 (p2): p3 and p4 once each. Both total 2.
+    react("p2");
+    vi.advanceTimersByTime(FM_REACTION_COOLDOWN_MS);
+    react("p2");
+    rd.revealIndex = 1;
+    react("p3", "ha", 1);
+    react("p4", "ha", 1);
+    expect(game._computeFmResults().crowdFavourites).toEqual(["p2"]);
+
+    // Entry 2 (p3): p1 and p4 once each — same total and reactors as entry 1.
+    vi.advanceTimersByTime(FM_REACTION_COOLDOWN_MS);
+    rd.revealIndex = 2;
+    react("p1", "ha", 2);
+    react("p4", "ha", 2);
+    expect(game._computeFmResults().crowdFavourites.sort()).toEqual(["p2", "p3"]);
+
+    rd.reactions.clear();
+    expect(game._computeFmResults().crowdFavourites).toEqual([]);
+  });
+
+  it("resyncs the tally to a TV and the reactor's own count to a refreshed phone", () => {
+    const { room, game, react } = seedReveal();
+    react("p2", "ha");
+    react("p3", "savage");
+    vi.advanceTimersByTime(FM_REACTION_COOLDOWN_MS);
+    react("p2", "cheap");
+
+    const tv = client(room, "tv");
+    game.sendRoundStateSync(tv);
+    expect(sentTypes(tv)).toEqual(["fm_reveal_entry", "fm_reaction_sync"]);
+    expect(sentPayload(tv, "fm_reaction_sync")).toEqual({
+      index: 0,
+      counts: { ha: 1, savage: 1, cheap: 1 },
+      total: 3,
+      used: 0,
+    });
+
+    const p2 = client(room, "p2");
+    game.sendRoundStateSync(p2);
+    expect(sentPayload(p2, "fm_reaction_sync")).toMatchObject({ index: 0, total: 3, used: 2 });
+  });
+
+  it("survives a reconnect: the reactor keeps their cap and cooldown, the author keeps their count", () => {
+    const { room, game, rd, react } = seedReveal();
+    for (let i = 0; i < FM_REACTION_CAP_PER_ENTRY; i++) {
+      react("p2");
+      vi.advanceTimersByTime(FM_REACTION_COOLDOWN_MS);
+    }
+    react("p3");
+
+    // The reactor (p2) reloads: same cap on the same message.
+    migratePlayer(room, "p2", "p2b");
+    game.onPlayerReconnected("p2", "p2b", client(room, "p2b"));
+    react("p2b");
+    expect(broadcastsOf(room, "fm_reaction").filter((r) => r.playerId === "p2b")).toHaveLength(0);
+    game.sendRoundStateSync(client(room, "p2b"));
+    expect(sentPayload(client(room, "p2b"), "fm_reaction_sync")).toMatchObject({ used: FM_REACTION_CAP_PER_ENTRY });
+
+    // p3 reloads straight after reacting: the 400 ms cooldown follows them.
+    migratePlayer(room, "p3", "p3b");
+    game.onPlayerReconnected("p3", "p3b", client(room, "p3b"));
+    react("p3b");
+    expect(broadcastsOf(room, "fm_reaction").filter((r) => r.playerId === "p3b")).toHaveLength(0);
+    vi.advanceTimersByTime(FM_REACTION_COOLDOWN_MS);
+    react("p3b");
+    expect(broadcastsOf(room, "fm_reaction").at(-1)).toMatchObject({ playerId: "p3b", used: 2 });
+
+    // The author (p1) reloads: their reactions move with them to the results.
+    migratePlayer(room, "p1", "p1b");
+    game.onPlayerReconnected("p1", "p1b", client(room, "p1b"));
+    expect(rd.revealOrder[0]).toBe("p1b");
+    react("p1b"); // still can't react to their own message
+    expect(broadcastsOf(room, "fm_reaction").filter((r) => r.playerId === "p1b")).toHaveLength(0);
+    const result = game._computeFmResults();
+    expect(result.entries.find((e: { playerId: string }) => e.playerId === "p1b").reactions).toBe(
+      FM_REACTION_CAP_PER_ENTRY + 2,
+    );
+    expect(result.crowdFavourites).toEqual(["p1b"]);
+  });
+
+  it("keeps the reveal timing: reactions in a real round don't move the ballot", async () => {
+    const { room, game, round, send } = startFm(["p1", "p2", "p3"]);
+    send("p1", 0, "one");
+    send("p2", 1, "two");
+    send("p3", 2, "three");
+    await vi.advanceTimersByTimeAsync(400);
+    const startedAt = Date.now();
+
+    const first = broadcastsOf(room, "fm_reveal_entry")[0];
+    const reactors = ["p1", "p2", "p3"].filter((id) => id !== first.playerId);
+    await vi.advanceTimersByTimeAsync(FM_REVEAL_MESSAGE_AT_MS);
+    for (let i = 0; i < 6; i++) {
+      for (const id of reactors) game.handleInput(client(room, id), { action: "fm_react", kind: "ha", index: 0 });
+      await vi.advanceTimersByTimeAsync(FM_REACTION_COOLDOWN_MS);
+    }
+    expect(broadcastsOf(room, "fm_reaction")).toHaveLength(12);
+    expect(broadcastsOf(room, "fm_reveal_entry")).toHaveLength(1);
+
+    // The ballot still opens exactly 3 × 9.5 s after the reveal began.
+    await vi.advanceTimersByTimeAsync(3 * FM_REVEAL_ENTRY_MS - (Date.now() - startedAt) - 400);
+    expect(broadcastsOf(room, "fm_voting_start")).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(broadcastsOf(room, "fm_voting_start")).toHaveLength(1);
+    expect(game.fmRoundData.revealIndex).toBe(-1);
+    // A late tap during voting is ignored.
+    game.handleInput(client(room, reactors[0]), { action: "fm_react", kind: "ha", index: 2 });
+    expect(broadcastsOf(room, "fm_reaction")).toHaveLength(12);
+
+    game.teardown();
+    void round;
   });
 });

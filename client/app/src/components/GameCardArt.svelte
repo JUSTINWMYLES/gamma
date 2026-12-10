@@ -896,6 +896,153 @@
     </g>
   </svg>
 
+{:else if gameId === "registry-41-hot-dog-shop"}
+  <!-- Hot Dog Shop: a ketchup bottle squeezed along a hot dog, the meter
+       fills to the line, the dog slides off and the next slides in -->
+  <svg viewBox="0 0 200 100" class="card-svg" aria-hidden="true">
+    <defs>
+      <radialGradient id="{uid}-glow">
+        <stop offset="0" stop-color={accent} stop-opacity="0.4"/>
+        <stop offset="1" stop-color={accent} stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+    <ellipse cx="96" cy="62" rx="84" ry="36" fill="url(#{uid}-glow)"/>
+    <!-- the dog on its tray (slides off right, next one slides in) -->
+    <g transform="translate(92 66)">
+      <g class="hd-dog">
+        <path d="M-50 9 H50 L44 19 H-44 Z" fill="#e8443a" stroke="#6b1a12" stroke-width="1.2" stroke-linejoin="round"/>
+        <path d="M-30 9 L-27 19 M-10 9 L-9 19 M10 9 L9 19 M30 9 L27 19" stroke="#fff6ea" stroke-width="4" opacity="0.85"/>
+        <rect x="-40" y="-11" width="80" height="15" rx="7.5" fill="#e8a74e" stroke="#6b2d10" stroke-width="1.2"/>
+        <rect x="-47" y="-9" width="94" height="11" rx="5.5" fill="#c2462c" stroke="#5a1a0e" stroke-width="1.2"/>
+        <path d="M-40 -6.5 H40" stroke="#fff" stroke-width="1.4" stroke-linecap="round" opacity="0.35"/>
+        <path
+          class="hd-sauce"
+          d="M-34 -3 L-28 -6.5 L-22 -3 L-16 -6.5 L-10 -3 L-4 -6.5 L2 -3 L8 -6.5 L14 -3 L20 -6.5 L26 -3 L32 -6.5"
+          pathLength="100"
+          stroke-dasharray="100"
+          stroke-dashoffset="0"
+          stroke="#e0231b"
+          stroke-width="2.8"
+          fill="none"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+        <path d="M-43 0 Q-43 12 -31 12 H31 Q43 12 43 0 Q31 5 0 5 Q-31 5 -43 0 Z" fill="#f0b860" stroke="#6b2d10" stroke-width="1.2" stroke-linejoin="round"/>
+      </g>
+    </g>
+    <!-- the ketchup bottle, nozzle down, squeezing as it moves along -->
+    <g transform="translate(64 18)">
+      <g class="hd-bottle">
+        <path class="hd-stream" d="M0 24 V40" stroke="#e0231b" stroke-width="2.6" stroke-linecap="round"/>
+        <g class="hd-squeeze">
+          <rect x="-8" y="-14" width="16" height="26" rx="6" fill="#e0231b" stroke="#6b0f0a" stroke-width="1.3"/>
+          <rect x="-4.5" y="-6" width="9" height="9" rx="2" fill="#fff6ea"/>
+          <path d="M-5 -10 V6" stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity="0.45"/>
+        </g>
+        <rect x="-5" y="11" width="10" height="6" rx="1.5" fill="#fff6ea" stroke="#6b0f0a" stroke-width="1.2"/>
+        <path d="M-2.2 17 H2.2 L1 24 H-1 Z" fill="#fff6ea" stroke="#6b0f0a" stroke-width="1.1" stroke-linejoin="round"/>
+      </g>
+    </g>
+    <!-- the mustard, waiting its turn -->
+    <g transform="translate(172 66)">
+      <rect x="-9" y="-16" width="18" height="30" rx="6" fill="#f5c400" stroke="#6b5000" stroke-width="1.3"/>
+      <rect x="-5.5" y="-14" width="11" height="6" rx="1.5" fill="#e0231b" stroke="#6b5000" stroke-width="1.1" transform="translate(0 -6)"/>
+      <path d="M-2 -26 H2 L1 -20 H-1 Z" fill="#e0231b" stroke="#6b5000" stroke-width="1" stroke-linejoin="round"/>
+      <path d="M-5 -10 V8" stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity="0.45"/>
+    </g>
+    <!-- the meter, filling to the line -->
+    <g transform="translate(46 90)">
+      <rect width="96" height="6" rx="3" fill="#000" fill-opacity="0.3"/>
+      <rect width="64" height="6" rx="3" fill="#ffd23f" class="hd-meter"/>
+      <rect x="63" y="-2.5" width="2.4" height="11" rx="1.2" fill="#fff"/>
+    </g>
+  </svg>
+
+{:else if gameId === "registry-35-bird-flight"}
+  <!-- Bird Flight: a bird seen from above flaps down a meadow lane, swaying
+       to steer as trees, a pole and a balloon scroll past; a phone either
+       side flaps along as its wing -->
+  <svg viewBox="0 0 200 100" class="card-svg" aria-hidden="true">
+    <defs>
+      <radialGradient id="{uid}-glow">
+        <stop offset="0" stop-color={accent} stop-opacity="0.35"/>
+        <stop offset="1" stop-color={accent} stop-opacity="0"/>
+      </radialGradient>
+      <clipPath id="{uid}-lane"><rect x="56" y="0" width="88" height="100" rx="6"/></clipPath>
+    </defs>
+    <ellipse cx="100" cy="66" rx="84" ry="34" fill="url(#{uid}-glow)"/>
+    <!-- the lane, scrolling towards the bird -->
+    <g clip-path="url(#{uid}-lane)">
+      <rect x="56" y="0" width="88" height="100" fill="#8fd16a" fill-opacity="0.6"/>
+      <g class="bfl-scroll">
+        {#each [0, -100] as off}
+          <g transform="translate(0 {off})">
+            <rect x="56" y="0" width="88" height="12.5" fill="#fff" fill-opacity="0.1"/>
+            <rect x="56" y="25" width="88" height="12.5" fill="#fff" fill-opacity="0.1"/>
+            <rect x="56" y="50" width="88" height="12.5" fill="#fff" fill-opacity="0.1"/>
+            <rect x="56" y="75" width="88" height="12.5" fill="#fff" fill-opacity="0.1"/>
+            <!-- tree -->
+            <circle cx="79" cy="22" r="10" fill="#3f9a3f" stroke="#1f5e22" stroke-width="1.4"/>
+            <circle cx="75" cy="19" r="4.5" fill="#4fae49"/>
+            <circle cx="83" cy="25" r="4" fill="#4fae49"/>
+            <circle cx="75.5" cy="17.5" r="2" fill="#7fd16f"/>
+            <!-- hot-air balloon from above -->
+            <g transform="translate(124 56)">
+              <circle r="9" fill="#ff6b6b" stroke="#3b2a4a" stroke-width="1.2"/>
+              <path d="M0 0 L0 -9 A9 9 0 0 1 9 0 Z M0 0 L0 9 A9 9 0 0 1 -9 0 Z" fill="#fff1d6"/>
+              <circle r="9" fill="none" stroke="#3b2a4a" stroke-width="1.2"/>
+              <circle r="1.8" fill="#3b2a4a"/>
+            </g>
+            <!-- telegraph pole -->
+            <g transform="translate(82 78)">
+              <rect x="-9" y="-1.3" width="18" height="2.6" rx="1" fill="#6b4426" stroke="#3b2416" stroke-width="0.8"/>
+              <circle r="2.4" fill="#8a5a33" stroke="#3b2416" stroke-width="0.8"/>
+            </g>
+            <!-- small tree -->
+            <circle cx="126" cy="94" r="7" fill="#3f9a3f" stroke="#1f5e22" stroke-width="1.2"/>
+            <circle cx="123.5" cy="92" r="2.4" fill="#7fd16f"/>
+          </g>
+        {/each}
+      </g>
+      <path d="M58.5 0 V100 M141.5 0 V100" stroke="#2c6e2e" stroke-width="4" stroke-dasharray="5 3"/>
+    </g>
+    <!-- the bird: sways side to side as one wing beats harder -->
+    <g transform="translate(100 74)">
+      <g class="bfl-sway">
+        <ellipse cx="5" cy="8" rx="15" ry="4.5" fill="#000" fill-opacity="0.2"/>
+        <g transform="translate(-4 -2)">
+          <g class="bfl-wing">
+            <path d="M0 -2 C-6 -8 -15 -9 -23 -5 C-21 -3 -20 -2 -19 0 C-20 1 -19 3 -17 4 C-14 3 -11 4 -9 5 C-7 6 -4 6 0 5 Z" fill="#ffc94a" stroke="#7a4a00" stroke-width="1.3" stroke-linejoin="round"/>
+          </g>
+        </g>
+        <g transform="translate(4 -2)">
+          <g class="bfl-wing">
+            <path d="M0 -2 C6 -8 15 -9 23 -5 C21 -3 20 -2 19 0 C20 1 19 3 17 4 C14 3 11 4 9 5 C7 6 4 6 0 5 Z" fill="#ffc94a" stroke="#7a4a00" stroke-width="1.3" stroke-linejoin="round"/>
+          </g>
+        </g>
+        <path d="M-3.5 7 L0 14 L3.5 7 Z" fill="#c2412d" stroke="#5a1a0e" stroke-width="1.1" stroke-linejoin="round"/>
+        <ellipse cx="0" cy="1" rx="5.5" ry="8.5" fill="#ff6b6b" stroke="#5a1a0e" stroke-width="1.3"/>
+        <circle cx="0" cy="-8" r="4.6" fill="#ff6b6b" stroke="#5a1a0e" stroke-width="1.3"/>
+        <path d="M-1.8 -12 L0 -15.5 L1.8 -12 Z" fill="#ff9f43" stroke="#5a1a0e" stroke-width="0.9" stroke-linejoin="round"/>
+        <circle cx="-1.7" cy="-8.8" r="0.9" fill="#1a1030"/>
+        <circle cx="1.7" cy="-8.8" r="0.9" fill="#1a1030"/>
+      </g>
+    </g>
+    <!-- a phone either side, flapping as its wing -->
+    <g transform="translate(28 84)">
+      <g class="bfl-phone-l">
+        <rect x="-7" y="-28" width="14" height="24" rx="3.5" fill="#fff" stroke="#173a5e" stroke-width="1.4"/>
+        <text y="-11" text-anchor="middle" class="art-display" font-size="13" fill="#0b5a7a">L</text>
+      </g>
+    </g>
+    <g transform="translate(172 84)">
+      <g class="bfl-phone-r">
+        <rect x="-7" y="-28" width="14" height="24" rx="3.5" fill="#fff" stroke="#173a5e" stroke-width="1.4"/>
+        <text y="-11" text-anchor="middle" class="art-display" font-size="13" fill="#0b5a7a">R</text>
+      </g>
+    </g>
+  </svg>
+
 {:else}
   <!-- Fallback: dice -->
   <svg viewBox="0 0 200 100" class="card-svg" aria-hidden="true">
@@ -1500,6 +1647,74 @@
     0%, 48% { opacity: 0; transform: translateY(4px); }
     54%, 80% { opacity: 1; transform: translateY(-2px); }
     88%, 100% { opacity: 0; transform: translateY(-6px); }
+  }
+
+  /* ── Hot Dog Shop: squeeze along the dog, meter to the line, next dog ── */
+  .hd-bottle { animation: hd-bottle 4s ease-in-out infinite; }
+  .hd-squeeze { animation: hd-squeeze 0.3s ease-in-out infinite alternate; }
+  .hd-stream { animation: hd-stream 4s linear infinite; }
+  .hd-sauce { animation: hd-sauce 4s linear infinite; }
+  .hd-dog { animation: hd-dog 4s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+  .hd-meter { animation: hd-meter 4s linear infinite; }
+  @keyframes hd-bottle {
+    0%, 6% { transform: translate(0, -5px); }
+    12% { transform: translate(0, 0); }
+    58% { transform: translate(52px, 0); }
+    64% { transform: translate(52px, -5px); }
+    84%, 100% { transform: translate(0, -5px); }
+  }
+  @keyframes hd-squeeze {
+    from { transform: scale(1, 1); }
+    to { transform: scale(1.12, 0.94); }
+  }
+  @keyframes hd-stream {
+    0%, 11% { opacity: 0; }
+    13%, 57% { opacity: 1; }
+    59%, 100% { opacity: 0; }
+  }
+  @keyframes hd-sauce {
+    0%, 12% { stroke-dashoffset: 100; }
+    58%, 76% { stroke-dashoffset: 0; }
+    77%, 100% { stroke-dashoffset: 100; }
+  }
+  @keyframes hd-dog {
+    0%, 64% { transform: translateX(0); opacity: 1; }
+    76% { transform: translateX(96px); opacity: 0; }
+    77% { transform: translateX(-96px); opacity: 0; }
+    92%, 100% { transform: translateX(0); opacity: 1; }
+  }
+  @keyframes hd-meter {
+    0%, 12% { transform: scaleX(0); }
+    58%, 66% { transform: scaleX(1); }
+    72%, 100% { transform: scaleX(0); }
+  }
+
+  /* ── Bird Flight ── */
+  .bfl-scroll { animation: bfl-scroll 5s linear infinite; }
+  .bfl-sway { animation: bfl-sway 3.2s ease-in-out infinite alternate; }
+  .bfl-wing { animation: bfl-flap 0.45s ease-in-out infinite alternate; }
+  .bfl-phone-l,
+  .bfl-phone-r { animation: bfl-phone 0.45s ease-in-out infinite alternate; }
+  .bfl-phone-r { animation-name: bfl-phone-r; }
+  @keyframes bfl-scroll {
+    from { transform: translateY(0); }
+    to { transform: translateY(100px); }
+  }
+  @keyframes bfl-sway {
+    from { transform: translateX(-13px) rotate(-12deg); }
+    to { transform: translateX(13px) rotate(12deg); }
+  }
+  @keyframes bfl-flap {
+    from { transform: scaleX(1); }
+    to { transform: scaleX(0.45); }
+  }
+  @keyframes bfl-phone {
+    from { transform: rotate(-24deg); }
+    to { transform: rotate(18deg); }
+  }
+  @keyframes bfl-phone-r {
+    from { transform: rotate(24deg); }
+    to { transform: rotate(-18deg); }
   }
 
   /* ── Light mode: parts that would blend into the brighter backdrops ── */

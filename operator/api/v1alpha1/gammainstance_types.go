@@ -7,6 +7,15 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// M11: CEL validation — more than one server replica needs per-pod routing
+// (Redis plus a public server URL: networking.ingress.host or
+// client.serverUrl) or a @colyseus/proxy layer (the gamma.io/colyseus-proxy
+// annotation). The rule lives here, not on ServerSpec, because it reads the
+// redis, networking and client sections. (The null-coalesce `?? {}` form is
+// NOT accepted by the apiserver's CEL compiler, so use `has()` + `in` —
+// verified by the envtest suite, M9.)
+// +kubebuilder:validation:XValidation:rule="self.server.replicas == 1 || (has(self.server.annotations) && 'gamma.io/colyseus-proxy' in self.server.annotations) || ((!has(self.redis) || !has(self.redis.enabled) || self.redis.enabled) && ((has(self.client.serverUrl) && self.client.serverUrl != '') || (has(self.networking) && has(self.networking.ingress) && has(self.networking.ingress.enabled) && self.networking.ingress.enabled && has(self.networking.ingress.host) && self.networking.ingress.host != '')))",message="server.replicas > 1 needs per-pod routing (redis enabled plus networking.ingress.host or client.serverUrl) or the gamma.io/colyseus-proxy annotation"
+
 // GammaInstanceSpec defines the desired state of a Gamma deployment.
 type GammaInstanceSpec struct {
 	// Server configuration for the Colyseus game server.
@@ -14,9 +23,10 @@ type GammaInstanceSpec struct {
 	// Client configuration for the nginx SPA frontend.
 	Client ClientSpec `json:"client"`
 	// Redis configuration. Colyseus RedisPresence/RedisDriver share only the
-	// room directory and presence across pods (plus the TTS job queue);
-	// in-room game state is pod-local and is NOT persisted in Redis (server
-	// replicas are capped at 1), so Redis provides no in-game HA durability.
+	// room directory and presence across pods (plus the TTS job queue and the
+	// short-lived snapshot of a room moving between server pods); in-room
+	// game state is pod-local and is NOT persisted in Redis, so a crashed
+	// server pod still loses its rooms.
 	// +optional
 	Redis RedisSpec `json:"redis,omitempty"`
 	// TTS provisions News Broadcast speech synthesis infrastructure.
@@ -40,19 +50,20 @@ type GammaInstanceSpec struct {
 }
 
 // ServerSpec defines the desired state for the Gamma server component.
-// M11: CEL validation — >1 replica without the colyseus-proxy annotation used
-// to only surface as a permanent Failed phase at reconcile time. (The
-// null-coalesce `?? {}` form is NOT accepted by the apiserver's CEL compiler,
-// so use `has()` + `in` — verified by the envtest suite, M9.)
-// +kubebuilder:validation:XValidation:rule="self.replicas == 1 || (has(self.annotations) && 'gamma.io/colyseus-proxy' in self.annotations)",message="server.replicas > 1 requires the gamma.io/colyseus-proxy annotation (multi-replica needs a @colyseus/proxy layer)"
+// The replica rule (M11) is on GammaInstanceSpec.
 type ServerSpec struct {
 	// Container image for the Gamma Colyseus server.
 	Image string `json:"image"`
 	// Number of server pod replicas.
-	// IMPORTANT: Colyseus rooms live in local memory. With >1 replica,
-	// WebSocket connections may land on a pod that does not host the room,
-	// causing "seat reservation expired" errors. Use 1 replica unless you
-	// deploy a @colyseus/proxy layer for room-aware routing.
+	// Colyseus rooms live in local memory, so a client must reach the pod that
+	// hosts its room. More than 1 replica needs either per-pod routing — Redis
+	// enabled and a public server URL (networking.ingress.host or
+	// client.serverUrl): the server runs as a StatefulSet and each pod is
+	// reached at <server URL>/p/<ordinal> — or a @colyseus/proxy layer (the
+	// gamma.io/colyseus-proxy annotation). With per-pod routing, a pod that
+	// is shutting down hands its rooms to another pod at the next lobby or
+	// results screen; 2 replicas give rollouts and node drains without ending
+	// games.
 	// +kubebuilder:default=1
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=100

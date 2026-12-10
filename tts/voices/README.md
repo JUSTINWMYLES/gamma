@@ -19,7 +19,10 @@ Current supported packaging path:
 Optional future additions:
 
 - precomputed prompt audio codes
-- curated preview clips in `tts/voices/previews/`
+
+Optional now: a curated preview clip per voice, named by the entry's `previewPath`
+(see `previews/README.md`). Without one, News Broadcast synthesises its preview
+line at runtime and caches it.
 
 ## Deployment readiness
 

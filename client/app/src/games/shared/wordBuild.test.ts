@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  alsoCountsLine,
   claimLine,
   fragmentFontSize,
+  judgeWordsLine,
+  otherWords,
+  teamNoteText,
+  totalsLine,
   judgedByLine,
   mergeClaim,
   phoneOutcome,
@@ -136,5 +141,43 @@ describe("results", () => {
     const lost = result([{ verdict: false }, { teamId: "team-b", finished: false, verdict: null }], null);
     expect(phoneOutcome(lost, "team-a")).toMatchObject({ tone: "lose", headline: "Judged wrong" });
     expect(phoneOutcome(lost, "team-b")).toMatchObject({ tone: "lose", headline: "Didn't lock in" });
+  });
+});
+
+describe("valid arrangements", () => {
+  it("lists the other words that count, per team when the teams' pieces differ", () => {
+    expect(alsoCountsLine("PIZZA", { "team-a": ["PIZZA"], "team-b": ["PIZZA"] })).toBe("");
+    expect(alsoCountsLine("SPACE", { "team-a": ["SPACE", "CAPES", "PACES"], "team-b": ["SPACE", "CAPES", "PACES"] })).toBe(
+      "Also counts: CAPES · PACES",
+    );
+    expect(alsoCountsLine("OCEAN", { "team-a": ["OCEAN", "CANOE"], "team-b": ["OCEAN"] })).toBe(
+      "Team A could also spell CANOE",
+    );
+    // An older payload with only the union.
+    expect(alsoCountsLine("LEMON", undefined, ["LEMON", "MELON"])).toBe("Also counts: MELON");
+    expect(otherWords(["OCEAN", "CANOE"], "OCEAN")).toEqual(["CANOE"]);
+  });
+
+  it("tells the judges which words count", () => {
+    expect(judgeWordsLine(["PLANET"])).toBe("");
+    expect(judgeWordsLine(undefined)).toBe("");
+    expect(judgeWordsLine(["OCEAN", "CANOE"])).toBe("OCEAN or CANOE — both count.");
+    expect(judgeWordsLine(["SPACE", "CAPES", "PACES"])).toBe("SPACE, CAPES or PACES — any of them counts.");
+  });
+});
+
+describe("fixed teams", () => {
+  it("explains a phone's team once, and says nothing when it's unchanged", () => {
+    expect(teamNoteText("drawn", "team-a")).toBe("Your team for the whole game");
+    expect(teamNoteText("joined", "team-b")).toBe("You've joined Team B");
+    expect(teamNoteText("moved", "team-a")).toMatch(/moved to Team A/);
+    expect(teamNoteText("kept", "team-a")).toBe("");
+    expect(teamNoteText(undefined, "team-a")).toBe("");
+  });
+
+  it("formats the game totals", () => {
+    expect(totalsLine({ "team-b": 50, "team-a": 150 })).toBe("Team A 150 · Team B 50");
+    expect(totalsLine({})).toBe("");
+    expect(totalsLine(undefined)).toBe("");
   });
 });

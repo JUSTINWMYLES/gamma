@@ -39,6 +39,35 @@ dubs back to back as a numbered reel; players vote on their phones by number
 (not for their own). Results reveal the names, crown the winner and play the
 winning dub once more.
 
+**Rounds.** The host picks 1–5 rounds in the lobby (default 1; `maxRounds`
+5). Each round is the whole loop above, and each one is fresh:
+
+- A different player chooses the category, until everyone has chosen once;
+  then the rotation starts again. The pick is seeded.
+- A category played earlier in the game is spent. Phones and the TV show it
+  greyed out with "Played", and the server refuses it. "Anything Goes" is
+  never spent. The auto-pick only draws from unplayed categories.
+- A clip dubbed in an earlier round is never offered again. This covers the
+  pool, searches and the auto-assign, for both Klipy GIFs and stock clips.
+  Within a round, one clip has one dubber: once someone takes a clip, other
+  phones show it "Taken" and the server rejects it (`clip_taken`).
+- The 18 stock clips can run short in a big room over 5 rounds. The round
+  needs a pool of at least pickers + 2 clips; when the fresh stock clips fall
+  below that, the pool is topped up with the clips used longest ago. The
+  phone then says a few from earlier rounds are back (`recycled`).
+- The practice round counts as a round for categories, clips and choosers,
+  but it scores nothing.
+- Scores add up. Each round's results show that round's points and the
+  running total and rank. After the last of several rounds a final screen
+  (10 s) shows the champion, the final scores and every round's winning clip.
+  A one-round game ends on its results, as before.
+
+**Time limit.** The lobby's time setting is the recording turn ("Recording
+turn" on the lobby stepper). The original design gives each player "60
+seconds for their turn entirely". The server clamps it to 20–90 s (default
+40 s). The other steps are fixed: they are short, end early when everyone is
+done, and make no sense as one shared number.
+
 ## Target Platforms
 
 - Phones (controllers, recording) plus a required TV / shared display (all
@@ -53,9 +82,10 @@ winning dub once more.
 
 ## Player Interactions
 
-- Phone: pick a category (chooser only), search and pick a clip (change it
-  until picking closes), hold to record / let go, play back, re-record, send,
-  vote by tapping a numbered dub.
+- Phone: pick a category (chooser only; played ones are disabled), search and
+  pick a clip (change it until picking closes; "Taken" clips are disabled),
+  hold to record / let go, play back, re-record, send, vote by tapping a
+  numbered dub.
 - Feedback: haptics on turn start, take start, vote; live mic level meter; a
   take-length bar; "Cover your ears!" card on everyone else's phone.
 
@@ -92,12 +122,16 @@ winning dub once more.
    dub (≤ 10 s) + 3.5 s.
 5. Vote — the replay reel plus 10 s to decide, between 30 s and 150 s; ends
    early when everyone has voted. Only with 2+ dubs.
-6. Results — 12 s. One round per game.
+6. Results — 12 s, then the next round (BaseGame round-end + countdown).
+7. Final standings — 10 s, after the last round of a game of 2+ rounds
+   (`game_final`).
 
 ## Scoring
 
 - 25 points for a dub, 50 per vote received, 100 bonus to everyone tied on
-  top.
+  top. Per round; the game total is the sum (practice scores nothing).
+- Final rank is by total, ties share a rank. The champion is everyone on
+  rank 1 with more than 0 points. Rows tied on total are listed by rounds won.
 
 ## Failure Modes & Recovery
 
@@ -111,11 +145,18 @@ winning dub once more.
 - A refreshed phone or late TV gets the current phase again; re-sent
   countdowns carry the server-measured `elapsedMs` (no clock comparison).
 - A dropped dubber's turn is skipped; votes for a dropped entry are void.
+- A refreshed phone keeps its game total, its place in the chooser rotation
+  and its round wins (they move to the new session id).
+- Two phones tap the same clip at once: the first gets it, the second gets
+  "Someone else just took that clip" and picks again.
 
 ## Test Cases / Acceptance Criteria
 
 - A full round plays with no `KLIPY_API_KEY` (server test "plays a whole
   round on stock clips").
+- Three rounds on stock clips: three choosers, three categories, nine
+  different clips, totals that add up, final standings and history (server
+  test "plays three rounds…").
 - The TV restarts the clip from its first frame when the dub's audio starts.
 - Every other phone shows "Cover your ears!" during a take.
 - Playback and voting never show the dubber's name; votes are by number.

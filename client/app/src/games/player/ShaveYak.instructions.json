@@ -22,7 +22,7 @@
       },
       {
         "heading": "Build Combos",
-        "body": "Keep shaving without slipping off: every 2% in a row raises your multiplier, up to ×1.05. Slip off the yak and your combo resets — and the yak gets shoved!",
+        "body": "Keep shaving without slipping off: every 2% in a row raises your multiplier, up to ×1.05. Slip off the yak and your combo resets — and the yak gets shoved and starts to wobble!",
         "bgClass": "bg-gradient-to-br from-orange-900 via-red-900 to-rose-900",
         "headingColor": "text-orange-300",
         "bodyColor": "text-orange-100",
@@ -30,8 +30,17 @@
         "icon": "flame"
       },
       {
+        "heading": "Shake to Steady",
+        "body": "A wobbly yak is hard to shave, and it only calms down slowly. Give your phone a quick shake to steady it. No motion sensor? Hold the Steady button instead.",
+        "bgClass": "bg-gradient-to-br from-fuchsia-900 via-pink-900 to-rose-900",
+        "headingColor": "text-pink-300",
+        "bodyColor": "text-pink-100",
+        "fontClass": "font-black",
+        "icon": "motion"
+      },
+      {
         "heading": "Beat the Clock",
-        "body": "Shave as much fur as you can before time runs out. Your score is mostly the % you shaved — shave 90% for an S rank!",
+        "body": "Shave as much fur as you can before time runs out. Your score is mostly the % you shaved — shave 90% for an S rank! The TV shows a photo of everyone's shaved yak at the end.",
         "bgClass": "bg-gradient-to-br from-blue-900 via-indigo-900 to-violet-900",
         "headingColor": "text-blue-300",
         "bodyColor": "text-blue-100",

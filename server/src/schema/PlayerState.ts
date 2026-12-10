@@ -35,6 +35,13 @@ export class PlayerState extends Schema {
   /** Opponent session ID for the current 1v1 match. Empty string when FFA. */
   @type("string") currentMatchOpponentId: string = "";
 
+  /**
+   * The player's team for this game, set by team games (Word Build's "Team A",
+   * a Bird Flight bird's name). Teammates share it, so game over can announce
+   * a team win instead of a tie between players. Empty when not on a team.
+   */
+  @type("string") teamName: string = "";
+
   // ── Player customization (icon / avatar) ──────────────────────────────────
   /** Selected emoji for the player's icon circle. */
   @type("string") iconEmoji: string = "";

@@ -101,7 +101,12 @@ type VoicePreset struct {
 	Placeholder        bool   `json:"placeholder,omitempty"`
 	Available          bool   `json:"available,omitempty"`
 	AvailabilityReason string `json:"availabilityReason,omitempty"`
-	// T35: the old `previewPath` manifest field dangled — nothing in the API or
-	// the Node server ever consumed it, so it was removed. Manifests that still
-	// carry `previewPath` keys parse fine (Go ignores unknown JSON fields).
+	// PreviewPath is an optional curated preview clip, relative to the
+	// manifest directory (e.g. "previews/anchor_classic_a.mp3"). It is served
+	// by GET /tts/voices/:voiceId/preview; without one, News Broadcast
+	// synthesises a short preview line through the normal job flow instead.
+	PreviewPath string `json:"previewPath,omitempty"`
+	// PreviewAvailable reports that the PreviewPath file exists (and is a
+	// sane size), so callers know the preview route will answer.
+	PreviewAvailable bool `json:"previewAvailable,omitempty"`
 }

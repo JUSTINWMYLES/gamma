@@ -2,9 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import OddOneOutGame, {
   ACTION_POINTS,
   CORRECT_VOTE_POINTS,
+  INTER_WINDOW_PAUSE_MS,
   ODD_SURVIVE_MAX,
+  PASS_PENALTY,
   PROMPT_PAIRS,
   SPEED_BONUS_BY_RANK,
+  VOTING_DURATION_MS,
+  WINDOW_DURATION_MS,
 } from "../src/games/registry-20-odd-one-out";
 
 function createRoom(ids: string[] = ["p1", "p2", "p3"], tvIds: string[] = []) {
@@ -41,6 +45,8 @@ const lastBroadcast = (room: any, type: string): any => {
   const calls = room.broadcast.mock.calls.filter((c: unknown[]) => c[0] === type);
   return calls.length ? calls[calls.length - 1][1] : undefined;
 };
+const allBroadcasts = (room: any, type: string): any[] =>
+  room.broadcast.mock.calls.filter((c: unknown[]) => c[0] === type).map((c: unknown[]) => c[1]);
 
 /** Run the round up to the start of observation window 1. */
 async function startObservation(game: any, room: any, round = 1) {
@@ -73,17 +79,20 @@ describe("OddOneOutGame", () => {
     await openVoting();
     // One normal votes for the other normal (wrong); the other never votes.
     game.handleInput(clientOf(room, normals[0]), { action: "vote", suspectId: normals[1] });
+    game.handleInput(clientOf(room, odd), { action: "vote", suspectId: normals[0] }); // decoy
     // Rest of the windows + pauses + final voting window, then the reveal.
     for (const w of [2, 3]) {
-      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.advanceTimersByTimeAsync(INTER_WINDOW_PAUSE_MS);
       game.handleInput(clientOf(room, odd), { action: "did_action", window: w });
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(WINDOW_DURATION_MS);
     }
-    await vi.advanceTimersByTimeAsync(20_000 + 500);
+    await vi.advanceTimersByTimeAsync(VOTING_DURATION_MS + 500);
     const revealed = lastBroadcast(room, "round_result");
     expect(revealed).toBeDefined();
     // Nobody spotted the odd one and they did all 3 windows.
     expect(revealed.scores[odd]).toBe(ODD_SURVIVE_MAX + 3 * ACTION_POINTS);
+    // The normal who never voted is charged a pass ("auto-skip").
+    expect(revealed.scores[normals[1]]).toBe(-PASS_PENALTY);
 
     // A correct vote arriving during the results display must not count.
     game.handleInput(clientOf(room, normals[1]), { action: "vote", suspectId: odd });
@@ -91,7 +100,7 @@ describe("OddOneOutGame", () => {
     await promise;
     game.scoreRound(1);
     expect(room.state.players.get(odd).score).toBe(revealed.scores[odd]);
-    expect(room.state.players.get(normals[1]).score).toBe(0);
+    expect(room.state.players.get(normals[1]).score).toBe(-PASS_PENALTY);
     game.teardown();
   });
 
@@ -103,7 +112,7 @@ describe("OddOneOutGame", () => {
     await openVoting();
     for (const id of r1.normals) game.handleInput(clientOf(room, id), { action: "vote", suspectId: r1.odd });
     game.handleInput(clientOf(room, r1.odd), { action: "vote", suspectId: r1.normals[0] });
-    await vi.advanceTimersByTimeAsync(2_000 + 9_000);
+    await vi.advanceTimersByTimeAsync(INTER_WINDOW_PAUSE_MS + 9_000);
     await r1.promise;
 
     void game.runRound(2); // prompt phase of round 2 (before any await resolves)
@@ -170,7 +179,7 @@ describe("OddOneOutGame", () => {
     await openVoting();
     for (const id of normals) game.handleInput(clientOf(room, id), { action: "vote", suspectId: odd });
     game.handleInput(clientOf(room, odd), { action: "vote", suspectId: normals[0] });
-    await vi.advanceTimersByTimeAsync(2_000 + 100);
+    await vi.advanceTimersByTimeAsync(INTER_WINDOW_PAUSE_MS + 100);
     const revealed = lastBroadcast(room, "round_result");
     const winner = normals[0];
     const revealedPoints = revealed.scores[winner] as number;
@@ -294,7 +303,7 @@ describe("OddOneOutGame", () => {
     expect(lastBroadcast(room, "voting_open")).toBeDefined();
     game.handleInput(clientOf(room, normals[0]), { action: "vote", suspectId: odd });
     expect(game.roundData.votes.get(normals[0])).toBe(odd);
-    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(INTER_WINDOW_PAUSE_MS);
     expect(lastBroadcast(room, "window_start")).toMatchObject({ windowNumber: 2, votingOpen: true });
     game.teardown();
   });
@@ -331,7 +340,7 @@ describe("OddOneOutGame", () => {
     game.handleInput(clientOf(room, "p1"), { action: "did_action", window: 1 });
     expect(game.roundData.actionsDone.get("p1")).toEqual(new Set([1]));
 
-    await vi.advanceTimersByTimeAsync(2_000); // window 2
+    await vi.advanceTimersByTimeAsync(INTER_WINDOW_PAUSE_MS); // window 2
     game.handleInput(clientOf(room, "p2"), { action: "did_action", window: 1 });
     expect(game.roundData.actionsDone.has("p2")).toBe(false);
     game.handleInput(clientOf(room, odd), { action: "did_action", window: 2 });
@@ -351,11 +360,11 @@ describe("OddOneOutGame", () => {
     await openVoting();
     game.handleInput(clientOf(room, n0), { action: "vote", suspectId: odd }); // 1st correct
     game.handleInput(clientOf(room, odd), { action: "vote", suspectId: n0 }); // decoy
-    await vi.advanceTimersByTimeAsync(2_000 + 1_000); // window 2
+    await vi.advanceTimersByTimeAsync(INTER_WINDOW_PAUSE_MS + 1_000); // window 2
     game.handleInput(clientOf(room, odd), { action: "did_action", window: 2 });
     game.handleInput(clientOf(room, n1), { action: "vote", suspectId: odd }); // 2nd correct
     game.handleInput(clientOf(room, n2), { action: "vote", suspectId: n3 }); // wrong
-    await vi.advanceTimersByTimeAsync(9_000 + 2_000 + 10_000 + 1_000); // into the final vote
+    await vi.advanceTimersByTimeAsync(9_000 + INTER_WINDOW_PAUSE_MS + WINDOW_DURATION_MS + 1_000); // into the final vote
     expect(lastBroadcast(room, "voting_final")).toBeDefined();
     game.handleInput(clientOf(room, n3), { action: "vote", suspectId: odd }); // 3rd correct
     await vi.advanceTimersByTimeAsync(300);
@@ -394,7 +403,7 @@ describe("OddOneOutGame", () => {
     game.handleInput(clientOf(room, normals[0]), { action: "vote", suspectId: normals[1] });
     game.handleInput(clientOf(room, normals[1]), { action: "vote", suspectId: normals[0] });
     game.handleInput(clientOf(room, odd), { action: "vote", suspectId: normals[0] });
-    await vi.advanceTimersByTimeAsync(2_100);
+    await vi.advanceTimersByTimeAsync(INTER_WINDOW_PAUSE_MS + 100);
     const res = lastBroadcast(room, "round_result");
     expect(res.windowsPlayed).toBe(1);
     expect(res.scores[odd]).toBe(0);
@@ -415,7 +424,7 @@ describe("OddOneOutGame", () => {
 
     game.handleInput(clientOf(room, normals[1]), { action: "vote", suspectId: odd });
     game.handleInput(clientOf(room, normals[2]), { action: "vote", suspectId: normals[0] });
-    await vi.advanceTimersByTimeAsync(2_100);
+    await vi.advanceTimersByTimeAsync(INTER_WINDOW_PAUSE_MS + 100);
     const res = lastBroadcast(room, "round_result");
     expect(res.oddPlayerIds).toEqual([odd]);
     expect(res.scores[normals[0]]).toBe(CORRECT_VOTE_POINTS + SPEED_BONUS_BY_RANK[0]);
@@ -434,7 +443,7 @@ describe("OddOneOutGame", () => {
     const me = normals[0];
     game.handleInput(clientOf(room, me), { action: "did_action", window: 1 });
     await openVoting();
-    await vi.advanceTimersByTimeAsync(2_000); // window 2
+    await vi.advanceTimersByTimeAsync(INTER_WINDOW_PAUSE_MS); // window 2
     game.handleInput(clientOf(room, me), { action: "did_action", window: 2 });
     game.handleInput(clientOf(room, me), { action: "vote", suspectId: odd });
 
@@ -453,14 +462,226 @@ describe("OddOneOutGame", () => {
       "assign_prompt",
       "voting_open",
       "window_start",
+      "window_replay", // window 1 has ended
       "vote_confirmed",
       "action_confirmed",
       "vote_count_update",
     ]);
+    // The replay follows the reconnect: the tap is under the new id.
+    expect(sentOf(room, ps.id, "window_replay")[0].marks.map((m: { id: string }) => m.id)).toContain(ps.id);
     expect(sentOf(room, ps.id, "window_start")[0]).toMatchObject({ windowNumber: 2, votingOpen: true });
     expect(sentOf(room, ps.id, "action_confirmed")[0]).toEqual({ window: 2, done: [1, 2] });
     expect(sentOf(room, ps.id, "vote_confirmed")[0]).toEqual({ suspectId: odd });
     expect(sentOf(room, ps.id, "round_setup")[0].players.map((p: { id: string }) => p.id)).toContain(ps.id);
+    game.teardown();
+  });
+
+  // ── Pass / Skip ──────────────────────────────────────────────────────────
+
+  it("Pass: locked in window 1, then one ballot each — a pass is confirmed privately, counts as \"in\" and can't be followed by a vote", async () => {
+    vi.useFakeTimers();
+    const room = createRoom(["p1", "p2", "p3", "p4"]);
+    const game = new OddOneOutGame(room) as any;
+    const { odd, normals } = await startObservation(game, room);
+    game.handleInput(clientOf(room, normals[0]), { action: "pass" });
+    expect(game.roundData.passes.size).toBe(0); // E: no ballots before window 1 ends
+
+    await openVoting();
+    game.handleInput(clientOf(room, normals[0]), { action: "pass" });
+    expect(sentOf(room, normals[0], "vote_confirmed")).toEqual([{ suspectId: null, passed: true }]);
+    expect(lastBroadcast(room, "vote_count_update")).toEqual({ votesIn: 1, totalVoters: 4 });
+    // No vote after a pass, no second pass, no pass after a vote.
+    game.handleInput(clientOf(room, normals[0]), { action: "vote", suspectId: odd });
+    game.handleInput(clientOf(room, normals[0]), { action: "pass" });
+    game.handleInput(clientOf(room, normals[1]), { action: "vote", suspectId: odd });
+    game.handleInput(clientOf(room, normals[1]), { action: "pass" });
+    expect(game.roundData.votes.has(normals[0])).toBe(false);
+    expect([...game.roundData.passes]).toEqual([normals[0]]);
+    expect(lastBroadcast(room, "vote_count_update")).toEqual({ votesIn: 2, totalVoters: 4 });
+
+    // A refresh restores the pass; a reconnect keeps it.
+    clientOf(room, normals[0]).send.mockClear();
+    game.sendRoundStateSync(clientOf(room, normals[0]));
+    expect(sentOf(room, normals[0], "vote_confirmed")).toEqual([{ suspectId: null, passed: true }]);
+    const ps = room.state.players.get(normals[0]);
+    room.state.players.delete(normals[0]);
+    ps.id = `${normals[0]}-new`;
+    room.state.players.set(ps.id, ps);
+    game.onPlayerReconnected(normals[0], ps.id, { sessionId: ps.id });
+    expect(game.roundData.passes.has(ps.id)).toBe(true);
+    game.teardown();
+  });
+
+  it("Pass: everyone passing or voting ends the vote early, like votes do", async () => {
+    vi.useFakeTimers();
+    const room = createRoom(["p1", "p2", "p3"]);
+    const game = new OddOneOutGame(room) as any;
+    const { odd, normals } = await startObservation(game, room);
+    await openVoting();
+    // Window 1 ended with nobody in → window 2 runs; all ballots go in now.
+    game.handleInput(clientOf(room, normals[0]), { action: "pass" });
+    game.handleInput(clientOf(room, normals[1]), { action: "vote", suspectId: odd });
+    game.handleInput(clientOf(room, odd), { action: "pass" });
+    await vi.advanceTimersByTimeAsync(INTER_WINDOW_PAUSE_MS + 50);
+    // Checked at the window boundary: straight to the reveal, no window 2.
+    expect(lastBroadcast(room, "round_result")).toBeDefined();
+    expect(lastBroadcast(room, "round_result").passes.sort()).toEqual([normals[0], odd].sort());
+    game.teardown();
+  });
+
+  it("Pass costs PASS_PENALTY, never beats a wrong vote, and not voting costs the same (no free idle)", async () => {
+    vi.useFakeTimers();
+    const room = createRoom(["p1", "p2", "p3", "p4"]);
+    const game = new OddOneOutGame(room) as any;
+    const { odd, normals } = await startObservation(game, room);
+    const [wrong, passer, idler] = normals;
+    for (const id of [wrong, passer, idler]) game.handleInput(clientOf(room, id), { action: "did_action", window: 1 });
+    await openVoting();
+    game.handleInput(clientOf(room, wrong), { action: "vote", suspectId: passer });
+    game.handleInput(clientOf(room, passer), { action: "pass" });
+    game.handleInput(clientOf(room, odd), { action: "vote", suspectId: wrong });
+    // The idler never votes: the vote waits through the windows and the final 20 s.
+    await vi.advanceTimersByTimeAsync(
+      2 * (INTER_WINDOW_PAUSE_MS + WINDOW_DURATION_MS) + VOTING_DURATION_MS + 500,
+    );
+    const res = lastBroadcast(room, "round_result");
+    expect(res).toBeDefined();
+    expect(res.scores[wrong]).toBe(ACTION_POINTS);
+    expect(res.scores[passer]).toBe(ACTION_POINTS - PASS_PENALTY);
+    expect(res.scores[idler]).toBe(ACTION_POINTS - PASS_PENALTY);
+    expect(res.outcomes[passer]).toMatchObject({ passed: true, passPoints: -PASS_PENALTY, votedFor: null });
+    expect(res.outcomes[idler]).toMatchObject({ passed: false, passPoints: -PASS_PENALTY, votedFor: null });
+    expect(res.scores[passer]).toBeLessThan(res.scores[wrong]);
+    // Passing and idling still count as a round not spotted (no accuracy shield).
+    expect(res.accuracy[passer]).toEqual({ correct: 0, rounds: 1 });
+    expect(res.accuracy[idler]).toEqual({ correct: 0, rounds: 1 });
+    game.teardown();
+  });
+
+  it("a pass abstains: the odd one is judged only by the normal players who accused someone", async () => {
+    vi.useFakeTimers();
+    const room = createRoom(["p1", "p2", "p3", "p4"]);
+    const game = new OddOneOutGame(room) as any;
+    const { odd, normals } = await startObservation(game, room);
+    game.handleInput(clientOf(room, odd), { action: "did_action", window: 1 });
+    await openVoting();
+    game.handleInput(clientOf(room, normals[0]), { action: "vote", suspectId: odd });
+    game.handleInput(clientOf(room, normals[1]), { action: "pass" });
+    game.handleInput(clientOf(room, normals[2]), { action: "pass" });
+    game.handleInput(clientOf(room, odd), { action: "vote", suspectId: normals[0] });
+    await vi.advanceTimersByTimeAsync(INTER_WINDOW_PAUSE_MS + 50);
+    const res = lastBroadcast(room, "round_result");
+    // One accuser, and they were right: fooled 0 of 1 (not 2 of 3).
+    expect(res.normalVoterCount).toBe(1);
+    expect(res.outcomes[odd]).toMatchObject({ spottedBy: 1, survivePoints: 0 });
+    expect(res.scores[odd]).toBe(ACTION_POINTS);
+    expect(res.scores[normals[0]]).toBe(CORRECT_VOTE_POINTS + SPEED_BONUS_BY_RANK[0]);
+    game.teardown();
+  });
+
+  it("do-nothing stays dominated with Pass: even when every normal passes, an odd one who never acts and passes ends below zero", async () => {
+    vi.useFakeTimers();
+    // 6 players → 2 odd ones: one does nothing and passes, one plays.
+    const room = createRoom(["p1", "p2", "p3", "p4", "p5", "p6"]);
+    const game = new OddOneOutGame(room) as any;
+    await startObservation(game, room);
+    const [lazy, actor] = [...game.roundData.oddPlayerIds] as string[];
+    const normals = [...room.state.players.keys()].filter((id: string) => !game.roundData.oddPlayerIds.has(id));
+    expect(normals.length).toBe(4);
+    game.handleInput(clientOf(room, actor), { action: "did_action", window: 1 });
+    await openVoting();
+    // Nobody accuses anyone: every normal passes (the best case for an odd one).
+    for (const id of normals) game.handleInput(clientOf(room, id), { action: "pass" });
+    game.handleInput(clientOf(room, lazy), { action: "pass" });
+    game.handleInput(clientOf(room, actor), { action: "vote", suspectId: normals[0] });
+    await vi.advanceTimersByTimeAsync(INTER_WINDOW_PAUSE_MS + 50);
+    const res = lastBroadcast(room, "round_result");
+    expect(res.windowsPlayed).toBe(1);
+    expect(res.normalVoterCount).toBe(0);
+    // Unaccused + did the window: full survival. Unaccused + did nothing: none.
+    expect(res.scores[actor]).toBe(ODD_SURVIVE_MAX + ACTION_POINTS);
+    expect(res.outcomes[lazy]).toMatchObject({ survivePoints: 0, windowsDone: 0, passed: true });
+    expect(res.scores[lazy]).toBe(-PASS_PENALTY);
+    // ...and no worse off for idling than for pressing Pass: a lazy odd one
+    // who never votes is charged the same.
+    for (const id of normals) expect(res.scores[id]).toBe(-PASS_PENALTY);
+    game.teardown();
+  });
+
+  it("a player the vote stopped waiting on (dropped past the wait tolerance) isn't charged for not voting", async () => {
+    vi.useFakeTimers();
+    const room = createRoom(["p1", "p2", "p3", "p4"]);
+    const game = new OddOneOutGame(room) as any;
+    const { odd, normals } = await startObservation(game, room);
+    await openVoting();
+    const gone = room.state.players.get(normals[2]);
+    gone.isConnected = false;
+    gone.disconnectedAt = Date.now() - 10 * 60_000;
+    game.handleInput(clientOf(room, normals[0]), { action: "vote", suspectId: odd });
+    game.handleInput(clientOf(room, normals[1]), { action: "vote", suspectId: odd });
+    game.handleInput(clientOf(room, odd), { action: "vote", suspectId: normals[0] });
+    await vi.advanceTimersByTimeAsync(INTER_WINDOW_PAUSE_MS + 50);
+    const res = lastBroadcast(room, "round_result");
+    expect(res).toBeDefined();
+    expect(res.outcomes[normals[2]]).toMatchObject({ passPoints: 0, votedFor: null });
+    game.teardown();
+  });
+
+  // ── Replay of the last window ──────────────────────────────────────────
+
+  it("replay: each window's \"I did it\" timeline goes out when it ends, late taps update it, and a resync replays the finished windows", async () => {
+    vi.useFakeTimers();
+    const room = createRoom(["p1", "p2", "p3", "p4"], ["tv"]);
+    const game = new OddOneOutGame(room) as any;
+    await startObservation(game, room);
+    await vi.advanceTimersByTimeAsync(1_500);
+    game.handleInput(clientOf(room, "p3"), { action: "did_action", window: 1 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    game.handleInput(clientOf(room, "p1"), { action: "did_action", window: 1 });
+    game.handleInput(clientOf(room, "p1"), { action: "did_action", window: 1 }); // repeat: first tap kept
+    expect(allBroadcasts(room, "window_replay")).toEqual([]); // never live
+
+    await vi.advanceTimersByTimeAsync(WINDOW_DURATION_MS - 3_500 + 10); // window 1 ends
+    const replay = lastBroadcast(room, "window_replay");
+    expect(replay.window).toBe(1);
+    expect(replay.durationMs).toBe(WINDOW_DURATION_MS);
+    expect(replay.marks.map((m: { id: string }) => m.id)).toEqual(["p3", "p1"]);
+    expect(replay.marks[0].atMs).toBeGreaterThanOrEqual(1_400);
+    expect(replay.marks[0].atMs).toBeLessThanOrEqual(1_600);
+    expect(replay.marks[1].atMs).toBeGreaterThanOrEqual(3_400);
+    expect(replay.marks[1].atMs).toBeLessThanOrEqual(3_600);
+    expect(replay.noReport).toEqual(["p2", "p4"]);
+    // The replay carries no role: the TV gets the same message as phones.
+    expect(Object.keys(replay).sort()).toEqual(["durationMs", "marks", "noReport", "window"]);
+
+    // A tap in the pause right after window 1 lands after the bell and re-sends.
+    game.handleInput(clientOf(room, "p2"), { action: "did_action", window: 1 });
+    const updated = lastBroadcast(room, "window_replay");
+    expect(updated.marks.map((m: { id: string }) => m.id)).toEqual(["p3", "p1", "p2"]);
+    expect(updated.marks[2].atMs).toBeGreaterThanOrEqual(WINDOW_DURATION_MS);
+    expect(updated.noReport).toEqual(["p4"]);
+
+    // A TV joining in the pause gets the pause and window 1's replay.
+    game.sendRoundStateSync(clientOf(room, "tv"));
+    expect(sentTypes(room, "tv")).toEqual(["round_setup", "voting_open", "window_pause", "window_replay", "vote_count_update"]);
+    expect(sentOf(room, "tv", "window_replay")[0]).toEqual(updated);
+
+    // Window 2: window 1's replay still resyncs; window 2's doesn't exist yet.
+    await vi.advanceTimersByTimeAsync(INTER_WINDOW_PAUSE_MS);
+    clientOf(room, "tv").send.mockClear();
+    game.sendRoundStateSync(clientOf(room, "tv"));
+    expect(sentOf(room, "tv", "window_replay").map((r: { window: number }) => r.window)).toEqual([1]);
+    game.teardown();
+  });
+
+  it("replay: a player who leaves drops out of later replays", async () => {
+    vi.useFakeTimers();
+    const room = createRoom(["p1", "p2", "p3", "p4"]);
+    const game = new OddOneOutGame(room) as any;
+    await startObservation(game, room);
+    game.onPlayerDropped("p4");
+    await openVoting();
+    expect(lastBroadcast(room, "window_replay").noReport).toEqual(["p1", "p2", "p3"]);
     game.teardown();
   });
 });

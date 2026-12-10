@@ -4,9 +4,18 @@
    *
    * Two modes:
    * - Individual: a "You" badge in your TV colour, a close-up map around your
-   *   runner, and a four-wedge pad (tap or hold an edge to move).
+   *   runner, and a four-wedge pad (tap or hold an edge to move) — or tilt
+   *   steering (Controls sheet; calibrated to how you hold the phone, with
+   *   Recenter). The pad stays the default and the fallback.
    * - Team: shake your phone to push the shared runner your way; a tap
    *   button appears only on phones without a motion sensor.
+   *
+   * Fog round ("lights out", the final round): the close-up map shows only
+   * what you've explored (`maze_seen`); in team mode each teammate holds a
+   * different quarter of the real map (`maze_role.section`) instead.
+   *
+   * Sounds (escapeMazeFx.ts, on/off in the Controls sheet / team HUD):
+   * footsteps, wall thuds, fog-map reveals, the escape chime.
    *
    * After the race the server holds the round for a short recap
    * (`maze_round_over`): escaped with your place, or "N tiles from the exit",
@@ -15,7 +24,7 @@
    * Server messages listened:
    *   maze_mode, maze_role, maze_generated, maze_positions,
    *   maze_team_positions, maze_wall_bump, maze_you_escaped, maze_timer,
-   *   maze_round_over
+   *   maze_round_over, maze_seen
    */
   import { onMount, onDestroy, tick } from "svelte";
   import type { Room } from "colyseus.js";
@@ -27,25 +36,45 @@
   import IconTile from "../../components/IconTile.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
   import Confetti from "../../components/Confetti.svelte";
+  import Modal from "../../components/Modal.svelte";
   import MazeArrow from "../shared/MazeArrow.svelte";
   import EscapeMazeMiniMap from "../shared/EscapeMazeMiniMap.svelte";
   import {
     DIRECTIONS,
+    TILE_WALL,
+    TILT,
+    applyTileDelta,
     directionLabel,
     formatSeconds,
     isMazeDirection,
     medalIcon,
     parseMazeLayout,
+    parseSection,
+    pieceLabel,
     prefersReducedMotion,
     runnerColor,
     teamColor,
+    tiltDirection,
+    tiltStepMs,
     type MazeDirection,
     type MazeLayout,
     type MazePhoneRecap,
     type MazeRunnerPosition,
+    type MazeSection,
     type MazeTeamMember,
     type MazeTeamPosition,
   } from "../shared/escapeMaze";
+  import {
+    installMazeAudioUnlock,
+    mazeSoundEnabled,
+    playBump,
+    playEscape,
+    playLightsOut,
+    playReveal,
+    playStep,
+    setMazeSoundEnabled,
+    unlockMazeAudio,
+  } from "../shared/escapeMazeFx";
 
   export let room: Room;
   export let me: PlayerState | undefined;
@@ -83,6 +112,16 @@
   let positionsSeen = false;
   let teamPositions: MazeTeamPosition[] = [];
 
+  // Fog round: what this runner has explored (individual), mutated in place.
+  let seenMask: Uint8Array | null = null;
+  let seenVersion = 0;
+  $: fogRound = maze?.variant === "fog";
+
+  /** "Lights out" intro banner at the start of the fog round. */
+  let lightsOutKey = 0;
+  let lightsOutVisible = false;
+  let lightsOutTimer: ReturnType<typeof setTimeout> | null = null;
+
   $: myPos = positions.find((p) => p.id === myId) ?? null;
   $: myColor = runnerColor(myPos?.color);
   $: others = positions
@@ -97,8 +136,13 @@
   let teamId = -1;
   let myDirection = "";
   let teamMembers: MazeTeamMember[] = [];
+  /** Team fog round: your quarter of the real map (map stitching). */
+  let section: MazeSection | null = null;
   $: myTeam = teamColor(teamId);
   $: myTeamPos = teamPositions.find((t) => t.teamId === teamId) ?? null;
+  $: otherTeams = teamPositions
+    .filter((t) => t.teamId !== teamId && !t.escaped)
+    .map((t) => ({ x: t.x, y: t.y, color: teamColor(t.teamId) }));
 
   // ── Escape / recap ──────────────────────────────────────────────
 
@@ -136,7 +180,7 @@
     el.animate([{ opacity: 0.4 }, { opacity: 0 }], { duration: 180, easing: "ease-out" });
   }
 
-  function showBump() {
+  function showBump(direction?: string) {
     bumpKey += 1;
     bumpVisible = true;
     if (bumpTimer) clearTimeout(bumpTimer);
@@ -146,7 +190,10 @@
       lastBumpHapticAt = now;
       errorHaptic();
     }
-    flash(gameMode === "team" ? ringEl : padEl, [
+    playBump();
+    // Tilt: stop rolling into this wall until the player tips another way.
+    if (gameMode === "individual" && effectiveMode === "tilt" && direction === tiltDir) tiltBlocked = tiltDir;
+    flash(gameMode === "team" ? ringEl : effectiveMode === "tilt" ? tiltRingEl : padEl, [
       { transform: "translateX(0)" },
       { transform: "translateX(-7px)" },
       { transform: "translateX(6px)" },
@@ -175,6 +222,7 @@
         teamId = typeof msg.teamId === "number" ? msg.teamId : -1;
         myDirection = typeof msg.direction === "string" ? msg.direction : "";
         teamMembers = Array.isArray(msg.teamMembers) ? msg.teamMembers : [];
+        section = parseSection(msg.section);
         if (teamId < 0) {
           stopShakeDetection();
         } else {
@@ -183,6 +231,7 @@
       } else {
         gameMode = "individual";
         teamId = -1;
+        section = null;
         motionBlockedMsg = "";
         stopShakeDetection();
       }
@@ -198,7 +247,26 @@
       escapeOrder = 0;
       escapeTimeMs = 0;
       recap = null;
+      section = null;
+      seenMask = maze?.variant === "fog" ? new Uint8Array(maze.width * maze.height) : null;
+      seenVersion += 1;
       subPhase = "playing";
+      // A new maze: level the tilt again (people hold the phone differently).
+      recenterTilt();
+      if (maze?.variant === "fog") showLightsOut();
+    });
+
+    listen("maze_seen", (msg) => {
+      if (!seenMask || !maze) return;
+      const reset = msg?.reset === true;
+      const fresh = applyTileDelta(seenMask, msg);
+      if (fresh.length === 0 && !reset) return;
+      seenVersion += 1;
+      // "Minimap reveals": a faint shimmer when new ground opens up.
+      if (!reset && maze) {
+        const tiles = maze.tiles;
+        playReveal(fresh.filter((t) => tiles[t] !== TILE_WALL).length);
+      }
     });
 
     listen("maze_positions", (msg) => {
@@ -214,6 +282,7 @@
           { transform: "scale(1.14)", opacity: 0.6 },
           { transform: "scale(1)", opacity: 1 },
         ], 170);
+        if (!mine.escaped) playStep();
       }
     });
 
@@ -222,6 +291,7 @@
       const before = myTeamPos;
       teamPositions = msg.teams;
       const after = teamPositions.find((t) => t.teamId === teamId);
+      if (before && after && (before.x !== after.x || before.y !== after.y) && !after.escaped) playStep();
       // V5: the ring hops your way when the runner moves in your direction.
       if (before && after && isMazeDirection(myDirection)) {
         const dx = after.x - before.x;
@@ -231,9 +301,9 @@
       }
     });
 
-    listen("maze_wall_bump", () => {
+    listen("maze_wall_bump", (msg) => {
       stopAllRepeats();
-      showBump();
+      showBump(typeof msg?.direction === "string" ? msg.direction : undefined);
     });
 
     listen("maze_you_escaped", (msg) => {
@@ -244,6 +314,7 @@
       stopShakeDetection();
       stopAllRepeats();
       successHaptic();
+      playEscape(escapeOrder);
       countUpEscapeTime();
     });
 
@@ -272,12 +343,19 @@
     // would sit on "Building the maze…" for the rest of the round. Sent after
     // the listeners above are registered.
     requestRoundState(room);
+
+    // Sounds need a gesture to start; a shaking team phone may never tap a
+    // button, so any touch anywhere unlocks them.
+    const removeUnlock = installMazeAudioUnlock();
+    return () => removeUnlock();
   });
 
   onDestroy(() => {
     stopShakeDetection();
     stopAllRepeats();
+    stopTilt();
     if (bumpTimer) clearTimeout(bumpTimer);
+    if (lightsOutTimer) clearTimeout(lightsOutTimer);
     if (countRaf) cancelAnimationFrame(countRaf);
     // C9: deregister every room.onMessage handler so stale closures don't run
     // against destroyed state across playlist games / phase remounts.
@@ -320,6 +398,7 @@
 
   function sendMove(direction: MazeDirection, fromRepeat = false) {
     if (escaped || subPhase !== "playing" || gameMode !== "individual") return;
+    if (!fromRepeat) unlockMazeAudio();
     room.send("game_input", { action: "move", direction });
     lightWedge(direction);
     // "Footsteps": a light tick per step (also vibrates on Android web).
@@ -407,6 +486,196 @@
       e.preventDefault();
       sendMove(dir);
     }
+  }
+
+  // ── Lights out (fog round intro) ────────────────────────────────
+
+  function showLightsOut() {
+    lightsOutKey += 1;
+    lightsOutVisible = true;
+    playLightsOut();
+    if (lightsOutTimer) clearTimeout(lightsOutTimer);
+    lightsOutTimer = setTimeout(() => (lightsOutVisible = false), 2800);
+  }
+
+  // ── Sound switch ────────────────────────────────────────────────
+
+  let soundOn = mazeSoundEnabled();
+  function toggleSound() {
+    soundOn = !soundOn;
+    setMazeSoundEnabled(soundOn);
+  }
+
+  // ── Controls: pad (default) or tilt ─────────────────────────────
+
+  type ControlMode = "pad" | "tilt";
+  const CONTROL_KEY = "gamma.escapeMaze.controls";
+  function loadControlMode(): ControlMode {
+    try {
+      return localStorage.getItem(CONTROL_KEY) === "tilt" ? "tilt" : "pad";
+    } catch {
+      return "pad";
+    }
+  }
+  let controlMode: ControlMode = loadControlMode();
+  let controlsOpen = false;
+  let tiltNote = "";
+  /** Tilt uses the motion permission the lobby asked for. */
+  $: tiltAllowed = me?.motionPermission === "granted";
+  $: effectiveMode = (controlMode === "tilt" && tiltAllowed ? "tilt" : "pad") as ControlMode;
+
+  function chooseMode(m: ControlMode) {
+    controlsOpen = false;
+    if (m === "tilt" && !tiltAllowed) return;
+    controlMode = m;
+    tiltNote = "";
+    unlockMazeAudio();
+    try {
+      localStorage.setItem(CONTROL_KEY, m);
+    } catch {
+      // Storage blocked: keep the choice for this session only.
+    }
+  }
+
+  // ── Tilt steering ───────────────────────────────────────────────
+  //
+  // Level = however you held the phone when tilt started (or when you hit
+  // Recenter, or a new maze began): the average of the first few readings.
+  // Tip it past TILT.engage degrees to roll that way; the further you tip,
+  // the faster you walk (one step every 300 ms → 130 ms). Hysteresis
+  // (engage 9°, release 6°) and a sticky axis stop jitter on the diagonals
+  // (escapeMaze.ts `tiltDirection`). Rolling into a wall buzzes once and
+  // stops until you change direction or level the phone (no buzz-spam).
+
+  const TILT_FULL = TILT.full;
+  const TILT_CALIBRATION_SAMPLES = 5;
+  const TILT_STALL_MS = 1200;
+
+  let tiltRingEl: HTMLElement | null = null;
+  let tiltOn = false;
+  let tiltSeen = false;
+  let tiltStalled = false;
+  let tiltNeutral: { x: number; y: number } | null = null;
+  let tiltSamples: Array<{ x: number; y: number }> = [];
+  let tiltX = 0;
+  let tiltY = 0;
+  let tiltDir: MazeDirection | null = null;
+  let tiltBlocked: MazeDirection | null = null;
+  let lastTiltSendAt = 0;
+  let tiltLoop: ReturnType<typeof setInterval> | null = null;
+  let tiltWatch: ReturnType<typeof setTimeout> | null = null;
+
+  $: tiltWanted =
+    effectiveMode === "tilt" &&
+    subPhase === "playing" &&
+    gameMode === "individual" &&
+    !watchingSolo &&
+    !escaped;
+  $: syncTilt(tiltWanted);
+
+  function syncTilt(want: boolean) {
+    if (want && !tiltOn) startTilt();
+    else if (!want && tiltOn) stopTilt();
+  }
+
+  function onOrientation(e: DeviceOrientationEvent) {
+    if (!tiltOn || e.beta === null || e.gamma === null) return;
+    tiltSeen = true;
+    tiltStalled = false;
+    // Portrait: gamma = tip left/right, beta = tip the top towards/away.
+    const reading = { x: e.gamma, y: e.beta };
+    if (!tiltNeutral) {
+      tiltSamples = [...tiltSamples, reading];
+      if (tiltSamples.length >= TILT_CALIBRATION_SAMPLES) {
+        tiltNeutral = {
+          x: tiltSamples.reduce((sum, r) => sum + r.x, 0) / tiltSamples.length,
+          y: tiltSamples.reduce((sum, r) => sum + r.y, 0) / tiltSamples.length,
+        };
+      }
+      tiltX = 0;
+      tiltY = 0;
+      return;
+    }
+    tiltX = reading.x - tiltNeutral.x;
+    tiltY = reading.y - tiltNeutral.y;
+  }
+
+  function tiltTick() {
+    if (!tiltOn || !tiltNeutral) return;
+    const dir = tiltDirection(tiltX, tiltY, tiltDir);
+    if (dir !== tiltDir) {
+      tiltDir = dir;
+      tiltBlocked = null;
+      lastTiltSendAt = 0;
+    }
+    if (!dir || dir === tiltBlocked) return;
+    const every = tiltStepMs(dir === "left" || dir === "right" ? tiltX : tiltY);
+    const now = performance.now();
+    if (now - lastTiltSendAt >= every) {
+      lastTiltSendAt = now;
+      sendMove(dir, true);
+    }
+  }
+
+  function startTilt() {
+    if (typeof window === "undefined") return;
+    stopTilt();
+    tiltOn = true;
+    tiltSeen = false;
+    tiltStalled = false;
+    recenterTilt();
+    window.addEventListener("deviceorientation", onOrientation);
+    tiltLoop = setInterval(tiltTick, 40);
+    tiltWatch = setTimeout(() => {
+      if (!tiltSeen) tiltStalled = true;
+    }, TILT_STALL_MS);
+  }
+
+  function stopTilt() {
+    tiltOn = false;
+    if (typeof window !== "undefined") window.removeEventListener("deviceorientation", onOrientation);
+    if (tiltLoop) clearInterval(tiltLoop);
+    tiltLoop = null;
+    if (tiltWatch) clearTimeout(tiltWatch);
+    tiltWatch = null;
+    tiltX = 0;
+    tiltY = 0;
+    tiltDir = null;
+  }
+
+  /** Take the way the phone is held now as level. */
+  function recenterTilt() {
+    tiltNeutral = null;
+    tiltSamples = [];
+    tiltX = 0;
+    tiltY = 0;
+    tiltDir = null;
+    tiltBlocked = null;
+  }
+
+  type PermissionApi = { requestPermission?: () => Promise<string> };
+
+  /** iOS needs the orientation permission asked from a tap in this page session. */
+  async function enableTilt() {
+    unlockMazeAudio();
+    const orientation = (typeof DeviceOrientationEvent !== "undefined" ? DeviceOrientationEvent : undefined) as unknown as PermissionApi | undefined;
+    const motion = (typeof DeviceMotionEvent !== "undefined" ? DeviceMotionEvent : undefined) as unknown as PermissionApi | undefined;
+    const api = typeof orientation?.requestPermission === "function"
+      ? orientation
+      : typeof motion?.requestPermission === "function" ? motion : null;
+    if (api?.requestPermission) {
+      try {
+        if ((await api.requestPermission()) === "granted") {
+          markMotionPermissionGranted();
+          startTilt();
+          return;
+        }
+      } catch {
+        // Denied: fall through to the pad.
+      }
+    }
+    chooseMode("pad");
+    tiltNote = "Tilt isn't available on this phone, so you're on the pad.";
   }
 
   // ── Shake detection (team mode) ─────────────────────────────────
@@ -588,19 +857,84 @@
         <span class="you-disc" bind:this={youDiscEl} style="--you:{myColor.fill}">
           <PlayerIcon player={me} size={30} />
         </span>
-        <span class="flex flex-col leading-tight">
+        <span class="flex flex-col leading-tight min-w-0">
           <span class="text-base font-black text-app-primary">You</span>
-          <span class="text-xs font-semibold text-app-muted">{myPos ? myColor.name : "…"} runner</span>
+          <span class="text-xs font-semibold text-app-muted truncate">{myPos ? myColor.name : "…"} runner</span>
         </span>
       </div>
       <span class="chip" title="Escaped so far"><Icon name="flag" class="chip-icon" />{finishCount}{runnerCount ? `/${runnerCount}` : ""}</span>
       <span class="timer font-mono {timeLeftSecs < 10 ? 'text-red-400' : 'text-app-primary'}" aria-label="Seconds left">{timeLeftSecs}</span>
+      <button
+        type="button"
+        class="icon-btn"
+        aria-label="Controls and sound: {effectiveMode === 'tilt' ? 'tilt' : 'pad'}, sound {soundOn ? 'on' : 'off'}"
+        on:click={() => (controlsOpen = true)}
+        data-testid="maze-controls-btn"
+      >
+        <Icon name={effectiveMode === "tilt" ? "motion" : "dpad"} size="1.35rem" />
+      </button>
     </div>
 
     <div class="map-slot">
-      <EscapeMazeMiniMap {maze} me={myPos} meColor={myColor} {others} />
+      <EscapeMazeMiniMap {maze} me={myPos} meColor={myColor} {others} seen={seenMask} {seenVersion} />
+      {#if fogRound}
+        <span class="fog-chip" data-testid="maze-fog-chip"><Icon name="torch" size="1rem" /> Lights out</span>
+      {/if}
+      {#if lightsOutVisible}
+        {#key lightsOutKey}
+          <div class="lights-out animate-pop-in" role="status" data-testid="maze-lights-out">
+            <Icon name="torch" size="2rem" />
+            <span class="display-title">Lights out!</span>
+            <span class="text-sm">Final round: you only see where you've been. The flag still glows.</span>
+          </div>
+        {/key}
+      {/if}
     </div>
 
+    {#if effectiveMode === "tilt"}
+      <div class="tilt" role="group" aria-label="Tilt steering" data-testid="maze-tilt-panel">
+        <div class="tilt-ring" class:live={tiltOn && tiltSeen && !!tiltNeutral} bind:this={tiltRingEl}>
+          {#each DIRECTIONS as dir}
+            <span class="tilt-arrow tilt-arrow-{dir}" class:on={tiltDir === dir && tiltBlocked !== dir} aria-hidden="true">
+              <MazeArrow direction={dir} size="1.9rem" fill="#5ee07e" outline="#14532d" />
+            </span>
+          {/each}
+          <span class="tilt-cross" aria-hidden="true"></span>
+          <span
+            class="tilt-dot"
+            style="transform: translate({Math.max(-1, Math.min(1, tiltX / TILT_FULL)) * 2.6}rem, {Math.max(-1, Math.min(1, tiltY / TILT_FULL)) * 2.6}rem); --you:{myColor.fill}"
+            data-testid="maze-tilt-dot"
+          ></span>
+        </div>
+        {#if tiltStalled}
+          <p class="text-sm text-app-muted text-center">No tilt readings yet.</p>
+          <div class="flex flex-wrap justify-center gap-2">
+            <button type="button" class="btn btn-primary" on:click={enableTilt} data-testid="maze-enable-tilt">
+              <Icon name="motion" size="1.2rem" mono /> Tap to enable tilt
+            </button>
+            <button type="button" class="btn btn-ghost" on:click={() => chooseMode("pad")} data-testid="maze-use-pad">
+              <Icon name="dpad" size="1.2rem" /> Use the pad
+            </button>
+          </div>
+        {:else}
+          <p class="text-sm text-app-muted text-center" data-testid="maze-tilt-status">
+            {!tiltSeen || !tiltNeutral ? "Hold your phone how you like…" : tiltBlocked ? "Wall! Tip another way" : "Tip your phone to roll · tip further to go faster"}
+          </p>
+          <button type="button" class="btn btn-secondary" on:click={recenterTilt} data-testid="maze-recenter">
+            <Icon name="refresh" size="1.2rem" /> Recenter
+          </button>
+        {/if}
+        {#if bumpVisible}
+          <div class="toast-wrap">
+            {#key bumpKey}
+              <div class="bump-toast animate-pop-in" role="status" data-testid="maze-wall-bump">
+                <Icon name="strike" size="1.1rem" /> Wall!
+              </div>
+            {/key}
+          </div>
+        {/if}
+      </div>
+    {:else}
     <div
       class="pad"
       bind:this={padEl}
@@ -642,7 +976,11 @@
           {/key}
         </div>
       {/if}
+      {#if tiltNote}
+        <p class="pad-note" role="status">{tiltNote}</p>
+      {/if}
     </div>
+    {/if}
   </div>
 
 {:else if subPhase === "playing" && gameMode === "team"}
@@ -655,9 +993,46 @@
       </span>
       <span class="flex-1"></span>
       <span class="timer font-mono {timeLeftSecs < 10 ? 'text-red-400' : 'text-app-primary'}" aria-label="Seconds left">{timeLeftSecs}</span>
+      <button
+        type="button"
+        class="icon-btn"
+        aria-pressed={soundOn}
+        aria-label={soundOn ? "Sound on" : "Sound off"}
+        on:click={toggleSound}
+        data-testid="maze-sound-toggle"
+      >
+        <Icon name={soundOn ? "speaker" : "speaker-off"} size="1.3rem" />
+      </button>
     </div>
 
-    <div class="flex-1 flex flex-col items-center justify-center gap-4 relative">
+    {#if section}
+      <!-- Team fog round: your quarter of the real map (map stitching). -->
+      <div class="piece" data-testid="maze-map-piece">
+        <div class="piece-head">
+          <span class="locator" aria-hidden="true">
+            {#each ["top-left", "top-right", "bottom-left", "bottom-right"] as q}
+              <i class:on={section.piece === q}></i>
+            {/each}
+          </span>
+          <span class="text-sm font-bold text-app-primary">Your map piece: {pieceLabel(section.piece)}</span>
+        </div>
+        <p class="text-xs text-app-muted">The TV only shows where teams have been. Teammates hold the other pieces: talk it through.</p>
+        <div class="piece-map">
+          <EscapeMazeMiniMap {maze} me={myTeamPos} meColor={myTeam} others={otherTeams} {section} testId="maze-map-piece-map" />
+          {#if lightsOutVisible}
+            {#key lightsOutKey}
+              <div class="lights-out animate-pop-in" role="status" data-testid="maze-lights-out">
+                <Icon name="torch" size="2rem" />
+                <span class="display-title">Lights out!</span>
+                <span class="text-sm">Final round: you hold one piece of the map.</span>
+              </div>
+            {/key}
+          {/if}
+        </div>
+      </div>
+    {/if}
+
+    <div class="flex-1 flex flex-col items-center justify-center gap-4 relative" class:compact={!!section}>
       <div class="ring" bind:this={ringEl} style="--team:{myTeam.fill}" data-testid="maze-team-direction">
         <MazeArrow direction={myDirection} size="4.75rem" fill={myTeam.fill} outline="#14101f" label={`Your direction: ${directionLabel(myDirection)}`} />
       </div>
@@ -712,7 +1087,7 @@
 
     <div class="panel w-full p-3">
       <p class="eyebrow mb-2">Your team</p>
-      <ul class="space-y-1">
+      <ul class={section ? "grid grid-cols-2 gap-x-3 gap-y-1" : "space-y-1"}>
         {#each teamMembers as member (member.id)}
           <li class="flex items-center gap-2 text-sm {member.id === myId ? 'font-bold text-app-primary' : 'text-app-secondary'}">
             <MazeArrow direction={member.direction} size="1.15rem" fill={myTeam.fill} outline="#14101f" />
@@ -726,6 +1101,44 @@
 {/if}
 </div>
 
+{#if controlsOpen}
+  <Modal title="Controls & sound" description="How you steer your runner." testId="maze-controls-sheet" on:close={() => (controlsOpen = false)}>
+    <div class="grid gap-2">
+      <button
+        type="button"
+        class="btn btn-block {effectiveMode === 'pad' ? 'btn-primary' : 'btn-secondary'}"
+        aria-pressed={effectiveMode === "pad"}
+        on:click={() => chooseMode("pad")}
+        data-testid="maze-mode-pad"
+      >
+        <Icon name="dpad" size="1.2rem" mono={effectiveMode === "pad"} /> Pad: tap or hold a side
+      </button>
+      <button
+        type="button"
+        class="btn btn-block {effectiveMode === 'tilt' ? 'btn-primary' : 'btn-secondary'}"
+        aria-pressed={effectiveMode === "tilt"}
+        disabled={!tiltAllowed}
+        on:click={() => chooseMode("tilt")}
+        data-testid="maze-mode-tilt"
+      >
+        <Icon name="motion" size="1.2rem" mono={effectiveMode === "tilt"} /> Tilt your phone to roll
+      </button>
+      {#if !tiltAllowed}
+        <p class="text-xs text-app-muted">Tilt needs motion turned on in the lobby.</p>
+      {/if}
+      <button
+        type="button"
+        class="btn btn-block btn-ghost mt-2"
+        aria-pressed={soundOn}
+        on:click={toggleSound}
+        data-testid="maze-sound-toggle"
+      >
+        <Icon name={soundOn ? "speaker" : "speaker-off"} size="1.2rem" /> {soundOn ? "Sound on" : "Sound off"}
+      </button>
+    </div>
+  </Modal>
+{/if}
+
 <style>
   .maze-phone {
     min-height: 0;
@@ -734,7 +1147,7 @@
   .hud {
     display: flex;
     align-items: center;
-    gap: 0.75rem;
+    gap: 0.6rem;
     min-height: 3.25rem;
   }
   .you {
@@ -767,8 +1180,160 @@
   }
 
   .map-slot {
+    position: relative;
     flex: none;
     height: clamp(170px, 31vh, 290px);
+  }
+  .fog-chip {
+    position: absolute;
+    top: 0.5rem;
+    left: 0.5rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.2rem 0.55rem;
+    border-radius: 9999px;
+    font-size: 0.75rem;
+    font-weight: 800;
+    color: #f4f1ff;
+    background: rgba(10, 12, 22, 0.72);
+    box-shadow: inset 0 0 0 1px rgba(255, 216, 77, 0.45);
+    pointer-events: none;
+  }
+  /* Fog round intro, over the map (the map is dark in both themes). */
+  .lights-out {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    padding: 1rem;
+    text-align: center;
+    color: #f4f1ff;
+    border-radius: 1rem;
+    background: radial-gradient(circle at 50% 45%, rgba(255, 216, 77, 0.16), rgba(6, 9, 18, 0.9) 70%);
+    pointer-events: none;
+  }
+  .lights-out .display-title {
+    font-size: 2.2rem;
+    line-height: 1;
+    color: #ffd84d;
+  }
+
+  /* ── Tilt steering ── */
+  .tilt {
+    position: relative;
+    flex: 1;
+    min-height: 13rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    padding: 0.75rem;
+    border-radius: 1.25rem;
+    background: var(--bg-surface);
+    box-shadow: inset 0 0 0 1px var(--border-default);
+  }
+  .tilt-ring {
+    position: relative;
+    width: 9rem;
+    height: 9rem;
+    flex: none;
+    border-radius: 9999px;
+    background: radial-gradient(circle, color-mix(in srgb, var(--game-accent) 12%, var(--bg-surface-alt)) 0 55%, var(--bg-surface-alt) 56%);
+    box-shadow: inset 0 0 0 2px var(--border-default);
+    transition: box-shadow 200ms ease;
+  }
+  .tilt-ring.live {
+    box-shadow: inset 0 0 0 2px var(--game-accent);
+  }
+  .tilt-cross {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 1.6rem;
+    height: 1.6rem;
+    transform: translate(-50%, -50%);
+    border-radius: 9999px;
+    box-shadow: inset 0 0 0 2px var(--border-strong);
+  }
+  .tilt-dot {
+    position: absolute;
+    left: calc(50% - 0.8rem);
+    top: calc(50% - 0.8rem);
+    width: 1.6rem;
+    height: 1.6rem;
+    border-radius: 9999px;
+    background: var(--you);
+    box-shadow: 0 0 0 3px #ffffff, 0 4px 10px rgba(0, 0, 0, 0.3);
+    transition: transform 90ms linear;
+  }
+  .tilt-arrow {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    opacity: 0.35;
+    transition: opacity 120ms ease, transform 120ms ease;
+  }
+  .tilt-arrow.on {
+    opacity: 1;
+  }
+  .tilt-arrow-up { top: -0.4rem; left: 50%; transform: translate(-50%, -50%); }
+  .tilt-arrow-down { bottom: -0.4rem; left: 50%; transform: translate(-50%, 50%); }
+  .tilt-arrow-left { left: -0.4rem; top: 50%; transform: translate(-50%, -50%); }
+  .tilt-arrow-right { right: -0.4rem; top: 50%; transform: translate(50%, -50%); }
+  .pad-note {
+    position: absolute;
+    left: 0.75rem;
+    right: 0.75rem;
+    bottom: 0.5rem;
+    text-align: center;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    pointer-events: none;
+  }
+
+  /* ── Team fog round: map piece ── */
+  .piece {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    flex: none;
+  }
+  .piece-head {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .piece-map {
+    position: relative;
+    height: clamp(130px, 22vh, 210px);
+  }
+  .locator {
+    display: grid;
+    grid-template-columns: repeat(2, 0.6rem);
+    gap: 2px;
+  }
+  .locator i {
+    width: 0.6rem;
+    height: 0.6rem;
+    border-radius: 2px;
+    background: var(--bg-surface-alt);
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+  }
+  .locator i.on {
+    background: var(--game-accent);
+    box-shadow: none;
+  }
+  .compact .ring {
+    width: 6.5rem;
+    height: 6.5rem;
+  }
+  .compact {
+    gap: 0.6rem;
   }
 
   /* ── Wedge pad ── */
@@ -914,5 +1479,6 @@
 
   @media (prefers-reduced-motion: reduce) {
     .meter span { transition: none; }
+    .tilt-dot, .tilt-arrow, .tilt-ring { transition: none; }
   }
 </style>

@@ -11,18 +11,22 @@
    *   roles       patient, doctor and nurse cards flip in; bystanders below
    *   preview     the phase and its prompt, built on the earlier winners
    *   submission  the prompt, timer, who's in, and a phase-specific aside
-   *   voting      anonymous entries in a seeded order (no names), who voted
+   *   voting      anonymous entries in a seeded order (no names), who voted;
+   *               a card whose writer left for good shrinks, greys and
+   *               drops out, and the rest slide into its place
    *   drumroll    face-down cards jiggle over a heartbeat
    *   result      the winning card flips over, confetti, "+points", the
    *               line it adds to the chart, top-3 vote bars
    *   recap       the whole story on a clipboard, a line at a time
    *
    * Server messages listened: ms_intro, ms_role_phase, ms_roles_assigned,
-   * ms_phase_preview, ms_submission_phase, ms_voting_phase, ms_progress,
-   * ms_results_pending, ms_phase_result, ms_round_recap, round_skipped
+   * ms_phase_preview, ms_submission_phase, ms_voting_phase, ms_entry_removed,
+   * ms_progress, ms_results_pending, ms_phase_result, ms_round_recap,
+   * round_skipped
    */
   import { onMount, onDestroy } from "svelte";
   import { flip } from "svelte/animate";
+  import { fade } from "svelte/transition";
   import type { Room } from "colyseus.js";
   import type { RoomState, PlayerState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
@@ -47,6 +51,7 @@
     elapsedMs,
     phaseBoostCopy,
     phasePrompt,
+    prefersReducedMotion,
     roleHolder,
     storyCast,
     storyLine,
@@ -102,6 +107,9 @@
   let procedureActions: string[] = [];
   let votingSubmissions: StoryEntry[] = [];
   let pendingCount = 0;
+  /** Shown in place of the vote subtitle for a few seconds after a card leaves. */
+  let withdrawnNotice = "";
+  let withdrawnTimer: ReturnType<typeof setTimeout> | null = null;
 
   // ── Phase result ────────────────────────────────────────────────────
   let phaseResults: PhaseResult[] = [];
@@ -151,6 +159,26 @@
   function startTimer(data: Timed) {
     timerTotal = Math.max(1, data.durationMs / 1000);
     ticker.start(data.serverTimestamp, data.durationMs);
+  }
+
+  function clearWithdrawnNotice() {
+    withdrawnNotice = "";
+    if (withdrawnTimer) {
+      clearTimeout(withdrawnTimer);
+      withdrawnTimer = null;
+    }
+  }
+
+  /** A withdrawn card: it shrinks, tips and greys out (a fade under reduced motion). */
+  function withdraw(node: Element, { duration = 480 }: { duration?: number } = {}) {
+    if (prefersReducedMotion()) return fade(node, { duration: 200 });
+    return {
+      duration,
+      css: (t: number) => {
+        const u = 1 - t;
+        return `opacity: ${Math.min(1, t * 1.6)}; transform: scale(${0.78 + 0.22 * t}) rotate(${-5 * u}deg); filter: grayscale(${u});`;
+      },
+    };
   }
 
   function stopTimers() {
@@ -228,9 +256,33 @@
     subPhase = "voting";
     currentPhase = data.phase;
     votingSubmissions = data.submissions;
+    clearWithdrawnNotice();
     progress = null;
     applyStory(data);
     startTimer(data);
+  }
+
+  /**
+   * An author left for good mid-vote: their card leaves the grid now (the
+   * rest slide over). `removedIds` covers a card still keyed by the writer's
+   * pre-refresh id. During the drumroll the face-down fan loses a card.
+   */
+  function onEntryRemoved(data: { phase?: GamePhase; stage?: string; removedId?: string; removedIds?: string[]; entryCount?: number } = {}) {
+    if (data.phase !== currentPhase) return;
+    if (subPhase === "results_pending") {
+      if (typeof data.entryCount === "number") pendingCount = Math.max(1, data.entryCount);
+      return;
+    }
+    if (subPhase !== "voting") return;
+    const gone = new Set([...(data.removedIds ?? []), ...(data.removedId ? [data.removedId] : [])]);
+    if (!votingSubmissions.some((s) => gone.has(s.playerId))) return;
+    votingSubmissions = votingSubmissions.filter((s) => !gone.has(s.playerId));
+    withdrawnNotice = "An entry was withdrawn: its writer left";
+    if (withdrawnTimer) clearTimeout(withdrawnTimer);
+    withdrawnTimer = setTimeout(() => {
+      withdrawnNotice = "";
+      withdrawnTimer = null;
+    }, 4_000);
   }
 
   function onProgress(data: Progress) {
@@ -240,6 +292,7 @@
   function onResultsPending(data: StoryPayload & Timed & { phase: GamePhase; entryCount?: number }) {
     subPhase = "results_pending";
     currentPhase = data.phase;
+    clearWithdrawnNotice();
     pendingCount = Math.max(1, data.entryCount ?? votingSubmissions.length);
     progress = null;
     applyStory(data);
@@ -381,6 +434,7 @@
       room.onMessage("ms_phase_preview", onPhasePreview),
       room.onMessage("ms_submission_phase", onSubmissionPhase),
       room.onMessage("ms_voting_phase", onVotingPhase),
+      room.onMessage("ms_entry_removed", onEntryRemoved),
       room.onMessage("ms_progress", onProgress),
       room.onMessage("ms_results_pending", onResultsPending),
       room.onMessage("ms_phase_result", onPhaseResult),
@@ -391,6 +445,7 @@
 
   onDestroy(() => {
     stopTimers();
+    clearWithdrawnNotice();
     removeAudioUnlock?.();
     for (const unsub of unsubs) unsub();
     unsubs = [];
@@ -582,14 +637,27 @@
           <MedicalStoryGlyph glyph={meta.glyph} tile size="clamp(3rem, 9vh, 4.25rem)" />
           <div class="min-w-0 flex-1">
             <h2 class="text-[clamp(1.5rem,4.6vh,2.25rem)] font-black text-app-primary">Vote: {meta.label}</h2>
-            <p class="text-[clamp(0.8rem,2vh,1rem)] font-semibold uppercase tracking-widest text-app-muted">{boostCopy || "Pick your favourite on your phone"}</p>
+            {#if withdrawnNotice}
+              <p class="ms-tv-withdrawn animate-pop-in" role="status" data-testid="ms-tv-withdrawn">
+                <Icon name="walk" size="1.1em" /> {withdrawnNotice}
+              </p>
+            {:else}
+              <p class="text-[clamp(0.8rem,2vh,1rem)] font-semibold uppercase tracking-widest text-app-muted">{boostCopy || "Pick your favourite on your phone"}</p>
+            {/if}
           </div>
           <p class="ms-tv-clock" class:hot={secs <= 10}>{Math.ceil(secs)}</p>
         </div>
 
-        <div class="grid w-full min-h-0 {votingCompact ? 'grid-cols-3 gap-[1.2vh]' : 'grid-cols-2 gap-[1.8vh]'}">
+        <div class="relative grid w-full min-h-0 {votingCompact ? 'grid-cols-3 gap-[1.2vh]' : 'grid-cols-2 gap-[1.8vh]'}" data-testid="ms-tv-vote-grid">
           {#each votingSubmissions as sub, i (sub.playerId)}
-            <div class="ms-entry-card ms-rise {votingCompact ? 'compact' : ''}" style="animation-delay: {i * 60}ms" data-testid="ms-tv-vote-card">
+            <div
+              class="ms-entry-card ms-rise {votingCompact ? 'compact' : ''}"
+              style="animation-delay: {i * 60}ms"
+              data-testid="ms-tv-vote-card"
+              data-entry={sub.playerId}
+              animate:flip={{ duration: 420 }}
+              out:withdraw
+            >
               <p class="ms-entry-text">“{sub.text}”</p>
               {#if sub.bodyPart || sub.action || (sub.tests && sub.tests.length > 0)}
                 <p class="mt-[0.6vh] flex items-center gap-1.5 truncate text-[clamp(0.75rem,1.9vh,0.95rem)] text-app-muted">
@@ -615,7 +683,7 @@
       <div class="flex flex-col items-center gap-[3vh] text-center" data-testid="ms-tv-pending">
         <div class="ms-fan" aria-hidden="true">
           {#each fanCards as card (card.i)}
-            <span class="ms-fan-slot" style="--a:{card.angle}deg">
+            <span class="ms-fan-slot" style="--a:{card.angle}deg" out:fade={{ duration: 300 }}>
               <span class="ms-fan-card" style="animation-delay: {card.i * 80}ms"></span>
             </span>
           {/each}
@@ -843,6 +911,15 @@
     text-align: left;
   }
   .ms-entry-card.compact { padding: 1.2vh 1rem; }
+  .ms-tv-withdrawn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45em;
+    font-size: clamp(0.8rem, 2vh, 1rem);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--text-secondary);
+  }
   .ms-entry-text {
     font-size: clamp(1rem, 2.7vh, 1.35rem);
     font-weight: 800;
@@ -869,6 +946,8 @@
     margin: 0 -0.9vh;
     transform: rotate(var(--a)) translateY(calc(var(--a) * var(--a) / 18 * 0.1vh));
     transform-origin: 50% 140%;
+    /* A withdrawn card closes the fan up smoothly. */
+    transition: transform 350ms ease;
   }
   .ms-fan-card {
     display: block;

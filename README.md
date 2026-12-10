@@ -177,6 +177,7 @@ gamma/
 | `make test` | Unit tests + E2E tests |
 | `make test-unit` | Server Vitest tests only |
 | `make test-e2e` | Playwright E2E tests |
+| `make test-playthrough` | Play every game to the end in headless browsers (~90 min; [e2e/playthrough](e2e/playthrough/README.md)) |
 | `make test-coverage` | Server unit tests with coverage report |
 | `make tts-api-test` | Build and test the Go TTS API |
 | `make tts-worker-check` | Syntax-check the Python TTS worker |
@@ -275,6 +276,9 @@ make test-coverage
 
 # E2E tests (starts server + client automatically)
 make test-e2e
+
+# Every game played to the end (slow, ~90 min; one game: npm run test:playthrough -- -g "tap-speed$")
+make test-playthrough
 
 # All tests
 make test

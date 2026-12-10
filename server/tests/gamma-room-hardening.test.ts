@@ -262,6 +262,25 @@ describe("SRV-17 / GX-04 / GX-09: game selection config", () => {
     expect(room.state.gameConfig.roundCount).toBe(3);
   });
 
+  it("keeps a rounds/time change the host makes while the game module loads", async () => {
+    let finishLoad!: (cls: typeof FakeGame) => void;
+    loadGameMock.mockReturnValueOnce(new Promise((resolve) => { finishLoad = resolve; }));
+    const { room, handlers, join } = createRoom();
+    const host = join("host", "Host", KEY_A);
+    const selecting = handlers.get("select_game")!(host, { gameId: "registry-10-grid-tap-colors" });
+    handlers.get("update_config")!(host, { roundCount: 1, timeLimitSecs: 30 });
+    finishLoad(FakeGame);
+    await selecting;
+    // Clamped to the game's bounds (2–5), not reset to its default of 3.
+    expect(room.state.gameConfig.roundCount).toBe(2);
+    expect(room.state.gameConfig.timeLimitSecs).toBe(30);
+    // A later selection with no edits during the load applies the defaults again.
+    room.controlRateMap.clear();
+    await handlers.get("select_game")!(host, { gameId: "registry-10-grid-tap-colors" });
+    expect(room.state.gameConfig.roundCount).toBe(3);
+    expect(room.state.gameConfig.timeLimitSecs).toBe(60);
+  });
+
   it("clamps round count to the selected game's bounds", async () => {
     const { room, handlers, join } = createRoom();
     const host = join("host", "Host", KEY_A);

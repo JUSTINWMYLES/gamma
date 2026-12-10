@@ -39,7 +39,7 @@ import {
   type Role,
   type Submission,
 } from "../src/games/registry-43-medical-story/medicalStoryLogic";
-import MedicalStoryGame from "../src/games/registry-43-medical-story";
+import MedicalStoryGame, { ENTRY_WITHDRAWN_REVOTE } from "../src/games/registry-43-medical-story";
 
 // ── PHASES ──────────────────────────────────────────────────────────────────
 
@@ -1377,7 +1377,7 @@ describe("MedicalStoryGame story, pacing and feedback", () => {
       expect(lastAck()).toEqual({ targetPlayerId: "p2", reason: "You can't vote for your own entry." });
 
       game.onPlayerDropped("p2");
-      expect(lastAck()).toEqual({ targetPlayerId: null, removedId: "p2", reason: "The player you voted for left. Vote again." });
+      expect(lastAck()).toEqual({ targetPlayerId: null, removedId: "p2", reason: ENTRY_WITHDRAWN_REVOTE });
       expect(game.round.votedPlayers.has("p3")).toBe(false);
 
       game.handleInput(p3, { action: "ms_vote", targetPlayerId: "p2" });
@@ -1392,6 +1392,176 @@ describe("MedicalStoryGame story, pacing and feedback", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  /** A live vote on `ids`' entries, published like the real phase so resyncs see it. */
+  function openVote(game: any, ids: string[], phase = "complaint") {
+    bareRound(game, phase);
+    for (const id of ids) {
+      game.round.submissions.set(id, { playerId: id, text: `${id} hurts`, bodyPart: "nose" });
+      game.round.submittedPlayers.add(id);
+    }
+    game._publish("ms_voting_phase", {
+      phase,
+      submissions: ids.map((id) => ({ playerId: id, text: `${id} hurts`, bodyPart: "nose" })),
+      durationMs: 20_000,
+      serverTimestamp: Date.now(),
+    });
+    return game._waitForVotes(ids);
+  }
+
+  it("withdraws a departed author's entry from every ballot mid-vote (TV included)", async () => {
+    vi.useFakeTimers();
+    try {
+      const ids = ["p1", "p2", "p3", "p4"];
+      const room = createRoom(ids, { tvIds: ["tv"] });
+      const game = new MedicalStoryGame(room) as any;
+      const wait = openVote(game, ids);
+      game.handleInput(clientOf(room, "p3"), { action: "ms_vote", targetPlayerId: "p2" });
+      game.handleInput(clientOf(room, "p1"), { action: "ms_vote", targetPlayerId: "p4" });
+
+      game.onPlayerDropped("p2");
+
+      // One broadcast reaches every phone and the TV, at once.
+      const removed = broadcasts(room).filter((m) => m.type === "ms_entry_removed");
+      expect(removed).toHaveLength(1);
+      expect(removed[0].payload).toEqual({
+        phase: "complaint",
+        stage: "vote",
+        removedId: "p2",
+        removedIds: ["p2"],
+        entryCount: 3,
+        submissions: ["p1", "p3", "p4"].map((id) => ({ playerId: id, text: `${id} hurts`, bodyPart: "nose" })),
+      });
+      // Only the voter who had picked it is asked to vote again; p1's vote stands.
+      expect(sent(clientOf(room, "p3")).filter((m) => m.type === "ms_vote_ack").at(-1)?.payload)
+        .toEqual({ targetPlayerId: null, removedId: "p2", reason: ENTRY_WITHDRAWN_REVOTE });
+      expect(sent(clientOf(room, "p1")).filter((m) => m.type === "ms_vote_ack")).toHaveLength(1);
+      expect(game.round.phaseVotes.get("p1")).toBe("p4");
+      expect(game.round.votedPlayers.has("p3")).toBe(false);
+      // The removal goes out before the re-vote ask and the progress update.
+      const order = [...room.broadcast.mock.invocationCallOrder];
+      const removedAt = order[room.broadcast.mock.calls.findIndex(([type]: [string]) => type === "ms_entry_removed")];
+      expect(clientOf(room, "p3").send.mock.invocationCallOrder.at(-1)).toBeGreaterThan(removedAt);
+      expect(broadcasts(room).at(-1)?.type).toBe("ms_progress");
+
+      // A TV (or phone) that resyncs now never sees the withdrawn card.
+      const tv = clientOf(room, "tv");
+      game.sendRoundStateSync(tv);
+      const synced = sent(tv).find((m) => m.type === "ms_voting_phase")?.payload;
+      expect(synced.submissions.map((s: { playerId: string }) => s.playerId)).toEqual(["p1", "p3", "p4"]);
+
+      // p3 votes again; everyone left is in, so voting closes early.
+      game.handleInput(clientOf(room, "p3"), { action: "ms_vote", targetPlayerId: "p1" });
+      game.handleInput(clientOf(room, "p4"), { action: "ms_vote", targetPlayerId: "p3" });
+      await wait;
+      expect(game.votingResolve).toBeNull();
+      game.teardown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("withdraws a refreshed author's entry under every id the ballots hold", () => {
+    vi.useFakeTimers();
+    try {
+      const ids = ["p1", "p2", "p3"];
+      const room = createRoom(ids);
+      const game = new MedicalStoryGame(room) as any;
+      void openVote(game, ids);
+      game.onPlayerReconnected("p2", "p2b", clientOf(room, "p2"));
+      game.onPlayerDropped("p2b");
+      const removed = broadcasts(room).find((m) => m.type === "ms_entry_removed")?.payload;
+      expect(removed.removedId).toBe("p2b");
+      // Phones that never saw the refresh still hold "p2".
+      expect(removed.removedIds).toEqual(["p2b", "p2"]);
+      expect(removed.submissions.map((s: { playerId: string }) => s.playerId)).toEqual(["p1", "p3"]);
+      game.teardown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the entry in the vote when its author reconnects before voting ends", async () => {
+    vi.useFakeTimers();
+    try {
+      const ids = ["p1", "p2", "p3"];
+      const room = createRoom(ids);
+      const game = new MedicalStoryGame(room) as any;
+      const wait = openVote(game, ids);
+      game.handleInput(clientOf(room, "p1"), { action: "ms_vote", targetPlayerId: "p2" });
+
+      // The author's phone drops off (screen lock, refresh, tunnel)…
+      const author = room.state.players.get("p2");
+      author.isConnected = false;
+      author.disconnectedAt = Date.now();
+      vi.advanceTimersByTime(5_000);
+      // …and is back inside the reconnect grace under a new session id.
+      room.state.players.delete("p2");
+      author.id = "p2b";
+      author.isConnected = true;
+      author.disconnectedAt = 0;
+      room.state.players.set("p2b", author);
+      game.onPlayerReconnected("p2", "p2b", clientOf(room, "p2"));
+
+      // Nothing was withdrawn: the card never left, and the vote for it stands.
+      expect(broadcasts(room).some((m) => m.type === "ms_entry_removed")).toBe(false);
+      expect(game.round.submissions.has("p2b")).toBe(true);
+      expect(game.round.phaseVotes.get("p1")).toBe("p2b");
+      expect(game.lastSync.payload.submissions.map((s: { playerId: string }) => s.playerId)).toEqual(["p1", "p2b", "p3"]);
+      // A phone still holding the old id votes for it, and it counts.
+      game.handleInput(clientOf(room, "p3"), { action: "ms_vote", targetPlayerId: "p2" });
+      expect(game.round.phaseVotes.get("p3")).toBe("p2b");
+      const p2b = { sessionId: "p2b", send: vi.fn() };
+      room.clients.push(p2b);
+      game.handleInput(p2b, { action: "ms_vote", targetPlayerId: "p1" });
+      await wait;
+      game.teardown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never brings a withdrawn entry back", () => {
+    vi.useFakeTimers();
+    try {
+      const ids = ["p1", "p2", "p3"];
+      const room = createRoom(ids);
+      const game = new MedicalStoryGame(room) as any;
+      void openVote(game, ids);
+      game.onPlayerDropped("p2");
+      // The room can't re-admit a dropped player mid-game; even if a late
+      // reconnect reached the game, the entry stays withdrawn.
+      game.onPlayerReconnected("p2", "p2c", clientOf(room, "p2"));
+      expect(game.round.submissions.has("p2")).toBe(false);
+      expect(game.round.submissions.has("p2c")).toBe(false);
+      expect(game.lastSync.payload.submissions.map((s: { playerId: string }) => s.playerId)).toEqual(["p1", "p3"]);
+      game.handleInput(clientOf(room, "p1"), { action: "ms_vote", targetPlayerId: "p2c" });
+      expect(sent(clientOf(room, "p1")).filter((m) => m.type === "ms_vote_ack").at(-1)?.payload.reason)
+        .toBe("That entry is no longer in the vote.");
+      game.teardown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops a withdrawn card from the drumroll count, and says nothing outside the vote", () => {
+    const room = createRoom(["p1", "p2", "p3"]);
+    const game = new MedicalStoryGame(room) as any;
+    bareRound(game, "diagnosis");
+    for (const id of ["p1", "p2", "p3"]) game.round.submissions.set(id, { playerId: id, text: id });
+    game._publish("ms_results_pending", { phase: "diagnosis", entryCount: 3, durationMs: 3_000, serverTimestamp: 0 });
+    game.onPlayerDropped("p3");
+    expect(broadcasts(room).filter((m) => m.type === "ms_entry_removed").map((m) => m.payload)).toEqual([
+      { phase: "diagnosis", stage: "pending", removedId: "p3", removedIds: ["p3"], entryCount: 2 },
+    ]);
+    expect(game.lastSync.payload.entryCount).toBe(2);
+
+    // While people are still writing, a leaver's entry just disappears quietly.
+    game._publish("ms_submission_phase", { phase: "diagnosis", durationMs: 45_000, serverTimestamp: 0 });
+    game.onPlayerDropped("p2");
+    expect(broadcasts(room).filter((m) => m.type === "ms_entry_removed")).toHaveLength(1);
+    expect(game.round.submissions.has("p2")).toBe(false);
   });
 
   it("tells a role voter whose pick left to pick again", () => {

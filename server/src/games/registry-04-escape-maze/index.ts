@@ -37,6 +37,22 @@
  * - Stored as a flat tile array (0 wall, 1 path, 2 exit, 3 start), mirrored
  *   to RoomState.mapTiles as JSON.
  *
+ * Fog round ("lights out")
+ * ────────────────────────
+ * The final round of a 2+ round game is played in the dark (no lobby
+ * setting: it rotates in by round). Each runner sees FOG_VISION_STEPS moves
+ * around itself; the server tracks what every runner has seen and what the
+ * whole room has uncovered:
+ * - individual phones get `maze_seen` (their own explored tiles) and show
+ *   only those on the close-up map;
+ * - the TV gets `maze_reveal` (everyone's exploration, stitched together)
+ *   and uncovers the maze as runners explore it;
+ * - in team mode each teammate's phone holds a different quarter of the real
+ *   map (`maze_role.section`), so the team stitches the map together by
+ *   talking while the TV only shows where teams have been.
+ * The exit glows through the fog, and the fog maze is checked so a careful
+ * explorer escapes within half the clock (mazeGen.generateFogMaze).
+ *
  * Lifecycle
  * ─────────
  * Standard BaseGame round loop. Each round: new maze → race (ends when the
@@ -49,12 +65,19 @@ import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
 import { seededShuffle, stringSeed } from "../../utils/rng";
 import {
+  FOG_VISION_STEPS,
   TILE_EXIT,
   TILE_WALL,
   distancesTo,
+  exploreBudget,
+  fogMazeParams,
+  generateFogMaze,
   generateMaze,
   mazeParams,
   roundDifficulty,
+  roundVariant,
+  visibleTiles,
+  type RoundVariant,
   type TilePoint,
 } from "./mazeGen";
 
@@ -152,7 +175,22 @@ interface PlayerPos {
   lastMoveAt: number;
   /** Every tile visited, as flat indices (for the recap trails). */
   trail: number[];
+  /** Fog round, individual: every tile this runner has seen (else null). */
+  seen: Uint8Array | null;
+  /** Newly seen tiles not yet sent to the runner's phone. */
+  seenDelta: number[];
 }
+
+/** One teammate's quarter of the map in a team fog round (tile space). */
+interface MapSection {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  piece: "top-left" | "top-right" | "bottom-left" | "bottom-right";
+}
+
+const PIECES: ReadonlyArray<MapSection["piece"]> = ["top-left", "top-right", "bottom-left", "bottom-right"];
 
 interface TeamState {
   teamId: number;
@@ -160,6 +198,8 @@ interface TeamState {
   roles: Map<string, Direction>; // sessionId → assigned direction
   pos: PlayerPos;
   lastShakeAt: Map<string, number>; // per-member debounce
+  /** Fog round: each member's quarter of the map, fixed for the round. */
+  sections: Map<string, MapSection>;
 }
 
 /** G04-3: own-property check so `"__proto__"`/`"constructor"` aren't directions. */
@@ -185,6 +225,7 @@ interface RecapRunner {
 
 interface DisplayRecap {
   mode: "individual" | "team";
+  variant: RoundVariant;
   practice: boolean;
   reason: EndReason;
   startTiles: number;
@@ -195,6 +236,7 @@ interface DisplayRecap {
 
 interface PhoneRecap {
   mode: "individual" | "team";
+  variant: RoundVariant;
   practice: boolean;
   reason: EndReason;
   spectator: boolean;
@@ -242,6 +284,15 @@ export default class EscapeMazeGame extends BaseGame {
 
   /** Moves from each tile to the exit (BFS over the maze). */
   private distToExit: Int32Array = new Int32Array(0);
+
+  /** This round's variant: the classic lit maze, or the fog round. */
+  private variant: RoundVariant = "classic";
+
+  /** Fog round: every tile any runner has uncovered (the TV's map), else null. */
+  private revealed: Uint8Array | null = null;
+
+  /** Newly uncovered tiles not yet sent to the TV. */
+  private revealDelta: number[] = [];
 
   /** Start position (tile space). */
   private startPos: TilePoint = { x: 1, y: 1 };
@@ -357,14 +408,13 @@ export default class EscapeMazeGame extends BaseGame {
     }
 
     // P13: honour the lobby time limit; P3/P6: the maze grows each round and
-    // its shortest route always fits the clock.
+    // its shortest route always fits the clock. The final round is the fog
+    // round (its own mid-size maze, checked for a careful explorer).
     this.roundSecs = this._timeLimitSecs();
-    const difficulty = roundDifficulty(
-      round,
-      this.room.state.gameConfig.roundCount,
-      this.isPracticeRoundNow(),
-    );
-    this._generateMaze(difficulty);
+    const roundCount = this.room.state.gameConfig.roundCount;
+    const practice = this.isPracticeRoundNow();
+    this.variant = roundVariant(round, roundCount, practice);
+    this._generateMaze(roundDifficulty(round, roundCount, practice));
 
     // Set map data on room state (for TV rendering)
     this.room.state.mapTiles = JSON.stringify(this.mazeTiles);
@@ -415,6 +465,8 @@ export default class EscapeMazeGame extends BaseGame {
     this._clearRoundLifecycle();
     this.roundLive = false;
     this.recap = null;
+    this.revealed = null;
+    this.revealDelta = [];
     this.positionSyncDirty = false;
     this.lastPositionBroadcastAt = 0;
     this.playerPositions.clear();
@@ -466,6 +518,17 @@ export default class EscapeMazeGame extends BaseGame {
       client.send("maze_team_positions", this._teamPositionsPayload());
     }
 
+    // Fog round: the whole uncovered map (TV) or your own explored tiles
+    // (phone), as a snapshot that replaces whatever the client had.
+    if (this.revealed) {
+      if (isDisplay) {
+        client.send("maze_reveal", { tiles: setIndices(this.revealed), reset: true });
+      } else {
+        const seen = this.playerPositions.get(client.sessionId)?.seen;
+        if (seen) client.send("maze_seen", { tiles: setIndices(seen), reset: true });
+      }
+    }
+
     if (isDisplay) {
       // Escape log, oldest first (the TV appends each event).
       if (this.gameMode === "individual") {
@@ -510,6 +573,9 @@ export default class EscapeMazeGame extends BaseGame {
       exitX: this.exitPos.x,
       exitY: this.exitPos.y,
       tiles: [...this.mazeTiles],
+      variant: this.variant,
+      /** Fog round: walking steps a runner sees around itself (0 = no fog). */
+      vision: this.variant === "fog" ? FOG_VISION_STEPS : 0,
     };
   }
 
@@ -531,6 +597,28 @@ export default class EscapeMazeGame extends BaseGame {
         name: this.room.state.players.get(id)?.name ?? "Unknown",
         direction: team.roles.get(id) ?? "",
       })),
+      // Fog round: this teammate's quarter of the real map (map stitching).
+      section: team.sections.get(sessionId) ?? null,
+    };
+  }
+
+  /**
+   * The quarter of the maze a teammate holds in a team fog round: members
+   * 1–4 get the four quarters (a fifth or later member doubles one up). The
+   * quarters share their middle row/column so the pieces visibly join.
+   */
+  private _sectionFor(memberIndex: number): MapSection {
+    const q = ((memberIndex % 4) + 4) % 4;
+    const midX = Math.floor(this.mapW / 2);
+    const midY = Math.floor(this.mapH / 2);
+    const left = q % 2 === 0;
+    const top = q < 2;
+    return {
+      x: left ? 0 : midX,
+      y: top ? 0 : midY,
+      w: left ? midX + 1 : this.mapW - midX,
+      h: top ? midY + 1 : this.mapH - midY,
+      piece: PIECES[q],
     };
   }
 
@@ -560,6 +648,7 @@ export default class EscapeMazeGame extends BaseGame {
       if (idx !== -1) team.memberIds.splice(idx, 1);
       team.roles.delete(sessionId);
       team.lastShakeAt.delete(sessionId);
+      team.sections.delete(sessionId);
     }
     this._markPositionSyncDirty();
     // The dropped runner may have been the last one still racing.
@@ -586,20 +675,29 @@ export default class EscapeMazeGame extends BaseGame {
       }
       moveKey(team.roles);
       moveKey(team.lastShakeAt);
+      moveKey(team.sections);
     }
   }
 
   // ── Maze generation ───────────────────────────────────────────────────────
 
   private _generateMaze(difficulty: number): void {
-    const params = mazeParams(difficulty, this.roundSecs, this.gameMode);
-    const maze = generateMaze(params, this.roundSeed);
+    const maze = this.variant === "fog"
+      ? generateFogMaze(
+        fogMazeParams(this.roundSecs, this.gameMode),
+        this.roundSeed,
+        FOG_VISION_STEPS,
+        exploreBudget(this.roundSecs, this.gameMode),
+      )
+      : generateMaze(mazeParams(difficulty, this.roundSecs, this.gameMode), this.roundSeed);
     this.mazeTiles = maze.tiles;
     this.mapW = maze.width;
     this.mapH = maze.height;
     this.startPos = maze.start;
     this.exitPos = maze.exit;
     this.distToExit = distancesTo(maze.tiles, maze.width, maze.height, maze.exit);
+    this.revealed = this.variant === "fog" ? new Uint8Array(maze.width * maze.height) : null;
+    this.revealDelta = [];
 
     this.broadcast("maze_generated", this._mazePayload());
   }
@@ -619,8 +717,13 @@ export default class EscapeMazeGame extends BaseGame {
     return typeof d === "number" && d > 0 ? d : 1;
   }
 
-  private _newPos(): PlayerPos {
-    return {
+  /**
+   * A runner on the start tile. In a fog round it immediately sees around
+   * the start; `trackSeen` keeps its own explored map (individual phones —
+   * team phones hold map pieces instead).
+   */
+  private _newPos(trackSeen = false): PlayerPos {
+    const pos: PlayerPos = {
       x: this.startPos.x,
       y: this.startPos.y,
       escaped: false,
@@ -628,7 +731,45 @@ export default class EscapeMazeGame extends BaseGame {
       escapeTimeMs: 0,
       lastMoveAt: 0,
       trail: [this._tileIndex(this.startPos.x, this.startPos.y)],
+      seen: trackSeen && this.revealed ? new Uint8Array(this.mapW * this.mapH) : null,
+      seenDelta: [],
     };
+    this._reveal(pos);
+    return pos;
+  }
+
+  /** Fog round: uncover what a runner sees from where it stands. */
+  private _reveal(pos: PlayerPos): void {
+    const revealed = this.revealed;
+    if (!revealed) return;
+    for (const t of visibleTiles(this.mazeTiles, this.mapW, this.mapH, pos.x, pos.y, FOG_VISION_STEPS)) {
+      if (pos.seen && !pos.seen[t]) {
+        pos.seen[t] = 1;
+        pos.seenDelta.push(t);
+      }
+      if (!revealed[t]) {
+        revealed[t] = 1;
+        this.revealDelta.push(t);
+      }
+    }
+  }
+
+  /**
+   * Fog round: send what was uncovered since the last sync — the stitched
+   * map to the TV, each runner's own new tiles to its phone. Runs with every
+   * position sync, so the reveal keeps pace with the runners.
+   */
+  private _flushFog(): void {
+    if (!this.revealed) return;
+    if (this.revealDelta.length > 0) {
+      this.sendToViewScreens("maze_reveal", { tiles: this.revealDelta, reset: false });
+      this.revealDelta = [];
+    }
+    for (const [id, pos] of this.playerPositions) {
+      if (pos.seenDelta.length === 0) continue;
+      this.send(id, "maze_seen", { tiles: pos.seenDelta, reset: false });
+      pos.seenDelta = [];
+    }
   }
 
   /**
@@ -648,6 +789,7 @@ export default class EscapeMazeGame extends BaseGame {
     pos.y = newY;
     pos.lastMoveAt = now;
     if (pos.trail.length < TRAIL_MAX) pos.trail.push(idx);
+    this._reveal(pos);
     this._markPositionSyncDirty();
     return tile;
   }
@@ -661,7 +803,7 @@ export default class EscapeMazeGame extends BaseGame {
     this.playerPositions.clear();
     for (const p of players) {
       this._colorSlot(p.id);
-      this.playerPositions.set(p.id, this._newPos());
+      this.playerPositions.set(p.id, this._newPos(true));
     }
 
     // Send each player their role info
@@ -758,9 +900,11 @@ export default class EscapeMazeGame extends BaseGame {
 
       const roles = new Map<string, Direction>();
       const lastShakeAt = new Map<string, number>();
+      const sections = new Map<string, MapSection>();
       members.forEach((m, i) => {
         roles.set(m.id, directions[i % directions.length]);
         lastShakeAt.set(m.id, 0);
+        if (this.variant === "fog") sections.set(m.id, this._sectionFor(i));
       });
 
       this.teams.push({
@@ -769,6 +913,7 @@ export default class EscapeMazeGame extends BaseGame {
         roles,
         pos: this._newPos(),
         lastShakeAt,
+        sections,
       });
     }
 
@@ -938,6 +1083,7 @@ export default class EscapeMazeGame extends BaseGame {
     const phones = new Map<string, PhoneRecap>();
     const phoneFor = (id: string, pos: PlayerPos): PhoneRecap => ({
       mode: this.gameMode,
+      variant: this.variant,
       practice,
       reason: "time",
       spectator: false,
@@ -981,7 +1127,7 @@ export default class EscapeMazeGame extends BaseGame {
     }
 
     return {
-      display: { mode: this.gameMode, practice, reason, startTiles, runners, fastest, closest },
+      display: { mode: this.gameMode, variant: this.variant, practice, reason, startTiles, runners, fastest, closest },
       phones,
     };
   }
@@ -990,6 +1136,7 @@ export default class EscapeMazeGame extends BaseGame {
     const fastest = this.recap?.display.fastest ?? null;
     return {
       mode: this.gameMode,
+      variant: this.variant,
       practice: this.isPracticeRoundNow(),
       reason: this.recap?.display.reason ?? "time",
       spectator: true,
@@ -1020,6 +1167,7 @@ export default class EscapeMazeGame extends BaseGame {
     } else {
       this.broadcast("maze_team_positions", this._teamPositionsPayload());
     }
+    this._flushFog();
 
     this.positionSyncDirty = false;
     this.lastPositionBroadcastAt = now;
@@ -1137,6 +1285,9 @@ export default class EscapeMazeGame extends BaseGame {
     this.lastPositionBroadcastAt = 0;
     this.playerPositions.clear();
     this.teams = [];
+    this.variant = "classic";
+    this.revealed = null;
+    this.revealDelta = [];
     // GX-05: the practice round runs as round 1 too — give it its own maze so
     // it doesn't reveal round 1's layout.
     this.roundSeed = (this.mazeSeed + round * 7919 + (this.isPracticeRoundNow() ? 104_729 : 0)) >>> 0;
@@ -1161,4 +1312,11 @@ export default class EscapeMazeGame extends BaseGame {
       this.roundTimeout = null;
     }
   }
+}
+
+/** Flat indices of the set entries of a 0/1 tile mask. */
+function setIndices(mask: Uint8Array): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < mask.length; i++) if (mask[i]) out.push(i);
+  return out;
 }

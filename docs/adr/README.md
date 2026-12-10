@@ -12,3 +12,4 @@ Platform-level ADRs for Gamma. Each decision lives in its own file.
 | [006](006-control-modes.md) | Control Modes — Joystick vs Tilt | Active |
 | [007](007-kubernetes-operator-and-redis.md) | Kubernetes Operator Design and Redis Backend | Active |
 | [008](008-async-tts-service.md) | Async TTS Service for News Broadcast | Active |
+| [009](009-multi-pod-handoff.md) | Two Server Pods: Per-Pod Routing and Room Hand-off | Active |

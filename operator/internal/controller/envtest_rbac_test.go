@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,6 +29,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	gammav1alpha1 "github.com/JUSTINWMYLES/gamma/operator/api/v1alpha1"
 )
 
 const (
@@ -106,6 +109,20 @@ func TestEnvtest_HelmRBACAllowsReconcile(t *testing.T) {
 		"the Helm-installed operator must be able to reconcile")
 	require.NoError(t, admin.Get(ctx, types.NamespacedName{Name: "rbac-server", Namespace: "tenant-a"}, &appsv1.Deployment{}))
 	require.NoError(t, admin.Get(ctx, types.NamespacedName{Name: "rbac-operator-rbac", Namespace: "tenant-a"}, &rbacv1.RoleBinding{}))
+
+	//    Per-pod routing (two server pods behind the Ingress) needs the
+	//    StatefulSet, per-pod Services (listed for cleanup), a PDB and the
+	//    Ingress — all within the chart's RBAC.
+	perPod := validEnvtestInstance("rbac-perpod", "tenant-a")
+	twoPods := int32(2)
+	perPod.Spec.Server.Replicas = &twoPods
+	perPod.Spec.Networking.Ingress = gammav1alpha1.IngressSpec{Enabled: true, Host: "gamma.example.com"}
+	require.NoError(t, admin.Create(ctx, perPod))
+	require.NoError(t, reconcileUntilSettled(r, types.NamespacedName{Name: "rbac-perpod", Namespace: "tenant-a"}),
+		"the Helm-installed operator must be able to reconcile per-pod routing")
+	require.NoError(t, admin.Get(ctx, types.NamespacedName{Name: "rbac-perpod-server", Namespace: "tenant-a"}, &appsv1.StatefulSet{}))
+	require.NoError(t, admin.Get(ctx, types.NamespacedName{Name: "rbac-perpod-server-1", Namespace: "tenant-a"}, &corev1.Service{}))
+	require.NoError(t, admin.Get(ctx, types.NamespacedName{Name: "rbac-perpod-server", Namespace: "tenant-a"}, &policyv1.PodDisruptionBudget{}))
 
 	// 2. Negative control: the same cluster role WITHOUT the bind rule is
 	//    rejected by escalation prevention at step 0 — the INF-01 failure.

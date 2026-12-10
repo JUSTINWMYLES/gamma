@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-.PHONY: install dev dev-server dev-client compose-up compose-down compose-logs build docker-build docker-push tts-api-test tts-worker-check tts-worker-test tts-health test test-unit test-e2e test-e2e-headed test-coverage smoke lint helm-lint helm-template helm-install-operator helm-uninstall-operator operator-manifests generate operator-build operator-test operator-docker-build operator-docker-push ios-build mobile-assets mobile-sync android-debug clean clean-deps help
+.PHONY: install dev dev-server dev-client compose-up compose-down compose-logs build docker-build docker-push tts-api-test tts-worker-check tts-worker-test tts-health test test-unit test-e2e test-e2e-headed test-playthrough test-coverage smoke lint helm-lint helm-template helm-install-operator helm-uninstall-operator operator-manifests generate operator-build operator-test operator-docker-build operator-docker-push ios-build mobile-assets mobile-sync android-debug clean clean-deps help
 
 # ── Variables ────────────────────────────────────────────────────────────────
 # D52/L3/INF-08: the release workflow pushes to ghcr.io/<repository owner>,
@@ -76,6 +76,9 @@ test-e2e: ## Run Playwright e2e tests
 
 test-e2e-headed: ## Run e2e tests with visible browsers (headed mode)
 	npx playwright test --headed
+
+test-playthrough: ## Play every game to game_over in headless browsers (slow, ~90 min)
+	npm run test:playthrough
 
 test-coverage: ## Run server unit tests with coverage report
 	npm run test:coverage --workspace=server

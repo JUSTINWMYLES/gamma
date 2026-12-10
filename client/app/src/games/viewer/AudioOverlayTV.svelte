@@ -7,7 +7,13 @@
    *   playback ("Dub #n": 3 · 2 · 1 · DUB! then the clip restarts from its
    *   first frame together with the audio, ON AIR light, real level meter) →
    *   voting (the dubs replay back to back as a numbered reel) →
-   *   results (names revealed, the winner's dub plays once more)
+   *   results (names revealed, the winner's dub plays once more; with
+   *   several rounds, each row also shows the game's running total) →
+   *   final (after the last of several rounds: the champion, the final
+   *   scores and every round's winning clip)
+   *
+   * Rounds: "Round 2 of 3" sits on the category, clip-pick and results
+   * screens; categories played earlier in the game are greyed out.
    *
    * The TV keeps each dub (DubAudio, blob URLs) after it plays, for the reel
    * and the encore. If the browser refuses to autoplay, it says so and starts
@@ -19,7 +25,7 @@
    *   recording_prepare, recording_turn, recording_submitted,
    *   playback_entry, playback_done,
    *   voting_start, vote_count_update,
-   *   round_result, round_skipped
+   *   round_result, game_final, round_skipped
    *
    * Display-only (GX-02): never sends. When the TV (re)joins mid-round the
    * server pushes the current phase snapshot to it via `sendRoundStateSync`.
@@ -70,9 +76,22 @@
     | "playback"
     | "playback_done"
     | "voting"
-    | "results";
+    | "results"
+    | "final";
 
   let subPhase: SubPhase = "waiting";
+
+  // ── Rounds ───────────────────────────────────────────────────────
+  /** Display round (0 = practice) and how many the host picked. */
+  let roundNumber = 0;
+  let totalRounds = 1;
+  let practiceRound = false;
+
+  function applyRound(data: { round?: number; totalRounds?: number; practice?: boolean }) {
+    if (typeof data.round === "number") roundNumber = data.round;
+    if (typeof data.totalRounds === "number") totalRounds = Math.max(1, data.totalRounds);
+    if (typeof data.practice === "boolean") practiceRound = data.practice;
+  }
 
   /** One clock for every countdown (CLI-17: deadlines are local). */
   let now = Date.now();
@@ -90,6 +109,10 @@
     name: string;
     icon: string;
     description: string;
+    /** Played earlier in this game (spent). */
+    played?: boolean;
+    /** The round it was played in (0 = practice). */
+    playedRound?: number;
   }
 
   let categories: CategoryInfo[] = [];
@@ -166,11 +189,45 @@
     voteCount: number;
   }
 
+  interface StandingRow {
+    playerId: string;
+    playerName: string;
+    roundPoints: number;
+    total: number;
+    rank: number;
+  }
+
   let results: {
     winner: string | null;
     scores: Record<string, number>;
     category: string;
     entries: ResultEntry[];
+    round?: number;
+    totalRounds?: number;
+    practice?: boolean;
+    finalRound?: boolean;
+    totals?: Record<string, number>;
+    standings?: StandingRow[];
+  } | null = null;
+
+  // ── Final standings (after the last of several rounds) ───────────
+
+  interface RoundHistoryEntry {
+    round: number;
+    category: { id: string; name: string; icon: string };
+    winnerIds: string[];
+    winnerNames: string[];
+    gifUrl: string | null;
+    gifLabel: string | null;
+    entryNumber: number | null;
+    votes: number;
+  }
+
+  let finalStandings: {
+    totalRounds: number;
+    standings: (Omit<StandingRow, "roundPoints"> & { roundsWon: number })[];
+    champions: string[];
+    history: RoundHistoryEntry[];
   } | null = null;
   let barsShown = false;
   let encoreRestart = 0;
@@ -297,7 +354,11 @@
     categories: CategoryInfo[];
     durationMs: number;
     elapsedMs?: number;
+    round?: number;
+    totalRounds?: number;
+    practice?: boolean;
   }) {
+    applyRound(data);
     subPhase = "category_selection";
     categories = data.categories;
     categoryChooserName = data.chooserName;
@@ -317,7 +378,11 @@
     elapsedMs?: number;
     totalSelectors?: number;
     selectorIds?: string[];
+    round?: number;
+    totalRounds?: number;
+    practice?: boolean;
   }) {
+    applyRound(data);
     subPhase = "gif_selection";
     gifCategoryInfo = data.category;
     gifDeadline = localDeadline(data.durationMs, data.elapsedMs);
@@ -454,6 +519,7 @@
   function onRoundResult(data: typeof results) {
     subPhase = "results";
     results = data;
+    if (data) applyRound(data);
     dub.stop();
     onAir = false;
     barsShown = false;
@@ -472,6 +538,16 @@
         });
       }, 1200);
     }
+  }
+
+  function onGameFinal(data: typeof finalStandings) {
+    if (!data) return;
+    subPhase = "final";
+    finalStandings = data;
+    totalRounds = Math.max(1, data.totalRounds);
+    if (encoreTimer) clearTimeout(encoreTimer);
+    dub.stop();
+    onAir = false;
   }
 
   function onRoundSkipped(data: { reason: string }) {
@@ -504,6 +580,7 @@
       room.onMessage("voting_start", onVotingStart),
       room.onMessage("vote_count_update", onVoteCountUpdate),
       room.onMessage("round_result", onRoundResult),
+      room.onMessage("game_final", onGameFinal),
       room.onMessage("round_skipped", onRoundSkipped),
     ];
   });
@@ -526,6 +603,11 @@
   $: topScore = Math.max(1, ...sortedResults.map((e) => results?.scores[e.playerId] ?? 0));
   $: winnerEntry = results?.winner ? results.entries.find((e) => e.playerId === results?.winner) : undefined;
   $: playerList = [...state.players.values()];
+  /** "Round 2 of 3" (or "Practice round"); empty for a one-round game. */
+  $: roundLabel = practiceRound ? "Practice round" : totalRounds > 1 && roundNumber > 0 ? `Round ${roundNumber} of ${totalRounds}` : "";
+  $: showTotals = totalRounds > 1 && !practiceRound && !!results?.totals;
+  const FINAL_ROWS = 6;
+  $: championRows = finalStandings ? finalStandings.standings.filter((row) => finalStandings?.champions.includes(row.playerId)) : [];
 
   let activeMusicTrack: "two_finger_johnny" | null = null;
 
@@ -565,16 +647,21 @@
 
   {:else if subPhase === "category_selection"}
     <div class="w-full max-w-[150vh] text-center flex flex-col items-center gap-[3vh]" data-testid="audio-overlay-tv-category">
+      {#if roundLabel}<span class="chip tv-chip chip-accent" data-testid="audio-overlay-tv-round">{roundLabel}</span>{/if}
       <h1 class="tv-title">Choose a <span class="pop">category</span></h1>
       <p class="tv-sub text-app-secondary">
         <span class="font-bold text-app-primary">{categoryChooserName}</span> is picking the theme · <span class="font-mono font-black text-app-primary">{fmt(categoryLeft)}</span>
       </p>
       <div class="grid grid-cols-4 gap-[2vh] w-full">
         {#each categories as cat, i (cat.id)}
-          <div class="cat-card animate-rise-in" style="animation-delay:{i * 60}ms">
-            <CategoryBadge icon={cat.icon} size="9vh" />
+          <div class="cat-card animate-rise-in" class:played={cat.played} style="animation-delay:{i * 60}ms" data-played={cat.played ? "true" : "false"}>
+            <span class="cat-badge"><CategoryBadge icon={cat.icon} size="9vh" /></span>
             <p class="cat-name">{cat.name}</p>
-            <p class="cat-desc">{cat.description}</p>
+            {#if cat.played}
+              <p class="cat-played">{cat.playedRound ? `Played in round ${cat.playedRound}` : "Played in practice"}</p>
+            {:else}
+              <p class="cat-desc">{cat.description}</p>
+            {/if}
           </div>
         {/each}
       </div>
@@ -592,6 +679,7 @@
 
   {:else if subPhase === "gif_selection"}
     <div class="w-full max-w-[150vh] text-center flex flex-col items-center gap-[2.5vh]" data-testid="audio-overlay-tv-clip-pick">
+      {#if roundLabel}<span class="chip tv-chip chip-accent" data-testid="audio-overlay-tv-round">{roundLabel}</span>{/if}
       <h1 class="tv-title">Pick your <span class="pop">clips!</span></h1>
       {#if gifCategoryInfo}
         <p class="tv-sub flex items-center gap-[1vw] text-app-secondary">
@@ -740,7 +828,10 @@
     <!-- A TV can't scroll: the winner sits beside the scores, which stop at
          eight rows. The overall standings follow on the round-end screen. -->
     <div class="flex min-h-0 w-full max-w-[170vh] flex-col gap-[2.5vh]" data-testid="audio-overlay-tv-results">
-      <h1 class="tv-title text-center">The <span class="pop">results</span></h1>
+      <div class="flex items-center justify-center gap-[2vw]">
+        {#if roundLabel}<span class="chip tv-chip chip-accent" data-testid="audio-overlay-tv-round">{roundLabel}</span>{/if}
+        <h1 class="tv-title text-center">The <span class="pop">results</span></h1>
+      </div>
       {#if results}
         <div class="grid min-h-0 items-center gap-[4vw] {winnerEntry ? 'grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]' : ''}">
           {#if winnerEntry}
@@ -763,7 +854,7 @@
                 {@const score = results.scores[entry.playerId] ?? 0}
                 {@const isWinner = entry.playerId === results.winner}
                 {@const resultPlayer = state.players.get(entry.playerId)}
-                <div class="score-row" data-testid="audio-overlay-tv-score-row">
+                <div class="score-row" class:with-total={showTotals} data-testid="audio-overlay-tv-score-row">
                   <span class="row-num font-mono">{entry.entryNumber ? `#${entry.entryNumber}` : `${i + 1}.`}</span>
                   {#if resultPlayer}
                     <PlayerIcon player={resultPlayer} size={30} />
@@ -788,12 +879,97 @@
                     {#if entry.voteCount > PIPS_SHOWN}<span class="tv-small text-app-muted">+{entry.voteCount - PIPS_SHOWN}</span>{/if}
                   </span>
                   <span class="row-score font-mono" class:gain={score > 0}>+{score}</span>
+                  {#if showTotals}
+                    <span class="row-total font-mono" data-testid="audio-overlay-tv-total">{results.totals?.[entry.playerId] ?? score}</span>
+                  {/if}
                 </div>
               {/each}
             </div>
+            {#if showTotals}
+              <p class="mt-[1.2vh] text-right tv-small text-app-muted">
+                {results.finalRound ? "Game totals after the last round" : `Game totals after round ${roundNumber}`}
+              </p>
+            {/if}
             {#if sortedResults.length > RESULTS_SHOWN}
               <p class="mt-[1vh] text-center tv-small text-app-muted">+{sortedResults.length - RESULTS_SHOWN} more</p>
             {/if}
+          </div>
+        </div>
+      {/if}
+    </div>
+
+  {:else if subPhase === "final"}
+    {#if championRows.length > 0}<Confetti />{/if}
+    <!-- After the last of several rounds. Fits 1280×720: the champion and
+         the top six totals on the left, one row per round on the right. -->
+    <div class="flex min-h-0 w-full max-w-[170vh] flex-col gap-[2.5vh]" data-testid="audio-overlay-tv-final">
+      <div class="flex items-center justify-center gap-[2vw]">
+        <span class="chip tv-chip chip-accent">After {totalRounds} rounds</span>
+        <h1 class="tv-title text-center">Final <span class="pop">standings</span></h1>
+      </div>
+      {#if finalStandings}
+        <div class="grid min-h-0 grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] items-start gap-[3vw]">
+          <div class="flex min-h-0 flex-col gap-[2vh]">
+            <div class="champion-card animate-pop-in" data-testid="audio-overlay-tv-champion">
+              <span class="crown-drop" aria-hidden="true"><Icon name="trophy" size="7vh" /></span>
+              {#if championRows.length > 0}
+                <div class="flex items-center justify-center gap-[1vw]">
+                  {#each championRows.slice(0, 3) as row (row.playerId)}
+                    {@const champ = state.players.get(row.playerId)}
+                    {#if champ}<PlayerIcon player={champ} size={48} />{/if}
+                  {/each}
+                </div>
+                <p class="tv-small uppercase tracking-widest text-app-muted">{championRows.length > 1 ? "Joint champions" : "Champion"}</p>
+                <p class="winner-name truncate max-w-full">{championRows.map((row) => row.playerName).join(" & ")}</p>
+                <p class="tv-sub text-app-secondary">
+                  {championRows[0].total} points · won {championRows[0].roundsWon} of {finalStandings.totalRounds} round{finalStandings.totalRounds === 1 ? "" : "s"}
+                </p>
+              {:else}
+                <p class="winner-name">No champion</p>
+                <p class="tv-sub text-app-secondary">Nobody scored this game.</p>
+              {/if}
+            </div>
+            <div class="panel p-[2vh]" data-testid="audio-overlay-tv-final-scores">
+              <div class="flex flex-col gap-[0.7vh]">
+                {#each finalStandings.standings.slice(0, FINAL_ROWS) as row, i (row.playerId)}
+                  {@const finalPlayer = state.players.get(row.playerId)}
+                  <div class="final-row animate-rise-in" class:top={row.rank === 1} style="animation-delay:{300 + i * 70}ms">
+                    <span class="row-num font-mono">{row.rank}.</span>
+                    {#if finalPlayer}<PlayerIcon player={finalPlayer} size={24} />{:else}<span class="row-avatar"></span>{/if}
+                    <span class="row-name"><span class="truncate">{row.playerName}</span>{#if row.rank === 1 && row.total > 0}<Icon name="crown" size="1.1em" />{/if}</span>
+                    <span class="row-score gain font-mono">{row.total}</span>
+                  </div>
+                {/each}
+              </div>
+              {#if finalStandings.standings.length > FINAL_ROWS}
+                <p class="mt-[0.8vh] text-center tv-small text-app-muted">+{finalStandings.standings.length - FINAL_ROWS} more</p>
+              {/if}
+            </div>
+          </div>
+
+          <div class="panel flex min-h-0 flex-col gap-[1.2vh] p-[2vh]" data-testid="audio-overlay-tv-round-winners">
+            <p class="tv-small uppercase tracking-widest text-app-muted">Round by round</p>
+            {#each finalStandings.history.slice(0, 5) as entry, i (entry.round)}
+              <div class="history-row animate-rise-in" style="animation-delay:{500 + i * 120}ms">
+                <span class="history-round font-mono">R{entry.round}</span>
+                <span class="history-clip">
+                  {#if entry.gifUrl}
+                    <ClipMedia src={entry.gifUrl} label={entry.gifLabel ?? entry.category.name} />
+                  {:else}
+                    <CategoryBadge icon={entry.category.icon} size="6vh" />
+                  {/if}
+                </span>
+                <span class="min-w-0 flex-1">
+                  <span class="flex items-center gap-[0.5vw] tv-small text-app-muted">
+                    <CategoryBadge icon={entry.category.icon} size="2.6vh" /> {entry.category.name}
+                  </span>
+                  <span class="block truncate font-bold text-app-primary history-name">
+                    {entry.winnerNames.length > 0 ? entry.winnerNames.join(" & ") : "No votes"}
+                  </span>
+                </span>
+                <span class="tv-small text-app-secondary whitespace-nowrap">{entry.votes} vote{entry.votes === 1 ? "" : "s"}</span>
+              </div>
+            {/each}
           </div>
         </div>
       {/if}
@@ -853,6 +1029,15 @@
     border: 1px solid var(--border-default);
   }
   .cat-name { font-weight: 800; font-size: clamp(1rem, 2.6vh, 1.5rem); color: var(--text-primary); }
+  .cat-card.played { opacity: 0.45; }
+  .cat-card.played .cat-badge { filter: grayscale(1); }
+  .cat-played {
+    font-size: clamp(0.75rem, 1.8vh, 1rem);
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
   .cat-desc {
     font-size: clamp(0.75rem, 1.8vh, 1rem);
     color: var(--text-muted);
@@ -1133,8 +1318,68 @@
     animation: pop-pip 300ms cubic-bezier(0.2, 0.9, 0.3, 1.4) both;
   }
   @keyframes pop-pip { from { opacity: 0; transform: scale(0); } to { opacity: 1; transform: scale(1); } }
+  .score-row.with-total { grid-template-columns: 3.2em auto minmax(0, 9em) minmax(0, 1fr) auto 4em 4.5em; }
+  .row-total {
+    justify-self: end;
+    min-width: 3.6em;
+    padding: 0.1em 0.5em;
+    border-radius: 9999px;
+    text-align: center;
+    font-weight: 900;
+    color: var(--text-primary);
+    background: var(--bg-surface-dim);
+  }
   .row-score { text-align: right; color: var(--text-faint); }
   .row-score.gain { color: var(--text-primary); font-weight: 800; }
+
+  /* Final standings */
+  .champion-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1vh;
+    padding: 4vh 2vw 2vh;
+    border-radius: 2.6vh;
+    text-align: center;
+    background: var(--bg-surface);
+    border: 0.5vh solid #f5b301;
+    box-shadow: 0 3vh 6vh -3vh rgba(201, 138, 0, 0.55);
+  }
+  .champion-card .crown-drop { top: -4vh; margin-left: -3.5vh; }
+  .champion-card .winner-name { font-size: clamp(1.6rem, 5.5vh, 3.2rem); }
+  .final-row {
+    display: grid;
+    grid-template-columns: 2.2em auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 1vw;
+    font-size: clamp(0.9rem, 2.3vh, 1.3rem);
+  }
+  .final-row.top .row-name { color: var(--text-primary); }
+  .history-row {
+    display: flex;
+    align-items: center;
+    gap: 1.2vw;
+    min-height: 0;
+  }
+  .history-round {
+    font-weight: 900;
+    font-size: clamp(1rem, 2.6vh, 1.5rem);
+    color: var(--text-muted);
+    min-width: 2.2em;
+  }
+  .history-clip {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    height: 8.5vh;
+    aspect-ratio: 16 / 10;
+    border-radius: 1.2vh;
+    overflow: hidden;
+    background: #1c1530;
+  }
+  .history-name { font-size: clamp(1rem, 2.6vh, 1.45rem); }
 
   @media (prefers-reduced-motion: reduce) {
     .curtain { transition: opacity 300ms ease; }

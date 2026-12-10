@@ -1,0 +1,70 @@
+{
+  "gameId": "registry-35-bird-flight",
+  "modes": {
+    "default": [
+      {
+        "heading": "Bird Flight",
+        "body": "You and a partner are one bird. Each of you flaps one wing, and together you fly through the trees, poles and balloons on the TV to reach the nest. The bird that flies farthest wins.",
+        "bgClass": "bg-gradient-to-br from-cyan-900 via-blue-900 to-indigo-900",
+        "headingColor": "text-sky-300",
+        "bodyColor": "text-sky-100",
+        "fontClass": "font-black",
+        "icon": "mark-bird-flight"
+      },
+      {
+        "heading": "Find Your Partner",
+        "body": "Your phone shows your team colour, your partner and your side: left wing or right wing. With an odd number of players, one team gets a third player as the tail, who helps whichever wing is weaker.",
+        "bgClass": "bg-gradient-to-br from-blue-900 via-cyan-900 to-teal-900",
+        "headingColor": "text-cyan-300",
+        "bodyColor": "text-cyan-100",
+        "fontClass": "font-bold",
+        "icon": "team"
+      },
+      {
+        "heading": "Name Your Bird",
+        "body": "Each of you picks one word. The left wing's word goes first and the right wing's goes last, and you both see the name change as you type. Tap a suggestion or type your own, then lock it in.",
+        "bgClass": "bg-gradient-to-br from-indigo-900 via-blue-900 to-cyan-900",
+        "headingColor": "text-indigo-300",
+        "bodyColor": "text-indigo-100",
+        "fontClass": "font-bold",
+        "icon": "pencil"
+      },
+      {
+        "heading": "Flap Your Phone",
+        "body": "Hold your phone in your wing's hand, arm out, and flap it up and down like a wing. Bigger and faster flaps push harder. Your screen stays plain, so watch your bird on the TV. No motion? Tap the big Flap button fast instead.",
+        "bgClass": "bg-gradient-to-br from-cyan-900 via-teal-900 to-blue-900",
+        "headingColor": "text-teal-300",
+        "bodyColor": "text-teal-100",
+        "fontClass": "font-black",
+        "icon": "motion"
+      },
+      {
+        "heading": "Steer Together",
+        "body": "Flap the left wing harder and the bird turns right. Flap the right wing harder and it turns left. Flap evenly to go straight. If you both stop flapping, the bird glides and slows down.",
+        "bgClass": "bg-gradient-to-br from-blue-900 via-indigo-900 to-violet-900",
+        "headingColor": "text-sky-300",
+        "bodyColor": "text-sky-100",
+        "fontClass": "font-bold",
+        "icon": "swap"
+      },
+      {
+        "heading": "Don't Bonk",
+        "body": "Hitting an obstacle stuns your bird, knocks it back and loses speed, and your phone buzzes. Every team flies the same course, and each round has a new one.",
+        "bgClass": "bg-gradient-to-br from-cyan-900 via-blue-900 to-indigo-900",
+        "headingColor": "text-amber-300",
+        "bodyColor": "text-amber-100",
+        "fontClass": "font-black",
+        "icon": "boom"
+      },
+      {
+        "heading": "Fly The Farthest",
+        "body": "You score a point for every metre flown, plus a bonus for reaching the nest and another for winning the round. Ties go to the bird with fewer bonks. Both partners get the team's points.",
+        "bgClass": "bg-gradient-to-br from-emerald-900 via-teal-900 to-cyan-900",
+        "headingColor": "text-emerald-300",
+        "bodyColor": "text-emerald-100",
+        "fontClass": "font-bold",
+        "icon": "trophy"
+      }
+    ]
+  }
+}

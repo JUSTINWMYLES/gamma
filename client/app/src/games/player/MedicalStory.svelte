@@ -15,10 +15,16 @@
    * Server messages listened (see the server header for payloads):
    *   ms_intro, ms_role_phase, ms_role_vote_ack, ms_roles_assigned,
    *   ms_phase_preview, ms_submission_phase, ms_submit_ack, ms_voting_phase,
-   *   ms_vote_ack, ms_progress, ms_results_pending, ms_phase_result,
-   *   ms_round_recap, round_skipped
+   *   ms_vote_ack, ms_entry_removed, ms_progress, ms_results_pending,
+   *   ms_phase_result, ms_round_recap, round_skipped
+   *
+   * When an author leaves for good mid-vote, `ms_entry_removed` takes their
+   * card off the ballot at once (a short exit), and a voter who had picked
+   * it is asked to vote again (`ms_vote_ack` with `removedId`).
    */
   import { onMount, onDestroy } from "svelte";
+  import { flip } from "svelte/animate";
+  import { fade } from "svelte/transition";
   import type { Room } from "colyseus.js";
   import type { RoomState, PlayerState } from "../../../../shared/types";
   import { requestRoundState } from "../roundStateSync";
@@ -42,6 +48,7 @@
     elapsedMs,
     phaseBoostCopy,
     phasePrompt,
+    prefersReducedMotion,
     storyCast,
     storyLine,
     storyLines,
@@ -127,6 +134,9 @@
   let voteSending = false;
   let voteError = "";
   let voteErrorKey = 0;
+  /** "An entry was withdrawn…": shown for a few seconds after a card leaves. */
+  let withdrawnNotice = "";
+  let withdrawnTimer: ReturnType<typeof setTimeout> | null = null;
 
   // ── Phase result ─────────────────────────────────────────────────────
   let phaseResults: PhaseResult[] = [];
@@ -168,6 +178,23 @@
   function startTimer(data: Timed) {
     timerTotal = Math.max(1, data.durationMs / 1000);
     ticker.start(data.serverTimestamp, data.durationMs);
+  }
+
+  function clearWithdrawnNotice() {
+    withdrawnNotice = "";
+    if (withdrawnTimer) {
+      clearTimeout(withdrawnTimer);
+      withdrawnTimer = null;
+    }
+  }
+
+  /** A card leaving the ballot: shrinks and fades (a plain fade under reduced motion). */
+  function withdraw(node: Element, { duration = 260 }: { duration?: number } = {}) {
+    if (prefersReducedMotion()) return fade(node, { duration: 150 });
+    return {
+      duration,
+      css: (t: number) => `opacity: ${t}; transform: scale(${0.9 + 0.1 * t}) translateX(${(1 - t) * -12}px);`,
+    };
   }
 
   function stopTimers() {
@@ -292,9 +319,34 @@
     votedFor = "";
     voteSending = false;
     voteError = "";
+    clearWithdrawnNotice();
     progress = null;
     applyStory(data);
     startTimer(data);
+  }
+
+  /**
+   * An author left for good: their card leaves the ballot now, for everyone.
+   * `removedIds` lists every id they had this round (a refresh changes it), so
+   * a ballot that predates their refresh still finds the card. If it was our
+   * vote, the `ms_vote_ack` that follows asks us to vote again.
+   */
+  function onEntryRemoved(data: { phase?: GamePhase; stage?: string; removedId?: string; removedIds?: string[] } = {}) {
+    if (subPhase !== "voting" || data.phase !== currentPhase) return;
+    const gone = new Set([...(data.removedIds ?? []), ...(data.removedId ? [data.removedId] : [])]);
+    if (!votingSubmissions.some((s) => gone.has(s.playerId))) return;
+    votingSubmissions = votingSubmissions.filter((s) => !gone.has(s.playerId));
+    const lostSelection = gone.has(selectedVote) && !gone.has(votedFor);
+    if (gone.has(selectedVote)) selectedVote = "";
+    withdrawnNotice = lostSelection
+      ? "The entry you picked was withdrawn: its writer left. Pick another."
+      : "An entry was withdrawn: its writer left the game.";
+    if (withdrawnTimer) clearTimeout(withdrawnTimer);
+    withdrawnTimer = setTimeout(() => {
+      withdrawnNotice = "";
+      withdrawnTimer = null;
+    }, 4_000);
+    if (lostSelection) errorHaptic();
   }
 
   /**
@@ -308,6 +360,8 @@
     if (removedId) {
       votingSubmissions = votingSubmissions.filter((s) => s.playerId !== removedId);
       if (selectedVote === removedId) selectedVote = "";
+      // The error below says it better than the general notice.
+      if (data.reason) clearWithdrawnNotice();
     }
     votedFor = data.targetPlayerId ?? "";
     // A resync after a refresh tells us who we already voted for.
@@ -325,6 +379,7 @@
 
   function onResultsPending(data: StoryPayload & Timed & { phase: GamePhase }) {
     subPhase = "results_pending";
+    clearWithdrawnNotice();
     currentPhase = data.phase;
     progress = null;
     applyStory(data);
@@ -535,6 +590,7 @@
       room.onMessage("ms_submit_ack", onSubmitAck),
       room.onMessage("ms_voting_phase", onVotingPhase),
       room.onMessage("ms_vote_ack", onVoteAck),
+      room.onMessage("ms_entry_removed", onEntryRemoved),
       room.onMessage("ms_progress", onProgress),
       room.onMessage("ms_results_pending", onResultsPending),
       room.onMessage("ms_phase_result", onPhaseResult),
@@ -545,6 +601,7 @@
 
   onDestroy(() => {
     stopTimers();
+    clearWithdrawnNotice();
     // C9: deregister every room.onMessage handler so stale closures don't run
     // against destroyed state across playlist games / phase remounts.
     for (const unsub of unsubs) unsub();
@@ -860,9 +917,9 @@
             {votedFor ? "Vote in. You can switch until everyone has voted." : "Tap your favourite, then press Vote."}
             {#if boostCopy}<span class="block text-xs font-semibold uppercase tracking-widest">{boostCopy}</span>{/if}
           </p>
-          <ul class="space-y-2.5" data-testid="ms-vote-list">
+          <ul class="relative space-y-2.5" data-testid="ms-vote-list">
             {#each votingSubmissions as sub, i (sub.playerId)}
-              <li class="ms-rise" style="animation-delay: {i * 60}ms">
+              <li class="ms-rise" style="animation-delay: {i * 60}ms" animate:flip={{ duration: 260 }} out:withdraw>
                 <button
                   type="button"
                   class="ms-vote-card"
@@ -893,6 +950,10 @@
             {#key voteErrorKey}
               <p class="form-error justify-center animate-shake" role="alert" data-testid="ms-vote-error">{voteError}</p>
             {/key}
+          {:else if withdrawnNotice}
+            <p class="ms-withdrawn animate-pop-in" role="status" data-testid="ms-entry-withdrawn">
+              <Icon name="walk" size="1.1em" /> {withdrawnNotice}
+            </p>
           {/if}
           {#if votedFor && progress && progress.expectedIds.length > 0}
             <div class="flex items-center justify-center gap-3" data-testid="ms-progress">
@@ -1246,6 +1307,20 @@
     gap: 0.35rem;
     font-size: 0.75rem;
     color: var(--text-muted);
+  }
+  .ms-withdrawn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: var(--radius-md);
+    font-size: 0.85rem;
+    font-weight: 600;
+    text-align: center;
+    color: var(--text-secondary);
+    background: var(--bg-surface-alt);
+    border: 1px dashed var(--border-strong);
   }
   .ms-voted-tag {
     position: absolute;

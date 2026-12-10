@@ -25,10 +25,23 @@
     outlawPortrait,
     phaseEndsAtLocal,
     posterNumber,
+    prefersReducedMotion,
     shareLeft,
     sharedTheWin,
     timerLabel,
   } from "../shared/wantedAd";
+  import {
+    createCueGate,
+    createCueTimers,
+    cueDelayMs,
+    installWantedAudioUnlock,
+    playConfirm,
+    playPinThunk,
+    playStamp,
+    playWinnerSting,
+    setWantedSoundEnabled,
+    wantedSoundEnabled,
+  } from "../shared/wantedAdFx";
 
   export let room: Room;
   export let state: RoomState;
@@ -105,6 +118,28 @@
   let outlawPoints: Record<string, number> = {};
   let totalVotes = 0;
   let celebrate = false;
+
+  // ── Sound ──
+  // Every phone plays its own player's confirm (outlaw filed, poster posted,
+  // vote locked). The shared moments (each poster pinned to the wall, the
+  // CAPTURED stamp) are the TV's job; without a TV the phones play them, and
+  // the harmonica sting then plays only on the winners' phones so a room of
+  // phones doesn't play it as a ragged chorus.
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  const cueOnce = createCueGate();
+  const cues = createCueTimers();
+  const reduceMotion = prefersReducedMotion();
+
+  function toggleSound() {
+    soundOn = !soundOn;
+    setWantedSoundEnabled(soundOn);
+  }
+
+  /** This round, for the replay guard (the practice round runs as round 1). */
+  function roundCueKey(): string {
+    return `${state.isPracticeRound ? "practice" : "round"}:${state.currentRound}`;
+  }
 
   let timeLeft = 0;
   let phaseTotalSecs = 0;
@@ -257,6 +292,7 @@
       characterDesign = parseIconDesign(data.character.portraitDesign) ?? characterDesign;
     } else {
       successHaptic();
+      playConfirm();
     }
     subPhase = "character_submitted";
   }
@@ -309,6 +345,7 @@
       reasonInput = data.poster.reason;
     } else {
       successHaptic();
+      playConfirm();
     }
     subPhase = "submitted";
   }
@@ -333,6 +370,10 @@
     revealIndex = data.index + 1;
     revealTotal = data.totalPosters;
     startTimer(data.serverTimestamp, data.displayMs);
+    // No TV in the room: this phone is the wanted wall, so it pins (once per poster).
+    if (!state.viewScreenConnected && cueOnce(`${roundCueKey()}:pin:${data.index}`)) {
+      cues.after(cueDelayMs("pin", reduceMotion), playPinThunk);
+    }
   }
 
   function onVotingStart(data: { posters: PosterData[]; durationMs: number; serverTimestamp: number; totalVoters: number }) {
@@ -354,7 +395,10 @@
       myVote = data.targetAuthorId ?? myVote;
       selectedVoteAuthorId = data.targetAuthorId ?? selectedVoteAuthorId;
       sheetPoster = null;
-      if (!data.alreadyVoted) successHaptic();
+      if (!data.alreadyVoted) {
+        successHaptic();
+        playConfirm();
+      }
       return;
     }
 
@@ -378,15 +422,24 @@
     const won = sharedTheWin(me?.id, data.posters);
     if (won && !celebrate) successHaptic();
     celebrate = won;
+    const top = data.posters[0];
+    const captured = !!top && top.isWinner === true && (top.voteCount ?? 0) > 0;
+    if (captured && !state.viewScreenConnected && cueOnce(`${roundCueKey()}:result`)) {
+      cues.after(cueDelayMs("stamp", reduceMotion), playStamp);
+      if (won) cues.after(cueDelayMs("sting", reduceMotion), playWinnerSting);
+    }
   }
 
   function onRoundSkipped(data: { reason: string }) {
     clearTimer();
+    cues.clear();
     roundSkipped = true;
     skipReason = data.reason;
   }
 
   onMount(() => {
+    soundOn = wantedSoundEnabled();
+    removeAudioUnlock = installWantedAudioUnlock();
     // S52 (theme #1): a refresh mid-round missed the one-shot wa_* broadcast
     // that opened the current sub-phase; ask the server to replay it.
     requestRoundState(room);
@@ -412,6 +465,8 @@
 
   onDestroy(() => {
     clearTimer();
+    cues.clear();
+    removeAudioUnlock?.();
     // C9: deregister every room.onMessage handler so stale closures don't run
     // against destroyed state across playlist games / phase remounts.
     for (const unsub of unsubs) unsub();
@@ -422,6 +477,7 @@
     return state.players.get(id)?.name ?? "a departed deputy";
   }
 
+  $: showSoundToggle = !roundSkipped && !(subPhase === "character_creation" || subPhase === "submission");
   $: timerDisplay = timerLabel(timeLeft);
   $: timeShare = shareLeft(timeLeft, phaseTotalSecs);
   $: progressShare = totalPlayers > 0 ? Math.min(1, submittedCount / totalPlayers) : 0;
@@ -479,6 +535,22 @@
 <div class="flex-1 flex flex-col gap-4 p-4 overflow-y-auto rounded-[28px] border border-app bg-app-base" style="--game-accent: #d97706; --game-accent-strong: #b45309;" data-testid="wanted-ad-player">
   {#if celebrate && subPhase === "result"}
     <Confetti count={60} />
+  {/if}
+
+  <!-- Kept off the two writing forms so the drawing canvas stays above the fold. -->
+  {#if showSoundToggle}
+    <div class="wa-topbar">
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm wa-sound-btn"
+        aria-pressed={soundOn}
+        on:click={toggleSound}
+        data-testid="wanted-sound-toggle"
+      >
+        <Icon name={soundOn ? "speaker" : "speaker-off"} size="1.2em" />
+        {soundOn ? "Sound on" : "Sound off"}
+      </button>
+    </div>
   {/if}
 
   {#if roundSkipped}
@@ -827,6 +899,16 @@
 {/if}
 
 <style>
+  .wa-topbar {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: -0.5rem;
+  }
+  .wa-sound-btn {
+    min-height: 2.75rem;
+    gap: 0.4rem;
+  }
+
   /* Phase header panels: tinted from one tone, text from the app tokens, so
      both themes stay legible (the old *-200/80 text washed out in light). */
   .wa-phase {

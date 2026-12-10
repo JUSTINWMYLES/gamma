@@ -13,7 +13,7 @@
       },
       {
         "heading": "Two Teams",
-        "body": "You're split into two teams (new teams each round). Your phone lists your teammates and shows how many pieces the word has, but not where yours goes.",
+        "body": "You're split into two teams that stay together all game. Your phone lists your teammates and shows how many pieces the word has, but not where yours goes.",
         "bgClass": "bg-gradient-to-br from-amber-900 via-orange-900 to-red-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
@@ -40,7 +40,7 @@
       },
       {
         "heading": "Judge Each Other",
-        "body": "Then the word is revealed. Walk over and check the other team's phones, and tap Correct or Wrong. If you don't answer in time, their word counts.",
+        "body": "Then the word is revealed, plus any other real word the same pieces make: those count too. Walk over, check the other team's phones and tap Correct or Wrong. No answer in time? Their word counts.",
         "bgClass": "bg-gradient-to-br from-sky-900 via-blue-900 to-indigo-900",
         "headingColor": "text-sky-300",
         "bodyColor": "text-sky-100",
@@ -49,7 +49,7 @@
       },
       {
         "heading": "Fastest Wins!",
-        "body": "The first team to lock in a correct word scores 100 points each. A correct second team still gets 50.",
+        "body": "The first team to lock in a correct word scores 100 points each. A correct second team still gets 50. Your team's points add up across the game.",
         "bgClass": "bg-gradient-to-br from-rose-900 via-red-900 to-orange-900",
         "headingColor": "text-rose-300",
         "bodyColor": "text-rose-100",

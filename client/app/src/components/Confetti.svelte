@@ -9,6 +9,12 @@
   export let duration = 3.2;
 
   const COLORS = ["#7c5cff", "#ff5cc8", "#3cf2dc", "#ffd84d", "#ff8a3d", "#b6f24a"];
+  /**
+   * Optional palette (any CSS colours, `var(--pop-yellow)` included: each
+   * goes into an inline `background`). Empty or missing → the party palette.
+   */
+  export let colors: readonly string[] | undefined = undefined;
+  const palette = colors && colors.length > 0 ? colors : COLORS;
 
   const pieces = Array.from({ length: count }, (_, i) => {
     const rand = (min: number, max: number) => min + Math.random() * (max - min);
@@ -21,7 +27,7 @@
       width: rand(6, 11),
       height: rand(10, 18),
       round: i % 5 === 0,
-      color: COLORS[i % COLORS.length],
+      color: palette[i % palette.length],
     };
   });
 </script>

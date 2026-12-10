@@ -31,7 +31,7 @@
       },
       {
         "heading": "Build The Segment",
-        "body": "Write what your anchor says (and pick a voice when the studio has them), then choose a visual: a GIF or one of the studio's stock clips. What you type is saved as you go.",
+        "body": "Write what your anchor says (and pick a voice when the studio has them: tap a speaker to hear one), then choose a visual: a GIF or one of the studio's stock clips. What you type is saved as you go.",
         "bgClass": "bg-gradient-to-br from-fuchsia-900 via-pink-900 to-rose-900",
         "headingColor": "text-fuchsia-300",
         "bodyColor": "text-fuchsia-100",

@@ -15,7 +15,12 @@ export interface VoteTarget {
 
 export interface PlayerOutcome {
   role: OooRole;
+  /** null: passed, or no vote. */
   votedFor: string | null;
+  /** Pressed Pass. */
+  passed: boolean;
+  /** -20 for a pass or a missing vote (the server's PASS_PENALTY), else 0. */
+  passPoints: number;
   correct: boolean;
   windowsDone: number;
   actionPoints: number;
@@ -30,13 +35,68 @@ export interface PlayerOutcome {
 export interface OooRoundResults {
   oddPlayerIds: string[];
   votes: Record<string, string>;
+  /** Players who pressed Pass. */
+  passes: string[];
   scores: Record<string, number>;
   promptPair: { normal: string; odd: string };
   players: VoteTarget[];
   outcomes: Record<string, PlayerOutcome>;
   windowsPlayed: number;
+  /** Normal players who accused someone (passes abstain) — the odd ones are judged by them. */
   normalVoterCount: number;
   accuracy: Record<string, { correct: number; rounds: number }>;
+}
+
+/** `window_replay`: when each player tapped "I did it" in one window. */
+export interface OooReplay {
+  window: number;
+  durationMs: number;
+  /** In tap order; atMs from the window's start (over durationMs = tapped after the bell). */
+  marks: { id: string; atMs: number }[];
+  noReport: string[];
+}
+
+/** Window replays received so far, newest last (a late tap replaces its window's entry). */
+export function upsertReplay(list: OooReplay[], next: OooReplay): OooReplay[] {
+  return [...list.filter((r) => r.window !== next.window), next].sort((a, b) => a.window - b.window);
+}
+
+/** The replay's position in window time: `elapsedMs` of playback at `speed`×, held at the end. */
+export function replayPlayhead(elapsedMs: number, speed: number, durationMs: number): number {
+  return Math.min(durationMs, Math.max(0, elapsedMs) * speed);
+}
+
+/**
+ * The TV's last-chance loop: plays each finished window in turn at `speed`×,
+ * holding `holdMs` at the end of each. Returns which window and where.
+ */
+export function replayLoop(
+  elapsedMs: number,
+  windows: number[],
+  durationMs: number,
+  speed: number,
+  holdMs: number,
+): { window: number; t: number; pass: number } | null {
+  if (windows.length === 0) return null;
+  const slot = durationMs / speed + holdMs;
+  const e = Math.max(0, elapsedMs);
+  const pass = Math.floor(e / slot);
+  return {
+    window: windows[pass % windows.length],
+    t: replayPlayhead(e - pass * slot, speed, durationMs),
+    pass,
+  };
+}
+
+/** "3.2 s" — or "late" for a tap after the window closed. */
+export function tapTimeLabel(atMs: number, durationMs: number): string {
+  if (atMs > durationMs) return "late";
+  return `${(Math.max(0, atMs) / 1000).toFixed(1)} s`;
+}
+
+/** "+20" / "-20" / "+0". */
+export function signedPoints(n: number): string {
+  return n < 0 ? `-${Math.abs(n)}` : `+${n}`;
 }
 
 /**
@@ -59,7 +119,7 @@ export function accusationCounts(results: Pick<OooRoundResults, "votes">): Recor
   return counts;
 }
 
-export type OutcomeKind = "caught" | "fooled" | "novote" | "survived" | "partial" | "busted" | "spectator";
+export type OutcomeKind = "caught" | "fooled" | "passed" | "novote" | "survived" | "partial" | "busted" | "spectator";
 
 export interface PhoneOutcome {
   kind: OutcomeKind;
@@ -100,7 +160,7 @@ export function phoneOutcome(results: OooRoundResults, myId: string): PhoneOutco
       return {
         kind: "survived",
         headline: "Nobody spotted you!",
-        detail: windowsNote,
+        detail: voters === 0 ? `Nobody accused anyone. ${windowsNote}` : windowsNote,
         celebrate: mine.windowsDone > 0,
         sting: false,
       };
@@ -115,8 +175,12 @@ export function phoneOutcome(results: OooRoundResults, myId: string): PhoneOutco
     };
   }
 
+  if (mine.passed) {
+    return { kind: "passed", headline: "You passed", detail: itWas, celebrate: false, sting: false };
+  }
   if (!mine.votedFor) {
-    return { kind: "novote", headline: "No vote", detail: itWas, celebrate: false, sting: false };
+    const counts = mine.passPoints < 0 ? "No vote counts as a pass. " : "";
+    return { kind: "novote", headline: "No vote", detail: `${counts}${itWas}`, celebrate: false, sting: false };
   }
   if (mine.correct) {
     const rank = mine.speedRank === 1 ? " First to spot it!" : "";

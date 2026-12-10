@@ -7,9 +7,15 @@
    * reveal — accusation counts, the unmask of the odd one(s), who-accused-whom
    * arcs, per-player round points and accuracy.
    *
+   * Replay: in the pause after each window the line-up replays that window —
+   * a playhead sweeps a timeline and each player lights up, with their time,
+   * at the moment they tapped "I did it". The last-chance vote loops every
+   * finished window the same way. No video: the self-report timeline only.
+   *
    * Server messages listened:
    *   round_setup, phase_info, voting_open, window_start, window_pause,
-   *   voting_final, vote_count_update, round_result, round_skipped
+   *   voting_final, window_replay, vote_count_update, round_result,
+   *   round_skipped
    *
    * Display-only (GX-02): never sends. A TV that joins/refreshes mid-round is
    * re-synced by the server pushing the current sub-phase snapshot.
@@ -21,8 +27,23 @@
   import PlayerIcon from "../../components/PlayerIcon.svelte";
   import Icon from "../../components/Icon.svelte";
   import IconTile from "../../components/IconTile.svelte";
-  import { accusationArc, accusationCounts, phaseRemainingMs } from "../shared/oddOneOut";
-  import type { OooRoundResults, VoteTarget } from "../shared/oddOneOut";
+  import {
+    accusationArc,
+    accusationCounts,
+    phaseRemainingMs,
+    replayLoop,
+    replayPlayhead,
+    signedPoints,
+    tapTimeLabel,
+    upsertReplay,
+  } from "../shared/oddOneOut";
+  import type { OooReplay, OooRoundResults, VoteTarget } from "../shared/oddOneOut";
+
+  /** Pause replay: a 10 s window in 2 s (the pause is 3 s, so it holds ~1 s). */
+  const PAUSE_REPLAY_SPEED = 5;
+  /** Last-chance loop: each finished window in 5 s, then a short hold. */
+  const LOOP_REPLAY_SPEED = 2;
+  const LOOP_HOLD_MS = 1200;
 
   export let room: Room;
   export let state: RoomState;
@@ -55,6 +76,10 @@
   let revealStage = 0;
   let revealTimers: ReturnType<typeof setTimeout>[] = [];
 
+  // Window replays (who tapped "I did it" when)
+  let replays: OooReplay[] = [];
+  let replayStartedAt = 0;
+
   let roundSkipped = false;
   let skipReason = "";
 
@@ -78,6 +103,13 @@
     roundPlayers = data.players;
     totalWindows = data.totalWindows;
     votingOpensAfterWindow = data.votingOpensAfterWindow;
+    // A new round (or a resync, which re-sends every finished window next).
+    replays = [];
+  }
+
+  function onWindowReplay(data: OooReplay | undefined) {
+    if (!data || typeof data.window !== "number" || !Array.isArray(data.marks) || !Array.isArray(data.noReport)) return;
+    replays = upsertReplay(replays, data);
   }
 
   function onPhaseInfo(data: { subPhase: string }) {
@@ -101,12 +133,14 @@
   }
 
   function onWindowPause(data: { nextWindowIn: number; totalMs?: number; serverTimestamp: number; windowNumber?: number }) {
+    if (subPhase !== "paused") replayStartedAt = Date.now();
     subPhase = "paused";
     if (typeof data.windowNumber === "number" && data.windowNumber > 0) currentWindow = data.windowNumber;
     startPhaseTimer(data.serverTimestamp, data.nextWindowIn, data.totalMs);
   }
 
   function onVotingFinal(data: { durationMs: number; totalMs?: number; serverTimestamp: number; playerIds: VoteTarget[] }) {
+    if (subPhase !== "voting_final") replayStartedAt = Date.now();
     subPhase = "voting_final";
     votingOpen = true;
     roundPlayers = data.playerIds;
@@ -155,6 +189,7 @@
       room.onMessage("window_start", onWindowStart),
       room.onMessage("window_pause", onWindowPause),
       room.onMessage("voting_final", onVotingFinal),
+      room.onMessage("window_replay", onWindowReplay),
       room.onMessage("vote_count_update", onVoteCountUpdate),
       room.onMessage("round_result", onRoundResult),
       room.onMessage("round_skipped", onRoundSkipped),
@@ -186,13 +221,43 @@
       : subPhase === "paused"
         ? "Next window in"
         : "Last chance to vote!";
+  // Replay: which window plays, and where its playhead is (window time).
+  interface ReplayView {
+    replay: OooReplay;
+    t: number;
+    /** Changes each time a replay (re)starts, to restart its intro. */
+    key: string;
+  }
+  function replayView(phase: SubPhase, list: OooReplay[], windowNumber: number, elapsed: number): ReplayView | null {
+    if (phase === "paused") {
+      const replay = list.find((r) => r.window === windowNumber);
+      if (!replay) return null;
+      return { replay, t: replayPlayhead(elapsed, PAUSE_REPLAY_SPEED, replay.durationMs), key: `p${replay.window}` };
+    }
+    if (phase === "voting_final" && list.length) {
+      const loop = replayLoop(elapsed, list.map((r) => r.window), list[0].durationMs, LOOP_REPLAY_SPEED, LOOP_HOLD_MS);
+      const replay = loop ? list.find((r) => r.window === loop.window) : undefined;
+      if (!loop || !replay) return null;
+      return { replay, t: loop.t, key: `f${loop.pass}` };
+    }
+    return null;
+  }
+  $: rv = replayView(subPhase, replays, currentWindow, now - replayStartedAt);
+  $: rvReplay = rv?.replay ?? null;
+  $: replayAt = new Map((rvReplay?.marks ?? []).map((m): [string, number] => [m.id, m.atMs]));
+  $: replayNoTap = new Set(rvReplay?.noReport ?? []);
+  $: replayT = rv?.t ?? 0;
+  $: replayEnded = !!rvReplay && replayT >= rvReplay.durationMs;
+
   $: callout =
     subPhase === "observing"
       ? currentWindow <= votingOpensAfterWindow && !votingOpen
         ? "Do your secret action once — and watch everyone!"
         : "Do it again… who's doing something different?"
       : subPhase === "paused"
-        ? "Get ready for the next window"
+        ? rvReplay
+          ? `Replay: who tapped "I did it" when?`
+          : "Get ready for the next window"
         : "Lock in your vote on your phone";
   $: hurry = subPhase !== "paused" && timeLeftSecs <= 3;
   $: votesFrac = totalVoters > 0 ? Math.min(1, votesIn / totalVoters) : 0;
@@ -249,11 +314,13 @@
   function accuracyLine(id: string, r: OooRoundResults): string {
     const o = r.outcomes[id];
     if (o?.role === "odd") {
+      if (r.normalVoterCount === 0) return "Unaccused";
       const fooled = Math.max(0, r.normalVoterCount - o.spottedBy);
       return `Fooled ${fooled}/${r.normalVoterCount}`;
     }
     const acc = r.accuracy[id];
     if (acc && acc.rounds > 0) return `Spotted ${acc.correct}/${acc.rounds}`;
+    if (o?.passed) return "Passed";
     return o?.votedFor ? (o.correct ? "Spotted it" : "Missed") : "No vote";
   }
 </script>
@@ -325,14 +392,51 @@
 
       <p class="ooo-tv-callout">{callout}</p>
 
-      <!-- P3: send the room's eyes to the people -->
-      <div class="ooo-tv-lineup" style="--n: {Math.max(1, lineup.length)}" data-testid="ooo-tv-lineup">
+      <!-- P3: send the room's eyes to the people. In pauses and the last
+           chance the line-up doubles as the replay: faces light up at the
+           moment each player tapped "I did it". -->
+      <div class="ooo-tv-lineup" class:replaying={!!rvReplay} style="--n: {Math.max(1, lineup.length)}" data-testid="ooo-tv-lineup">
         {#each lineup as p, i (p.id)}
-          <div class="ooo-tv-suspect" style="--i: {i}">
-            <PlayerIcon player={state.players.get(p.id)} size={lineupIcon} />
+          {@const at = replayAt.get(p.id)}
+          {@const lit = !!rvReplay && at !== undefined && at <= replayT}
+          {@const noTap = !!rvReplay && replayEnded && replayNoTap.has(p.id)}
+          <div
+            class="ooo-tv-suspect"
+            class:lit
+            class:no-tap={noTap}
+            style="--i: {i}"
+            data-testid="ooo-tv-suspect"
+            data-player-id={p.id}
+            data-lit={lit}
+          >
+            <span class="ooo-tv-face"><PlayerIcon player={state.players.get(p.id)} size={lineupIcon} /></span>
             <span class="truncate">{p.name}</span>
+            <span class="ooo-tv-tap" aria-hidden={!lit && !noTap}>
+              {#if lit && at !== undefined && rvReplay}{tapTimeLabel(at, rvReplay.durationMs)}{:else if noTap}no tap{:else}&nbsp;{/if}
+            </span>
           </div>
         {/each}
+      </div>
+
+      <!-- Replay timeline: a playhead sweeps the window, ticks mark the taps -->
+      <div class="ooo-tv-replay" class:show={!!rvReplay} aria-hidden={!rvReplay} data-testid="ooo-tv-replay" data-window={rvReplay?.window ?? 0}>
+        <p class="ooo-tv-replay-label">
+          <Icon name="film" size="3vh" />
+          <span>Replay · window {rvReplay?.window ?? currentWindow}</span>
+          <span class="font-mono text-app-muted">{(Math.min(replayT, rvReplay?.durationMs ?? 0) / 1000).toFixed(1)} s</span>
+        </p>
+        {#key rv?.key ?? ""}
+          <div class="ooo-tv-track">
+            <span class="ooo-tv-track-fill" style="transform: scaleX({rvReplay ? replayT / rvReplay.durationMs : 0})"></span>
+            {#each rvReplay?.marks ?? [] as m (m.id)}
+              <span
+                class="ooo-tv-tick"
+                class:lit={m.atMs <= replayT}
+                style="left: {rvReplay ? Math.min(100, (m.atMs / rvReplay.durationMs) * 100) : 0}%"
+              ></span>
+            {/each}
+          </div>
+        {/key}
       </div>
 
       <div class="ooo-tv-votes" data-testid="ooo-tv-vote-count">
@@ -407,11 +511,13 @@
               </div>
               <p class="ooo-tv-name truncate">{p.name}</p>
               <div class="ooo-tv-score" class:show={revealStage >= 2}>
-                <p class="ooo-tv-points" class:zero={points <= 0}>
-                  {#if outcome?.speedRank === 1}<Icon name="star" label="First to spot" />{/if}+{points}
+                <p class="ooo-tv-points" class:zero={points === 0} class:neg={points < 0}>
+                  {#if outcome?.speedRank === 1}<Icon name="star" label="First to spot" />{/if}{signedPoints(points)}
                 </p>
                 <p class="ooo-tv-acc">
-                  {#if outcome && outcome.role === "normal" && outcome.votedFor}
+                  {#if outcome?.passed}
+                    <Icon name="pass" size="2vh" label="Passed" />
+                  {:else if outcome && outcome.role === "normal" && outcome.votedFor}
                     <Icon name={outcome.correct ? "check" : "close"} size="2vh" label={outcome.correct ? "Correct" : "Wrong"} />
                   {/if}
                   {accuracyLine(p.id, results)}
@@ -586,6 +692,95 @@
     0%, 100% { transform: translateY(0); }
     50% { transform: translateY(-0.7vh); }
   }
+  /* Replay: a face lights up (accent ring + pop) when its tap is reached. */
+  .ooo-tv-face {
+    position: relative;
+    display: grid;
+    place-items: center;
+    border-radius: 9999px;
+    transition: transform 300ms cubic-bezier(0.2, 0.9, 0.3, 1.5), opacity 240ms ease;
+  }
+  .ooo-tv-face::after {
+    content: "";
+    position: absolute;
+    inset: -0.5vh;
+    border-radius: inherit;
+    box-shadow: 0 0 0 0.5vh var(--game-accent), 0 0 3vh 0.4vh color-mix(in srgb, var(--game-accent) 50%, transparent);
+    opacity: 0;
+    transform: scale(0.7);
+    transition: opacity 240ms ease, transform 300ms cubic-bezier(0.2, 0.9, 0.3, 1.5);
+  }
+  .ooo-tv-lineup.replaying .ooo-tv-face { opacity: 0.55; }
+  .ooo-tv-suspect.lit .ooo-tv-face { opacity: 1; transform: scale(1.1); }
+  .ooo-tv-suspect.lit .ooo-tv-face::after { opacity: 1; transform: scale(1); }
+  .ooo-tv-suspect.no-tap .ooo-tv-face { opacity: 0.35; }
+  .ooo-tv-tap {
+    min-height: 1.3em;
+    font-family: var(--font-display);
+    font-size: clamp(0.85rem, 2.6vh, 1.6rem);
+    letter-spacing: 0.04em;
+    line-height: 1.3;
+    color: var(--game-accent);
+    opacity: 0;
+    transform: translateY(0.6vh);
+    transition: opacity 200ms ease, transform 260ms cubic-bezier(0.2, 0.9, 0.3, 1.4);
+  }
+  .ooo-tv-suspect.lit .ooo-tv-tap,
+  .ooo-tv-suspect.no-tap .ooo-tv-tap { opacity: 1; transform: none; }
+  .ooo-tv-suspect.no-tap .ooo-tv-tap { color: var(--text-faint); }
+
+  .ooo-tv-replay {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.8vh;
+    width: min(70vw, 60rem);
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(1vh);
+    transition: opacity 240ms ease, transform 260ms ease, visibility 0s linear 260ms;
+  }
+  .ooo-tv-replay.show {
+    opacity: 1;
+    visibility: visible;
+    transform: none;
+    transition: opacity 240ms ease, transform 260ms ease, visibility 0s;
+  }
+  .ooo-tv-replay-label {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.8vw;
+    font-size: clamp(0.9rem, 2.6vh, 1.5rem);
+    font-weight: 800;
+    color: var(--text-secondary);
+  }
+  .ooo-tv-track {
+    position: relative;
+    height: 1.6vh;
+    border-radius: 9999px;
+    background: var(--bg-surface-dim);
+  }
+  .ooo-tv-track-fill {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: color-mix(in srgb, var(--game-accent) 45%, transparent);
+    transform-origin: left center;
+    transition: transform 100ms linear;
+  }
+  .ooo-tv-tick {
+    position: absolute;
+    top: -0.8vh;
+    bottom: -0.8vh;
+    width: 0.5vh;
+    margin-left: -0.25vh;
+    border-radius: 9999px;
+    background: var(--text-faint);
+    transform: scaleY(0.55);
+    transition: transform 240ms cubic-bezier(0.2, 0.9, 0.3, 1.5), background-color 160ms ease;
+  }
+  .ooo-tv-tick.lit { background: var(--game-accent); transform: scaleY(1); }
 
   .ooo-tv-votes {
     display: inline-flex;
@@ -740,6 +935,7 @@
     color: var(--game-accent);
   }
   .ooo-tv-points.zero { color: var(--text-faint); }
+  .ooo-tv-points.neg { color: var(--ooo-bad); }
   .ooo-tv-acc {
     display: inline-flex;
     align-items: center;
@@ -779,6 +975,7 @@
     .ooo-tv-suspect,
     .ooo-tv-bob { animation: none; }
     .ooo-tv-col.innocent .ooo-tv-avatar,
-    .ooo-tv-col.odd .ooo-tv-avatar { transform: none; }
+    .ooo-tv-col.odd .ooo-tv-avatar,
+    .ooo-tv-suspect.lit .ooo-tv-face { transform: none; }
   }
 </style>

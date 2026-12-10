@@ -229,7 +229,12 @@ npm run test
 npm run dev
 # Open TV at http://localhost:5173, phone at http://localhost:5174
 # Walk through the 3-step setup flow, select your game, and play a round.
+
+# 4. Play-through: browsers play your game from the lobby to game_over
+npm run test:playthrough -- -g "my-game$"
 ```
+
+For step 4, add a driver in `e2e/playthrough/drivers/` that says how each phone (and any bots) plays, and list it in `drivers/index.ts`. See [e2e/playthrough/README.md](../../e2e/playthrough/README.md); the existing drivers cover taps, drags, tilt, shake, the microphone and 3D canvases.
 
 ---
 
@@ -243,5 +248,6 @@ npm run dev
 - [ ] View screen game rendering updated in `client/app/src/`
 - [ ] Instruction slides in `client/app/src/games/player/<Game>.instructions.json`, with icon names from `client/app/src/lib/icons.ts` (first slide: the game's `mark-<slug>`, drawn in `icons.ts`)
 - [ ] Unit tests in `server/tests/` covering non-trivial logic
+- [ ] A play-through driver in `e2e/playthrough/drivers/`, and `npm run test:playthrough -- -g "<slug>$"` passing
 - [ ] `docs/registry/registry-<n>-<slug>.md` design doc created
 - [ ] `npm run build` clean, `npm run test` all passing

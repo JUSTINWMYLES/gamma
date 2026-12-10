@@ -9,7 +9,10 @@ import {
   rankPointsFor,
   buildPlayerGroups,
   getGridLayout,
+  laneGridLayout,
+  laneSizes,
   pickNextTarget,
+  planLaneGrid,
   CATEGORY_BONUS,
   GRID_COLORS,
   LANE_COLORS,
@@ -325,6 +328,94 @@ describe("getGridLayout", () => {
       const layout = getGridLayout(n);
       expect(layout.cols * layout.rows).toBeGreaterThanOrEqual(n);
     }
+  });
+});
+
+// ── planLaneGrid (lane-aware layouts) ───────────────────────────────────────
+
+describe("planLaneGrid: every lane is a clean band of rows", () => {
+  const shape = (n: number) => {
+    const p = planLaneGrid(n, getConcurrentPlayerCount(n));
+    return `${p.cols}x${p.rows}`;
+  };
+
+  it("keeps the classic solo grids under 8 players", () => {
+    for (let n = 2; n <= 7; n++) {
+      const p = planLaneGrid(n, 1);
+      const classic = getGridLayout(n);
+      expect({ cols: p.cols, rows: p.rows }).toEqual(classic);
+      expect(p.lanes).toEqual([{ lane: 0, rowStart: 0, rowEnd: classic.rows - 1 }]);
+    }
+  });
+
+  it("picks a lane-friendly grid for every head-to-head count", () => {
+    expect(shape(8)).toBe("4x2");
+    expect(shape(9)).toBe("5x2");
+    expect(shape(10)).toBe("5x2");
+    expect(shape(11)).toBe("3x4");
+    expect(shape(12)).toBe("3x4");
+    expect(shape(13)).toBe("4x4");
+    expect(shape(14)).toBe("4x4");
+    expect(shape(15)).toBe("4x4");
+    expect(shape(16)).toBe("4x4");
+  });
+
+  it("never splits a row between racers, numbers in reading order, lanes match assignPhones (2–16)", () => {
+    for (let n = 2; n <= 16; n++) {
+      const lanes = getConcurrentPlayerCount(n);
+      const p = planLaneGrid(n, lanes);
+      expect(p.cells).toHaveLength(n);
+      // Unique, in bounds, reading order.
+      const keys = p.cells.map((c) => c.row * 100 + c.col);
+      expect(new Set(keys).size).toBe(n);
+      expect([...keys].sort((a, b) => a - b)).toEqual(keys);
+      for (const c of p.cells) {
+        expect(c.row).toBeGreaterThanOrEqual(0);
+        expect(c.row).toBeLessThan(p.rows);
+        expect(c.col).toBeGreaterThanOrEqual(0);
+        expect(c.col).toBeLessThan(p.cols);
+      }
+      // Each row belongs to exactly one lane, and each lane's band holds its cells.
+      for (let r = 0; r < p.rows; r++) {
+        const owners = new Set(p.cells.filter((c) => c.row === r).map((c) => c.lane));
+        expect(owners.size).toBe(1);
+      }
+      for (const band of p.lanes) {
+        const rows = p.cells.filter((c) => c.lane === band.lane).map((c) => c.row);
+        expect(Math.min(...rows)).toBe(band.rowStart);
+        expect(Math.max(...rows)).toBe(band.rowEnd);
+      }
+      // Bands stack top to bottom with no gaps.
+      p.lanes.forEach((band, i) => {
+        expect(band.rowStart).toBe(i === 0 ? 0 : p.lanes[i - 1].rowEnd + 1);
+      });
+      expect(p.lanes[p.lanes.length - 1].rowEnd).toBe(p.rows - 1);
+      // Lane sizes and the phones' groupIndex agree with assignPhones.
+      const ids = Array.from({ length: n }, (_, i) => `p${i}`);
+      const assigned = assignPhones(ids, lanes);
+      expect(assigned.map((a) => a.groupIndex)).toEqual(p.cells.map((c) => c.lane));
+      expect(assigned.map((a) => [a.row, a.col])).toEqual(p.cells.map((c) => [c.row, c.col]));
+      expect(laneSizes(n, lanes)).toEqual(p.lanes.map((b) => p.cells.filter((c) => c.lane === b.lane).length));
+      // A small floor: never more than 4 rows or 5 columns up to 16 players.
+      expect(p.rows).toBeLessThanOrEqual(4);
+      expect(p.cols).toBeLessThanOrEqual(5);
+    }
+  });
+
+  it("16 players: four lanes, one row each", () => {
+    const p = planLaneGrid(16, 4);
+    expect(p.lanes).toEqual([0, 1, 2, 3].map((lane) => ({ lane, rowStart: lane, rowEnd: lane })));
+  });
+
+  it("an uneven lane just ends its last row early (13 players: 7 + 6)", () => {
+    const p = planLaneGrid(13, 2);
+    expect(p.cells.filter((c) => c.lane === 0).map((c) => [c.row, c.col])).toEqual([
+      [0, 0], [0, 1], [0, 2], [0, 3], [1, 0], [1, 1], [1, 2],
+    ]);
+    expect(p.cells.filter((c) => c.lane === 1).map((c) => [c.row, c.col])).toEqual([
+      [2, 0], [2, 1], [2, 2], [2, 3], [3, 0], [3, 1],
+    ]);
+    expect(laneGridLayout(p)).toEqual({ cols: 4, rows: 4, lanes: p.lanes });
   });
 });
 
@@ -994,5 +1085,94 @@ describe("GridTapColorsGame audit fixes", () => {
     const again = await loadedGame(8);
     again.game._shuffleTurnOrder(1);
     expect(again.game.playerGroups.flat()).toEqual(r1);
+  });
+
+  it("lanes: grid_setup and each phone's assignment carry the lane-aware grid", async () => {
+    const { game, clients, client } = await loadedGame(10, { tv: true });
+    game._syncGridSetupState();
+    const setup = client("tv").sent.find((m) => m.type === "grid_setup")!.payload;
+    expect(setup.gridLayout).toEqual({
+      cols: 5,
+      rows: 2,
+      lanes: [
+        { lane: 0, rowStart: 0, rowEnd: 0 },
+        { lane: 1, rowStart: 1, rowEnd: 1 },
+      ],
+    });
+    expect(setup.phoneAssignments[6]).toMatchObject({ displayNumber: 7, groupIndex: 1, row: 1, col: 1 });
+    // Each phone learns its own spot (row/col) for the mini-map.
+    for (const c of clients.filter((x) => x.sessionId !== "tv")) {
+      const a = c.sent.find((m) => m.type === "grid_phone_assignment")!.payload;
+      expect(a.gridLayout).toEqual(setup.gridLayout);
+      const mine = setup.phoneAssignments.find((x: any) => x.phoneId === c.sessionId);
+      expect(a).toMatchObject({ displayNumber: mine.displayNumber, row: mine.row, col: mine.col, groupIndex: mine.groupIndex });
+    }
+    // The announce payload (and so a resync) uses the same layout.
+    expect(game._announcePayload(0, 1000).gridLayout).toEqual(setup.gridLayout);
+  });
+
+  it("lanes: a racer's lights stay inside their own band of rows (13 players)", async () => {
+    vi.useFakeTimers();
+    const { game } = await loadedGame(13);
+    const band = (lane: number) => game.gridLayout.lanes[lane];
+    const group = game.playerGroups[0];
+    const done = game._runSpeedTapGroup(group, 1);
+    for (let i = 0; i < 6; i++) {
+      for (const racer of group) {
+        const run = game.activeSpeedTaps.get(racer);
+        const { row } = game.phoneAssignments[run.currentPhoneIndex];
+        expect(row).toBeGreaterThanOrEqual(band(run.lane).rowStart);
+        expect(row).toBeLessThanOrEqual(band(run.lane).rowEnd);
+        tapFor(game, racer);
+      }
+    }
+    vi.advanceTimersByTime(25_000);
+    await done;
+    game.teardown();
+  });
+
+  it("wrong cell: a slapped unlit phone mid-run is marked on the TV (after GO, rate-limited)", async () => {
+    vi.useFakeTimers();
+    const { game, client } = await loadedGame(8, { tv: true });
+    const group = game.playerGroups[0];
+    game.syncPhase = "playing";
+    game.groupGoAt = Date.now() + 3000;
+    const done = game._runSpeedTapGroup(group, 1);
+    const targeted = new Set([...game.activeSpeedTaps.values()].map((r: any) => r.currentPhoneIndex));
+    const idle = game.phoneAssignments.findIndex((_: unknown, i: number) => !targeted.has(i));
+    const slap = () => game.handleInput({ sessionId: game.phoneAssignments[idle].phoneId }, { action: "tap" });
+    const misses = () => client("tv").sent.filter((m) => m.type === "grid_miss");
+
+    slap(); // before GO: nothing
+    expect(misses()).toHaveLength(0);
+
+    vi.advanceTimersByTime(3000);
+    slap();
+    expect(misses().map((m) => m.payload)).toEqual([{ phoneIndex: idle }]);
+    slap(); // within the cooldown
+    expect(misses()).toHaveLength(1);
+    vi.advanceTimersByTime(400);
+    slap();
+    expect(misses()).toHaveLength(2);
+    // Phones never hear about it (display only), and nobody's run is touched.
+    expect(client(game.phoneAssignments[idle].phoneId).sent.some((m) => m.type === "grid_miss")).toBe(false);
+    for (const run of game.activeSpeedTaps.values()) expect(run.tapTimesMs).toEqual([]);
+
+    // A real target is a hit, not a miss.
+    tapFor(game, group[0]);
+    expect(misses()).toHaveLength(2);
+
+    vi.advanceTimersByTime(25_000);
+    await done;
+    game.teardown();
+  });
+
+  it("wrong cell: outside a race (announce, results) a slap is not a miss", async () => {
+    const { game, client } = await loadedGame(8, { tv: true });
+    game.syncPhase = "player_announce";
+    game.handleInput({ sessionId: "p3" }, { action: "tap" });
+    game.syncPhase = "group_results";
+    game.handleInput({ sessionId: "p3" }, { action: "tap" });
+    expect(client("tv").sent.some((m) => m.type === "grid_miss")).toBe(false);
   });
 });

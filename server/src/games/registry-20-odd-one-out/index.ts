@@ -12,16 +12,26 @@
  *   list) so peeking at a neighbour's phone gives nothing away.
  * • In each 10-second observation window everyone does their action once and
  *   taps "I did it" (self-report — `did_action`).
+ * • Between windows the TV replays the window that just ended: when each
+ *   player tapped "I did it" (`window_replay`). Phones can open the same
+ *   replay. No video — just the self-report timeline, for reference.
  * • Voting opens after window 1 (so nobody can bank a blind guess) and stays
  *   open until the final "last chance" window. Everyone votes — the odd ones
  *   vote too, as a decoy, so a phone that never votes isn't a tell.
- * • Scoring (both roles top out at 180 with 3 windows):
+ * • Pass / Skip (design: "optional Pass or Skip (penalized)"): instead of
+ *   accusing anyone a player may pass. It costs PASS_PENALTY, and not voting
+ *   at all counts as a pass ("auto-skip"), so idling is never cheaper than
+ *   pressing Pass. A pass is an abstention: the odd ones are judged only by
+ *   the normal players who accused someone.
+ * • Scoring (both roles top out at 180 with 3 windows; the floor is -20):
  *     - everyone: +10 per window they confirmed doing their action;
  *     - a normal player who votes for an odd one: +100, plus a speed bonus by
  *       rank among the correct voters (+50 / +30 / +15);
  *     - an odd player: up to +150 for surviving, scaled by the share of
- *       normal players who did NOT accuse them and by the share of windows
- *       they confirmed doing their odd action (do nothing, earn nothing).
+ *       accusing normal players who did NOT accuse them and by the share of
+ *       windows they confirmed doing their odd action (do nothing, earn
+ *       nothing — passes can't change that);
+ *     - anyone who passes, or never votes while the vote waits on them: -20.
  *
  * Server Flow
  * ───────────
@@ -29,7 +39,7 @@
  *   runRound()   — deal cards → acknowledge → observation windows (voting opens
  *                  after window 1) → final voting window → results
  *   scoreRound() — apply the frozen results
- *   handleInput() — "acknowledge_prompt", "did_action", "vote"
+ *   handleInput() — "acknowledge_prompt", "did_action", "vote", "pass"
  *
  * Privacy
  * ───────
@@ -56,8 +66,8 @@ export const OBSERVATION_WINDOWS = 3;
 /** Duration of each observation window in milliseconds. */
 export const WINDOW_DURATION_MS = 10_000;
 
-/** Pause between windows for players to refocus (ms). */
-export const INTER_WINDOW_PAUSE_MS = 2_000;
+/** Pause between windows: the TV replays the window that just ended (ms). */
+export const INTER_WINDOW_PAUSE_MS = 3_000;
 
 /** Time allowed for the final "last chance" vote (ms). */
 export const VOTING_DURATION_MS = 20_000;
@@ -79,6 +89,13 @@ export const ACTION_POINTS = 10;
 
 /** Most an odd player can earn for surviving (nobody accused them, every window done). */
 export const ODD_SURVIVE_MAX = 150;
+
+/**
+ * Points lost for passing instead of accusing anyone — or for never voting
+ * while the vote waited on you (that counts as a pass, so idling is never
+ * cheaper than pressing Pass).
+ */
+export const PASS_PENALTY = 20;
 
 /** Fewest players a round needs: with 2 the only voter always wins (D). */
 export const MIN_PLAYERS_FOR_ROUND = 3;
@@ -126,8 +143,12 @@ type Role = "odd" | "normal";
 /** One player's line in the reveal. */
 export interface PlayerOutcome {
   role: Role;
-  /** Who they accused (null: no vote). Odd players' votes are decoys. */
+  /** Who they accused (null: passed or no vote). Odd players' votes are decoys. */
   votedFor: string | null;
+  /** Pressed Pass instead of accusing anyone. */
+  passed: boolean;
+  /** -PASS_PENALTY for a pass or a missing vote, else 0. */
+  passPoints: number;
   /** Normal player who accused an odd one. */
   correct: boolean;
   /** Windows they confirmed doing their action. */
@@ -147,6 +168,8 @@ export interface RoundResults {
   oddPlayerIds: string[];
   /** voterId → suspectId, every player's vote (odd players' are decoys). */
   votes: Record<string, string>;
+  /** Players who pressed Pass. */
+  passes: string[];
   /** Round points per player (what scoreRound applies). */
   scores: Record<string, number>;
   promptPair: { normal: string; odd: string };
@@ -154,10 +177,20 @@ export interface RoundResults {
   players: { id: string; name: string }[];
   outcomes: Record<string, PlayerOutcome>;
   windowsPlayed: number;
-  /** Normal players counted when scoring the odd ones' survival. */
+  /** Normal players who accused someone — the odd ones are judged by them (passes abstain). */
   normalVoterCount: number;
   /** Per-game accuracy after this round: rounds played as a normal player, and how many they spotted. */
   accuracy: Record<string, { correct: number; rounds: number }>;
+}
+
+/** One observation window's "I did it" timeline (the replay). */
+export interface WindowReplay {
+  window: number;
+  durationMs: number;
+  /** Taps in order; atMs is from the window's start (over durationMs: tapped in the pause after it). */
+  marks: { id: string; atMs: number }[];
+  /** Players dealt in who never tapped for this window. */
+  noReport: string[];
 }
 
 type OddSubPhase = "idle" | "prompt" | "observing" | "paused" | "voting_final" | "results" | "skipped";
@@ -171,6 +204,12 @@ interface RoundData {
   voteTimestamps: Map<string, number>;
   /** Map of playerId → windows they confirmed doing their action. */
   actionsDone: Map<string, Set<number>>;
+  /** Players who passed instead of accusing anyone. */
+  passes: Set<string>;
+  /** Server time each observation window started (window → epoch ms). */
+  windowStartedAt: Map<number, number>;
+  /** When each player tapped "I did it": playerId → window → ms after the window started. */
+  actionAt: Map<string, Map<number, number>>;
   /** True once voting has opened (after window 1). */
   votingOpen: boolean;
   /** Which prompt pair index was used this round. */
@@ -276,6 +315,9 @@ export default class OddOneOutGame extends BaseGame {
       votes: new Map(),
       voteTimestamps: new Map(),
       actionsDone: new Map(),
+      passes: new Set(),
+      windowStartedAt: new Map(),
+      actionAt: new Map(),
       votingOpen: false,
       promptPairIndex,
       voteTargets: players.map((p) => ({ id: p.id, name: p.name })),
@@ -309,6 +351,7 @@ export default class OddOneOutGame extends BaseGame {
       rd.windowsPlayed = w;
       this.subPhase = "observing";
       this.subPhaseEndsAt = Date.now() + WINDOW_DURATION_MS;
+      rd.windowStartedAt.set(w, Date.now());
       this.broadcast("window_start", {
         windowNumber: w,
         totalWindows: OBSERVATION_WINDOWS,
@@ -319,6 +362,10 @@ export default class OddOneOutGame extends BaseGame {
       });
       await this.delay(WINDOW_DURATION_MS);
       if (this.isCancelled() || this.roundData !== rd) return;
+
+      // The replay of the window that just ended: the TV plays it in the
+      // pause (and loops it in the last-chance vote); phones can open it.
+      this.broadcast("window_replay", this._replayPayload(rd, w));
 
       if (!rd.votingOpen && w >= VOTING_OPENS_AFTER_WINDOW) {
         this._openVoting(rd);
@@ -422,6 +469,9 @@ export default class OddOneOutGame extends BaseGame {
       case "vote":
         this._handleVote(client, input.suspectId);
         break;
+      case "pass":
+        this._handlePass(client);
+        break;
     }
   }
 
@@ -456,6 +506,7 @@ export default class OddOneOutGame extends BaseGame {
 
     if (rd.oddPlayerIds.delete(oldId)) rd.oddPlayerIds.add(newId);
     if (rd.departed.delete(oldId)) rd.departed.add(newId);
+    if (rd.passes?.delete(oldId)) rd.passes.add(newId);
 
     const votes = new Map<string, string>();
     for (const [voter, target] of rd.votes) votes.set(swap(voter), swap(target));
@@ -470,6 +521,11 @@ export default class OddOneOutGame extends BaseGame {
       rd.actionsDone.delete(oldId);
       rd.actionsDone.set(newId, done);
     }
+    const tapTimes = rd.actionAt?.get(oldId);
+    if (tapTimes) {
+      rd.actionAt.delete(oldId);
+      rd.actionAt.set(newId, tapTimes);
+    }
 
     for (const target of rd.voteTargets) target.id = swap(target.id);
 
@@ -481,6 +537,7 @@ export default class OddOneOutGame extends BaseGame {
       const resVotes: Record<string, string> = {};
       for (const [voter, target] of Object.entries(res.votes)) resVotes[swap(voter)] = swap(target);
       res.votes = resVotes;
+      res.passes = res.passes.map(swap);
       if (Object.prototype.hasOwnProperty.call(res.scores, oldId)) {
         res.scores[newId] = (res.scores[newId] ?? 0) + res.scores[oldId];
         delete res.scores[oldId];
@@ -578,9 +635,15 @@ export default class OddOneOutGame extends BaseGame {
       });
     }
 
+    // The replays of every window that has ended (TV and phones).
+    for (const w of this._finishedWindows(rd)) {
+      client.send("window_replay", this._replayPayload(rd, w));
+    }
+
     if (player && dealtIn) {
       const suspectId = rd.votes.get(client.sessionId);
       if (suspectId) client.send("vote_confirmed", { suspectId });
+      else if (rd.passes.has(client.sessionId)) client.send("vote_confirmed", { suspectId: null, passed: true });
       const done = rd.actionsDone.get(client.sessionId);
       if (done && done.size > 0) {
         client.send("action_confirmed", { window: this.currentWindow, done: [...done].sort((a, b) => a - b) });
@@ -604,6 +667,7 @@ export default class OddOneOutGame extends BaseGame {
     rd.departed.add(sessionId);
     rd.votes.delete(sessionId);
     rd.voteTimestamps.delete(sessionId);
+    rd.passes?.delete(sessionId);
 
     this.broadcast("vote_count_update", {
       votesIn: this._votesInCount(),
@@ -643,27 +707,49 @@ export default class OddOneOutGame extends BaseGame {
       done = new Set();
       rd.actionsDone.set(playerId, done);
     }
-    done.add(windowNumber);
+    if (!done.has(windowNumber)) {
+      done.add(windowNumber);
+      // Replay timeline: the first tap per window, from the window's start.
+      const startedAt = rd.windowStartedAt.get(windowNumber);
+      if (startedAt !== undefined) {
+        let times = rd.actionAt.get(playerId);
+        if (!times) {
+          times = new Map();
+          rd.actionAt.set(playerId, times);
+        }
+        times.set(windowNumber, Math.max(0, Date.now() - startedAt));
+      }
+      // A late tap (the pause / final vote after the window) updates the
+      // replay that has already gone out for that window.
+      if (this.subPhase !== "observing") {
+        this.broadcast("window_replay", this._replayPayload(rd, windowNumber));
+      }
+    }
     this.send(playerId, "action_confirmed", { window: windowNumber, done: [...done].sort((a, b) => a - b) });
   }
 
-  private _handleVote(client: Client, suspectId: unknown): void {
+  /** The round, if a vote or pass from `voterId` may be recorded now. */
+  private _openBallot(voterId: string): RoundData | null {
     const rd = this.roundData;
-    if (!rd || typeof suspectId !== "string" || !suspectId) return;
-    if (!rd.votingOpen) return; // E: voting opens after window 1
+    if (!rd) return null;
+    if (!rd.votingOpen) return null; // E: voting opens after window 1
     // G20-1: voting closes when the results are computed/revealed.
-    if (rd.votingClosed) return;
-
-    const voterId = client.sessionId;
-
+    if (rd.votingClosed) return null;
     // Only players dealt into this round vote (odd players too — decoys).
-    if (!rd.voteTargets.some((t) => t.id === voterId)) return;
+    if (!rd.voteTargets.some((t) => t.id === voterId)) return null;
+    // One ballot each: a vote or a pass, never both, never twice.
+    if (this._hasBallot(rd, voterId)) return null;
+    return rd;
+  }
+
+  private _handleVote(client: Client, suspectId: unknown): void {
+    if (typeof suspectId !== "string" || !suspectId) return;
+    const voterId = client.sessionId;
+    const rd = this._openBallot(voterId);
+    if (!rd) return;
 
     // Can't vote for yourself
     if (suspectId === voterId) return;
-
-    // Can't vote twice
-    if (rd.votes.has(voterId)) return;
 
     // Suspect must have been dealt into the round
     if (!rd.voteTargets.some((t) => t.id === suspectId)) return;
@@ -673,9 +759,23 @@ export default class OddOneOutGame extends BaseGame {
 
     // Notify the voter their vote was recorded
     this.send(voterId, "vote_confirmed", { suspectId });
+    this._afterBallot();
+  }
 
+  /** Pass / Skip: abstain from accusing anyone (costs PASS_PENALTY). */
+  private _handlePass(client: Client): void {
+    const voterId = client.sessionId;
+    const rd = this._openBallot(voterId);
+    if (!rd) return;
+
+    rd.passes.add(voterId);
+    this.send(voterId, "vote_confirmed", { suspectId: null, passed: true });
+    this._afterBallot();
+  }
+
+  private _afterBallot(): void {
     // L: anonymous count over EVERY player (a normals-only total leaked the
-    // number of odd players).
+    // number of odd players). Passes count as "in" — the count can't tell.
     this.broadcast("vote_count_update", {
       votesIn: this._votesInCount(),
       totalVoters: this._eligibleVoterCount(),
@@ -697,12 +797,37 @@ export default class OddOneOutGame extends BaseGame {
     });
   }
 
+  /** Windows that have ended (their replay is final or still taking late taps). */
+  private _finishedWindows(rd: RoundData): number[] {
+    const last = this.subPhase === "observing" ? this.currentWindow - 1 : this.currentWindow;
+    const out: number[] = [];
+    for (let w = 1; w <= last; w++) {
+      if (rd.windowStartedAt.has(w)) out.push(w);
+    }
+    return out;
+  }
+
+  /** The "I did it" timeline of one window, for the TV / phone replay. */
+  private _replayPayload(rd: RoundData, w: number): WindowReplay {
+    const marks: { id: string; atMs: number }[] = [];
+    const noReport: string[] = [];
+    for (const { id } of rd.voteTargets) {
+      if (rd.departed.has(id)) continue;
+      const at = rd.actionAt.get(id)?.get(w);
+      if (at === undefined) noReport.push(id);
+      else marks.push({ id, atMs: at });
+    }
+    marks.sort((a, b) => a.atMs - b.atMs);
+    return { window: w, durationMs: WINDOW_DURATION_MS, marks, noReport };
+  }
+
   private _roundSetupPayload(rd: RoundData) {
     return {
       players: rd.voteTargets,
       totalWindows: OBSERVATION_WINDOWS,
       windowDurationMs: WINDOW_DURATION_MS,
       votingOpensAfterWindow: VOTING_OPENS_AFTER_WINDOW,
+      passPenalty: PASS_PENALTY,
     };
   }
 
@@ -764,12 +889,17 @@ export default class OddOneOutGame extends BaseGame {
     return this._eligibleVoterIds().size;
   }
 
-  /** Check whether every player the vote waits on has voted. */
+  /** A vote or a pass is in for this player. */
+  private _hasBallot(rd: RoundData, id: string): boolean {
+    return rd.votes.has(id) || !!rd.passes?.has(id);
+  }
+
+  /** Check whether every player the vote waits on has voted (or passed). */
   private _allVotesIn(): boolean {
     const rd = this.roundData;
     if (!rd) return true;
     for (const id of this._eligibleVoterIds()) {
-      if (!rd.votes.has(id)) return false;
+      if (!this._hasBallot(rd, id)) return false;
     }
     return true;
   }
@@ -779,21 +909,32 @@ export default class OddOneOutGame extends BaseGame {
     if (!rd) return 0;
     let votesIn = 0;
     for (const id of this._eligibleVoterIds()) {
-      if (rd.votes.has(id)) votesIn += 1;
+      if (this._hasBallot(rd, id)) votesIn += 1;
     }
     return votesIn;
   }
 
-  /** Normal players who count for scoring: they voted, or are still here. */
+  /** Normal players whose round counts for accuracy: they voted, passed, or are still here. */
   private _countedNormalIds(rd: RoundData): string[] {
     return rd.voteTargets
       .map((t) => t.id)
       .filter((id) => !rd.oddPlayerIds.has(id))
       .filter((id) => {
-        if (rd.votes.has(id)) return true;
+        if (this._hasBallot(rd, id)) return true;
         if (rd.departed.has(id)) return false;
         return this.isPlayerActive(this.room.state.players.get(id));
       });
+  }
+
+  /**
+   * Normal players who accused someone. The odd ones are judged by them:
+   * a pass (or a missing vote) is an abstention, not a player fooled.
+   * A leaver's vote is removed on drop, so they drop out of this too.
+   */
+  private _accusingNormalIds(rd: RoundData): string[] {
+    return rd.voteTargets
+      .map((t) => t.id)
+      .filter((id) => !rd.oddPlayerIds.has(id) && rd.votes.has(id));
   }
 
   /** Tally per-game accuracy for the normal players (scored rounds only). */
@@ -815,6 +956,7 @@ export default class OddOneOutGame extends BaseGame {
       return {
         oddPlayerIds: [],
         votes: {},
+        passes: [],
         scores: {},
         promptPair: PROMPT_PAIRS[0],
         players: [],
@@ -825,13 +967,16 @@ export default class OddOneOutGame extends BaseGame {
       };
     }
 
-    const { oddPlayerIds, votes, voteTimestamps, actionsDone, promptPairIndex } = rd;
+    const { oddPlayerIds, votes, voteTimestamps, actionsDone, promptPairIndex, passes } = rd;
     const windowsPlayed = Math.max(1, rd.windowsPlayed);
-    const countedNormals = this._countedNormalIds(rd);
-    const normalVoterCount = countedNormals.length;
+    const accusers = this._accusingNormalIds(rd);
+    const normalVoterCount = accusers.length;
+    // A missing vote counts as a pass for everyone the vote was still waiting
+    // on (a phone that dropped out past the wait tolerance isn't charged).
+    const waitedOn = this._eligibleVoterIds();
 
     // Speed bonus by rank among the correct normal voters (E).
-    const correctVoters = countedNormals
+    const correctVoters = accusers
       .filter((id) => {
         const target = votes.get(id);
         return !!target && oddPlayerIds.has(target);
@@ -848,6 +993,8 @@ export default class OddOneOutGame extends BaseGame {
       const present = !rd.departed.has(id) && this.room.state.players.has(id);
       const isOdd = oddPlayerIds.has(id);
       const votedFor = votes.get(id) ?? null;
+      const passed = passes.has(id);
+      const passPoints = passed || (!votedFor && waitedOn.has(id)) ? -PASS_PENALTY : 0;
       const windowsDone = Math.min(windowsPlayed, actionsDone.get(id)?.size ?? 0);
       const actionPoints = windowsDone * ACTION_POINTS;
 
@@ -859,13 +1006,13 @@ export default class OddOneOutGame extends BaseGame {
       let survivePoints = 0;
 
       if (isOdd) {
-        // F: scale survival by the share of normal players fooled and by
-        // the share of windows the odd player actually did their action (C).
-        spottedBy = countedNormals.filter((n) => votes.get(n) === id).length;
-        if (normalVoterCount > 0) {
-          const fooledShare = (normalVoterCount - spottedBy) / normalVoterCount;
-          survivePoints = Math.round(ODD_SURVIVE_MAX * fooledShare * (windowsDone / windowsPlayed));
-        }
+        // F: scale survival by the share of accusing normal players fooled
+        // and by the share of windows the odd player actually did their
+        // action (C). Nobody accusing anyone (all passed) = nobody spotted
+        // them; the windows factor still pays a do-nothing odd one zero.
+        spottedBy = accusers.filter((n) => votes.get(n) === id).length;
+        const fooledShare = normalVoterCount > 0 ? (normalVoterCount - spottedBy) / normalVoterCount : 1;
+        survivePoints = Math.round(ODD_SURVIVE_MAX * fooledShare * (windowsDone / windowsPlayed));
       } else {
         correct = !!votedFor && oddPlayerIds.has(votedFor);
         if (correct) {
@@ -875,10 +1022,12 @@ export default class OddOneOutGame extends BaseGame {
         }
       }
 
-      const total = actionPoints + votePoints + speedPoints + survivePoints;
+      const total = actionPoints + votePoints + speedPoints + survivePoints + passPoints;
       outcomes[id] = {
         role: isOdd ? "odd" : "normal",
         votedFor,
+        passed,
+        passPoints,
         correct,
         windowsDone,
         actionPoints,
@@ -898,6 +1047,7 @@ export default class OddOneOutGame extends BaseGame {
     return {
       oddPlayerIds: [...oddPlayerIds],
       votes: Object.fromEntries(votes),
+      passes: rd.voteTargets.map((t) => t.id).filter((id) => passes.has(id)),
       scores,
       promptPair: { ...PROMPT_PAIRS[promptPairIndex] },
       players: rd.voteTargets,

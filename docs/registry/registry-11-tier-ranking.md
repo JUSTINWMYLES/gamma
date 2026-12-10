@@ -53,6 +53,7 @@ The results are revealed on the main display one entry at a time on a clock the 
 
 - Controls: touch only — tap/select a category, type an entry, tap tier buttons to place each entry (one at a time; tap a placed entry to move it)
 - Feedback: entry accepted / duplicate rejected notification, live submission stickers during the entry phase, "x / y ranked" and "players done" during ranking (TV stickers tick as players submit), an "Everyone's in!" beat when the phase ends early, animated tier reveal on TV followed on phones
+- Sound (synthesised with WebAudio, no audio files; `games/shared/tierRankingFx.ts`): a soft thunk on the phone each time an item is dropped into a tier; on the TV a tick as each item's tier stamp lands (pitch climbs D → S, S gets a double tick), a whoosh as each chip flies into its row, and a short fanfare when the podium appears with a scorer. Phone (ranking header) and TV (bottom-right corner) each have a Sound on/off switch, remembered per device; the TV's never sends anything
 
 ## Required Inputs / Sensors
 
@@ -147,6 +148,8 @@ The results are revealed on the main display one entry at a time on a clock the 
 - Vote-count bar chart for results reveal (`games/shared/TierVoteBars.svelte`)
 - Animated entry placement on the tier list (centre stage → board row)
 - Round score podium
+- Confetti in `--pop-yellow` gold on an S stamp and on the podium (TV)
+- Synthesised sound effects (`games/shared/tierRankingFx.ts`): tier-drop thunk (phone), reveal tick, landing whoosh, podium fanfare (TV)
 
 ## Performance & Constraints
 

@@ -3,11 +3,13 @@
 # Production-grade GammaInstance with ingress + TLS, persistent Redis, and the
 # News Broadcast TTS stack.
 #
-# INF-07: the game server runs a SINGLE replica. Colyseus rooms live in pod
-# memory, so >1 replica (or an HPA) only works behind a @colyseus/proxy
-# room-aware routing layer — which this repo does not ship. Do not add the
-# `gamma.io/colyseus-proxy` annotation, replicas > 1, or autoscaling unless
-# you deploy such a proxy yourself. Scale vertically (resources) instead.
+# Two game server pods (ADR-009). Colyseus rooms live in pod memory, so with
+# more than one pod the operator gives each pod its own Ingress path
+# (/ws/p/<n>) and clients connect to the pod that hosts their room. This
+# needs Redis (enabled below) and the Ingress host. When a pod is stopped for
+# a rollout or a node drain, its rooms move to the other pod at their next
+# lobby or results screen, and games in progress finish first. Nobody is
+# dropped and the room code stays the same.
 
 apiVersion: gamma.io/v1alpha1
 kind: GammaInstance
@@ -18,7 +20,7 @@ spec:
   server:
     # Images are published by release.yml to ghcr.io/<repository owner>.
     image: ghcr.io/justinwmyles/gamma-server:1.0.0
-    replicas: 1 # see the INF-07 note above — rooms are pod-local
+    replicas: 2 # per-pod routing + room hand-off; see the note above
     port: 2567
     resources:
       requests:

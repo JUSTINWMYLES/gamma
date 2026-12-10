@@ -12,6 +12,7 @@ import { seededShuffle, stringSeed } from "../../utils/rng";
 import {
   OrientationSnapshot,
   isCalibrationPose,
+  isFalseStartPose,
   normalizeOrientation,
   pickDeterministicWinner,
   pickSteadyHoldMs,
@@ -56,9 +57,50 @@ const NO_MOTION_BASELINE: OrientationSnapshot = { alpha: 0, beta: 0, gamma: 90 }
  * duelist disconnected for longer than this forfeits to a present opponent.
  */
 export const DUEL_DISCONNECT_GRACE_MS = 6_000;
+/**
+ * "Who wins?": a spectator (anyone not in the duel, eliminated players
+ * included) who calls the winner before "Steady…" scores this. It is a tenth
+ * of a duel win, so picks keep the crowd busy without outweighing the bracket:
+ * even a perfect caller who sits out all 14 other duels of a 16-player
+ * bracket banks 140, less than a player who wins two duels.
+ */
+export const PICK_BONUS = 10;
+/** Flood guard: pick changes accepted per spectator per duel. */
+export const MAX_PICK_CHANGES = 20;
+/**
+ * False start (turning before the draw). After the first report the server
+ * waits this long for the other duelist's report: both inside it is a double
+ * false start (no strike, just a restart).
+ */
+export const FALSE_START_WINDOW_MS = 400;
+/** The "False start!" beat before the "Steady…" hold restarts. */
+export const FALSE_START_PAUSE_MS = 3_000;
+/** False starts by one duelist in one duel that lose it. */
+export const FALSE_STARTS_TO_LOSE = 2;
+/**
+ * Double false starts don't add strikes, so they could repeat forever; this
+ * many in one duel settle it with the seeded tiebreak instead.
+ */
+export const MAX_DOUBLE_FALSE_STARTS = 3;
 
-type MatchStage = "preview" | "calibrating" | "countdown" | "steady" | "live" | "resolved";
-type MatchResolutionReason = "shot" | "disconnect" | "timeout";
+type MatchStage = "preview" | "calibrating" | "countdown" | "steady" | "foul" | "live" | "resolved";
+type MatchResolutionReason = "shot" | "disconnect" | "timeout" | "foul";
+type PickSide = 1 | 2;
+/** How a pre-draw hold (paces or "Steady…") ended. */
+type PreDrawResult = "elapsed" | "foul" | "ended";
+
+interface FalseStartPayload {
+  matchId: string;
+  /** Who turned early (both ids for a double false start). */
+  offenderIds: string[];
+  double: boolean;
+  /** False starts so far this duel, per duelist id. */
+  strikes: Record<string, number>;
+  /** Time until "Steady…" restarts. */
+  restartInMs: number;
+  strikesToLose: number;
+  isPractice: boolean;
+}
 
 interface MatchState {
   matchId: string;
@@ -81,6 +123,22 @@ interface MatchState {
   stageEndsAt: number;
   /** Duelists who locked in without a motion sensor (G44-1). */
   noMotionPlayerIds: Set<string>;
+  /** Spectator "Who wins?" picks: spectator id → side (1 = player1, 2 = player2). */
+  picks: Map<string, PickSide>;
+  pickChanges: Map<string, number>;
+  /** Picks lock when the duel first leaves the paces ("Steady…" or a false start). */
+  picksLocked: boolean;
+  /** False starts per duelist this duel. */
+  fouls: Map<string, number>;
+  doubleFouls: number;
+  /** "Steady…" restarts after false starts (seeds each new hold). */
+  steadyRestarts: number;
+  /** Open while the server waits for the other duelist's false-start report. */
+  foulWindow: { reporterIds: Set<string> } | null;
+  /** The last false-start verdict (replayed to a phone/TV that resyncs during the pause). */
+  lastFalseStart: FalseStartPayload | null;
+  /** Who false-started when the duel was decided on false starts. */
+  foulIds: string[];
 }
 
 interface MatchOutcome {
@@ -90,6 +148,7 @@ interface MatchOutcome {
   reactionMs: number;
   reason: MatchResolutionReason;
   isPractice: boolean;
+  foulIds?: string[];
 }
 
 /** Raw `game_input` payload — every field is untrusted. */
@@ -99,6 +158,7 @@ interface WesternStandoffInput {
   beta?: unknown;
   gamma?: unknown;
   noMotion?: unknown;
+  side?: unknown;
 }
 
 interface DuelOptions {
@@ -109,6 +169,14 @@ interface DuelOptions {
   player2Name: string;
   bracketRound: number;
   isPractice: boolean;
+}
+
+/** Re-key a sessionId-keyed map entry after a reconnect. */
+function moveKey<V>(map: Map<string, V>, oldId: string, newId: string): void {
+  if (!map.has(oldId)) return;
+  const value = map.get(oldId) as V;
+  map.delete(oldId);
+  map.set(newId, value);
 }
 
 /** Deep-copy JSON-like data, rewriting every string value equal to `oldId`. */
@@ -155,6 +223,8 @@ export default class WesternStandoffGame extends BaseGame {
   private liveResolutionTimeout: ReturnType<typeof setTimeout> | null = null;
   private matchResolve: (() => void) | null = null;
   private calibrationResolve: (() => void) | null = null;
+  /** Ends the current paces / "Steady…" hold early (false start, teardown). */
+  private preDrawAbort: ((result: PreDrawResult) => void) | null = null;
   private extraTimeouts: ReturnType<typeof setTimeout>[] = [];
   private extraIntervals: ReturnType<typeof setInterval>[] = [];
 
@@ -358,6 +428,12 @@ export default class WesternStandoffGame extends BaseGame {
       case "standoff_shoot":
         this._handleShoot(client, input);
         break;
+      case "standoff_pick":
+        this._handlePick(client, input);
+        break;
+      case "standoff_false_start":
+        this._handleFalseStart(client, input);
+        break;
     }
   }
 
@@ -374,6 +450,12 @@ export default class WesternStandoffGame extends BaseGame {
       const resolve = this.calibrationResolve;
       this.calibrationResolve = null;
       resolve();
+    }
+
+    if (this.preDrawAbort) {
+      const abort = this.preDrawAbort;
+      this.preDrawAbort = null;
+      abort("ended");
     }
 
     if (this.matchResolve) {
@@ -413,6 +495,14 @@ export default class WesternStandoffGame extends BaseGame {
         match.noMotionPlayerIds.delete(oldId);
         match.noMotionPlayerIds.add(newId);
       }
+
+      // A spectator who reloads keeps their pick; a duelist keeps their strikes.
+      moveKey(match.picks, oldId, newId);
+      moveKey(match.pickChanges, oldId, newId);
+      moveKey(match.fouls, oldId, newId);
+      if (match.foulWindow?.reporterIds.delete(oldId)) match.foulWindow.reporterIds.add(newId);
+      if (match.lastFalseStart) match.lastFalseStart = replaceIdDeep(match.lastFalseStart, oldId, newId);
+      match.foulIds = match.foulIds.map((id) => (id === oldId ? newId : id));
     }
 
     // GX-08: cached result/champion payloads carry session ids too.
@@ -457,6 +547,8 @@ export default class WesternStandoffGame extends BaseGame {
       isPractice: match.isPractice,
       serverTimestamp: now,
     });
+    // The crowd's "Who wins?" split (a spectator phone reads its own pick from it).
+    client.send("standoff_picks", this._picksPayload(match));
 
     const isDuelist = !this.isViewScreenClient(client) && this._isPlayerInCurrentMatch(client.sessionId);
     const calibration = isDuelist ? match.calibrations.get(client.sessionId) : undefined;
@@ -500,7 +592,20 @@ export default class WesternStandoffGame extends BaseGame {
         break;
       case "steady":
         sendCalibrationSaved();
-        client.send("standoff_steady", { matchId: match.matchId, isPractice: match.isPractice });
+        client.send("standoff_steady", this._steadyPayload(match));
+        break;
+      case "foul":
+        sendCalibrationSaved();
+        if (match.foulWindow || !match.lastFalseStart) {
+          // The verdict is still being decided: keep showing "Steady…".
+          client.send("standoff_steady", this._steadyPayload(match));
+        } else {
+          client.send("standoff_false_start", {
+            ...match.lastFalseStart,
+            strikes: Object.fromEntries(match.fouls),
+            restartInMs: remaining(FALSE_START_PAUSE_MS),
+          });
+        }
         break;
       case "live":
         sendCalibrationSaved();
@@ -509,6 +614,7 @@ export default class WesternStandoffGame extends BaseGame {
           timeoutMs: remaining(LIVE_DUEL_TIMEOUT_MS),
           serverTimestamp: match.drawAt,
           isPractice: match.isPractice,
+          strikes: Object.fromEntries(match.fouls),
         });
         break;
       default:
@@ -609,6 +715,15 @@ export default class WesternStandoffGame extends BaseGame {
       timeoutSeed: this.bracketSeed + this._stringSeed(options.matchId),
       stageEndsAt: Date.now() + MATCH_PREVIEW_MS,
       noMotionPlayerIds: new Set(),
+      picks: new Map(),
+      pickChanges: new Map(),
+      picksLocked: false,
+      fouls: new Map(),
+      doubleFouls: 0,
+      steadyRestarts: 0,
+      foulWindow: null,
+      lastFalseStart: null,
+      foulIds: [],
     };
     this.tailSnapshot = null;
 
@@ -650,53 +765,91 @@ export default class WesternStandoffGame extends BaseGame {
       return this._matchOutcome(this.currentMatch);
     }
 
-    this.currentMatch.stage = "countdown";
-    this.currentMatch.stageEndsAt = Date.now() + PACE_COUNTDOWN_SECONDS * 1000;
+    const duel = this.currentMatch;
+    duel.stage = "countdown";
+    duel.stageEndsAt = Date.now() + PACE_COUNTDOWN_SECONDS * 1000;
     this.broadcast("standoff_paces_countdown", {
       matchId: options.matchId,
       seconds: PACE_COUNTDOWN_SECONDS,
       isPractice: options.isPractice,
     });
-    await this.delay(PACE_COUNTDOWN_SECONDS * 1000);
+    let hold = await this._preDrawHold(duel, PACE_COUNTDOWN_SECONDS * 1000);
 
-    if (!this.currentMatch) {
+    // "Steady…", restarted after each false start, until a hold runs out
+    // with nobody turning early (or false starts decide the duel).
+    for (;;) {
+      if (this.currentMatch !== duel) return this._fallbackOutcome(options);
+      if (duel.ended || hold === "ended") return this._matchOutcome(duel);
+
+      if (hold === "foul") {
+        // Give the other duelist's report a moment to land (double false start).
+        await this.delay(FALSE_START_WINDOW_MS);
+        if (this.currentMatch !== duel) return this._fallbackOutcome(options);
+        if (duel.ended) return this._matchOutcome(duel);
+        const verdict = this._adjudicateFalseStart(duel);
+        if (duel.ended) return this._matchOutcome(duel);
+        if (verdict === "restart") {
+          await this.delay(FALSE_START_PAUSE_MS);
+          if (this.currentMatch !== duel) return this._fallbackOutcome(options);
+          if (duel.ended) return this._matchOutcome(duel);
+        }
+      }
+
+      // Seeded suspense: hold "Steady…" for 1–3.5 s so the draw never lands
+      // on a beat players can count. The length is not sent to anyone, and a
+      // restart after a false start draws a fresh one.
+      const steadyMs = this._steadyHoldMs(options.matchId, duel.steadyRestarts);
+      this._lockPicks(duel);
+      duel.stage = "steady";
+      duel.stageEndsAt = Date.now() + steadyMs;
+      this.broadcast("standoff_steady", this._steadyPayload(duel));
+      hold = await this._preDrawHold(duel, steadyMs);
+      if (hold === "elapsed") break;
+    }
+
+    if (this.currentMatch !== duel) {
       return this._fallbackOutcome(options);
     }
 
-    if (this.currentMatch.ended) {
-      return this._matchOutcome(this.currentMatch);
+    if (duel.ended) {
+      return this._matchOutcome(duel);
     }
 
-    // Seeded suspense: hold "Steady…" for 1–3.5 s so the draw never lands
-    // on a beat players can count. The length is not sent to anyone.
-    const steadyMs = this._steadyHoldMs(options.matchId);
-    this.currentMatch.stage = "steady";
-    this.currentMatch.stageEndsAt = Date.now() + steadyMs;
-    this.broadcast("standoff_steady", { matchId: options.matchId, isPractice: options.isPractice });
-    await this.delay(steadyMs);
-
-    if (!this.currentMatch) {
-      return this._fallbackOutcome(options);
-    }
-
-    if (this.currentMatch.ended) {
-      return this._matchOutcome(this.currentMatch);
-    }
-
-    this.currentMatch.stage = "live";
-    this.currentMatch.drawAt = Date.now();
-    this.currentMatch.stageEndsAt = this.currentMatch.drawAt + LIVE_DUEL_TIMEOUT_MS;
+    duel.stage = "live";
+    duel.drawAt = Date.now();
+    duel.stageEndsAt = duel.drawAt + LIVE_DUEL_TIMEOUT_MS;
     this.room.state.roundDurationSecs = Math.ceil(LIVE_DUEL_TIMEOUT_MS / 1000);
     this.broadcast("standoff_draw", {
       matchId: options.matchId,
       timeoutMs: LIVE_DUEL_TIMEOUT_MS,
-      serverTimestamp: this.currentMatch.drawAt,
+      serverTimestamp: duel.drawAt,
       isPractice: options.isPractice,
+      strikes: Object.fromEntries(duel.fouls),
     });
 
     await this._waitForLiveResolution(LIVE_DUEL_TIMEOUT_MS);
 
     return this.currentMatch ? this._matchOutcome(this.currentMatch) : this._fallbackOutcome(options);
+  }
+
+  /**
+   * Wait out the paces or a "Steady…" hold. Ends early with "foul" when a
+   * duelist reports a false start, or "ended" on teardown.
+   */
+  private _preDrawHold(match: MatchState, ms: number): Promise<PreDrawResult> {
+    return new Promise<PreDrawResult>((resolve) => {
+      let settled = false;
+      const finish = (result: PreDrawResult) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        if (this.preDrawAbort === finish) this.preDrawAbort = null;
+        resolve(result);
+      };
+      const timeout = setTimeout(() => finish(match.ended ? "ended" : "elapsed"), ms);
+      this.extraTimeouts.push(timeout);
+      this.preDrawAbort = finish;
+    });
   }
 
   private async _waitForCalibration(timeoutMs: number): Promise<void> {
@@ -826,6 +979,171 @@ export default class WesternStandoffGame extends BaseGame {
       this.calibrationResolve = null;
       resolve();
     }
+  }
+
+  /**
+   * "Who wins?": a spectator (any phone not in this duel, eliminated players
+   * included) picks a side. Open from the preview until the duel leaves the
+   * paces; a spectator can change their mind until then.
+   */
+  private _handlePick(client: Client, data: WesternStandoffInput): void {
+    const match = this.currentMatch;
+    if (!match || match.ended || match.picksLocked) return;
+    if (match.stage !== "preview" && match.stage !== "calibrating" && match.stage !== "countdown") return;
+    const id = client.sessionId;
+    if (this.isViewScreenClient(client) || !this.room.state.players.has(id)) return;
+    if (this._isPlayerInCurrentMatch(id)) return;
+    const side: PickSide | null = data.side === 1 ? 1 : data.side === 2 ? 2 : null;
+    if (side === null || match.picks.get(id) === side) return;
+    const changes = match.pickChanges.get(id) ?? 0;
+    if (changes >= MAX_PICK_CHANGES) return;
+    match.pickChanges.set(id, changes + 1);
+    match.picks.set(id, side);
+    this.broadcast("standoff_picks", this._picksPayload(match));
+  }
+
+  /**
+   * A duelist's phone reports that they turned around before the draw (held
+   * FALSE_START_HOLD_MS on the phone). The server re-checks the reported pose
+   * against the locked facing with the same turn math a shot uses.
+   */
+  private _handleFalseStart(client: Client, data: WesternStandoffInput): void {
+    const match = this.currentMatch;
+    if (!match || match.ended) return;
+    const id = client.sessionId;
+    if (!this._isPlayerInCurrentMatch(id) || match.noMotionPlayerIds.has(id)) return;
+    const calibration = match.calibrations.get(id);
+    if (!calibration) return;
+    const orientation = normalizeOrientation(data);
+    if (!orientation || !isFalseStartPose(calibration, orientation)) return;
+
+    if (match.stage === "countdown" || match.stage === "steady") {
+      match.stage = "foul";
+      match.foulWindow = { reporterIds: new Set([id]) };
+      this._lockPicks(match);
+      const abort = this.preDrawAbort;
+      if (abort) abort("foul");
+      return;
+    }
+
+    // The rival's report inside the window makes it a double false start.
+    if (match.stage === "foul" && match.foulWindow) match.foulWindow.reporterIds.add(id);
+  }
+
+  /**
+   * Rule on a false start once the window has closed:
+   * - both turned early → double false start, no strike, restart "Steady…"
+   *   (the MAX_DOUBLE_FALSE_STARTS-th one goes to the seeded tiebreak);
+   * - one turned early → a strike; the FALSE_STARTS_TO_LOSE-th loses the duel,
+   *   otherwise "False start!" and restart "Steady…".
+   */
+  private _adjudicateFalseStart(match: MatchState): "restart" | "resolved" | "none" {
+    const reporterIds = [...(match.foulWindow?.reporterIds ?? [])].filter(
+      (id) => id === match.player1Id || id === match.player2Id,
+    );
+    match.foulWindow = null;
+    if (reporterIds.length === 0) return "none";
+
+    const rivalOf = (id: string) => (id === match.player1Id ? match.player2Id : match.player1Id);
+    const double = reporterIds.length >= 2;
+
+    if (double) {
+      match.doubleFouls += 1;
+      if (match.doubleFouls >= MAX_DOUBLE_FALSE_STARTS) {
+        const winnerId = pickDeterministicWinner(
+          [match.player1Id, match.player2Id],
+          match.timeoutSeed + match.doubleFouls,
+        );
+        this._resolveCurrentMatch({
+          winnerId,
+          loserId: rivalOf(winnerId),
+          shooterId: "",
+          reactionMs: 0,
+          reason: "foul",
+          foulIds: [match.player1Id, match.player2Id],
+        });
+        return "resolved";
+      }
+    } else {
+      const offenderId = reporterIds[0] ?? "";
+      const strikes = (match.fouls.get(offenderId) ?? 0) + 1;
+      match.fouls.set(offenderId, strikes);
+      if (strikes >= FALSE_STARTS_TO_LOSE) {
+        this._resolveCurrentMatch({
+          winnerId: rivalOf(offenderId),
+          loserId: offenderId,
+          shooterId: "",
+          reactionMs: 0,
+          reason: "foul",
+          foulIds: [offenderId],
+        });
+        return "resolved";
+      }
+    }
+
+    match.steadyRestarts += 1;
+    match.stageEndsAt = Date.now() + FALSE_START_PAUSE_MS;
+    const payload: FalseStartPayload = {
+      matchId: match.matchId,
+      offenderIds: double ? [match.player1Id, match.player2Id] : reporterIds,
+      double,
+      strikes: Object.fromEntries(match.fouls),
+      restartInMs: FALSE_START_PAUSE_MS,
+      strikesToLose: FALSE_STARTS_TO_LOSE,
+      isPractice: match.isPractice,
+    };
+    match.lastFalseStart = payload;
+    this.broadcast("standoff_false_start", payload);
+    return "restart";
+  }
+
+  private _picksPayload(match: MatchState) {
+    const side1: string[] = [];
+    const side2: string[] = [];
+    for (const [id, side] of match.picks) (side === 1 ? side1 : side2).push(id);
+    return {
+      matchId: match.matchId,
+      side1,
+      side2,
+      locked: match.picksLocked,
+      bonus: match.isPractice ? 0 : PICK_BONUS,
+    };
+  }
+
+  /** Close "Who wins?" (idempotent) and tell everyone the final split. */
+  private _lockPicks(match: MatchState): void {
+    if (match.picksLocked) return;
+    match.picksLocked = true;
+    this.broadcast("standoff_picks", this._picksPayload(match));
+  }
+
+  private _steadyPayload(match: MatchState) {
+    return {
+      matchId: match.matchId,
+      isPractice: match.isPractice,
+      restart: match.steadyRestarts,
+      strikes: Object.fromEntries(match.fouls),
+      strikesToLose: FALSE_STARTS_TO_LOSE,
+    };
+  }
+
+  /**
+   * Pay the spectators who called the winner. Picks only count once they
+   * locked (the duel reached "Steady…" or a false start); a duel settled
+   * earlier (calibration timeout, an early walkover) voids them. Practice
+   * picks are shown but unscored.
+   */
+  private _settlePicks(match: MatchState, winnerId: string) {
+    const winnerSide = winnerId === match.player1Id ? 1 : winnerId === match.player2Id ? 2 : 0;
+    const settled = match.picksLocked && winnerSide !== 0;
+    const correctIds: string[] = [];
+    const wrongIds: string[] = [];
+    if (settled) {
+      for (const [id, side] of match.picks) (side === winnerSide ? correctIds : wrongIds).push(id);
+    }
+    const bonus = settled && !match.isPractice ? PICK_BONUS : 0;
+    if (bonus > 0) for (const id of correctIds) this._addScore(id, bonus);
+    return { settled, winnerSide, correctIds, wrongIds, bonus };
   }
 
   private _handleShoot(client: Client, data: WesternStandoffInput): void {
@@ -1004,9 +1322,13 @@ export default class WesternStandoffGame extends BaseGame {
     match.shooterId = outcome.shooterId;
     match.reactionMs = outcome.reactionMs;
     match.resolutionReason = outcome.reason;
+    match.foulIds = outcome.foulIds ?? [];
+    match.foulWindow = null;
 
     this._clearLiveMonitor();
     this._clearLiveResolutionTimeout();
+
+    const picks = this._settlePicks(match, outcome.winnerId);
 
     this._broadcastTail("standoff_match_result", {
       matchId: match.matchId,
@@ -1019,6 +1341,8 @@ export default class WesternStandoffGame extends BaseGame {
       reason: outcome.reason,
       bracketRound: match.bracketRound,
       isPractice: match.isPractice,
+      foulIds: match.foulIds,
+      picks,
     });
 
     if (this.matchResolve) {
@@ -1036,6 +1360,7 @@ export default class WesternStandoffGame extends BaseGame {
       reactionMs: match.reactionMs,
       reason: match.resolutionReason === "" ? "timeout" : match.resolutionReason,
       isPractice: match.isPractice,
+      foulIds: match.foulIds,
     };
   }
 
@@ -1137,9 +1462,10 @@ export default class WesternStandoffGame extends BaseGame {
     }
   }
 
-  private _steadyHoldMs(matchId: string): number {
+  /** `attempt` > 0 is a restart after a false start: a fresh seeded hold. */
+  private _steadyHoldMs(matchId: string, attempt = 0): number {
     return pickSteadyHoldMs(
-      stringSeed(`${this.bracketSeed}:${matchId}:steady`),
+      stringSeed(`${this.bracketSeed}:${matchId}:steady${attempt > 0 ? `:${attempt}` : ""}`),
       STEADY_MIN_MS,
       STEADY_MAX_MS,
     );

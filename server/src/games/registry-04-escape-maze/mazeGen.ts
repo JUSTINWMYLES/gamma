@@ -19,7 +19,13 @@
  * first move isn't always the same.
  *
  * Difficulty scales with the round: round 1 is a 10×7-cell maze with ~10 %
- * of its walls knocked out; the last round is 14×10 with ~3 %.
+ * of its walls knocked out; the last classic round is 14×10 with ~3 %.
+ *
+ * Fog ("lights out"): the final round of a 2+ round game is played in the
+ * dark — each runner only sees a few steps around them. It uses its own
+ * mid-size, loopier maze, and a careful explorer (`exploreMoves`, which only
+ * knows what it has seen plus where the exit glows) must be able to escape
+ * it in half the clock; `generateFogMaze` re-rolls until one does.
  */
 
 import { seededRng } from "../../utils/rng";
@@ -73,14 +79,56 @@ export function routeBudget(timeLimitSecs: number, mode: MazeMode): number {
   return Math.floor(timeLimitSecs * DECENT_MOVES_PER_SEC[mode] * ROUTE_TIME_SHARE);
 }
 
+export type RoundVariant = "classic" | "fog";
+
 /**
- * 0 for the first round (and the practice round), 1 for the last; a
- * one-round game plays the middle size.
+ * The final round of a game with 2+ rounds is the fog round; the practice
+ * round and one-round games are always classic.
+ */
+export function roundVariant(round: number, totalRounds: number, practice: boolean): RoundVariant {
+  return !practice && totalRounds >= 2 && round >= totalRounds ? "fog" : "classic";
+}
+
+/**
+ * Classic-round size: 0 for the first round (and the practice round), 1 for
+ * the last classic round. The fog round at the end has its own size, so the
+ * classic rounds before it spread over the whole range; a one-round game
+ * plays the middle size.
  */
 export function roundDifficulty(round: number, totalRounds: number, practice: boolean): number {
   if (practice) return 0;
   if (!(totalRounds > 1)) return 0.5;
-  return clamp01((round - 1) / (totalRounds - 1));
+  const classicRounds = totalRounds - 1;
+  if (classicRounds <= 1) return 0;
+  return clamp01((round - 1) / (classicRounds - 1));
+}
+
+// ── Fog round ────────────────────────────────────────────────────────────────
+
+/** Walking steps a runner sees in the fog (plus the walls around them). */
+export const FOG_VISION_STEPS = 4;
+
+/** The fog maze: mid-size with plenty of loops, so there's more than one way through. */
+export const FOG_MAZE = { cellsW: 11, cellsH: 8, wallRemovalRatio: 0.15 } as const;
+
+/** The shortest route may take at most this share of the clock (classic: 0.5). */
+const FOG_ROUTE_TIME_SHARE = 0.4;
+
+/** A careful explorer must escape within this share of the clock. */
+export const FOG_EXPLORE_TIME_SHARE = 0.5;
+
+/** Fresh layouts tried for a fog round before settling for the easiest one. */
+const FOG_ATTEMPTS = 6;
+
+/** Moves a careful explorer may need in the fog at a decent pace. */
+export function exploreBudget(timeLimitSecs: number, mode: MazeMode): number {
+  return Math.floor(timeLimitSecs * DECENT_MOVES_PER_SEC[mode] * FOG_EXPLORE_TIME_SHARE);
+}
+
+export function fogMazeParams(timeLimitSecs: number, mode: MazeMode): MazeParams {
+  const budget = Math.floor(timeLimitSecs * DECENT_MOVES_PER_SEC[mode] * FOG_ROUTE_TIME_SHARE);
+  const { cellsW, cellsH } = fitCells(FOG_MAZE.cellsW, FOG_MAZE.cellsH, budget);
+  return { cellsW, cellsH, wallRemovalRatio: FOG_MAZE.wallRemovalRatio, routeBudget: budget };
 }
 
 export interface MazeParams {
@@ -96,14 +144,11 @@ function cornerDistance(cellsW: number, cellsH: number): number {
   return 2 * (cellsW - 1) + 2 * (cellsH - 1);
 }
 
-export function mazeParams(difficulty: number, timeLimitSecs: number, mode: MazeMode): MazeParams {
-  const d = clamp01(difficulty);
-  let cellsW = Math.round(lerp(EASIEST.cellsW, HARDEST.cellsW, d));
-  let cellsH = Math.round(lerp(EASIEST.cellsH, HARDEST.cellsH, d));
-  const budget = routeBudget(timeLimitSecs, mode);
-
-  // A short clock (or slow team play) shrinks the maze, keeping a TV-friendly
-  // ~1.4:1 shape, rather than opening it up.
+/**
+ * A short clock (or slow team play) shrinks the maze, keeping a TV-friendly
+ * ~1.4:1 shape, rather than opening it up.
+ */
+function fitCells(cellsW: number, cellsH: number, budget: number): { cellsW: number; cellsH: number } {
   while (
     cornerDistance(cellsW, cellsH) > budget * MANHATTAN_BUDGET_SHARE &&
     (cellsW > MIN_CELLS_W || cellsH > MIN_CELLS_H)
@@ -111,7 +156,17 @@ export function mazeParams(difficulty: number, timeLimitSecs: number, mode: Maze
     if (cellsH <= MIN_CELLS_H || (cellsW > MIN_CELLS_W && cellsW >= cellsH * 1.4)) cellsW--;
     else cellsH--;
   }
+  return { cellsW, cellsH };
+}
 
+export function mazeParams(difficulty: number, timeLimitSecs: number, mode: MazeMode): MazeParams {
+  const d = clamp01(difficulty);
+  const budget = routeBudget(timeLimitSecs, mode);
+  const { cellsW, cellsH } = fitCells(
+    Math.round(lerp(EASIEST.cellsW, HARDEST.cellsW, d)),
+    Math.round(lerp(EASIEST.cellsH, HARDEST.cellsH, d)),
+    budget,
+  );
   return {
     cellsW,
     cellsH,
@@ -247,6 +302,28 @@ export function generateMaze(params: MazeParams, seed: number): Maze {
     exit,
     routeLength: bfs(tiles, width, height, startIdx).dist[exitIdx],
   };
+}
+
+/**
+ * A fog-round maze: generated like any other, then checked with the
+ * careful-explorer model. Up to FOG_ATTEMPTS layouts (from the same seed,
+ * so still deterministic) are tried; the first one an explorer escapes
+ * within `budget` moves wins, otherwise the easiest one tried.
+ */
+export function generateFogMaze(
+  params: MazeParams,
+  seed: number,
+  visionSteps: number,
+  budget: number,
+): Maze & { exploreMoves: number } {
+  let best: (Maze & { exploreMoves: number }) | null = null;
+  for (let attempt = 0; attempt < FOG_ATTEMPTS; attempt++) {
+    const maze = generateMaze(params, (seed + attempt * 15_485_863) >>> 0);
+    const moves = exploreMoves(maze.tiles, maze.width, maze.height, maze.start, maze.exit, visionSteps);
+    if (!best || moves < best.exploreMoves) best = { ...maze, exploreMoves: moves };
+    if (moves <= budget) break;
+  }
+  return best!;
 }
 
 /** Every wall tile still standing between two neighbouring cells. */
@@ -422,6 +499,121 @@ export function findPath(
   const path: TilePoint[] = [];
   for (let i = goal; i >= 0; i = parent[i]) path.push({ x: i % width, y: Math.floor(i / width) });
   return path.reverse();
+}
+
+// ── Fog: vision and the careful explorer ─────────────────────────────────────
+
+const STEPS4: ReadonlyArray<readonly [number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+/**
+ * What a runner standing on (x, y) sees in the fog: every walkable tile
+ * within `steps` moves along the corridors (not through walls), plus every
+ * tile touching one of those (so the walls around them show). Flat indices.
+ */
+export function visibleTiles(
+  tiles: ArrayLike<number>,
+  width: number,
+  height: number,
+  x: number,
+  y: number,
+  steps: number,
+): number[] {
+  const out = new Set<number>();
+  if (x < 0 || y < 0 || x >= width || y >= height) return [];
+  const dist = new Map<number, number>([[y * width + x, 0]]);
+  const queue = [y * width + x];
+  for (let head = 0; head < queue.length; head++) {
+    const cur = queue[head];
+    const cx = cur % width;
+    const cy = (cur - cx) / width;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx >= 0 && ny >= 0 && nx < width && ny < height) out.add(ny * width + nx);
+      }
+    }
+    const d = dist.get(cur)!;
+    if (d >= steps) continue;
+    for (const [dx, dy] of STEPS4) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+      const next = ny * width + nx;
+      if (tiles[next] === TILE_WALL || dist.has(next)) continue;
+      dist.set(next, d + 1);
+      queue.push(next);
+    }
+  }
+  return [...out];
+}
+
+/**
+ * How many moves a careful player needs to escape in the fog: it remembers
+ * everything it has seen, knows where the exit glows, and keeps heading for
+ * the seen edge of the map that is closest to walk to plus closest (as the
+ * crow flies) to the exit. A real player is slower, which the time budget
+ * allows for. Returns `cap` if it never gets out.
+ */
+export function exploreMoves(
+  tiles: ArrayLike<number>,
+  width: number,
+  height: number,
+  start: TilePoint,
+  exit: TilePoint,
+  visionSteps: number,
+  cap = 4 * width * height,
+): number {
+  const n = width * height;
+  const seen = new Uint8Array(n);
+  const known = new Array<number>(n).fill(TILE_WALL);
+  const exitIdx = exit.y * width + exit.x;
+  const see = (p: number) => {
+    for (const t of visibleTiles(tiles, width, height, p % width, Math.floor(p / width), visionSteps)) {
+      seen[t] = 1;
+      known[t] = tiles[t] === TILE_WALL ? TILE_WALL : TILE_PATH;
+    }
+  };
+  let pos = start.y * width + start.x;
+  see(pos);
+  let moves = 0;
+  while (pos !== exitIdx && moves < cap) {
+    const { dist, parent } = bfs(known, width, height, pos);
+    let target = -1;
+    let bestScore = Infinity;
+    for (let i = 0; i < n; i++) {
+      if (dist[i] <= 0) continue;
+      let score: number;
+      if (i === exitIdx) {
+        score = -Infinity;
+      } else {
+        const x = i % width;
+        const y = (i - x) / width;
+        let frontier = false;
+        for (const [dx, dy] of STEPS4) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx >= 0 && ny >= 0 && nx < width && ny < height && !seen[ny * width + nx]) {
+            frontier = true;
+            break;
+          }
+        }
+        if (!frontier) continue;
+        score = dist[i] + Math.abs(x - exit.x) + Math.abs(y - exit.y);
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        target = i;
+      }
+    }
+    if (target < 0) return cap;
+    let step = target;
+    while (parent[step] !== pos && parent[step] >= 0) step = parent[step];
+    pos = step;
+    moves++;
+    see(pos);
+  }
+  return pos === exitIdx ? moves : cap;
 }
 
 // ── Utilities ────────────────────────────────────────────────────────────────

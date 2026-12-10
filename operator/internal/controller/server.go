@@ -3,30 +3,58 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	gammav1alpha1 "github.com/JUSTINWMYLES/gamma/operator/api/v1alpha1"
 )
 
-// reconcileServerDeployment ensures the server Deployment exists and matches the desired state.
-func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
-	serverName := serverName(instance)
-	labels := labelsForComponent(instance, "server")
-	selectorLabels := selectorLabelsForComponent(instance, "server")
-	// Colyseus rooms are pod-local — scaling beyond 1 replica causes
-	// "seat reservation expired" errors because WebSocket connections
-	// may land on a pod that does not host the room. Without a
-	// @colyseus/proxy layer for room-aware routing, cap replicas at 1 (D15).
-	replicas := capServerReplicas(instance, instance.Spec.Server.ServerReplicas())
-	port := instance.Spec.Server.ServerPort()
+// reconcileServerWorkload runs the game server as a Deployment (one pod, or
+// several behind a @colyseus/proxy) or, in per-pod routing mode, as a
+// StatefulSet. When the mode changes, the old workload is removed only once
+// the new one has a ready pod, so the old pods can hand their rooms over to it
+// while they drain.
+func (r *GammaInstanceReconciler) reconcileServerWorkload(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
+	if usesPerPodRouting(instance) {
+		if err := r.reconcileServerStatefulSet(ctx, instance); err != nil {
+			return err
+		}
+		sts := &appsv1.StatefulSet{}
+		if err := r.Get(ctx, types.NamespacedName{Name: serverName(instance), Namespace: instance.Namespace}, sts); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if sts.Status.ReadyReplicas < 1 {
+			return nil
+		}
+		return r.getAndDelete(ctx, instance, clientObjectKey{name: serverName(instance), object: &appsv1.Deployment{}})
+	}
 
-	// INF-13: roll the server whenever an operator-generated credential it
-	// consumes (Redis URL, TTS API token, object-store keys) is rotated.
+	if err := r.reconcileServerDeployment(ctx, instance); err != nil {
+		return err
+	}
+	deploy := &appsv1.Deployment{}
+	if err := r.Get(ctx, types.NamespacedName{Name: serverName(instance), Namespace: instance.Namespace}, deploy); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if deploy.Status.ReadyReplicas < 1 {
+		return nil
+	}
+	return r.getAndDelete(ctx, instance, clientObjectKey{name: serverName(instance), object: &appsv1.StatefulSet{}})
+}
+
+// serverAuthChecksum hashes the operator-generated credentials the server
+// consumes (Redis URL, TTS API token, object-store keys) so the pods roll
+// whenever one is rotated (INF-13).
+func (r *GammaInstanceReconciler) serverAuthChecksum(ctx context.Context, instance *gammav1alpha1.GammaInstance) (string, error) {
 	var credentialSecrets []string
 	if instance.Spec.Redis.IsRedisEnabled() {
 		credentialSecrets = append(credentialSecrets, redisAuthSecretName(instance))
@@ -37,7 +65,46 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 	if instance.Spec.AudioOverlay.UsesObjectStore() {
 		credentialSecrets = append(credentialSecrets, operatorObjectStoreSecretNames(instance)...)
 	}
-	checksum, err := r.authChecksum(ctx, instance, credentialSecrets...)
+	return r.authChecksum(ctx, instance, credentialSecrets...)
+}
+
+// serverWorkloadAnnotations merges spec.server.annotations into a workload's
+// live annotations (D42). INF-02: MERGE them into the live maps instead of
+// replacing the maps — wholesale replacement stripped the controllers' own
+// keys (`deployment.kubernetes.io/revision`, an endless operator ↔ controller
+// update loop) and `kubectl rollout restart`'s pod-template marker (a second,
+// operator-triggered rollout). Keys removed from the spec are tracked via
+// managedAnnotationsKey and removed from both maps. It returns the workload's
+// annotations and the keys it managed before this reconcile.
+func serverWorkloadAnnotations(instance *gammav1alpha1.GammaInstance, live map[string]string) (map[string]string, []string) {
+	specAnnotations := instance.Spec.Server.Annotations
+	previouslyManaged := managedAnnotationKeys(live)
+	merged := mergeAnnotations(live, specAnnotations, previouslyManaged...)
+	if len(specAnnotations) > 0 {
+		if merged == nil {
+			merged = map[string]string{}
+		}
+		merged[managedAnnotationsKey] = managedAnnotationTracker(specAnnotations)
+	} else {
+		delete(merged, managedAnnotationsKey)
+		if len(merged) == 0 {
+			merged = nil
+		}
+	}
+	return merged, previouslyManaged
+}
+
+// reconcileServerDeployment ensures the server Deployment exists and matches the desired state.
+func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
+	serverName := serverName(instance)
+	labels := labelsForComponent(instance, "server")
+	selectorLabels := selectorLabelsForComponent(instance, "server")
+	// Colyseus rooms are pod-local, so a Deployment only runs more than one
+	// pod behind a @colyseus/proxy layer; per-pod routing uses the
+	// StatefulSet instead (D15).
+	replicas := capServerReplicas(instance, instance.Spec.Server.ServerReplicas())
+
+	checksum, err := r.serverAuthChecksum(ctx, instance)
 	if err != nil {
 		return err
 	}
@@ -52,32 +119,11 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 	return r.createOrUpdate(ctx, instance, deploy, func() error {
 		deploy.Labels = labels
 
-		// Apply spec.server.annotations to both the Deployment object and its
-		// pod template (D42). INF-02: MERGE them into the live maps instead of
-		// replacing the maps — wholesale replacement stripped the Deployment
-		// controller's `deployment.kubernetes.io/revision` (an endless
-		// operator ↔ controller update loop) and `kubectl rollout restart`'s
-		// pod-template marker (a second, operator-triggered rollout). Keys
-		// removed from the spec are tracked via managedAnnotationsKey and
-		// removed from both maps.
-		specAnnotations := instance.Spec.Server.Annotations
-		previouslyManaged := managedAnnotationKeys(deploy.Annotations)
-		deploy.Annotations = mergeAnnotations(deploy.Annotations, specAnnotations, previouslyManaged...)
-		if len(specAnnotations) > 0 {
-			if deploy.Annotations == nil {
-				deploy.Annotations = map[string]string{}
-			}
-			deploy.Annotations[managedAnnotationsKey] = managedAnnotationTracker(specAnnotations)
-		} else {
-			delete(deploy.Annotations, managedAnnotationsKey)
-			if len(deploy.Annotations) == 0 {
-				deploy.Annotations = nil
-			}
-		}
-		podAnnotations := podTemplateAnnotations(deploy.Spec.Template.Annotations, checksum, specAnnotations, previouslyManaged...)
-
-		// Build environment variables.
-		env := buildServerEnv(instance)
+		// spec.server.annotations go on both the Deployment and its pod
+		// template (D42, INF-02 merge).
+		var previouslyManaged []string
+		deploy.Annotations, previouslyManaged = serverWorkloadAnnotations(instance, deploy.Annotations)
+		podAnnotations := podTemplateAnnotations(deploy.Spec.Template.Annotations, checksum, instance.Spec.Server.Annotations, previouslyManaged...)
 
 		// When autoscaling is active the HPA owns the replica count. INF-06:
 		// leaving Replicas nil on an UPDATE does not mean "unchanged" — the
@@ -113,79 +159,154 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 					Labels:      labels,
 					Annotations: podAnnotations,
 				},
-				Spec: corev1.PodSpec{
-					// D20/INF-10: the grace period covers the preStop drain
-					// window plus the server's bounded (10s) shutdown.
-					TerminationGracePeriodSeconds: int64Ptr(serverDrainMaxSeconds + 30),
-					SecurityContext:               restrictedPodSecurityContext(nil),
-					Containers: []corev1.Container{
-						{
-							Name:  "server",
-							Image: instance.Spec.Server.Image,
-							Ports: []corev1.ContainerPort{
-								{
-									Name:          "ws",
-									ContainerPort: port,
-									Protocol:      corev1.ProtocolTCP,
-								},
-							},
-							Env: env,
-							// D9: Guaranteed-QoS defaults (250m/512Mi) unless
-							// the spec overrides resources.
-							Resources: guaranteedResources(instance.Spec.Server.Resources, "250m", "512Mi"),
-							// D8: restricted Pod Security. The server image runs
-							// as the non-root `node` user (uid 1000).
-							SecurityContext: restrictedContainerSecurityContext(int64Ptr(1000)),
-							ReadinessProbe: &corev1.Probe{
-								ProbeHandler: corev1.ProbeHandler{
-									HTTPGet: &corev1.HTTPGetAction{
-										Path: "/health",
-										Port: intstr.FromInt32(port),
-									},
-								},
-								InitialDelaySeconds: 5,
-								PeriodSeconds:       10,
-							},
-							LivenessProbe: &corev1.Probe{
-								ProbeHandler: corev1.ProbeHandler{
-									HTTPGet: &corev1.HTTPGetAction{
-										Path: "/health",
-										Port: intstr.FromInt32(port),
-									},
-								},
-								InitialDelaySeconds: 15,
-								PeriodSeconds:       20,
-							},
-							Lifecycle: &corev1.Lifecycle{
-								PreStop: &corev1.LifecycleHandler{
-									Exec: &corev1.ExecAction{
-										// INF-10: see serverDrainCommand.
-										Command: serverDrainCommand(port),
-									},
-								},
-							},
-						},
-					},
-					Affinity: &corev1.Affinity{
-						PodAntiAffinity: &corev1.PodAntiAffinity{
-							PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{
-								{
-									Weight: 100,
-									PodAffinityTerm: corev1.PodAffinityTerm{
-										LabelSelector: &metav1.LabelSelector{
-											MatchLabels: selectorLabels,
-										},
-										TopologyKey: "kubernetes.io/hostname",
-									},
-								},
-							},
-						},
-					},
-				},
+				Spec: serverPodSpec(instance),
 			},
 		}
 		return nil
 	})
+}
+
+// reconcileServerStatefulSet runs the server as a StatefulSet in per-pod
+// routing mode: every pod has a stable name (<instance>-server-<ordinal>), its
+// own Service and its own public path (<server URL>/p/<ordinal>), which the
+// server advertises to clients as its Colyseus publicAddress. A client always
+// reaches the pod that hosts its room, without a proxy in between.
+//
+// Pods are created in parallel; a rolling update still replaces one pod at a
+// time, and the terminating pod hands its rooms to the others as they reach a
+// safe point (lobby or results). See docs/deployment-architecture.md.
+func (r *GammaInstanceReconciler) reconcileServerStatefulSet(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
+	name := serverName(instance)
+	labels := labelsForComponent(instance, "server")
+	selectorLabels := selectorLabelsForComponent(instance, "server")
+	replicas := perPodServerReplicas(instance, instance.Spec.Server.ServerReplicas())
+
+	checksum, err := r.serverAuthChecksum(ctx, instance)
+	if err != nil {
+		return err
+	}
+
+	sts := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: instance.Namespace,
+		},
+	}
+
+	return r.createOrUpdate(ctx, instance, sts, func() error {
+		sts.Labels = labels
+		var previouslyManaged []string
+		sts.Annotations, previouslyManaged = serverWorkloadAnnotations(instance, sts.Annotations)
+		podAnnotations := podTemplateAnnotations(sts.Spec.Template.Annotations, checksum, instance.Spec.Server.Annotations, previouslyManaged...)
+
+		// INF-06: with an HPA the live replica count is the HPA's.
+		var replicaPtr *int32
+		if instance.Spec.Autoscaling == nil || !instance.Spec.Autoscaling.Enabled {
+			replicaPtr = &replicas
+		} else if sts.Spec.Replicas != nil {
+			live := *sts.Spec.Replicas
+			replicaPtr = &live
+		} else {
+			replicaPtr = &replicas
+		}
+
+		sts.Spec = appsv1.StatefulSetSpec{
+			Replicas: replicaPtr,
+			// The pods don't need DNS names (clients reach them through the
+			// per-pod Services); the main server Service is the governing one.
+			ServiceName:         name,
+			PodManagementPolicy: appsv1.ParallelPodManagement,
+			Selector: &metav1.LabelSelector{
+				MatchLabels: selectorLabels,
+			},
+			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{
+				Type: appsv1.RollingUpdateStatefulSetStrategyType,
+			},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{
+					Labels:      labels,
+					Annotations: podAnnotations,
+				},
+				Spec: serverPodSpec(instance),
+			},
+		}
+		return nil
+	})
+}
+
+// serverPodSpec is the server pod, shared by the Deployment and the StatefulSet.
+func serverPodSpec(instance *gammav1alpha1.GammaInstance) corev1.PodSpec {
+	port := instance.Spec.Server.ServerPort()
+	selectorLabels := selectorLabelsForComponent(instance, "server")
+	return corev1.PodSpec{
+		// D20/INF-10: the grace period covers the preStop pause, the server's
+		// own drain (GAMMA_DRAIN_MAX_SECONDS) and its bounded (10s) shutdown.
+		TerminationGracePeriodSeconds: int64Ptr(serverTerminationGraceSeconds),
+		SecurityContext:               restrictedPodSecurityContext(nil),
+		Containers: []corev1.Container{
+			{
+				Name:  "server",
+				Image: instance.Spec.Server.Image,
+				Ports: []corev1.ContainerPort{
+					{
+						Name:          "ws",
+						ContainerPort: port,
+						Protocol:      corev1.ProtocolTCP,
+					},
+				},
+				Env: buildServerEnv(instance),
+				// D9: Guaranteed-QoS defaults (250m/512Mi) unless
+				// the spec overrides resources.
+				Resources: guaranteedResources(instance.Spec.Server.Resources, "250m", "512Mi"),
+				// D8: restricted Pod Security. The server image runs
+				// as the non-root `node` user (uid 1000).
+				SecurityContext: restrictedContainerSecurityContext(int64Ptr(1000)),
+				ReadinessProbe: &corev1.Probe{
+					ProbeHandler: corev1.ProbeHandler{
+						HTTPGet: &corev1.HTTPGetAction{
+							Path: "/health",
+							Port: intstr.FromInt32(port),
+						},
+					},
+					InitialDelaySeconds: 5,
+					PeriodSeconds:       10,
+				},
+				LivenessProbe: &corev1.Probe{
+					ProbeHandler: corev1.ProbeHandler{
+						HTTPGet: &corev1.HTTPGetAction{
+							Path: "/health",
+							Port: intstr.FromInt32(port),
+						},
+					},
+					InitialDelaySeconds: 15,
+					PeriodSeconds:       20,
+				},
+				Lifecycle: &corev1.Lifecycle{
+					PreStop: &corev1.LifecycleHandler{
+						Exec: &corev1.ExecAction{
+							// INF-10: see serverDrainCommand.
+							Command: serverDrainCommand(),
+						},
+					},
+				},
+			},
+		},
+		Affinity: &corev1.Affinity{
+			PodAntiAffinity: &corev1.PodAntiAffinity{
+				PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{
+					{
+						Weight: 100,
+						PodAffinityTerm: corev1.PodAffinityTerm{
+							LabelSelector: &metav1.LabelSelector{
+								MatchLabels: selectorLabels,
+							},
+							TopologyKey: "kubernetes.io/hostname",
+						},
+					},
+				},
+			},
+		},
+	}
 }
 
 // buildServerEnv constructs the environment variable list for the server container.
@@ -264,6 +385,26 @@ func buildServerEnv(instance *gammav1alpha1.GammaInstance) []corev1.EnvVar {
 		)
 	}
 
+	// INF-10: on SIGTERM the server drains — rooms move to another server pod
+	// at their next lobby/results screen, and it exits once it hosts none or
+	// this many seconds have passed.
+	env = append(env, corev1.EnvVar{Name: "GAMMA_DRAIN_MAX_SECONDS", Value: strconv.Itoa(serverDrainMaxSeconds)})
+
+	// Per-pod routing: each pod advertises its own public path, which the
+	// Ingress (or the user's edge, for a custom client.serverUrl) routes to
+	// that pod's Service.
+	if usesPerPodRouting(instance) {
+		env = append(env,
+			corev1.EnvVar{
+				Name: "POD_NAME",
+				ValueFrom: &corev1.EnvVarSource{
+					FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
+				},
+			},
+			corev1.EnvVar{Name: "GAMMA_PUBLIC_ADDRESS", Value: serverPublicBase(instance) + "/p/{ordinal}"},
+		)
+	}
+
 	// Append user-supplied env vars.
 	env = append(env, instance.Spec.Server.Env...)
 
@@ -322,43 +463,136 @@ func (r *GammaInstanceReconciler) reconcileServerService(ctx context.Context, in
 	})
 }
 
+// serverPodServiceLabel marks the per-pod Services and carries the ordinal.
+const serverPodServiceLabel = "gamma.io/server-ordinal"
+
+// serverPodServiceName is the Service (and Ingress path target) for one
+// StatefulSet pod.
+func serverPodServiceName(instance *gammav1alpha1.GammaInstance, ordinal int32) string {
+	return fmt.Sprintf("%s-server-%d", instance.Name, ordinal)
+}
+
+// reconcileServerPodServices keeps one Service per server pod ordinal in
+// per-pod routing mode and removes the rest. publishNotReadyAddresses keeps a
+// terminating pod reachable: while it drains, its players must still be able
+// to reconnect to the games it is finishing.
+func (r *GammaInstanceReconciler) reconcileServerPodServices(ctx context.Context, instance *gammav1alpha1.GammaInstance, count int32) error {
+	port := instance.Spec.Server.ServerPort()
+	for i := int32(0); i < count; i++ {
+		ordinal := i
+		svc := &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      serverPodServiceName(instance, ordinal),
+				Namespace: instance.Namespace,
+			},
+		}
+		if err := r.createOrUpdate(ctx, instance, svc, func() error {
+			labels := labelsForComponent(instance, "server")
+			labels[serverPodServiceLabel] = strconv.Itoa(int(ordinal))
+			svc.Labels = labels
+			selector := selectorLabelsForComponent(instance, "server")
+			selector["statefulset.kubernetes.io/pod-name"] = serverPodServiceName(instance, ordinal)
+			applyServiceSpec(svc, corev1.ServiceSpec{
+				Type:                     corev1.ServiceTypeClusterIP,
+				PublishNotReadyAddresses: true,
+				Ports: []corev1.ServicePort{
+					{
+						Name:       "ws",
+						Port:       port,
+						TargetPort: intstr.FromInt32(port),
+						Protocol:   corev1.ProtocolTCP,
+					},
+				},
+				Selector: selector,
+			})
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+
+	existing := &corev1.ServiceList{}
+	if err := r.List(ctx, existing,
+		client.InNamespace(instance.Namespace),
+		client.MatchingLabels{"gamma.io/instance": instance.Name},
+		client.HasLabels{serverPodServiceLabel},
+	); err != nil {
+		return err
+	}
+	for i := range existing.Items {
+		svc := &existing.Items[i]
+		ordinal, err := strconv.Atoi(svc.Labels[serverPodServiceLabel])
+		if err == nil && int32(ordinal) < count {
+			continue
+		}
+		if !metav1.IsControlledBy(svc, instance) {
+			continue
+		}
+		if err := r.deleteResource(ctx, svc); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// serverPodRouteCount is how many per-pod Services and Ingress paths to keep:
+// one per possible pod in per-pod routing mode. After switching back to a
+// single Deployment pod, the routes stay until the StatefulSet is gone, so
+// its draining pods can finish their games.
+func (r *GammaInstanceReconciler) serverPodRouteCount(ctx context.Context, instance *gammav1alpha1.GammaInstance) (int32, error) {
+	if usesPerPodRouting(instance) {
+		return serverMaxReplicas(instance), nil
+	}
+	sts := &appsv1.StatefulSet{}
+	err := r.Get(ctx, types.NamespacedName{Name: serverName(instance), Namespace: instance.Namespace}, sts)
+	if errors.IsNotFound(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if !metav1.IsControlledBy(sts, instance) {
+		return 0, nil
+	}
+	if sts.Spec.Replicas != nil {
+		return *sts.Spec.Replicas, nil
+	}
+	return 1, nil
+}
+
 func int64Ptr(i int64) *int64 {
 	return &i
 }
 
-// serverDrainMaxSeconds bounds the server's preStop drain (INF-10).
-const serverDrainMaxSeconds = 300
+// serverDrainMaxSeconds bounds the server's drain (INF-10): how long a
+// terminating pod waits for its games to reach a point where they can move to
+// another pod. Below the cluster autoscaler's default 600s graceful-termination
+// cap, so a scale-down drain is never cut short.
+const serverDrainMaxSeconds = 540
+
+// serverPreStopSeconds is the preStop pause before SIGTERM (see serverDrainCommand).
+const serverPreStopSeconds = 5
+
+// serverTerminationGraceSeconds covers the preStop pause, the drain and the
+// server's bounded (10s) shutdown, with margin.
+const serverTerminationGraceSeconds = serverPreStopSeconds + serverDrainMaxSeconds + 30
 
 // serverDrainCommand returns the server container's preStop hook (INF-10).
 //
-// What a rollout actually does: once a pod starts terminating it is removed
-// from the Service endpoints immediately, so NEW connections (including a
-// dropped player's reconnect) land on the replacement pod — which does not
-// host the old pod's rooms (rooms are pod-local). The old pod keeps serving
-// the WebSocket connections it already has until it receives SIGTERM, and the
-// server's SIGTERM handler then disconnects every remaining room. So rollouts
-// cannot preserve "reclaimable" sessions (the old D20 rationale for a fixed
-// `sleep 65` was wrong); the best the pod can do is keep in-progress games
-// alive as long as players are still connected.
+// The drain itself happens in the server: on SIGTERM it stops taking new
+// rooms, moves each room to another server pod as soon as it reaches the lobby
+// or its results screen (players follow automatically, keeping the room code,
+// names and scores), and exits once it hosts no rooms or after
+// GAMMA_DRAIN_MAX_SECONDS. With no other server pod to move to, rooms finish
+// where they are until that limit.
 //
-// The hook therefore waits while client connections to the game port remain
-// ESTABLISHED (read from /proc/net/tcp{,6}; busybox sh/awk in the alpine
-// image), returns early once the pod is idle (after a short floor that lets
-// endpoint removal propagate), and gives up after serverDrainMaxSeconds. Any
-// room still connected at that point is ended by the shutdown — schedule
-// server upgrades between sessions. (Idle upstream keep-alive connections from
-// an ingress controller also count until they time out — ~60s for
-// ingress-nginx — so an idle pod may take that long to finish draining.)
-func serverDrainCommand(port int32) []string {
-	script := fmt.Sprintf(`sleep 10
-end=$(( $(date +%%s) + %d ))
-while [ "$(date +%%s)" -lt "$end" ]; do
-  n=$(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk '$4 == "01" && toupper(substr($2, length($2) - 4)) == ":%04X" { c++ } END { print c + 0 }')
-  [ "${n:-0}" -eq 0 ] && exit 0
-  sleep 5
-done
-exit 0`, serverDrainMaxSeconds-10, port)
-	return []string{"sh", "-c", script}
+// The hook only pauses briefly so that, by the time the drain starts, the
+// terminating pod has left the main Service's endpoints everywhere: players
+// following a moved room must not be routed back to it. (Per-pod Services
+// publish not-ready addresses, so a draining pod stays reachable for the games
+// it is finishing.)
+func serverDrainCommand() []string {
+	return []string{"sh", "-c", fmt.Sprintf("sleep %d", serverPreStopSeconds)}
 }
 
 // hasColyseusProxy returns true when the GammaInstance spec indicates a
@@ -372,14 +606,71 @@ func hasColyseusProxy(instance *gammav1alpha1.GammaInstance) bool {
 	return ok
 }
 
+// serverPublicBase is the browser-facing server address without its scheme
+// (e.g. "gamma.example.com/ws"), taken from the client's server URL — the
+// explicit client.serverUrl or the one derived from the Ingress host. Empty
+// when there is none.
+func serverPublicBase(instance *gammav1alpha1.GammaInstance) string {
+	raw := runtimeClientServerURL(instance)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return u.Host + strings.TrimRight(u.Path, "/")
+}
+
+// perPodRoutingAvailable reports whether the server can run several pods
+// without a proxy: rooms are found through Redis, and each pod needs a public
+// path of its own under the server URL.
+func perPodRoutingAvailable(instance *gammav1alpha1.GammaInstance) bool {
+	return instance.Spec.Redis.IsRedisEnabled() && serverPublicBase(instance) != ""
+}
+
+// serverMaxReplicas is the most server pods the spec can run: the HPA's
+// maximum when autoscaling is on, else spec.server.replicas.
+func serverMaxReplicas(instance *gammav1alpha1.GammaInstance) int32 {
+	n := instance.Spec.Server.ServerReplicas()
+	if as := instance.Spec.Autoscaling; as != nil && as.Enabled {
+		n = as.MaxReplicas
+		if n <= 0 {
+			n = 5
+		}
+		if as.MinReplicas > n {
+			n = as.MinReplicas
+		}
+	}
+	return n
+}
+
+// usesPerPodRouting reports whether the server runs as a StatefulSet with a
+// public path per pod: more than one pod is wanted, there is no proxy, and
+// per-pod routing is available.
+func usesPerPodRouting(instance *gammav1alpha1.GammaInstance) bool {
+	return !hasColyseusProxy(instance) && serverMaxReplicas(instance) > 1 && perPodRoutingAvailable(instance)
+}
+
+// perPodServerReplicas raises a per-pod replica count to at least 2: with a
+// single pod there is nowhere to move rooms to during a rollout, and a
+// StatefulSet replaces a pod only after the old one has gone.
+func perPodServerReplicas(instance *gammav1alpha1.GammaInstance, desired int32) int32 {
+	if usesPerPodRouting(instance) && desired < 2 {
+		return 2
+	}
+	return desired
+}
+
 // capServerReplicas enforces the single-replica ceiling for the game server
-// (D15): Colyseus rooms live in pod-local memory, so without a
-// @colyseus/proxy routing layer the server can only ever run 1 replica
-// regardless of the requested count. All replica-count decisions (Reconcile
-// validation, the server Deployment, and the HPA bounds) go through this one
-// helper so the rule cannot drift between call sites.
+// (D15): Colyseus rooms live in pod-local memory, so more than one pod needs
+// either a @colyseus/proxy routing layer or per-pod routing (Redis plus a
+// public server URL). Without either the server runs 1 replica regardless of
+// the requested count. All replica-count decisions (Reconcile validation, the
+// server workload, and the HPA bounds) go through this one helper so the rule
+// cannot drift between call sites.
 func capServerReplicas(instance *gammav1alpha1.GammaInstance, desired int32) int32 {
-	if !hasColyseusProxy(instance) && desired > 1 {
+	if desired > 1 && !hasColyseusProxy(instance) && !perPodRoutingAvailable(instance) {
 		return 1
 	}
 	return desired

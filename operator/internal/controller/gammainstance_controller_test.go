@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -693,9 +694,26 @@ func TestReconcile_CreatesHPAWhenAutoscalingEnabled(t *testing.T) {
 	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-server", Namespace: "default"}, hpa)
 	require.NoError(t, err)
 
+	// Per-pod routing (Redis + client.serverUrl): the HPA scales the
+	// StatefulSet within the requested bounds.
+	assert.Equal(t, int32(2), *hpa.Spec.MinReplicas)
+	assert.Equal(t, int32(10), hpa.Spec.MaxReplicas)
+	assert.Equal(t, "my-gamma-server", hpa.Spec.ScaleTargetRef.Name)
+	assert.Equal(t, "StatefulSet", hpa.Spec.ScaleTargetRef.Kind)
+}
+
+func TestReconcile_HPACappedWithoutPerPodRouting(t *testing.T) {
+	instance := newTestInstance("my-gamma", "default")
+	instance.Spec.Client.ServerURL = "" // no public URL → no per-pod routing
+	instance.Spec.Autoscaling = &gammav1alpha1.AutoscalingSpec{Enabled: true, MinReplicas: 2, MaxReplicas: 10}
+	r, c := newFakeReconciler(instance)
+	reconcileOnce(t, r, "my-gamma")
+
+	hpa := &autoscalingv2.HorizontalPodAutoscaler{}
+	getObj(t, c, "my-gamma-server", hpa)
 	assert.Equal(t, int32(1), *hpa.Spec.MinReplicas)
 	assert.Equal(t, int32(1), hpa.Spec.MaxReplicas)
-	assert.Equal(t, "my-gamma-server", hpa.Spec.ScaleTargetRef.Name)
+	assert.Equal(t, "Deployment", hpa.Spec.ScaleTargetRef.Kind)
 }
 
 func TestReconcile_DoesNotCreateHPAWhenAutoscalingDisabled(t *testing.T) {
@@ -723,6 +741,7 @@ func TestReconcile_DoesNotCreateHPAWhenAutoscalingDisabled(t *testing.T) {
 func TestReconcile_DoesNotSetReplicasWhenAutoscalingEnabled(t *testing.T) {
 	s := newScheme()
 	instance := newTestInstance("my-gamma", "default")
+	instance.Spec.Server.Annotations = map[string]string{"gamma.io/colyseus-proxy": "true"} // Deployment mode
 	instance.Spec.Autoscaling = &gammav1alpha1.AutoscalingSpec{
 		Enabled:     true,
 		MinReplicas: 1,
@@ -879,16 +898,21 @@ func TestReconcile_ServerDeploymentHasPreStopHook(t *testing.T) {
 	container := deploy.Spec.Template.Spec.Containers[0]
 	require.NotNil(t, container.Lifecycle)
 	require.NotNil(t, container.Lifecycle.PreStop)
-	// INF-10 (was D20 `sleep 65`): the preStop hook drains while clients are
-	// still connected to the game port (2567 = 0x0A07), bounded by
-	// serverDrainMaxSeconds; the grace period covers the drain plus the
-	// server's bounded shutdown.
-	assert.Equal(t, serverDrainCommand(2567), container.Lifecycle.PreStop.Exec.Command)
-	cmd := container.Lifecycle.PreStop.Exec.Command
-	require.Len(t, cmd, 3)
-	assert.Contains(t, cmd[2], `":0A07"`, "drain must count connections on the server port")
-	assert.Contains(t, cmd[2], "/proc/net/tcp6")
-	assert.Equal(t, int64(serverDrainMaxSeconds+30), *deploy.Spec.Template.Spec.TerminationGracePeriodSeconds)
+	// INF-10: the server drains itself on SIGTERM (GAMMA_DRAIN_MAX_SECONDS);
+	// the preStop hook only pauses so the pod has left the Service endpoints
+	// first. The grace period covers the pause, the drain and the server's
+	// bounded shutdown.
+	assert.Equal(t, []string{"sh", "-c", "sleep 5"}, container.Lifecycle.PreStop.Exec.Command)
+	assert.Equal(t, int64(serverPreStopSeconds+serverDrainMaxSeconds+30), *deploy.Spec.Template.Spec.TerminationGracePeriodSeconds)
+	assert.LessOrEqual(t, *deploy.Spec.Template.Spec.TerminationGracePeriodSeconds, int64(600),
+		"must stay under the cluster autoscaler's default graceful-termination cap")
+	envMap := map[string]string{}
+	for _, e := range container.Env {
+		envMap[e.Name] = e.Value
+	}
+	assert.Equal(t, strconv.Itoa(serverDrainMaxSeconds), envMap["GAMMA_DRAIN_MAX_SECONDS"])
+	_, perPod := envMap["GAMMA_PUBLIC_ADDRESS"]
+	assert.False(t, perPod, "a single pod has no per-pod public address")
 }
 
 func TestReconcile_ServerDeploymentHasPodAntiAffinity(t *testing.T) {
@@ -1450,6 +1474,7 @@ func TestReconcile_PermanentReplicaErrorSetsFailedWithoutRequeue(t *testing.T) {
 	s := newScheme()
 	instance := newTestInstance("my-gamma", "default")
 	instance.Spec.Server.Replicas = int32Ptr(3) // no colyseus-proxy annotation
+	instance.Spec.Client.ServerURL = ""         // and no public URL → no per-pod routing
 
 	client := fake.NewClientBuilder().WithScheme(s).
 		WithObjects(instance).
@@ -1609,8 +1634,16 @@ func TestReconcile_FinalizerDeletesRedisPVCsOnDeletion(t *testing.T) {
 
 func TestCapServerReplicas(t *testing.T) {
 	withoutProxy := newTestInstance("my-gamma", "default")
+	withoutProxy.Spec.Client.ServerURL = ""
 	assert.Equal(t, int32(1), capServerReplicas(withoutProxy, 1))
-	assert.Equal(t, int32(1), capServerReplicas(withoutProxy, 5), "no proxy → hard cap at 1")
+	assert.Equal(t, int32(1), capServerReplicas(withoutProxy, 5), "no proxy, no public URL → hard cap at 1")
+
+	noRedis := newTestInstance("my-gamma", "default")
+	noRedis.Spec.Redis.Enabled = boolPtr(false)
+	assert.Equal(t, int32(1), capServerReplicas(noRedis, 5), "per-pod routing needs Redis")
+
+	perPod := newTestInstance("my-gamma", "default") // Redis + client.serverUrl
+	assert.Equal(t, int32(5), capServerReplicas(perPod, 5), "per-pod routing → requested count honored")
 
 	withProxy := newTestInstance("my-gamma", "default")
 	withProxy.Spec.Server.Annotations = map[string]string{"gamma.io/colyseus-proxy": "true"}

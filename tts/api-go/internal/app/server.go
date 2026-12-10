@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -138,6 +139,7 @@ func (s *Server) registerRoutes() {
 	gated := s.router.Group("", s.authMiddleware())
 	gated.GET("/metrics", gin.WrapH(promhttp.Handler()))
 	gated.GET("/tts/voices", s.handleListVoices)
+	gated.GET("/tts/voices/:voiceId/preview", s.handleVoicePreview)
 	gated.POST("/tts/jobs", s.handleCreateJob)
 	gated.GET("/tts/jobs/:jobId", s.handleGetJob)
 	gated.PATCH("/tts/jobs/:jobId/priority", s.handleUpdatePriority)
@@ -244,6 +246,51 @@ func (s *Server) handleListVoices(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"voices": s.voices.List()})
+}
+
+// handleVoicePreview serves a voice's curated preview clip (manifest
+// `previewPath`, see tts/voices/previews/). 404 means the voice has none and
+// the caller should synthesise a preview through the job flow instead.
+func (s *Server) handleVoicePreview(c *gin.Context) {
+	if err := s.voices.RefreshIfChanged(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	path, ok := s.voices.PreviewFile(c.Param("voiceId"))
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no curated preview for this voice"})
+		return
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no curated preview for this voice"})
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no curated preview for this voice"})
+		return
+	}
+	c.Header("Content-Type", previewContentType(path))
+	c.Header("Cache-Control", "private, max-age=3600")
+	http.ServeContent(c.Writer, c.Request, filepath.Base(path), info.ModTime(), file)
+}
+
+// previewContentType maps a curated preview clip's extension to its MIME type.
+func previewContentType(path string) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".wav":
+		return "audio/wav"
+	case ".ogg", ".oga", ".opus":
+		return "audio/ogg"
+	case ".m4a", ".mp4", ".aac":
+		return "audio/mp4"
+	case ".webm":
+		return "audio/webm"
+	default:
+		return "audio/mpeg"
+	}
 }
 
 func (s *Server) handleCreateJob(c *gin.Context) {

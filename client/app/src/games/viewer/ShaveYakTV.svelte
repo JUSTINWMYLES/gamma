@@ -8,15 +8,19 @@
    *   - A vertical bar that fills with the shaved % (transform only) and a
    *     "+N %" chip when a player makes a big jump
    *   - The server's rank letter (S/A/B/C/D), points and combo multiplier
+   *   - Shake to steady: a column whose yak is wobbling (its player slipped)
+   *     teeters and shows a "Wobbly" chip until the player shakes it steady,
+   *     then pops "Steady!"
    * When time is up (`yak_round_over`) the header stamps "TIME!", each
    * column stamps its final rank and place one after another, and the winner
-   * gets confetti (P4).
+   * gets confetti (P4). Photo finish: each phone sends a picture of its own
+   * shaved yak (`yak_photo`), which fills that player's bar.
    *
    * Listens to "shave_progress_all" (every 500 ms while anything changes),
-   * "yak_round_start" (line-up, bracket wave, rules) and "yak_round_over".
-   * Display-only: after a TV refresh the server pushes the same snapshot
-   * (GX-02), so this component never calls room.send(). No yak is drawn here:
-   * the yak exists only on the phones.
+   * "yak_round_start" (line-up, bracket wave, rules), "yak_round_over" and
+   * "yak_photo". Display-only: after a TV refresh the server pushes the same
+   * snapshot (GX-02), so this component never calls room.send(). No yak is
+   * drawn here: the photos are the phones' own renders.
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
@@ -47,6 +51,10 @@
     combo: number;
     comboMax: number;
     multiplier?: number;
+    /** How rattled the yak is (0–1) as of this snapshot; decays with rules.poseRecoverMs. */
+    unsteady?: number;
+    /** Times the player shook it steady. */
+    steadies?: number;
   }
 
   interface RoundResult {
@@ -73,6 +81,22 @@
   /** P4: final results by player, once time is up. */
   let results: Record<string, RoundResult> | null = null;
   let winnerId: string | null = null;
+
+  // ── Shake to steady ──────────────────────────────────────────────
+  /** Each player's unsteadiness as last reported, and when it arrived. */
+  let unsteadySeen: Record<string, { u: number; at: number }> = {};
+  /** Players whose yak is wobbling right now (re-checked every 100 ms). */
+  let wobbly = new Set<string>();
+  /** "Steady!" chips: shown for a moment when a player's steadies count goes up. */
+  let steadyPops: Record<string, { key: number; at: number }> = {};
+  let steadySeq = 0;
+  const STEADY_POP_MS = 1300;
+  let poseRecoverMs = 6000;
+  let steadyEps = 0.06;
+
+  /** Photo finish: each player's picture of their shaved yak. */
+  let photos: Record<string, string> = {};
+  let roundNum: number | null = null;
 
   // ── Timer ─────────────────────────────────────────────────────────
   let timeLeft = 0;
@@ -110,13 +134,21 @@
   // ── Message handlers ──────────────────────────────────────────────
   function onProgressAll(data: { players: PlayerProgress[] }) {
     if (!data || !Array.isArray(data.players) || results) return;
-    const before = new Map(players.map((p) => [p.playerId, p.shavedPercent]));
+    const before = new Map(players.map((p) => [p.playerId, p]));
+    const now = performance.now();
+    const seen = { ...unsteadySeen };
     for (const p of data.players) {
       const prev = before.get(p.playerId);
-      if (prev !== undefined && p.shavedPercent - prev >= GAIN_CHIP_MIN) {
-        gains = { ...gains, [p.playerId]: { n: Math.round(p.shavedPercent - prev), key: ++gainSeq } };
+      if (prev && p.shavedPercent - prev.shavedPercent >= GAIN_CHIP_MIN) {
+        gains = { ...gains, [p.playerId]: { n: Math.round(p.shavedPercent - prev.shavedPercent), key: ++gainSeq } };
       }
+      if (prev && (p.steadies ?? 0) > (prev.steadies ?? 0)) {
+        steadyPops = { ...steadyPops, [p.playerId]: { key: ++steadySeq, at: now } };
+      }
+      seen[p.playerId] = { u: typeof p.unsteady === "number" ? p.unsteady : 0, at: now };
     }
+    unsteadySeen = seen;
+    refreshWobbly(now);
     // Roster order, not the standings: everyone keeps their column (P10).
     players = [...data.players].sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0));
   }
@@ -124,10 +156,41 @@
   function onRoundStart(data: {
     round?: number;
     bracket?: { wave: number; totalWaves: number } | null;
-    rules?: { comboCap?: number };
+    rules?: { comboCap?: number; poseRecoverMs?: number; steadyEpsilon?: number };
   }) {
     bracketInfo = data?.bracket ?? null;
     if (typeof data?.rules?.comboCap === "number") comboCap = data.rules.comboCap;
+    if (typeof data?.rules?.poseRecoverMs === "number" && data.rules.poseRecoverMs > 0) {
+      poseRecoverMs = data.rules.poseRecoverMs;
+    }
+    if (typeof data?.rules?.steadyEpsilon === "number") steadyEps = data.rules.steadyEpsilon;
+    if (typeof data?.round === "number" && data.round !== roundNum) {
+      roundNum = data.round;
+      photos = {};
+    }
+  }
+
+  /** Whose yak is still wobbling: the reported unsteadiness, decayed since. */
+  function refreshWobbly(now: number) {
+    const next = new Set<string>();
+    if (!results) {
+      for (const [id, seen] of Object.entries(unsteadySeen)) {
+        if (seen.u * Math.exp(-(now - seen.at) / poseRecoverMs) >= steadyEps) next.add(id);
+      }
+    }
+    if (next.size !== wobbly.size || [...next].some((id) => !wobbly.has(id))) wobbly = next;
+    const stale = Object.keys(steadyPops).filter((id) => now - steadyPops[id].at > STEADY_POP_MS);
+    if (stale.length > 0) {
+      const kept = { ...steadyPops };
+      for (const id of stale) delete kept[id];
+      steadyPops = kept;
+    }
+  }
+
+  function onPhoto(data: { playerId?: unknown; image?: unknown }) {
+    if (!data || typeof data.playerId !== "string" || typeof data.image !== "string") return;
+    if (!data.image.startsWith("data:image/")) return;
+    photos = { ...photos, [data.playerId]: data.image };
   }
 
   function onRoundOver(data: { players: RoundResult[] }) {
@@ -143,6 +206,7 @@
     winnerId = first ? first.playerId : null;
     results = byId;
     gains = {};
+    wobbly = new Set();
   }
 
   // ── Lifecycle ─────────────────────────────────────────────────────
@@ -151,11 +215,13 @@
       room.onMessage("shave_progress_all", onProgressAll),
       room.onMessage("yak_round_start", onRoundStart),
       room.onMessage("yak_round_over", onRoundOver),
+      room.onMessage("yak_photo", onPhoto),
     ];
 
     timerInterval = setInterval(() => {
       const elapsed = (Date.now() - state.phaseStartedAt) / 1000;
       timeLeft = Math.max(0, state.roundDurationSecs - elapsed);
+      refreshWobbly(performance.now());
     }, 100);
   });
 
@@ -254,7 +320,10 @@
           {/if}
 
           <!-- Player name -->
-          <div class="flex w-full min-w-0 items-center justify-center gap-2 text-center {compact ? 'mb-1.5' : 'mb-3'}">
+          <div
+            class="flex w-full min-w-0 items-center justify-center gap-2 text-center {compact ? 'mb-1.5' : 'mb-3'}"
+            class:teeter={wobbly.has(p.playerId)}
+          >
             {#if player}<PlayerIcon player={player} size={compact ? 22 : 28} />{/if}
             <p class="font-bold text-app-primary truncate {compact ? 'text-base' : 'text-lg'}">{p.playerName}</p>
           </div>
@@ -267,8 +336,17 @@
                 class="bar-fill"
                 style="transform: scaleY({Math.max(0, Math.min(1, p.shavedPercent / 100))});"
               ></div>
+              <!-- Photo finish: the player's own picture of their shaved yak -->
+              {#if result && photos[p.playerId]}
+                <img
+                  class="yak-photo"
+                  src={photos[p.playerId]}
+                  alt="{p.playerName}'s shaved yak"
+                  data-testid="tv-yak-photo"
+                />
+              {/if}
               <!-- Percentage label on a dark pill: AA over any fill colour -->
-              <div class="absolute inset-0 flex items-center justify-center">
+              <div class="absolute inset-0 flex justify-center {result && photos[p.playerId] ? 'items-end pb-[1vh]' : 'items-center'}">
                 <span class="pct-pill {compact ? 'text-lg' : 'text-2xl'}" data-testid="tv-yak-percent">
                   {p.shavedPercent.toFixed(0)}%
                 </span>
@@ -278,6 +356,18 @@
               {#key gains[p.playerId].key}
                 <span class="gain-chip" aria-hidden="true">+{gains[p.playerId].n}%</span>
               {/key}
+            {/if}
+            <!-- Shake to steady: wobbling until the player shakes it calm -->
+            {#if !results}
+              {#if wobbly.has(p.playerId)}
+                <span class="wobble-chip" data-testid="tv-yak-wobbly">
+                  <Icon name="motion" mono size={compact ? 14 : 16} />{#if !compact}<span>Wobbly</span>{/if}
+                </span>
+              {:else if steadyPops[p.playerId]}
+                {#key steadyPops[p.playerId].key}
+                  <span class="steady-chip" data-testid="tv-yak-steady-pop">Steady!</span>
+                {/key}
+              {/if}
             {/if}
           </div>
 
@@ -412,6 +502,74 @@
     20% { opacity: 1; transform: translateY(0) scale(1.05); }
     75% { opacity: 1; transform: translateY(-8px) scale(1); }
     100% { opacity: 0; transform: translateY(-14px) scale(1); }
+  }
+
+  /* Shake to steady (fixed colours: dark text on pink / mint, AA in both themes). */
+  .teeter {
+    transform-origin: 50% 100%;
+    animation: tv-teeter 900ms ease-in-out infinite;
+  }
+  @keyframes tv-teeter {
+    0%, 100% { transform: rotate(0); }
+    25% { transform: rotate(-5deg); }
+    75% { transform: rotate(5deg); }
+  }
+  .wobble-chip,
+  .steady-chip {
+    position: absolute;
+    top: 0.4rem;
+    left: 0.4rem;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.1em 0.5em;
+    border-radius: 9999px;
+    font-weight: 900;
+    font-size: 0.85rem;
+    color: #16141f;
+    pointer-events: none;
+  }
+  .wobble-chip {
+    background: #ff8fd8;
+    animation: tv-stamp-in 300ms cubic-bezier(0.2, 0.9, 0.3, 1.4) both;
+  }
+  .steady-chip {
+    background: #40f0a0;
+    animation: tv-steady 1200ms ease-out both;
+  }
+  @keyframes tv-steady {
+    0% { opacity: 0; transform: scale(1.4); }
+    20% { opacity: 1; transform: scale(1); }
+    80% { opacity: 1; transform: scale(1); }
+    100% { opacity: 0; transform: scale(1); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    /* Show the chip still for its moment instead of jumping to the faded end. */
+    .steady-chip {
+      animation: tv-steady-still 1200ms steps(1, end) both !important;
+      animation-duration: 1200ms !important;
+    }
+    @keyframes tv-steady-still {
+      0% { opacity: 1; }
+      100% { opacity: 0; }
+    }
+  }
+
+  /* Photo finish: the picture fills the bar (letterboxed on the photo's own sky). */
+  .yak-photo {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: linear-gradient(to bottom, #0c4a6e, #064e3b);
+    border-radius: 0.75rem;
+    animation: tv-photo-in 500ms ease-out both;
+  }
+  @keyframes tv-photo-in {
+    0% { opacity: 0; transform: scale(0.94); }
+    100% { opacity: 1; transform: scale(1); }
   }
 
   .crown {

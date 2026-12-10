@@ -16,6 +16,9 @@
    * (the server sends it) — "the room vs you" for the item on screen — and
    * only shows the full list once the TV has revealed everything. Without a
    * TV the full list shows at once.
+   *
+   * Sound: a soft thunk per tier drop (`tierRankingFx.ts`), with an on/off
+   * switch in the ranking header.
    */
   import { onMount, onDestroy } from "svelte";
   import { fade, fly } from "svelte/transition";
@@ -31,6 +34,7 @@
   import TierVoteBars from "../shared/TierVoteBars.svelte";
   import TierDoneRow from "../shared/TierDoneRow.svelte";
   import { impactHaptic, successHaptic, warningHaptic } from "../../lib/haptics";
+  import { playTierDrop, setTierSoundEnabled, tierSoundEnabled, unlockTierAudio } from "../shared/tierRankingFx";
   import {
     TIERS,
     TIER_POINTS,
@@ -224,8 +228,16 @@
     const next = new Map(choices);
     next.set(item, tier);
     choices = next;
+    playTierDrop(tier);
     currentItem = nextUnranked(item);
     scheduleDraft();
+  }
+
+  /** This phone's sound switch (persisted; shared with the TV page on the same device). */
+  let soundOn = true;
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setTierSoundEnabled(soundOn);
   }
 
   function skipItem() {
@@ -453,6 +465,10 @@
     // current phase so we don't sit on a stale "waiting" screen.
     requestRoundState(room);
 
+    // Sounds: browsers keep audio locked until a gesture; any tap unlocks it.
+    soundOn = tierSoundEnabled();
+    document.addEventListener("pointerdown", unlockTierAudio, { passive: true });
+
     unsubs = [
       room.onMessage("tr_category_phase", onCategoryPhase),
       room.onMessage("tr_category_rejected", onCategoryRejected),
@@ -472,6 +488,7 @@
     clearTimer();
     clearResultTick();
     if (draftTimer) clearTimeout(draftTimer);
+    if (typeof document !== "undefined") document.removeEventListener("pointerdown", unlockTierAudio);
     // C9: deregister every room.onMessage handler so stale closures don't run
     // against destroyed state across playlist games / phase remounts.
     for (const unsub of unsubs) unsub();
@@ -686,6 +703,18 @@
           <p class="eyebrow">Rank everything</p>
           <p class="truncate text-lg font-black text-app-primary">{category}</p>
         </div>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm tr-sound-btn"
+          aria-pressed={soundOn}
+          aria-label={soundOn ? "Sound on (tap to mute)" : "Sound off (tap to unmute)"}
+          title={soundOn ? "Sound on" : "Sound off"}
+          on:click={toggleSound}
+          data-testid="tr-sound-toggle"
+          data-sound={soundOn ? "on" : "off"}
+        >
+          <Icon name={soundOn ? "speaker" : "speaker-off"} size="1.3em" />
+        </button>
         <p class="tr-timer" class:urgent data-testid="tr-timer">{timerDisplay}</p>
       </div>
       <div class="mt-2 flex items-center gap-2 text-xs font-bold text-app-secondary">
@@ -1000,6 +1029,13 @@
     padding: 0.85rem 1rem 0.7rem;
     background: var(--bg-base);
     border-bottom: 1px solid var(--border-default);
+  }
+  /* Icon-only sound switch: a full 44 px target. */
+  .tr-sound-btn {
+    flex: none;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    padding: 0;
   }
   .tr-progress {
     margin-top: 0.4rem;

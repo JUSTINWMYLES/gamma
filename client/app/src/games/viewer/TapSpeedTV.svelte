@@ -3,7 +3,9 @@
    * TV game component for "Tap Speed" (registry-03). Display only.
    *
    * - Bracket overview / between rounds: the left/right tree with a centred
-   *   final (TapSpeedBracketTree).
+   *   final (TapSpeedBracketTree). Between rounds the tree replays the round
+   *   that just ended: winners' stickers travel along the connectors into
+   *   their next heats, then the next round lights up (V7).
    * - A round: every heat plays at once, so the TV is a mosaic of live heat
    *   cards — stickers, live counts, "fuel" bars, "+n" bursts, a shared timer,
    *   and a WINNER stamp on each heat as it is decided.
@@ -233,6 +235,8 @@
   $: rows = Math.max(1, Math.ceil(heatCount / cols));
   $: scale = heatCount <= 1 ? 1.9 : heatCount === 2 ? 1.45 : heatCount === 3 ? 1.2 : heatCount === 4 ? 1.1 : heatCount <= 6 ? 1.0 : 0.9;
   $: iconPx = Math.round(Math.min(140, Math.max(24, winH * 0.055 * scale)));
+  /** Lanes in the wave's biggest heat: smaller heats get hidden spacer lanes so headers line up. */
+  $: maxLanes = wave ? Math.max(0, ...wave.heats.map((h) => h.playerIds.length)) : 0;
   $: allTaps = Object.values(counts).flatMap((row) => Object.values(row));
   $: maxTaps = Math.max(1, ...allTaps);
   $: timerDisplay = Math.ceil(timeRemaining);
@@ -398,14 +402,28 @@
                 {/if}
               </div>
             {/each}
+            {#each Array.from({ length: Math.max(0, maxLanes - heat.playerIds.length) }, (_, k) => k) as k (k)}
+              <div class="lane lane-spacer" aria-hidden="true">
+                <span class="lane-icon" style="width:{iconPx}px; height:{iconPx}px"></span>
+                <div class="lane-body">
+                  <div class="lane-top"><span class="lane-name">&nbsp;</span><span class="lane-count">0</span></div>
+                  <div class="bar"></div>
+                </div>
+              </div>
+            {/each}
           </div>
         {/each}
 
         {#if wavePhase === "countdown"}
           <div class="cd-overlay" aria-live="polite">
-            {#key countdownValue}
-              <span class="cd-num" class:go={countdownValue <= 0}>{countdownValue > 0 ? countdownValue : "GO!"}</span>
-            {/key}
+            {#if countdownValue > 0}
+              <!-- A solid disc, so the digit never lands on a card's numbers. -->
+              <span class="cd-disc">
+                {#key countdownValue}<span class="cd-num">{countdownValue}</span>{/key}
+              </span>
+            {:else}
+              <span class="cd-num go">GO!</span>
+            {/if}
           </div>
         {/if}
       </div>
@@ -423,8 +441,10 @@
     {/if}
 
   {:else if phase === "advance"}
+    <!-- V7: the wave that just ended replays on the tree — winners travel
+         into their next slots, then the next wave lights up. -->
     <div class="tree-box" data-testid="tap-speed-tv-advance">
-      <TapSpeedBracketTree {state} />
+      <TapSpeedBracketTree {state} replayLevel={Math.max(0, nextRound - 2)} />
     </div>
 
   {:else if phase === "champion" && champion}
@@ -599,6 +619,8 @@
   .lane-1 .lane-icon { box-shadow: 0 0 0 3px var(--ts-lane-1); }
   .lane-2 .lane-icon { box-shadow: 0 0 0 3px var(--ts-lane-2); }
   .lane-body { display: flex; flex-direction: column; gap: calc(var(--s) * 0.6vh); min-width: 0; }
+  /* Holds a smaller heat's rows in line with the wave's biggest heat. */
+  .lane-spacer { visibility: hidden; animation: none; }
   .lane-top { display: flex; align-items: baseline; gap: 0.5em; min-width: 0; }
   .lane-name {
     flex: 1;
@@ -680,6 +702,18 @@
     place-items: center;
     pointer-events: none;
   }
+  .cd-disc {
+    display: grid;
+    place-items: center;
+    width: clamp(8rem, 30vh, 20rem);
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: var(--bg-surface);
+    border: 2px solid var(--border-default);
+    box-shadow: var(--shadow-panel);
+  }
+  .cd-disc .cd-num { font-size: clamp(5rem, 21vh, 13rem); }
+
   .cd-num {
     font-family: var(--font-display);
     font-size: clamp(6rem, 30vh, 16rem);

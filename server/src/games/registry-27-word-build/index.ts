@@ -5,7 +5,11 @@
  *
  * Mechanic
  * ───────
- * - Players are split into 2 teams (reshuffled every round).
+ * - Players are split into 2 teams on the first round (practice included)
+ *   and stay together for the whole game, as the design forms teams once.
+ *   Late joiners go to the smaller team; if drops leave the teams more than
+ *   one apart, the server moves a random player across to even them up.
+ *   Team points are also banked per team (`teamTotals`).
  * - A word (5–10 letters) is selected and split into consecutive fragments,
  *   one per team member's phone. Phones show their letters and the number of
  *   pieces, never where their piece goes: working out the order IS the game.
@@ -13,27 +17,33 @@
  *   build timer (the lobby "Time limit", 60 s by default) runs out.
  * - One random phone per team holds the "Done" button; any teammate can
  *   also press "We got it", so a quiet holder can't strand the team.
- * - After both teams lock in (or time expires) the word is revealed and each
- *   team that locked in is judged by the OTHER team ("Did Team A spell
- *   it?"), so nobody certifies their own word. If the other team has nobody
+ * - After both teams lock in (or time expires) the word is revealed, with
+ *   every other real word that team's pieces can spell (`validWordsByTeam`,
+ *   at most 3 words per team; each counts), and each team that locked in is
+ *   judged by the OTHER team ("Did Team A spell it?"), so nobody certifies
+ *   their own word. If the other team has nobody
  *   connected, the team confirms itself and the TV shows that claim. A claim
  *   nobody judges in time stands.
  * - First correct team: 100 points, second correct team: 50.
  *
  * Server messages → clients:
  *   "wb_round_setup"   (phones) { serverTimestamp, practice, teams, myTeamId, myFragment,
- *                                 teamSize, hasDoneButton, roundDurationMs, remainingMs }
- *   "wb_round_go"      { serverTimestamp, practice, roundDurationMs, remainingMs, teams }
+ *                                 teamSize, hasDoneButton, roundDurationMs, remainingMs,
+ *                                 teamNote, teamTotals, scoredRounds }
+ *   "wb_round_go"      { serverTimestamp, practice, roundDurationMs, remainingMs, teams,
+ *                        teamTotals, scoredRounds }
  *                      (TVs; phones without an assignment treat it as "sit this one out")
  *   "wb_teams_update"  { teams, teamId, droppedName, lettersMoved }   (after a drop)
  *   "wb_team_done"     { teamId, timestamp, elapsedMs, byName }
- *   "wb_round_reveal"  { correctWord, validWords }
+ *   "wb_round_reveal"  { correctWord, validWords, validWordsByTeam }
  *   "wb_judging"       { claims: Claim[], remainingMs, totalMs }
  *   "wb_verdict"       Claim                                         (a claim was judged)
- *   "wb_round_result"  { teamResults, winnerTeamId, scores, correctWord, validWords, practice }
+ *   "wb_round_result"  { teamResults, winnerTeamId, scores, correctWord, validWords,
+ *                        validWordsByTeam, teamTotals, practice }
  *   "round_skipped"    { reason }
  *   where Claim = { teamId, judgeTeamId, selfJudge, elapsedMs, doneByName,
- *                   judgeHolderName, verdict, source, byName }
+ *                   judgeHolderName, verdict, source, byName, validWords }
+ *   teamNote = "drawn" (teams drawn this round) | "kept" | "joined" | "moved"
  *
  * `sendRoundStateSync` replays the current stage (build / confirm / results)
  * as an idempotent sequence of the messages above, for phones and TVs alike.
@@ -50,7 +60,8 @@ import {
   selectWord,
   splitWordIntoFragments,
   mergeDroppedFragment,
-  assignTeams,
+  reconcileTeams,
+  arrangementsFor,
   scoreRoundResults,
   teamPointsFor,
   buildDurationSecs,
@@ -83,6 +94,9 @@ interface PlayerAssignment {
 
 /** build → (Done pressed by both teams / timer) → confirm → results. */
 type RoundStage = "build" | "confirm" | "results";
+
+/** How this phone's team came about this round. */
+type TeamNote = "drawn" | "kept" | "joined" | "moved";
 
 /** How a claim's verdict was reached. */
 type VerdictSource = "judge" | "self" | "unchallenged";
@@ -127,6 +141,17 @@ interface RoundData {
   scores: Map<string, number>;
   /** Per-team points computed at results. */
   teamPoints: Map<string, number>;
+
+  /** How each phone's team came about this round (migrated on reconnect). */
+  teamNotes: Map<string, TeamNote>;
+  /**
+   * The real words each team's pieces can spell, frozen at the reveal (a
+   * later drop removes pieces, so it can't be recomputed then).
+   */
+  validWordsByTeam: Map<string, string[]>;
+  /** Banked team totals and scored-round count when this round started. */
+  teamTotalsBefore: Record<string, number>;
+  scoredRoundsBefore: number;
 }
 
 // ── Input types ───────────────────────────────────────────────────────────────
@@ -164,6 +189,13 @@ export default class WordBuildGame extends BaseGame {
   private skipReason: string | null = null;
   private usedWords: Set<string> = new Set();
   private pendingScores: Map<string, number> = new Map();
+  /** The game's two teams, drawn on the first round played and kept. */
+  private teams: TeamAssignment[] | null = null;
+  /** Team points banked over the scored rounds so far. */
+  private teamTotals: Map<string, number> = new Map();
+  private scoredRounds = 0;
+  /** This round's team points, banked by scoreRound (never for practice). */
+  private pendingTeamPoints: Map<string, number> = new Map();
   private _extraTimers: ReturnType<typeof setTimeout>[] = [];
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
@@ -183,6 +215,7 @@ export default class WordBuildGame extends BaseGame {
     this.round = null;
     this.skipReason = null;
     this.pendingScores.clear();
+    this.pendingTeamPoints.clear();
 
     const players = this._activePlayers();
 
@@ -191,15 +224,33 @@ export default class WordBuildGame extends BaseGame {
       return;
     }
 
-    // ── 1. Assign teams ───────────────────────────────────────────────────
+    // ── 1. Teams: drawn once, kept all game ───────────────────────────────
+    // The design forms the teams once (in the lobby), so they're drawn on the
+    // first round played (the practice round when there is one) and kept.
+    // Late joiners go to the smaller team; drops that leave the teams more
+    // than one apart move a random player across. M35: seeded, never
+    // Math.random.
     const playerIds = players.map((p) => p.id);
-    // M35: pass a seeded RNG so team assignment is deterministic per
-    // (roomCode, round) instead of Math.random. The practice round gets its
-    // own seed so it doesn't preview round 1's teams.
     const seedBase = `${this.seedPrefix}:${this.roundSeedKey(roundNum)}`;
     const teamRng = seededRng(stringSeed(`${seedBase}:teams`));
-    const [teamA, teamB] = assignTeams(playerIds, teamRng);
+    const reconciled = reconcileTeams(this.teams, playerIds, teamRng);
+    this.teams = reconciled.teams.map((t) => ({ teamId: t.teamId, playerIds: [...t.playerIds] }));
+    // Shared with the room, so game over can call it a team win, not a tie.
+    for (const t of reconciled.teams) {
+      for (const id of t.playerIds) {
+        const player = this.room.state.players.get(id);
+        if (player) player.teamName = t.teamId === "team-a" ? "Team A" : "Team B";
+      }
+    }
+    const [teamA, teamB] = reconciled.teams;
     const teams = [teamA, teamB];
+    const teamNotes = new Map<string, TeamNote>();
+    for (const id of playerIds) {
+      teamNotes.set(
+        id,
+        reconciled.drawn ? "drawn" : reconciled.moved.includes(id) ? "moved" : reconciled.joined.includes(id) ? "joined" : "kept",
+      );
+    }
 
     // ── 2. Select word ────────────────────────────────────────────────────
     // Pick a word that fits BOTH team sizes: long enough for the larger team
@@ -254,6 +305,10 @@ export default class WordBuildGame extends BaseGame {
       resolveStage: null,
       scores: new Map(),
       teamPoints: new Map(),
+      teamNotes,
+      validWordsByTeam: new Map(),
+      teamTotalsBefore: Object.fromEntries(this.teamTotals),
+      scoredRoundsBefore: this.scoredRounds,
     };
     this.round = rd;
 
@@ -276,6 +331,17 @@ export default class WordBuildGame extends BaseGame {
 
     // ── 6. Reveal phase ──────────────────────────────────────────────────
     rd.stage = "confirm";
+    // Freeze the words each team's pieces can spell (≤ 3 each, every one
+    // counts): drops later in the round remove pieces from the map.
+    for (const team of rd.teams) {
+      const pieces = team.playerIds
+        .map((id) => rd.assignments.get(id)?.fragment.letters ?? "")
+        .filter((letters) => letters.length > 0);
+      rd.validWordsByTeam.set(
+        team.teamId,
+        pieces.length > 0 ? arrangementsFor(rd.word, pieces) : [rd.word.word],
+      );
+    }
     this.broadcast("wb_round_reveal", this._revealPayload(rd));
 
     // ── 7. Judging phase ─────────────────────────────────────────────────
@@ -296,6 +362,15 @@ export default class WordBuildGame extends BaseGame {
       }
     }
     this.pendingScores.clear();
+    // Fixed teams: bank the team's points too (BaseGame never calls this
+    // for the practice round, and a skipped round leaves nothing pending).
+    if (this.pendingTeamPoints.size > 0) {
+      for (const [teamId, points] of this.pendingTeamPoints) {
+        this.teamTotals.set(teamId, (this.teamTotals.get(teamId) ?? 0) + points);
+      }
+      this.scoredRounds += 1;
+    }
+    this.pendingTeamPoints.clear();
   }
 
   override handleInput(client: Client, data: unknown): void {
@@ -318,6 +393,7 @@ export default class WordBuildGame extends BaseGame {
     this.round = null;
     this.skipReason = null;
     this.pendingScores.clear();
+    this.pendingTeamPoints.clear();
   }
 
   override onPlayerReconnected(oldId: string, newId: string): void {
@@ -335,6 +411,17 @@ export default class WordBuildGame extends BaseGame {
         for (let i = 0; i < team.playerIds.length; i++) {
           if (team.playerIds[i] === oldId) team.playerIds[i] = newId;
         }
+      }
+      const note = this.round.teamNotes.get(oldId);
+      if (note) {
+        this.round.teamNotes.delete(oldId);
+        this.round.teamNotes.set(newId, note);
+      }
+    }
+    // The game-long teams: a refresh keeps the player on their team.
+    for (const team of this.teams ?? []) {
+      for (let i = 0; i < team.playerIds.length; i++) {
+        if (team.playerIds[i] === oldId) team.playerIds[i] = newId;
       }
     }
     if (this.round?.scores.has(oldId)) {
@@ -395,6 +482,9 @@ export default class WordBuildGame extends BaseGame {
    * whose letters or button changed get a fresh assignment.
    */
   override onPlayerDropped(sessionId: string): void {
+    // They leave their game-long team too (the next round evens the teams up).
+    for (const t of this.teams ?? []) t.playerIds = t.playerIds.filter((id) => id !== sessionId);
+
     const rd = this.round;
     if (!rd || rd.stage === "results") return;
 
@@ -599,6 +689,7 @@ export default class WordBuildGame extends BaseGame {
     for (const [id, pts] of rd.scores.entries()) {
       this.pendingScores.set(id, pts);
     }
+    this.pendingTeamPoints = new Map(rd.teamPoints);
 
     this.broadcast("wb_round_result", this._resultPayload(rd));
   }
@@ -643,6 +734,9 @@ export default class WordBuildGame extends BaseGame {
       hasDoneButton: assignment.hasDoneButton,
       roundDurationMs: rd.roundDurationMs,
       remainingMs: this._remainingBuildMs(rd),
+      teamNote: rd.teamNotes.get(assignment.sessionId) ?? "kept",
+      teamTotals: rd.teamTotalsBefore,
+      scoredRounds: rd.scoredRoundsBefore,
     };
   }
 
@@ -653,6 +747,8 @@ export default class WordBuildGame extends BaseGame {
       roundDurationMs: rd.roundDurationMs,
       remainingMs: this._remainingBuildMs(rd),
       teams: this._teamsPayload(rd),
+      teamTotals: rd.teamTotalsBefore,
+      scoredRounds: rd.scoredRoundsBefore,
     };
   }
 
@@ -666,8 +762,23 @@ export default class WordBuildGame extends BaseGame {
     };
   }
 
+  /** Every word some team's pieces can spell, the word itself first. */
+  private _validWords(rd: RoundData): string[] {
+    const all = new Set<string>([rd.word.word]);
+    for (const words of rd.validWordsByTeam.values()) for (const w of words) all.add(w);
+    return [...all];
+  }
+
+  private _teamValidWords(rd: RoundData, teamId: string): string[] {
+    return rd.validWordsByTeam.get(teamId) ?? [rd.word.word];
+  }
+
   private _revealPayload(rd: RoundData) {
-    return { correctWord: rd.word.word, validWords: rd.word.validArrangements };
+    return {
+      correctWord: rd.word.word,
+      validWords: this._validWords(rd),
+      validWordsByTeam: Object.fromEntries(rd.validWordsByTeam),
+    };
   }
 
   private _claimPayload(rd: RoundData, claim: Claim) {
@@ -683,6 +794,7 @@ export default class WordBuildGame extends BaseGame {
       verdict: claim.verdict,
       source: claim.source,
       byName: claim.byName,
+      validWords: this._teamValidWords(rd, claim.teamId),
     };
   }
 
@@ -704,6 +816,13 @@ export default class WordBuildGame extends BaseGame {
     for (const [teamId, pts] of rd.teamPoints) {
       if (pts === FIRST_CORRECT_POINTS) winnerTeamId = teamId;
     }
+    // Game totals including this round (practice banks nothing). Built from
+    // the round-start snapshot, so a resync after scoreRound can't double it.
+    const teamTotals: Record<string, number> = {};
+    for (const team of rd.teams) {
+      teamTotals[team.teamId] =
+        (rd.teamTotalsBefore[team.teamId] ?? 0) + (rd.practice ? 0 : rd.teamPoints.get(team.teamId) ?? 0);
+    }
     return {
       teamResults: rd.teams.map((team) => {
         const doneAt = rd.teamDone.get(team.teamId);
@@ -719,6 +838,8 @@ export default class WordBuildGame extends BaseGame {
           judgeTeamId: claim?.judgeTeamId ?? null,
           judgedBy: claim?.byName ?? null,
           points: rd.teamPoints.get(team.teamId) ?? 0,
+          total: teamTotals[team.teamId] ?? 0,
+          validWords: this._teamValidWords(rd, team.teamId),
           playerIds: [...team.playerIds],
           playerNames: team.playerIds.map((id) => this._playerName(id)),
         };
@@ -726,7 +847,10 @@ export default class WordBuildGame extends BaseGame {
       winnerTeamId,
       scores: Object.fromEntries(rd.scores),
       correctWord: rd.word.word,
-      validWords: rd.word.validArrangements,
+      validWords: this._validWords(rd),
+      validWordsByTeam: Object.fromEntries(rd.validWordsByTeam),
+      teamTotals,
+      scoredRounds: rd.scoredRoundsBefore + (rd.practice ? 0 : 1),
       practice: rd.practice,
     };
   }

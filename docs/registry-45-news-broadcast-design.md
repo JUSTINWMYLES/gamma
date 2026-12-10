@@ -950,7 +950,8 @@ Recommended endpoints:
 | `POST /tts/jobs` | Submit async synthesis request |
 | `GET /tts/jobs/{jobId}` | Query job status |
 | `GET /tts/jobs/{jobId}/artifact` | Fetch or redirect to stored artifact |
-| `GET /tts/voices` | List allowed voice presets |
+| `GET /tts/voices` | List allowed voice presets (`previewAvailable` when a curated preview clip is packaged) |
+| `GET /tts/voices/{voiceId}/preview` | Curated preview clip from `tts/voices/previews/`; 404 when there is none (the game then synthesises its preview line through `POST /tts/jobs` and caches it) |
 | `GET /healthz` | Liveness probe |
 | `GET /readyz` | Readiness after model warmup |
 | `GET /metrics` | Prometheus-style metrics |

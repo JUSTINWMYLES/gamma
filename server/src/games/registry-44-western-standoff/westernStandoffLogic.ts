@@ -163,6 +163,29 @@ export function validateShotPose(
   };
 }
 
+/**
+ * False start (turning before the draw) = being in a pose that could have
+ * fired: turned ≥ MIN_TURN_DELTA_DEG with the phone raised (the same check a
+ * shot passes), and the top edge not hanging down. Only a raised phone gives a
+ * trustworthy facing: nearly flat AND sideways, the heading drifts by up to
+ * ~90°, so pacing could read as a turn. And `R[7]` (= sin β) is the top edge's
+ * "up" component: an arm dangling at the player's side points it at the
+ * floor, where the back of the phone can face anywhere (even "behind" a player
+ * still facing away). An early turn with the phone lowered isn't flagged, but
+ * it can't fire either until the phone comes up.
+ */
+export const FALSE_START_MIN_TOP_UP = -0.5;
+/**
+ * The phone only reports a false start once the early turn has been held
+ * this long, so a sensor spike or a quick glance doesn't count.
+ */
+export const FALSE_START_HOLD_MS = 300;
+
+export function isFalseStartPose(baseline: OrientationSnapshot, current: OrientationSnapshot): boolean {
+  if (!validateShotPose(baseline, current).valid) return false;
+  return orientationMatrix(current)[7] >= FALSE_START_MIN_TOP_UP;
+}
+
 export function pickDeterministicWinner(playerIds: string[], seed: number): string {
   if (playerIds.length === 0) return "";
   if (playerIds.length === 1) return playerIds[0] ?? "";

@@ -13,7 +13,7 @@
       },
       {
         "heading": "Pick a Category",
-        "body": "One player picks the theme: evil laughs, animals, vehicles, yells, dance or sports.",
+        "body": "Each round a different player picks the theme: evil laughs, animals, vehicles, yells, dance or sports. Each theme plays once per game.",
         "bgClass": "bg-gradient-to-br from-purple-900 via-violet-900 to-indigo-900",
         "headingColor": "text-purple-300",
         "bodyColor": "text-purple-100",
@@ -22,7 +22,7 @@
       },
       {
         "heading": "Pick a Clip",
-        "body": "Choose a GIF or one of the built-in clips. Then they get shuffled, so you dub someone else's pick!",
+        "body": "Choose a GIF or one of the built-in clips. Then they get shuffled, so you dub someone else's pick! Clips never repeat, and once someone takes a clip nobody else can pick it.",
         "bgClass": "bg-gradient-to-br from-teal-900 via-cyan-900 to-blue-900",
         "headingColor": "text-teal-300",
         "bodyColor": "text-teal-100",
@@ -40,7 +40,7 @@
       },
       {
         "heading": "Watch and Vote",
-        "body": "The TV counts down 3-2-1 and plays each dub, then replays them all. Vote by number for the funniest!",
+        "body": "The TV counts down 3-2-1 and plays each dub, then replays them all. Vote by number for the funniest! Play more rounds and your points add up.",
         "bgClass": "bg-gradient-to-br from-yellow-900 via-amber-900 to-orange-900",
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
@@ -60,7 +60,7 @@
       },
       {
         "heading": "Pick a Category",
-        "body": "One player picks the theme: evil laughs, animals, vehicles, yells, dance or sports.",
+        "body": "Each round a different player picks the theme: evil laughs, animals, vehicles, yells, dance or sports. Each theme plays once per game.",
         "bgClass": "bg-gradient-to-br from-purple-900 via-violet-900 to-indigo-900",
         "headingColor": "text-purple-300",
         "bodyColor": "text-purple-100",
@@ -69,7 +69,7 @@
       },
       {
         "heading": "Pick a Clip",
-        "body": "Choose a GIF or one of the built-in clips. Then they get shuffled, so you dub someone else's pick!",
+        "body": "Choose a GIF or one of the built-in clips. Then they get shuffled, so you dub someone else's pick! Clips never repeat, and once someone takes a clip nobody else can pick it.",
         "bgClass": "bg-gradient-to-br from-teal-900 via-cyan-900 to-blue-900",
         "headingColor": "text-teal-300",
         "bodyColor": "text-teal-100",
@@ -87,7 +87,7 @@
       },
       {
         "heading": "Watch and Vote",
-        "body": "The TV counts down 3-2-1 and plays each dub, then replays them all. Vote by number for the funniest!",
+        "body": "The TV counts down 3-2-1 and plays each dub, then replays them all. Vote by number for the funniest! Play more rounds and your points add up.",
         "bgClass": "bg-gradient-to-br from-yellow-900 via-amber-900 to-orange-900",
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
@@ -107,7 +107,7 @@
       },
       {
         "heading": "Pick a Category",
-        "body": "One player picks the theme: evil laughs, animals, vehicles, yells, dance or sports.",
+        "body": "Each round a different player picks the theme: evil laughs, animals, vehicles, yells, dance or sports. Each theme plays once per game.",
         "bgClass": "bg-gradient-to-br from-purple-900 via-violet-900 to-indigo-900",
         "headingColor": "text-purple-300",
         "bodyColor": "text-purple-100",
@@ -116,7 +116,7 @@
       },
       {
         "heading": "Pick Your Clip",
-        "body": "Choose a GIF or one of the built-in clips. No swap this time: you dub your own pick.",
+        "body": "Choose a GIF or one of the built-in clips. No swap this time: you dub your own pick. Clips never repeat, and once someone takes a clip nobody else can pick it.",
         "bgClass": "bg-gradient-to-br from-teal-900 via-cyan-900 to-blue-900",
         "headingColor": "text-teal-300",
         "bodyColor": "text-teal-100",
@@ -134,7 +134,7 @@
       },
       {
         "heading": "Watch and Vote",
-        "body": "The TV counts down 3-2-1 and plays each dub, then replays them all. Vote by number for the funniest!",
+        "body": "The TV counts down 3-2-1 and plays each dub, then replays them all. Vote by number for the funniest! Play more rounds and your points add up.",
         "bgClass": "bg-gradient-to-br from-yellow-900 via-amber-900 to-orange-900",
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",

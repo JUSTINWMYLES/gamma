@@ -63,6 +63,10 @@ function makeFmRound() {
     votingOpen: false,
     phase: "writing",
     revealOrder: [] as string[],
+    revealIndex: -1,
+    revealEntryAt: 0,
+    reactions: new Map(),
+    reactionLastAt: new Map<string, number>(),
   };
 }
 

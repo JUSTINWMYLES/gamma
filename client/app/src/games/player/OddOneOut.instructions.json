@@ -22,7 +22,7 @@
       },
       {
         "heading": "Act & Watch",
-        "body": "In each 10-second window, do your action once and tap \"I did it\". Then watch everyone — who did something slightly different?",
+        "body": "In each 10-second window, do your action once and tap \"I did it\". Watch everyone — who did something slightly different? After each window the TV replays who tapped when (your phone can too).",
         "bgClass": "bg-gradient-to-br from-cyan-900 via-teal-900 to-emerald-900",
         "headingColor": "text-cyan-300",
         "bodyColor": "text-teal-100",
@@ -31,7 +31,7 @@
       },
       {
         "heading": "Vote",
-        "body": "Voting opens after window 1. Lock in who you think is odd — the first correct votes earn a speed bonus. The odd ones vote too, to blend in.",
+        "body": "Voting opens after window 1. Lock in who you think is odd — the first correct votes earn a speed bonus. Not sure? Pass (-20): a wrong vote helps the odd one, a pass doesn't. No vote counts as a pass.",
         "bgClass": "bg-gradient-to-br from-rose-900 via-red-900 to-orange-900",
         "headingColor": "text-rose-300",
         "bodyColor": "text-rose-100",
@@ -40,7 +40,7 @@
       },
       {
         "heading": "Scoring",
-        "body": "Spot an odd one: 100 + speed bonus. Odd one out: up to 150 for every player you fool. Everyone: +10 for each window you do your action.",
+        "body": "Spot an odd one: 100 + speed bonus. Odd one out: up to 150 for fooling the voters — only if you do your action. Everyone: +10 per window you do it, -20 for a pass or no vote.",
         "bgClass": "bg-gradient-to-br from-amber-900 via-orange-900 to-rose-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",

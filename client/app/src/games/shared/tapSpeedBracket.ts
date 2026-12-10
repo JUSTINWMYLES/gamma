@@ -63,6 +63,19 @@ export interface TreeNode {
 
 export interface TreeEdge {
   id: string;
+  /** Feeding heat → the heat its advancers move into. */
+  fromId: string;
+  toId: string;
+  /**
+   * The elbow as fractions of the tree box: from the feeder's card edge
+   * (x1, y1) across to the gap's middle (xm), down/up to the slot line (y2),
+   * then into the next card's edge (x2).
+   */
+  x1: number;
+  y1: number;
+  xm: number;
+  y2: number;
+  x2: number;
   /** SVG path in a 0..1000 × 0..1000 box (use preserveAspectRatio="none"). */
   d: string;
   /** The feeding heat is decided: its winner(s) already moved along this line. */
@@ -251,6 +264,13 @@ export function layoutBracketTree(bracket: TreeBracketInput | null | undefined):
     const xm = (x1 + x2) / 2;
     edges.push({
       id: `${from.heat.id}->${to.heat.id}`,
+      fromId: from.heat.id,
+      toId: to.heat.id,
+      x1,
+      y1,
+      xm,
+      y2,
+      x2,
       d: `M${k(x1)} ${k(y1)}H${k(xm)}V${k(y2)}H${k(x2)}`,
       done: from.heat.status === "complete",
       live: from.heat.status === "in_progress",
@@ -258,4 +278,212 @@ export function layoutBracketTree(bracket: TreeBracketInput | null | undefined):
   }
 
   return { columns, nodes, edges, units };
+}
+
+// ── V7: winners travel along the tree ─────────────────────────────────────────
+//
+// When the TV shows the tree between waves, the wave that just resolved is
+// replayed: each decided heat in turn (staggered) dims its losers, and its
+// winner's sticker chip travels along the connector into its slot in the next
+// heat (a bye travels further, straight through the empty column), then the
+// next wave's heats light up. Everything is timed from the tree's mount, so
+// CSS (rows, cards) and WAAPI (chips, trails) agree.
+
+export const REPLAY_TIMING = {
+  /** Beat before the first heat plays out (the tree settles in). */
+  leadMs: 500,
+  /** Between heats of the same wave (shrinks for big waves, see maxSpreadMs). */
+  staggerMs: 130,
+  /** The whole wave's heats start within this window. */
+  maxSpreadMs: 900,
+  /** Second advancer of a 3p→2 heat leaves this much after the first. */
+  pairMs: 110,
+  /** Travel across one column gap; each extra column (a bye) adds perColumnMs. */
+  travelMs: 860,
+  perColumnMs: 280,
+  /** The chip reaches its slot at this fraction of its travel. */
+  arriveAt: 0.86,
+  /** Reduced motion: the slot crossfades this long after its heat plays out. */
+  fadeLagMs: 260,
+  /** After the last landing, the next wave lights up (staggered). */
+  litGapMs: 220,
+  litStaggerMs: 110,
+} as const;
+
+export interface ReplayTravel {
+  key: string;
+  edgeId: string;
+  playerId: string;
+  fromHeatId: string;
+  /** Row of the advancer in the feeding card. */
+  fromRow: number;
+  toHeatId: string;
+  /** Row (slot) it lands in, in the next card. */
+  toRow: number;
+  startMs: number;
+  durationMs: number;
+  /** When the chip arrives and the slot fills. */
+  landMs: number;
+  /** Only the first chip on an edge draws the connector trail. */
+  drawsTrail: boolean;
+}
+
+export interface ReplayPlan {
+  travels: ReplayTravel[];
+  /** `${heatId}:${row}` → ms the slot fills. */
+  landAt: Record<string, number>;
+  /** Feeding heat id → ms its result plays out (losers dim, winner glows). */
+  resolveAt: Record<string, number>;
+  /** Next-wave heat id → ms it lights up. */
+  litAt: Record<string, number>;
+  /** Connector ids being replayed (they read as "not yet travelled" until drawn). */
+  edgeIds: string[];
+  /** First light-up (the "now" column label lights with it). */
+  firstLitMs: number;
+}
+
+function screenOrder(a: TreeNode, b: TreeNode): number {
+  const side = (s: TreeHeat["side"]) => (s === "left" ? 0 : s === "right" ? 1 : 2);
+  return a.top - b.top || side(a.heat.side) - side(b.heat.side) || a.col - b.col;
+}
+
+/**
+ * Plan the replay of wave `replayLevel` (−1 = nothing to replay: the tree's
+ * first showing, where only the opening wave lights up). `currentLevel` is
+ * the wave about to be played (its pending heats light up at the end).
+ */
+export function planTreeReplay(
+  layout: TreeLayout,
+  replayLevel: number,
+  currentLevel: number,
+  reducedMotion = false,
+): ReplayPlan {
+  const T = REPLAY_TIMING;
+  const plan: ReplayPlan = { travels: [], landAt: {}, resolveAt: {}, litAt: {}, edgeIds: [], firstLitMs: 0 };
+  const nodeById = new Map(layout.nodes.map((nd) => [nd.heat.id, nd]));
+  const edgeFrom = new Map(layout.edges.map((e) => [e.fromId, e]));
+
+  const feeders = replayLevel >= 0
+    ? layout.nodes
+      .filter((nd) => nd.heat.level === replayLevel && nd.heat.status === "complete")
+      .sort(screenOrder)
+    : [];
+  const stagger = feeders.length > 1 ? Math.min(T.staggerMs, T.maxSpreadMs / (feeders.length - 1)) : 0;
+
+  let lastLand = feeders.length > 0 ? 0 : T.leadMs - T.litGapMs;
+  feeders.forEach((nd, i) => {
+    const at = Math.round(T.leadMs + i * stagger);
+    plan.resolveAt[nd.heat.id] = at;
+    lastLand = Math.max(lastLand, at);
+    const edge = edgeFrom.get(nd.heat.id);
+    const to = edge ? nodeById.get(edge.toId) : undefined;
+    if (!edge || !to) return;
+    let drew = false;
+    nd.heat.advancingIds.forEach((pid, j) => {
+      const fromRow = nd.heat.playerIds.indexOf(pid);
+      let toRow = nd.heat.nextHeatSlot + j;
+      if (to.heat.playerIds[toRow] !== pid) toRow = to.heat.playerIds.indexOf(pid);
+      if (fromRow < 0 || toRow < 0) return;
+      const startMs = at + j * T.pairMs;
+      const span = Math.max(1, Math.abs(to.col - nd.col));
+      const durationMs = reducedMotion ? 0 : T.travelMs + (span - 1) * T.perColumnMs;
+      const landMs = Math.round(reducedMotion ? startMs + T.fadeLagMs : startMs + durationMs * T.arriveAt);
+      plan.travels.push({
+        key: `${edge.id}#${j}`,
+        edgeId: edge.id,
+        playerId: pid,
+        fromHeatId: nd.heat.id,
+        fromRow,
+        toHeatId: to.heat.id,
+        toRow,
+        startMs,
+        durationMs,
+        landMs,
+        drawsTrail: !drew,
+      });
+      drew = true;
+      plan.landAt[`${to.heat.id}:${toRow}`] = landMs;
+      lastLand = Math.max(lastLand, landMs);
+    });
+    if (drew) plan.edgeIds.push(edge.id);
+  });
+
+  const next = layout.nodes
+    .filter((nd) => nd.heat.level === currentLevel && nd.heat.status === "pending")
+    .sort(screenOrder);
+  const litFrom = Math.round(lastLand + T.litGapMs);
+  next.forEach((nd, i) => {
+    plan.litAt[nd.heat.id] = litFrom + i * T.litStaggerMs;
+  });
+  plan.firstLitMs = litFrom;
+  return plan;
+}
+
+export interface Pt {
+  x: number;
+  y: number;
+}
+
+/** Pixel geometry of the drawn tree (the component's box and card metrics). */
+export interface TreeGeometry {
+  boxW: number;
+  boxH: number;
+  rowPx: number;
+  /** Card's left padding plus border (px): where a row's sticker starts. */
+  insetX: number;
+  iconPx: number;
+}
+
+/** Centre of the sticker in `row` of `nd`'s card, in box pixels. */
+export function rowIconCenter(nd: TreeNode, row: number, g: TreeGeometry): Pt {
+  return {
+    x: nd.x * g.boxW + g.insetX + g.iconPx / 2,
+    y: nd.top * g.boxH + g.rowPx * (CARD_PAD_UNITS + row + 0.5),
+  };
+}
+
+/**
+ * The chip's route in box pixels: sticker in the feeding card → that card's
+ * connector end → along the elbow → into the next card → its slot's sticker.
+ * `trail` is the connector part (indices 1..4).
+ */
+export function travelPoints(from: TreeNode, to: TreeNode, edge: TreeEdge, fromRow: number, toRow: number, g: TreeGeometry): Pt[] {
+  const px = (x: number) => x * g.boxW;
+  const py = (y: number) => y * g.boxH;
+  return [
+    rowIconCenter(from, fromRow, g),
+    { x: px(edge.x1), y: py(edge.y1) },
+    { x: px(edge.xm), y: py(edge.y1) },
+    { x: px(edge.xm), y: py(edge.y2) },
+    { x: px(edge.x2), y: py(edge.y2) },
+    rowIconCenter(to, toRow, g),
+  ];
+}
+
+export function segLength(pts: readonly Pt[]): number {
+  let len = 0;
+  for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+  return len;
+}
+
+/**
+ * Keyframe offsets for `pts`, by distance travelled, mapped into [from, to]
+ * (so the chip moves at an even speed along the whole route). Zero-length
+ * routes spread evenly.
+ */
+export function pathOffsets(pts: readonly Pt[], from: number, to: number): number[] {
+  const total = segLength(pts);
+  const out: number[] = [];
+  let run = 0;
+  for (let i = 0; i < pts.length; i++) {
+    if (i > 0) run += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    const f = total > 0 ? run / total : pts.length > 1 ? i / (pts.length - 1) : 0;
+    out.push(from + f * (to - from));
+  }
+  return out;
+}
+
+/** "M x y L x y …" for a pixel polyline. */
+export function polylineD(pts: readonly Pt[]): string {
+  return pts.map((p, i) => `${i === 0 ? "M" : "L"}${Math.round(p.x * 10) / 10} ${Math.round(p.y * 10) / 10}`).join("");
 }

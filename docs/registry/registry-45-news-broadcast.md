@@ -35,9 +35,14 @@ Nothing a player types is thrown away: the phone sends drafts as the player work
 
 ## Player Interactions
 
-- Controls: touch: type text, tap a visual tile, tap a voice, draw a logo, tap the sticky submit bar, tap a vote card
+- Controls: touch: type text, tap a visual tile, tap a voice (and its speaker button to hear it), draw a logo, tap the sticky submit bar, tap a vote card
 - Feedback: stamped "in" tiles on the TV, last-call banner, filed/auto-filed notices, "Your segment is live" with a haptic, vote count-up and confetti for winners
-- Audio: when TTS is configured, the synthetic voice reads the headline and the script during the TV presentation. Without it, captions are typed out in time with a reading pace. Voice preview clips are not shipped yet (`tts/voices/previews/` is empty), so the phone has no preview player; the voice picker is hidden when TTS is off and lists only available voices ("More voices coming soon" for placeholders)
+- Audio: when TTS is configured, the synthetic voice reads the headline and the script during the TV presentation. Without it, captions are typed out in time with a reading pace. The voice picker is hidden when TTS is off and lists only available voices ("More voices coming soon" for placeholders)
+- Voice previews (phone only, TTS only): every voice in the picker has a speaker button that plays the line "Good evening, I'm your anchor. Here's tonight's top story." in that voice. The button shows a spinner while the clip loads, equaliser bars while it plays (tap again to stop), and a crossed-out speaker with a quiet "Preview unavailable" line when TTS can't deliver. Clips come from the server's process-wide preview cache (`voicePreviews.ts`):
+  - a curated clip when the voices manifest packages one at `previewPath` (served by the TTS API at `GET /tts/voices/:voiceId/preview`; see `tts/voices/previews/README.md`)
+  - otherwise the line is synthesised once through the normal job flow (room id `gamma-voice-previews`, "next" lane, so any room's on-air clip still goes first), polled until ready and fetched
+  - either way the clip stays in server memory, so a voice is fetched or synthesised once per server lifetime and every later preview, in any room, is instant; the TTS API's content-hash dedup also reuses the job across a server restart while it retains the artifact
+  - limits: 2 preview syntheses at once across the server (6 more may queue), a 25 s budget per load, a 15 s cooldown after a voice fails, and 6 requests per player per 30 s (a refresh keeps the count). The phone keeps every clip it receives, so it asks once per voice
 
 ## Required Inputs / Sensors
 
@@ -63,10 +68,12 @@ Nothing a player types is thrown away: the phone sends drafts as the player work
   - `voting_start {totalVoters, entries[{playerId, playerName, assignedHeadline, selectedMedia, logoDesign}]}`, `vote_count_update {votesIn, totalVoters}`, private `vote_confirmed {targetId}` / `vote_rejected {reason}`
   - `round_result {winner, winners[], scores, entries[] (with the credits above), presentationOrder, totalVotes, participationPoints}`
   - `round_skipped {reason}`; private resync `news_broadcast_sync`
+  - private `nb_voice_preview {voicePresetId, status: "ready"|"unavailable"|"rate_limited", audio?, mimeType?, source?: "curated"|"synthesized"}` (`audio` is the clip as base64; only the requesting phone gets it)
 - Client input payloads (`game_input`):
   - `{ action: "nb_headline_draft", text }` (debounced), `{ action: "nb_submit_headline", text }`
   - `{ action: "nb_draft_broadcast", script?, voicePresetId?, media?, logoDesign? }` (debounced drafts in the three production stages)
   - `{ action: "nb_submit_script_voice", script, voicePresetId }`
+  - `{ action: "nb_preview_voice", voicePresetId }` (script stage only, an available voice, TTS on; displays and players outside the round are ignored)
   - `{ action: "nb_search_media", query }`, `{ action: "nb_select_gif", media }` (a search result, a stock clip `{provider: "gamma_stock", providerAssetId: "stock:<slug>"}`, or the stock frame `{provider: "gamma_builtin", providerAssetId: "news-broadcast-default-frame"}`; the server always airs its own copy)
   - `{ action: "nb_submit_logo", logoDesign }`
   - `{ action: "nb_vote", targetId }`
@@ -147,7 +154,7 @@ Shipped timings (constants in `newsBroadcastLogic.ts`). Every timed stage ends a
 
 - `news-broadcast-default-frame.svg`: the "Technical Difficulties" stock frame (selectable, and the stand-in when no visual was picked or media fails to load)
 - The built-in stock clips (SVG scenes shared with Audio Overlay; no image files)
-- Voice preview clips: planned, not shipped
+- Voice preview clips: optional curated clips in `tts/voices/previews/` (manifest `previewPath`, ≤ 512 KiB); none ship today, so previews are synthesised at runtime and cached
 - Phone: `games/player/NewsBroadcast.svelte`; TV: `games/viewer/NewsBroadcastTV.svelte`; shared: `games/shared/newsBroadcast.ts`, `games/shared/NewsBroadcastMedia.svelte`
 
 ## Performance & Constraints
@@ -156,7 +163,7 @@ Shipped timings (constants in `newsBroadcastLogic.ts`). Every timed stage ends a
 - Headline 12 to 90 characters, at least two words; script capped at 150 characters. The spoken text (headline + script) is trimmed from the end to a 20 s speech budget
 - TTS worker: 4 to 6 GiB memory per replica, 1 job at a time for predictable latency (not runnable on small dev boxes; captions-only mode needs nothing)
 - Prebuffer waits for the first 2 clips ready, or 40 s
-- Bandwidth: low during creation (text + media URLs); audio fetched on demand via the server proxy `/api/tts/audio/:jobId`
+- Bandwidth: low during creation (text + media URLs); audio fetched on demand via the server proxy `/api/tts/audio/:jobId`. A voice preview (≈ 4 s of speech, ≈ 60–100 KB as base64) travels once per voice per phone over the room socket
 
 ## Failure Modes & Recovery
 
@@ -164,6 +171,7 @@ Shipped timings (constants in `newsBroadcastLogic.ts`). Every timed stage ends a
 - One player holds up a creative stage: "last call" cuts the time left to 20 s (3+ players)
 - No `KLIPY_API_KEY`, a Klipy outage or no results: searches answer with matching stock clips, or the whole stock shelf flagged as a fallback; the stage can always be finished
 - TTS not configured, or a job fails after retries: the segment airs captions-only
+- TTS down or slow while a player previews a voice: the speaker shows "Preview unavailable" (after the 25 s budget at most, then at once for 15 s); nothing else in the game is affected
 - TTS not ready for the next segment: the sting holds ("Stand by") up to 20 s, then captions-only if needed
 - Slow TTS API at the script deadline: the visual stage starts at once; buffering waits for in-flight job creation (bounded by the 40 s buffering cap)
 - Media fails to load on air: the stock frame is shown
@@ -212,7 +220,8 @@ Return: {"jobId":"...","status":"ready","artifactUrl":"...","durationMs":4200}
 - Scoreboard reflects participation points + vote points + winner bonus
 - TTS failure degrades to captions-only without crashing presentation
 - Room teardown explicitly deletes artifacts
-- Server tests: `server/tests/news-broadcast*.test.ts`; client helpers: `client/app/src/games/shared/newsBroadcast.test.ts`
+- Voice previews: the first preview of a voice synthesises the fixed line once (or serves the curated clip without synthesis), later previews come from memory, overlapping requests share one job, at most 2 syntheses run at once, failures answer "unavailable", and each player is rate-limited
+- Server tests: `server/tests/news-broadcast*.test.ts` (previews: `news-broadcast-voice-preview.test.ts`); client helpers: `client/app/src/games/shared/newsBroadcast.test.ts`, `newsBroadcastVoicePreview.test.ts`; TTS API: `tts/api-go/internal/app/voices_preview_test.go`
 
 ## Implementation Tasks
 
@@ -221,6 +230,6 @@ Return: {"jobId":"...","status":"ready","artifactUrl":"...","durationMs":4200}
 3. Done: TV newsroom (sting, anchor desk, monitor, lower third, captions, credits) and control room
 4. Done: async TTS job creation, polling and priority lanes (blocker / next / background)
 5. Done: prebuffer phase with ready-count wait and timeout
-6. Open: voice preview playback using static assets (`tts/voices/previews/`)
+6. Done: voice preview playback, from curated clips in `tts/voices/previews/` when packaged, otherwise synthesised once at runtime and cached
 7. Done: fallbacks for missing headlines, scripts, visuals and logos; TTS and media failures
 8. Done: explicit artifact deletion on room teardown and background cleanup loop

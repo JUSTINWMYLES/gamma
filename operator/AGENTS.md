@@ -10,7 +10,7 @@ Go operator (controller-runtime) managing the `GammaInstance` CRD. Declaratively
 | `internal/controller/gammainstance_controller.go` | Main reconciler, RBAC markers, finalizer, status |
 | `internal/controller/rbac.go` | Per-namespace operator RoleBinding (M10, INF-01, INF-18) |
 | `internal/controller/annotations.go` | Annotation merging (INF-02) + credential checksums (INF-13) |
-| `internal/controller/server.go` | Server Deployment + Service (drain preStop, INF-10) |
+| `internal/controller/server.go` | Server Deployment (1 pod) or StatefulSet + per-pod Services (2+ pods, ADR-009), Service, drain settings (INF-10) |
 | `internal/controller/client.go` | Client Deployment + Service |
 | `internal/controller/redis.go` | Redis StatefulSet + ConfigMap + Service |
 | `internal/controller/redis_auth.go` | Redis auth Secret provisioning (D2) |
@@ -20,7 +20,7 @@ Go operator (controller-runtime) managing the `GammaInstance` CRD. Declaratively
 | `internal/controller/tts_api_auth.go` | TTS API bearer-token Secret provisioning (D3) |
 | `internal/controller/security.go` | Restricted pod/container security contexts (D8) |
 | `internal/controller/resources.go` | Guaranteed-QoS default resources (D9) |
-| `internal/controller/pdb.go` | PodDisruptionBudgets for single-replica stateful workloads (D18) |
+| `internal/controller/pdb.go` | PodDisruptionBudgets: single-replica stateful workloads (D18), the per-pod server (`maxUnavailable: 1`) |
 | `internal/controller/networking.go` | Ingress (WebSocket-aware nginx) |
 | `internal/controller/autoscaling.go` | HPA for server |
 | `cmd/main.go` | Operator entrypoint (manager, label-filtered Secret/RoleBinding cache) |
@@ -34,7 +34,7 @@ spec:
   region: ""                         # informational only
   server:
     image: ghcr.io/justinwmyles/gamma-server:<tag>   # required
-    replicas: 1                      # 1..100; >1 requires the gamma.io/colyseus-proxy annotation (CEL)
+    replicas: 1                      # 1..100; >1 needs Redis + a public URL (ingress host or client.serverUrl) → per-pod routing, or the gamma.io/colyseus-proxy annotation (CEL)
     port: 2567
     resources: {}                    # empty → Guaranteed defaults (D9)
     allowedOrigins: []               # joined into ALLOWED_ORIGINS; empty = browsers rejected (fail-closed)
@@ -97,7 +97,7 @@ spec:
 ```
 
 ## RECONCILE ORDER
-`Operator RoleBinding → Redis (auth Secret, ConfigMap, StatefulSet, Service, PDB) → Object store (auth Secret, PVC, Service, Deployment, NetworkPolicy, PDB) → TTS API auth Secret → TTS API Service/Deployment + Worker → Server → Client → Ingress → HPA → status`
+`Operator RoleBinding → Redis (auth Secret, ConfigMap, StatefulSet, Service, PDB) → Object store (auth Secret, PVC, Service, Deployment, NetworkPolicy, PDB) → TTS API auth Secret → TTS API Service/Deployment + Worker → Server (Deployment or StatefulSet, Service, per-pod Services, PDB) → Client → Ingress → HPA → status`
 
 Disabled features are cleaned up in the same pass (only objects controlled by the instance — INF-15).
 
@@ -106,7 +106,7 @@ Status phases: `Deploying` → `Running` | `Degraded` | `Failed`
 ## CRITICAL IMPLEMENTATION DETAILS
 - **RBAC model (M10, INF-01)**: the chart grants a cluster role that is read-mostly (get/list/watch on everything managed) plus `bind` on exactly the `<fullname>-resources` ClusterRole (resourceNames-scoped). Reconcile step 0 creates a RoleBinding `<instance>-operator-rbac` in the instance's namespace binding the operator SA to `-resources` (all write verbs). Without `bind`, Kubernetes escalation prevention rejects that RoleBinding and every reconcile fails Forbidden.
 - **RoleBinding lifecycle (INF-18)**: the RoleBinding is NOT owner-referenced (foreground cascading deletion would remove it before the finalizer runs, leaving the finalizer unable to delete PVCs). The finalizer deletes it as its last step; owner refs from older operator versions are migrated away.
-- **Error semantics (D11)**: permanent spec/validation errors (replicas>1 without proxy, TTS without Redis) go through `setFailedStatus` → Phase=`Failed`, no error returned (no requeue — a spec edit retriggers reconcile). Child-resource reconcile failures go through `transientError` → phase untouched, condition `<Step>Ready` with Reason `ReconcileError`, error returned for rate-limited requeue. INF-11: those error conditions are removed again by the next successful status update, and `TTSDependenciesReady` is persisted.
+- **Error semantics (D11)**: permanent spec/validation errors (replicas>1 without per-pod routing or a proxy, TTS without Redis) go through `setFailedStatus` → Phase=`Failed`, no error returned (no requeue — a spec edit retriggers reconcile). Child-resource reconcile failures go through `transientError` → phase untouched, condition `<Step>Ready` with Reason `ReconcileError`, error returned for rate-limited requeue. INF-11: those error conditions are removed again by the next successful status update, and `TTSDependenciesReady` is persisted.
 - **Status writes (D12)**: never write status on the object held across reconcile steps — use `updateStatusWithRetry` (re-fetch + `RetryOnConflict`).
 - **Finalizer (D13)**: `gamma.io/gammainstance-finalizer` deletes the Redis StatefulSet's VolumeClaimTemplate PVCs (`data-<instance>-redis-*`) on instance deletion (they have no owner reference and are not garbage-collected), then the operator RoleBinding.
 - **Annotations (INF-02)**: never assign `ObjectMeta.Annotations` wholesale. Use `mergeAnnotations` / `podTemplateAnnotations` so annotations written by others (`deployment.kubernetes.io/revision`, `kubectl.kubernetes.io/restartedAt`) survive; keys from `spec.server.annotations` are tracked in `gamma.io/managed-annotations` so removed keys are deleted.
@@ -117,13 +117,13 @@ Status phases: `Deploying` → `Running` | `Degraded` | `Failed`
 - **Object store (INF-03, INF-05, D7)**: SeaweedFS uses the `Recreate` strategy (RWO volume). Credentials are passed as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` — the only names SeaweedFS 4.x reads to enable S3 auth (the old `WEED_S3_*` names left auth disabled). A NetworkPolicy admits only the instance's own pods on the S3 port. Only the S3 API port is on the Service; `status.ttsObjectStoreConsoleEndpoint` is deprecated and always empty.
 - **Redis (INF-17, INF-12)**: `maxmemory-policy noeviction` (queue/lease/presence keys must never be silently evicted); default maxmemory is clamped below the container limit.
 - **Guaranteed QoS (D9)**: every managed workload gets `requests == limits` via `guaranteedResources(spec, cpu, memory)` — explicit `spec.<component>.resources` pass through untouched; empty specs get fixed defaults (server 250m/512Mi, client 50m/64Mi, redis 100m/256Mi, seaweedfs 250m/512Mi, tts-api 100m/256Mi, tts-worker 1000m/2Gi).
-- **PodDisruptionBudgets (D18)**: single-replica Redis and SeaweedFS get a PDB with `maxUnavailable: 0` so voluntary disruption (node drain) blocks instead of evicting the only replica ungracefully. Rolling updates are unaffected (they bypass the eviction API).
+- **PodDisruptionBudgets (D18)**: single-replica Redis and SeaweedFS get a PDB with `maxUnavailable: 0` so voluntary disruption (node drain) blocks instead of evicting the only replica ungracefully. The per-pod-routed server gets `maxUnavailable: 1`: one pod drains at a time and hands its rooms to the others. Rolling updates are unaffected (they bypass the eviction API).
 - **Origin allowlist (D19)**: `spec.server.allowedOrigins` is joined with commas into the server container's `ALLOWED_ORIGINS` env; empty/absent leaves it unset so the server rejects every browser origin.
-- **Graceful drain (INF-10, supersedes the D20 `sleep 65` claim)**: a terminating pod leaves the Service endpoints immediately, so a fixed sleep could never keep reclaimable sessions alive across a rollout — reconnecting clients land on the new pod, which does not have the room. Every server rollout/restart ends the live games on that pod. The preStop hook now waits (up to 300s) while clients are still connected to the game port so in-progress games can finish, and `terminationGracePeriodSeconds` is 330. Schedule server image/spec changes between game sessions.
-- **Single server replica**: Colyseus rooms live in local memory. With >1 server replica (or an HPA), a player joining an existing room may land on a pod that does not host the room ("seat reservation expired"). Keep `spec.server.replicas: 1` unless you deploy a `@colyseus/proxy` layer — this repo ships none.
-- **HPA replicas (INF-06)**: when autoscaling is enabled the operator preserves the live `spec.replicas` the HPA chose instead of writing nil (which the apiserver would default to 1).
+- **Graceful drain (INF-10, ADR-009)**: the server drains itself on SIGTERM (`GAMMA_DRAIN_MAX_SECONDS`, 540): it stops taking new rooms (a `gamma:draining:<processId>` presence flag; `selectProcessIdToCreateRoom` skips draining processes), moves each room to another server process at its next lobby or results screen (snapshot in presence → new room on another pod → code re-pointed → `room_moved`, close 4012 → clients rejoin by code with their device keys), and exits once it hosts none. At the limit, games still running end early (scores kept) and move. The preStop hook only sleeps 5 s (endpoint removal); `terminationGracePeriodSeconds` is 575 (under the cluster autoscaler's 600 s cap). With no other server pod, rooms finish where they are until the limit.
+- **Server replicas (D15, ADR-009)**: Colyseus rooms live in local memory, so a client must reach the pod hosting its room. 1 replica → a Deployment (`maxSurge: 1`; a rollout's new pod receives the old pod's rooms as they reach the lobby/results). More than 1 replica (or an HPA max > 1) with Redis enabled and a public server URL (`networking.ingress.host` or `client.serverUrl`) → **per-pod routing**: a StatefulSet (Parallel, RollingUpdate, ≥ 2 pods), one Service per pod (`<name>-server-<n>`, `publishNotReadyAddresses` so a draining pod stays reachable), Ingress paths `/ws/p/<n>`, and `POD_NAME` + `GAMMA_PUBLIC_ADDRESS=<host>/ws/p/{ordinal}` so each pod advertises its own path (Colyseus `publicAddress`). Switching modes keeps the old workload until the new one has a ready pod (its pods drain into the new ones); per-pod routes stay until the StatefulSet is gone. Without Redis or a public URL, >1 replica is a CEL/Failed error (HPA bounds are capped at 1) unless the `gamma.io/colyseus-proxy` annotation says you run your own proxy (Deployment, no cap). A custom edge (explicit `client.serverUrl`) must route `<path>/p/<n>` to `<name>-server-<n>` itself.
+- **HPA replicas (INF-06)**: when autoscaling is enabled the operator preserves the live `spec.replicas` the HPA chose instead of writing nil (which the apiserver would default to 1). In per-pod mode the HPA targets the StatefulSet, never below 2, with a per-pod route for every pod up to its max.
 - **Sticky sessions**: Server Service uses `SessionAffinity: ClientIP` (3600s timeout) — a secondary safety net, NOT sufficient for multi-replica Colyseus.
-- **WebSocket ingress**: `/ws` → server port, `/` → client port. Nginx annotations for proxy-http-version 1.1 and connection upgrade are auto-added.
+- **WebSocket ingress**: `/ws` → server port, `/` → client port; in per-pod mode also `/ws/p/<n>` → `<name>-server-<n>`. Nginx annotations for proxy-http-version 1.1 and connection upgrade are auto-added.
 - **Client server URL**: if ingress is enabled, the operator derives and injects `GAMMA_SERVER_URL` into the client container automatically.
 - **Redis env injection**: when `redis.enabled: true`, the operator sets `REDIS_URL` (from the auth Secret) and `STATE_BACKEND=redis` on the server deployment.
 
@@ -144,7 +144,7 @@ RBAC lives in two places: the `+kubebuilder:rbac` markers in `gammainstance_cont
 |------|---------|
 | `k8s/examples/basic.yaml` | Minimal dev deployment |
 | `k8s/examples/constrained.yaml` | Tight resource limits (explicit Redis `maxMemory`), no ingress/HPA |
-| `k8s/examples/production.yaml` | Single server replica, ingress + TLS, `allowedOrigins`, persistent Redis, TTS stack |
+| `k8s/examples/production.yaml` | Two server pods (per-pod routing + room hand-off), ingress + TLS, `allowedOrigins`, persistent Redis, TTS stack |
 
 ## TESTING
 - `make test` (or `go test ./...`) — fast suite on the controller-runtime **fake client** (`gammainstance_controller_test.go`, `audit_fixes_test.go`, `helm_rbac_test.go`). No binaries needed. The fake client does NOT enforce RBAC or admission.

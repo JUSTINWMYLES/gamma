@@ -3,7 +3,9 @@ import {
   MAZE_ART,
   RUNNER_COLORS,
   TEAM_COLORS,
+  applyTileDelta,
   contrastRatio,
+  luminance,
   directionAngle,
   fanOffsets,
   fanRadius,
@@ -12,8 +14,12 @@ import {
   medalIcon,
   mixHex,
   parseMazeLayout,
+  parseSection,
+  pieceLabel,
   runnerColor,
   teamColor,
+  tiltDirection,
+  tiltStepMs,
 } from "./escapeMaze";
 import { isIconName } from "../../lib/icons";
 
@@ -47,6 +53,14 @@ describe("Escape Maze art (P4)", () => {
     expect(teamColor(Number.NaN).name).toBe("Grey");
   });
 
+  it("draws the fog as a haze between the floor and the walls, so it never reads as either", () => {
+    expect(luminance(MAZE_ART.fog)).toBeGreaterThan(luminance(MAZE_ART.floor));
+    expect(luminance(MAZE_ART.fog)).toBeLessThan(luminance(MAZE_ART.wallTop));
+    expect(contrastRatio(MAZE_ART.wallTop, MAZE_ART.fog)).toBeGreaterThanOrEqual(3);
+    // The exit pad glows through the fog.
+    expect(contrastRatio(MAZE_ART.exitPad, MAZE_ART.fog)).toBeGreaterThanOrEqual(7);
+  });
+
   it("mixes colours like color-mix(in srgb)", () => {
     expect(mixHex("#ffffff", "#000000", 0.5)).toBe("#808080");
     expect(mixHex("#ff0000", "#0000ff", 1)).toBe("#ff0000");
@@ -59,8 +73,34 @@ describe("Escape Maze wire parsing", () => {
     tiles[6] = 3;
     tiles[8] = 2;
     expect(parseMazeLayout({ width: 5, height: 3, startX: 1, startY: 1, exitX: 3, exitY: 1, tiles })).toEqual({
-      width: 5, height: 3, startX: 1, startY: 1, exitX: 3, exitY: 1, tiles,
+      width: 5, height: 3, startX: 1, startY: 1, exitX: 3, exitY: 1, tiles, variant: "classic", vision: 0,
     });
+  });
+
+  it("reads the fog round's variant and vision (and ignores junk)", () => {
+    const tiles = new Array(5 * 3).fill(1);
+    expect(parseMazeLayout({ width: 5, height: 3, tiles, variant: "fog", vision: 4 })).toMatchObject({ variant: "fog", vision: 4 });
+    expect(parseMazeLayout({ width: 5, height: 3, tiles, variant: "fog" })).toMatchObject({ variant: "fog", vision: 4 });
+    expect(parseMazeLayout({ width: 5, height: 3, tiles, variant: "dark", vision: 4 })).toMatchObject({ variant: "classic", vision: 0 });
+  });
+
+  it("merges fog deltas and replaces them on a resync snapshot", () => {
+    const mask = new Uint8Array(10);
+    expect(applyTileDelta(mask, { tiles: [1, 2, 2, 99, -1, 1.5, "3"], reset: false })).toEqual([1, 2]);
+    expect(applyTileDelta(mask, { tiles: [2, 3] })).toEqual([3]);
+    expect([...mask]).toEqual([0, 1, 1, 1, 0, 0, 0, 0, 0, 0]);
+    expect(applyTileDelta(mask, { tiles: [5], reset: true })).toEqual([5]);
+    expect([...mask]).toEqual([0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+    expect(applyTileDelta(mask, null)).toEqual([]);
+  });
+
+  it("validates a team member's map piece", () => {
+    const piece = { x: 11, y: 0, w: 12, h: 9, piece: "top-right" };
+    expect(parseSection(piece)).toEqual(piece);
+    expect(parseSection(null)).toBeNull();
+    expect(parseSection({ ...piece, piece: "middle" })).toBeNull();
+    expect(parseSection({ ...piece, w: 0 })).toBeNull();
+    expect(pieceLabel("bottom-left")).toBe("Bottom left");
   });
 
   it("rejects payloads whose tile count doesn't match", () => {
@@ -99,6 +139,32 @@ describe("Escape Maze runners on the TV (P1 / V1)", () => {
       expect(isIconName(name ?? "")).toBe(true);
     }
     expect(medalIcon(4)).toBeNull();
-    expect(["walk", "flag", "timer", "strike", "dpad", "team", "motion", "tv"].every(isIconName)).toBe(true);
+    expect(["walk", "flag", "timer", "strike", "dpad", "team", "motion", "tv", "torch", "refresh", "speaker", "speaker-off"].every(isIconName)).toBe(true);
+  });
+});
+
+describe("Escape Maze tilt steering", () => {
+  it("rolls the way the phone tips, past a 9° dead zone", () => {
+    expect(tiltDirection(0, 0, null)).toBeNull();
+    expect(tiltDirection(8, -8, null)).toBeNull();
+    expect(tiltDirection(12, 2, null)).toBe("right");
+    expect(tiltDirection(-12, 2, null)).toBe("left");
+    expect(tiltDirection(1, -15, null)).toBe("up");
+    expect(tiltDirection(1, 15, null)).toBe("down");
+  });
+
+  it("keeps rolling down to 6° (hysteresis) and sticks to its axis on a diagonal", () => {
+    expect(tiltDirection(7, 0, "right")).toBe("right");
+    expect(tiltDirection(5, 0, "right")).toBeNull();
+    // A diagonal doesn't flip-flop: the other axis has to win clearly.
+    expect(tiltDirection(12, 14, "right")).toBe("right");
+    expect(tiltDirection(12, 17, "right")).toBe("down");
+  });
+
+  it("walks faster the further you tip (300 ms → 130 ms a step)", () => {
+    expect(tiltStepMs(9)).toBe(300);
+    expect(tiltStepMs(-40)).toBe(130);
+    expect(tiltStepMs(17.5)).toBeGreaterThan(130);
+    expect(tiltStepMs(17.5)).toBeLessThan(300);
   });
 });

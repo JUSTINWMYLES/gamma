@@ -2,16 +2,23 @@ import { describe, expect, it } from "vitest";
 import {
   ballotGrid,
   bidsShown,
+  canReact,
   classicPointsBreakdown,
   classicTimeline,
   classicVerdict,
+  crowdFavouritesOf,
   emojiFor,
+  floatSpread,
   fmOutcome,
+  freeFloatSlot,
+  isReactionKind,
   laneCount,
   layoutPriceTags,
+  normaliseFmResults,
   nudgeStep,
   offerBounds,
   phaseClock,
+  reactionSummary,
   revealRankings,
   sellerInitial,
 } from "./lowballMarketplace";
@@ -167,9 +174,11 @@ describe("Funny Messages", () => {
     const entry = (playerId: string, voteCount: number) => ({
       playerId, playerName: playerId, buyerNo: 1, itemName: "", itemDescription: "", itemCategory: "",
       imageHint: "", message: "", voteCount, points: 0,
+      reactions: 0, reactionCounts: { ha: 0, savage: 0, cheap: 0 },
     });
     const results: FmResults = {
       winners: ["a", "b"],
+      crowdFavourites: [],
       votingSkipped: null,
       scores: { a: 175, b: 175, c: 25, d: 0 },
       entries: [entry("a", 1), entry("b", 1), entry("c", 0)],
@@ -178,6 +187,63 @@ describe("Funny Messages", () => {
     expect(fmOutcome(results, "c").kind).toBe("sent");
     expect(fmOutcome(results, "d")).toMatchObject({ kind: "none", points: 0 });
     expect(fmOutcome({ ...results, winners: ["a"] }, "a").kind).toBe("won");
+  });
+});
+
+describe("FM reactions (P5)", () => {
+  it("knows the three reaction kinds", () => {
+    expect(isReactionKind("ha")).toBe(true);
+    expect(isReactionKind("cheap")).toBe(true);
+    expect(isReactionKind("lol")).toBe(false);
+    expect(isReactionKind(3)).toBe(false);
+  });
+
+  it("throttles taps a little wider than the server and stops at the cap", () => {
+    const base = { open: true, used: 0, lastAtMs: 1_000, nowMs: 1_450 };
+    expect(canReact(base)).toBe(true);
+    expect(canReact({ ...base, nowMs: 1_420 })).toBe(false); // server would take it; jitter could not
+    expect(canReact({ ...base, used: 10 })).toBe(false);
+    expect(canReact({ ...base, open: false })).toBe(false);
+    expect(canReact({ ...base, lastAtMs: 0, nowMs: 0 })).toBe(false);
+    expect(canReact({ ...base, lastAtMs: -Infinity, nowMs: 0 })).toBe(true);
+  });
+
+  it("pools floats: reuses finished slots and drops a reaction when all are busy", () => {
+    expect(freeFloatSlot([0, 0, 0], 10)).toBe(0);
+    expect(freeFloatSlot([500, 5, 500], 10)).toBe(1);
+    expect(freeFloatSlot([500, 500], 10)).toBe(-1);
+    expect(freeFloatSlot([], 10)).toBe(-1);
+  });
+
+  it("spreads float positions across the band", () => {
+    const xs = Array.from({ length: 12 }, (_, i) => floatSpread(i + 1));
+    for (const x of xs) {
+      expect(x).toBeGreaterThanOrEqual(0);
+      expect(x).toBeLessThan(1);
+    }
+    // No two of the first twelve land within 3% of each other.
+    const sorted = [...xs].sort((a, b) => a - b);
+    for (let i = 1; i < sorted.length; i++) expect(sorted[i] - sorted[i - 1]).toBeGreaterThan(0.03);
+  });
+
+  it("summarises the kinds used, most first", () => {
+    expect(reactionSummary({ ha: 2, savage: 5, cheap: 0 })).toBe("Savage 5 · Ha! 2");
+    expect(reactionSummary({ ha: 0, savage: 0, cheap: 0 })).toBe("");
+    expect(reactionSummary(undefined)).toBe("");
+  });
+
+  it("finds the crowd favourite(s) and normalises an old results payload", () => {
+    const old = {
+      winners: ["a"],
+      votingSkipped: null,
+      scores: { a: 175 },
+      entries: [{ playerId: "a", playerName: "A", buyerNo: 1, itemName: "", itemDescription: "", itemCategory: "", imageHint: "", message: "", voteCount: 1, points: 175 }],
+    } as unknown as FmResults;
+    const r = normaliseFmResults(old);
+    expect(r.crowdFavourites).toEqual([]);
+    expect(r.entries[0]).toMatchObject({ reactions: 0, reactionCounts: { ha: 0, savage: 0, cheap: 0 } });
+    expect(crowdFavouritesOf(r)).toEqual([]);
+    expect(crowdFavouritesOf({ ...r, crowdFavourites: ["a"] }).map((e) => e.playerId)).toEqual(["a"]);
   });
 });
 

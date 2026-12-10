@@ -40,6 +40,9 @@ import {
  */
 async function rankItem(page: Page, item: string, tier: string): Promise<void> {
   await expect(page.locator(`[data-testid="tr-current-item"][data-item="${item}"]`)).toBeVisible({ timeout: 10_000 });
+  // The phone swallows a second tier tap within 220 ms (an accidental double
+  // tap would rank the next card), so tap like a person: after it lands.
+  await page.waitForTimeout(300);
   await page.locator(`[data-testid="tr-current-item"][data-item="${item}"] [data-testid="tr-tier-${tier}"]`).click();
 }
 

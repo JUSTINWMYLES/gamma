@@ -57,6 +57,7 @@ gamma/
 make dev          # start server + client in watch mode
 make test-unit    # vitest server unit tests
 make test-e2e     # Playwright end-to-end (starts server + client itself)
+make test-playthrough # every game played to game_over (e2e/playthrough, ~90 min)
 make generate     # regenerate Go deepcopy + CRD manifests (operator)
 make build        # build server TypeScript + Svelte bundles (npm run build)
 make docker-build # production Docker images (server, client, tts-api, tts-worker)

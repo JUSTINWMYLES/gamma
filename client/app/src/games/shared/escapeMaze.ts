@@ -6,6 +6,10 @@
  *
  * The maze art is intentionally dark in both themes: a near-black floor with
  * raised emerald-stone walls (top face ≥ 4:1 against the floor).
+ *
+ * Fog round ("lights out"): unexplored tiles are covered by a soft fog
+ * (`paintFogTexture` + a 1-px-per-tile alpha mask upscaled with smoothing,
+ * so the edge of the explored area is soft rather than blocky).
  */
 import { getIcon, type IconName } from "../../lib/icons";
 
@@ -29,9 +33,43 @@ export function directionAngle(dir: string): number {
   return dir === "right" ? 90 : dir === "down" ? 180 : dir === "left" ? 270 : 0;
 }
 
+// ── Tilt steering (phone) ─────────────────────────────────────────────────────
+
+/** Degrees off level to start rolling, to keep rolling, and for full speed. */
+export const TILT = { engage: 9, release: 6, full: 26, slowMs: 300, fastMs: 130 } as const;
+
+/**
+ * Which way a tilt rolls the runner. `x` = tip right (+) / left (−), `y` =
+ * tip the top towards you (+, down) / away (−, up), in degrees from level.
+ * Hysteresis (engage → release) and a sticky axis (the other axis has to
+ * win by 4° to take over) stop jitter near level and on the diagonals.
+ */
+export function tiltDirection(x: number, y: number, current: MazeDirection | null): MazeDirection | null {
+  const ax = Math.abs(x);
+  const ay = Math.abs(y);
+  if (Math.max(ax, ay) < (current ? TILT.release : TILT.engage)) return null;
+  if (current) {
+    const horizontal = current === "left" || current === "right";
+    const cur = horizontal ? ax : ay;
+    const other = horizontal ? ay : ax;
+    if (cur >= TILT.release && other < cur + 4) {
+      return horizontal ? (x > 0 ? "right" : "left") : (y > 0 ? "down" : "up");
+    }
+  }
+  return ax > ay ? (x > 0 ? "right" : "left") : (y > 0 ? "down" : "up");
+}
+
+/** Milliseconds between steps for a tilt of `degrees`: further = faster. */
+export function tiltStepMs(degrees: number): number {
+  const k = Math.min(1, Math.max(0, (Math.abs(degrees) - TILT.engage) / (TILT.full - TILT.engage)));
+  return TILT.slowMs + (TILT.fastMs - TILT.slowMs) * k;
+}
+
 export function directionLabel(dir: string): string {
   return dir ? dir.charAt(0).toUpperCase() + dir.slice(1) : "";
 }
+
+export type MazeVariant = "classic" | "fog";
 
 export interface MazeLayout {
   width: number;
@@ -41,6 +79,10 @@ export interface MazeLayout {
   exitX: number;
   exitY: number;
   tiles: number[];
+  /** "fog": the final round, played in the dark. */
+  variant: MazeVariant;
+  /** Fog round: walking steps a runner sees around itself (0 otherwise). */
+  vision: number;
 }
 
 /** `maze_generated`, validated. Null when the payload is unusable. */
@@ -53,6 +95,7 @@ export function parseMazeLayout(msg: unknown): MazeLayout | null {
   if (width <= 0 || height <= 0 || width > 200 || height > 200) return null;
   const tiles = Array.isArray(m.tiles) && m.tiles.length === width * height ? m.tiles.map((t) => Number(t) || 0) : null;
   if (!tiles) return null;
+  const variant: MazeVariant = m.variant === "fog" ? "fog" : "classic";
   return {
     width,
     height,
@@ -61,7 +104,60 @@ export function parseMazeLayout(msg: unknown): MazeLayout | null {
     exitX: num(m.exitX),
     exitY: num(m.exitY),
     tiles,
+    variant,
+    vision: variant === "fog" ? Math.max(1, Math.min(12, num(m.vision) > 0 ? num(m.vision) : 4)) : 0,
   };
+}
+
+/** A teammate's quarter of the map in a team fog round (tile space). */
+export interface MazeSection {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  piece: "top-left" | "top-right" | "bottom-left" | "bottom-right";
+}
+
+const PIECES: readonly MazeSection["piece"][] = ["top-left", "top-right", "bottom-left", "bottom-right"];
+
+/** `maze_role.section`, validated. Null when absent or unusable. */
+export function parseSection(value: unknown): MazeSection | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  const n = (k: string) => (typeof v[k] === "number" && Number.isFinite(v[k]) ? Math.floor(v[k] as number) : -1);
+  const x = n("x");
+  const y = n("y");
+  const w = n("w");
+  const h = n("h");
+  const piece = PIECES.find((p) => p === v.piece);
+  if (x < 0 || y < 0 || w <= 0 || h <= 0 || !piece) return null;
+  return { x, y, w, h, piece };
+}
+
+/** "Top left" etc. for the map-piece label. */
+export function pieceLabel(piece: MazeSection["piece"]): string {
+  const [a, b] = piece.split("-");
+  return `${a.charAt(0).toUpperCase()}${a.slice(1)} ${b}`;
+}
+
+/**
+ * Merge `maze_seen` / `maze_reveal` into a 0/1 tile mask. `reset` (a
+ * resync snapshot) replaces it. Returns the indices that are new.
+ */
+export function applyTileDelta(mask: Uint8Array, msg: unknown): number[] {
+  if (!msg || typeof msg !== "object") return [];
+  const m = msg as { tiles?: unknown; reset?: unknown };
+  if (m.reset === true) mask.fill(0);
+  if (!Array.isArray(m.tiles)) return [];
+  const fresh: number[] = [];
+  for (const t of m.tiles) {
+    if (typeof t !== "number" || !Number.isInteger(t) || t < 0 || t >= mask.length) continue;
+    if (!mask[t]) {
+      mask[t] = 1;
+      fresh.push(t);
+    }
+  }
+  return fresh;
 }
 
 export interface MazeRunnerPosition {
@@ -103,6 +199,7 @@ export interface MazeRecapRunner {
 /** `maze_round_over` as the TV gets it. */
 export interface MazeDisplayRecap {
   mode: "individual" | "team";
+  variant?: MazeVariant;
   practice: boolean;
   reason: "escaped" | "time";
   startTiles: number;
@@ -114,6 +211,7 @@ export interface MazeDisplayRecap {
 /** `maze_round_over` as a phone gets it. */
 export interface MazePhoneRecap {
   mode: "individual" | "team";
+  variant?: MazeVariant;
   practice: boolean;
   reason: "escaped" | "time";
   spectator: boolean;
@@ -200,6 +298,10 @@ export const MAZE_ART = {
   startGlow: "rgba(60,242,220,0.22)",
   exitGlow: "255,216,77",
   exitPad: "#ffd84d",
+  /** Fog: a cool blue-grey haze, clearly not floor (darker) or wall (green). */
+  fog: "#1a2233",
+  fogCloud: "rgba(120,140,180,0.10)",
+  fogSpeck: "rgba(190,205,235,0.07)",
 } as const;
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -416,6 +518,75 @@ export function paintExit(ctx: CanvasRenderingContext2D, cx: number, cy: number,
   ctx.lineWidth = Math.max(1.5, ts * 0.07);
   ctx.stroke();
   drawCanvasIcon(ctx, "flag", cx + ts * 0.03, cy, ts * 0.62);
+}
+
+/**
+ * The fog's look, painted once per maze/size: a blue-grey haze with soft,
+ * deterministic cloud blobs and specks (no randomness, so it never flickers
+ * between redraws).
+ */
+export function paintFogTexture(ctx: CanvasRenderingContext2D, w: number, h: number, ts: number): void {
+  ctx.fillStyle = MAZE_ART.fog;
+  ctx.fillRect(0, 0, w, h);
+  let seed = 0x2f6b4f;
+  const rand = () => {
+    seed = (seed * 1_664_525 + 1_013_904_223) >>> 0;
+    return seed / 4_294_967_296;
+  };
+  const clouds = Math.ceil((w * h) / (ts * ts * 6));
+  for (let i = 0; i < clouds; i++) {
+    const cx = rand() * w;
+    const cy = rand() * h;
+    const r = ts * (1.2 + rand() * 2.2);
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    g.addColorStop(0, MAZE_ART.fogCloud);
+    g.addColorStop(1, "rgba(120,140,180,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+  }
+  ctx.fillStyle = MAZE_ART.fogSpeck;
+  const specks = Math.ceil((w * h) / (ts * ts) * 1.5);
+  const dot = Math.max(1, ts * 0.06);
+  for (let i = 0; i < specks; i++) ctx.fillRect(rand() * w, rand() * h, dot, dot);
+}
+
+/**
+ * Write fog amounts (0 clear … 1 fogged, per tile) into a canvas that is
+ * one pixel per tile. Drawn scaled up with smoothing it gives soft edges.
+ */
+export function writeFogMask(mask: HTMLCanvasElement, width: number, height: number, fogAt: (i: number) => number): void {
+  if (mask.width !== width || mask.height !== height) {
+    mask.width = width;
+    mask.height = height;
+  }
+  const mctx = mask.getContext("2d");
+  if (!mctx) return;
+  const img = mctx.createImageData(width, height);
+  for (let i = 0; i < width * height; i++) {
+    img.data[i * 4 + 3] = Math.round(255 * Math.min(1, Math.max(0, fogAt(i))));
+  }
+  mctx.putImageData(img, 0, 0);
+}
+
+/**
+ * Paint the fog: the texture, cut down to the mask (scaled to `w`×`h`
+ * with smoothing on, so explored areas fade out softly at their edges).
+ */
+export function composeFog(
+  ctx: CanvasRenderingContext2D,
+  texture: CanvasImageSource,
+  mask: HTMLCanvasElement,
+  w: number,
+  h: number,
+): void {
+  ctx.save();
+  ctx.clearRect(0, 0, w, h);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.drawImage(texture, 0, 0, w, h);
+  ctx.globalCompositeOperation = "destination-in";
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(mask, 0, 0, w, h);
+  ctx.restore();
 }
 
 /** A runner disc: colour fill, white ring, optional initial. */

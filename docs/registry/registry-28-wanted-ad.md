@@ -60,6 +60,7 @@ Everyone then votes for the poster they liked most, by number. Authors cannot vo
 
 - Controls: touch only. Type, draw on the portrait canvas, submit; tap a numbered poster tile to read it, then vote from the sheet.
 - Feedback: stamps ("FILED", "POSTED", "VOTED", "CAPTURED") thump onto the card with a haptic; progress counts; reveal countdown bar; a confetti burst for the winning poster's writer and its outlaw's inventor.
+- Sound (synthesised, `games/shared/wantedAdFx.ts`, no audio files): the TV plays the room's shared cues: a wooden thunk as each poster is pinned to the wanted wall, a rubber-stamp thud as CAPTURED lands, and a short bluesy harmonica sting for the winning poster. Each phone plays a soft two-note confirm when its own outlaw, poster or vote is locked in. With no TV connected, the phones play the pin thunk and the stamp themselves, and the sting plays only on the winners' phones. A resync never replays a cue. Phone and TV each have a Sound on/off switch (remembered on that device); the phone hides it on the two writing forms to keep the drawing canvas above the fold.
 
 ## Required Inputs / Sensors
 
@@ -158,6 +159,7 @@ Everyone then votes for the poster they liked most, by number. Authors cannot vo
 - Old-west parchment poster card (`components/WantedPosterCard.svelte`) and mini poster tile (`games/shared/WantedMiniPoster.svelte`)
 - Rubber stamps (`games/shared/WantedStamp.svelte`)
 - Wanted-wall backdrop on the TV (CSS)
+- Sound effects synthesised with WebAudio (`games/shared/wantedAdFx.ts`): pin thunk, CAPTURED stamp, winner harmonica sting, vote/turn-in confirm
 
 ## Performance & Constraints
 

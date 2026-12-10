@@ -24,6 +24,17 @@
     shareLeft,
     timerLabel,
   } from "../shared/wantedAd";
+  import {
+    createCueGate,
+    createCueTimers,
+    cueDelayMs,
+    installWantedAudioUnlock,
+    playPinThunk,
+    playStamp,
+    playWinnerSting,
+    setWantedSoundEnabled,
+    wantedSoundEnabled,
+  } from "../shared/wantedAdFx";
 
   export let room: Room;
   export let state: RoomState;
@@ -72,6 +83,24 @@
   let thumbsH = 0;
 
   const reduceMotion = prefersReducedMotion();
+
+  // ── Sound: the TV plays the room's shared cues (each poster pinned to the
+  // wall, the CAPTURED stamp, the winner's harmonica sting), timed to land
+  // with the animations. Phones only add their own player's confirm. ──
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  const cueOnce = createCueGate();
+  const cues = createCueTimers();
+
+  /** This round, for the replay guard (the practice round runs as round 1). */
+  function roundCueKey(): string {
+    return `${state.isPracticeRound ? "practice" : "round"}:${state.currentRound}`;
+  }
+
+  function toggleSound() {
+    soundOn = !soundOn;
+    setWantedSoundEnabled(soundOn);
+  }
 
   /** Reveal: the new poster drops onto the wall, tilted, and settles. */
   function pinDrop(_node: Element, { duration = 420 }: { duration?: number } = {}) {
@@ -170,6 +199,8 @@
     revealIndex = data.index + 1;
     revealTotal = data.totalPosters;
     startTimer(data.serverTimestamp, data.displayMs);
+    // A resync replays the current poster: pin it (and thunk) only once.
+    if (cueOnce(`${roundCueKey()}:pin:${data.index}`)) cues.after(cueDelayMs("pin", reduceMotion), playPinThunk);
   }
 
   function onVotingStart(data: { posters: PosterData[]; durationMs: number; serverTimestamp: number; totalVoters: number }) {
@@ -203,16 +234,24 @@
     totalVotes = data.totalVotes;
     const top = data.posters[0];
     showConfetti = !!top && top.isWinner === true && (top.voteCount ?? 0) > 0;
+    // CAPTURED thumps on, then the harmonica: only for a poster that got votes.
+    if (showConfetti && cueOnce(`${roundCueKey()}:result`)) {
+      cues.after(cueDelayMs("stamp", reduceMotion), playStamp);
+      cues.after(cueDelayMs("sting", reduceMotion), playWinnerSting);
+    }
   }
 
   function onRoundSkipped(data: { reason: string }) {
     clearTimer();
     clearHighlight();
+    cues.clear();
     roundSkipped = true;
     skipReason = data.reason;
   }
 
   onMount(() => {
+    soundOn = wantedSoundEnabled();
+    removeAudioUnlock = installWantedAudioUnlock();
     // GX-02: displays are read-only. A TV that (re)joins mid-round gets the
     // current sub-phase (with remaining time and progress counts) pushed by the
     // server's round-state sync, so it only has to listen.
@@ -233,6 +272,8 @@
   onDestroy(() => {
     clearTimer();
     clearHighlight();
+    cues.clear();
+    removeAudioUnlock?.();
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
@@ -564,6 +605,19 @@
       </div>
     </div>
   {/if}
+
+  <!-- Local only: mutes this TV's sound effects (never sent to the room). -->
+  <button
+    type="button"
+    class="tv-sound"
+    aria-pressed={soundOn}
+    aria-label={soundOn ? "Sound effects on" : "Sound effects off"}
+    title={soundOn ? "Sound effects on" : "Sound effects off"}
+    on:click={toggleSound}
+    data-testid="wanted-tv-sound-toggle"
+  >
+    <Icon name={soundOn ? "speaker" : "speaker-off"} size="1.35em" />
+  </button>
 </div>
 
 <style>
@@ -579,6 +633,32 @@
     background:
       radial-gradient(circle at top, rgba(255, 205, 120, 0.16), transparent 30%),
       linear-gradient(180deg, #3b1808 0%, #1c0904 65%, #120603 100%);
+  }
+
+  /* Sound switch: tucked into the bottom-right corner, mostly in the shell's
+     padding, quiet until hovered or focused. */
+  .tv-sound {
+    position: absolute;
+    right: 0.5vw;
+    bottom: 0.5vh;
+    z-index: 6;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(0, 0, 0, 0.28);
+    opacity: 0.55;
+    transition: opacity 160ms ease;
+  }
+  .tv-sound:hover,
+  .tv-sound:focus-visible {
+    opacity: 1;
+  }
+  .tv-sound[aria-pressed="false"] {
+    opacity: 0.8;
   }
 
   /* ── Type scale (vh so 1280×720 and 4:3 both fit) ── */

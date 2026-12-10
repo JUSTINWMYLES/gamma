@@ -306,6 +306,71 @@ export function assignTeams(
   ];
 }
 
+export interface TeamReconcile {
+  teams: [TeamAssignment, TeamAssignment];
+  /** True when the teams were drawn now (the game's first round). */
+  drawn: boolean;
+  /** Players who weren't on a team and were added to one. */
+  joined: string[];
+  /** Players moved to the other team to even the sizes up. */
+  moved: string[];
+}
+
+/**
+ * Teams stay together for the whole game (the design forms them once, in
+ * the lobby). Each round:
+ *   - with no teams yet, draw them (`assignTeams`);
+ *   - otherwise keep everyone on their team, dropping players who are no
+ *     longer active;
+ *   - add players who aren't on a team (joined late, sat a round out) to the
+ *     smaller team, one at a time;
+ *   - if drops left the teams more than one apart, move random players from
+ *     the bigger team until they're within one.
+ * Team ids and the order of the remaining members never change.
+ */
+export function reconcileTeams(
+  previous: readonly TeamAssignment[] | null,
+  activeIds: readonly string[],
+  rng: () => number = defaultRng(),
+): TeamReconcile {
+  const active = new Set(activeIds);
+  const prevA = previous?.find((t) => t.teamId === "team-a");
+  const prevB = previous?.find((t) => t.teamId === "team-b");
+  const a = (prevA?.playerIds ?? []).filter((id) => active.has(id));
+  const b = (prevB?.playerIds ?? []).filter((id) => active.has(id));
+
+  if (!previous || a.length + b.length === 0) {
+    return { teams: assignTeams([...activeIds], rng), drawn: true, joined: [], moved: [] };
+  }
+
+  const onTeam = new Set([...a, ...b]);
+  const newcomers = activeIds.filter((id) => !onTeam.has(id));
+  const joined: string[] = [];
+  for (const id of newcomers) {
+    const toA = a.length < b.length || (a.length === b.length && rng() < 0.5);
+    (toA ? a : b).push(id);
+    joined.push(id);
+  }
+
+  const moved: string[] = [];
+  while (Math.abs(a.length - b.length) > 1) {
+    const [from, to] = a.length > b.length ? [a, b] : [b, a];
+    const [id] = from.splice(Math.floor(rng() * from.length), 1);
+    to.push(id);
+    moved.push(id);
+  }
+
+  return {
+    teams: [
+      { teamId: "team-a", playerIds: a },
+      { teamId: "team-b", playerIds: b },
+    ],
+    drawn: false,
+    joined,
+    moved,
+  };
+}
+
 // ── Scoring ──────────────────────────────────────────────────────────────────
 
 /** Points for the team that finishes first with a correct arrangement. */

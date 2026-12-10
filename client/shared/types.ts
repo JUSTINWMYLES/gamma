@@ -76,6 +76,8 @@ export interface PlayerState {
   isEliminated: boolean;
   bracketSeed: number;
   currentMatchOpponentId: string;
+  /** Team for this game (Word Build's "Team A", a Bird Flight bird's name); "" when not on a team. */
+  teamName?: string;
   // customization
   iconEmoji: string;
   iconText: string;
@@ -260,7 +262,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     id: "registry-04-escape-maze",
     label: "Escape Maze",
     description: "Race through a maze on the TV solo, or shake your phone in a team of four!",
-    detailDescription: "A fresh maze appears on the TV, and it gets bigger every round. Your phone shows your runner's colour and a close-up map around you: tap or hold the edges to move, and race to the exit before time runs out. Still stuck at the buzzer? The closer you got, the more you score. In team mode, four players with motion on each push one direction by shaking their phone, so coordination is key!",
+    detailDescription: "A fresh maze appears on the TV, and it gets bigger every round. Your phone shows your runner's colour and a close-up map around you: tap or hold the edges (or tilt your phone) to move, and race to the exit before time runs out. The final round is played with the lights out: you only see where you've been, and the TV lights up the maze as everyone explores it. Still stuck at the buzzer? The closer you got, the more you score. In team mode, four players with motion on each push one direction by shaking their phone, and in the dark each of you holds one piece of the map, so coordination is key!",
     activityLevel: "some",
     requiresSameRoom: false,
     requiresTV: true,
@@ -329,8 +331,8 @@ export const GAME_REGISTRY: GameMeta[] = [
   {
     id: "registry-19-shave-the-yak",
     label: "Shave The Yak",
-    description: "Swipe to shave a cartoon yak before time runs out. Slip off and the yak gets shoved!",
-    detailDescription: "A shaggy 3D yak appears on your phone. Swipe across its fur to shave it off, and drag the grass to turn it around. Slip off the yak mid-swipe and it gets shoved aside and your combo resets. The most fur shaved before the timer runs out wins — shave 90% for an S rank.",
+    description: "Swipe to shave a cartoon yak before time runs out. Slip off and it wobbles — shake to steady it!",
+    detailDescription: "A shaggy 3D yak appears on your phone. Swipe across its fur to shave it off, and drag the grass to turn it around. Slip off the yak mid-swipe and it gets shoved aside, starts to wobble and your combo resets — shake your phone to steady it (or hold the Steady button). The most fur shaved before the timer runs out wins (shave 90% for an S rank), and the TV shows a photo of everyone's shaved yak.",
     activityLevel: "none",
     requiresSameRoom: false,
     requiresTV: false,
@@ -344,7 +346,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     id: "registry-20-odd-one-out",
     label: "Odd One Out",
     description: "Everyone gets a secret action — the odd one gets a slightly different one. Watch, deduce, and vote!",
-    detailDescription: "Every phone deals a secret card: most players share one action (\"Touch your nose\"), the odd one out gets a related one (\"Touch your ear\"). In three 10-second windows everyone does their action once while watching the room. Voting opens after the first window — spot the odd one first for a speed bonus. The odd one scores for every player they fool, so blend in!",
+    detailDescription: "Every phone deals a secret card: most players share one action (\"Touch your nose\"), the odd one out gets a related one (\"Touch your ear\"). In three 10-second windows everyone does their action once while watching the room. Voting opens after the first window — spot the odd one first for a speed bonus, or pass (-20) if you can't tell. Between windows the TV replays who tapped \"I did it\" when. The odd one scores for every voter they fool, so blend in!",
     activityLevel: "none",
     requiresSameRoom: true,
     requiresTV: false,
@@ -358,7 +360,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     id: "registry-25-lowball-marketplace",
     label: "Lowball Marketplace",
     description: "Bid on ridiculous items in a fake marketplace. Go low... but not TOO low!",
-    detailDescription: "Browse absurd marketplace listings — from haunted toasters to slightly cursed bicycles. Each item has a hidden minimum price: offer the lowest amount you think the seller will still accept. The three cheapest accepted offers earn bonuses; anything under the minimum is rejected. In Funny Messages mode, pick a listing and write the seller your funniest lowball message instead — messages are read out anonymously and everyone votes for the best.",
+    detailDescription: "Browse absurd marketplace listings — from haunted toasters to slightly cursed bicycles. Each item has a hidden minimum price: offer the lowest amount you think the seller will still accept. The three cheapest accepted offers earn bonuses; anything under the minimum is rejected. In Funny Messages mode, pick a listing and write the seller your funniest lowball message instead — messages are read out anonymously while everyone fires off Ha! reactions, then everyone votes for the best.",
     activityLevel: "none",
     requiresSameRoom: false,
     requiresTV: false,
@@ -400,7 +402,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     id: "registry-27-word-build",
     label: "Word Build",
     description: "Teams race to line up their phones — each shows a piece of a secret word — then judge each other's spelling!",
-    detailDescription: "Two teams, drawn fresh every round. Each phone shows 1–2 letters of a hidden 5–10 letter word, but not where they go — lay the phones side by side and swap places until the word reads left to right before the time limit runs out. One phone holds the Done button, but anyone on the team can lock it in. Then the word is revealed and each team walks over to judge the other's phones: the first team with a correct word scores 100, a correct second team 50.",
+    detailDescription: "Two teams that stay together all game. Each phone shows 1–2 letters of a hidden 5–10 letter word, but not where they go — lay the phones side by side and swap places until the word reads left to right before the time limit runs out. One phone holds the Done button, but anyone on the team can lock it in. Then the word is revealed, along with any other real word the same pieces spell (those count too), and each team walks over to judge the other's phones: the first team with a correct word scores 100, a correct second team 50, and team points add up over the game.",
     activityLevel: "some",
     requiresSameRoom: true,
     requiresTV: false,
@@ -431,7 +433,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     id: "registry-26-audio-overlay",
     label: "Audio Overlay",
     description: "Pick a clip, dub it in secret, then vote for the funniest dub on the big screen!",
-    detailDescription: "A random player picks a category (evil laughs, animals, vehicles, yells, dance, sports). Everyone picks a GIF or a built-in stock clip, and the picks get shuffled. One by one, each player steps away and holds to record a dub over their clip while everyone else covers their ears. The TV plays every dub in sync with its clip, replays them all, and everyone votes by number for the funniest. Needs a TV and phone microphones.",
+    detailDescription: "A random player picks a category (evil laughs, animals, vehicles, yells, dance, sports). Everyone picks a GIF or a built-in stock clip, and the picks get shuffled. One by one, each player steps away and holds to record a dub over their clip while everyone else covers their ears. The TV plays every dub in sync with its clip, replays them all, and everyone votes by number for the funniest. Play up to 5 rounds: each one has a new chooser, a new theme and fresh clips, and the points add up. Needs a TV and phone microphones.",
     activityLevel: "none",
     requiresSameRoom: true,
     requiresTV: true,
@@ -439,6 +441,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     maxPlayers: 12,
     tags: ["audio", "creative", "voting"],
     estimatedMinutes: 10,
+    maxRounds: 5,
     musicTrack: "",
   },
   {
@@ -459,7 +462,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     id: "registry-44-western-standoff",
     label: "Western Standoff",
     description: "Back-to-back duelists turn, aim, and tap first in a western quick-draw bracket.",
-    detailDescription: "Two players at a time face off in a same-room western duel. After a short match preview, both players lock their direction standing back-to-back with the phone held up in front of them, take three paces apart, then hold steady for a draw that comes at a random moment. On DRAW! they turn all the way around and fire; the server only accepts shots after the signal, with the phone raised and turned to face the rival. First valid shot wins and advances through the single-elimination bracket.",
+    detailDescription: "Two players at a time face off in a same-room western duel. After a short match preview, both players lock their direction standing back-to-back with the phone held up in front of them, take three paces apart, then hold steady for a draw that comes at a random moment. Turn early and it's a false start: the duel restarts, and a second one loses it. On DRAW! they turn all the way around and fire; the server only accepts shots after the signal, with the phone raised and turned to face the rival. First valid shot wins and advances through the single-elimination bracket, while everyone else calls each duel's winner on their phone for bonus points.",
     activityLevel: "some",
     requiresSameRoom: true,
     requiresTV: true,
@@ -496,6 +499,36 @@ export const GAME_REGISTRY: GameMeta[] = [
     tags: ["social", "voting", "creative", "party"],
     estimatedMinutes: 8,
     musicTrack: "newer_wave",
+  },
+  {
+    id: "registry-41-hot-dog-shop",
+    label: "Hot Dog Shop",
+    description: "Squeeze ketchup and mustard onto as many hot dogs as you can in head-to-head knockout heats!",
+    detailDescription: "Everyone is drawn into a knockout bracket, and every heat in a round plays at the same time. Hot dogs slide onto your phone one after another: grab the ketchup or mustard and drag your finger across the dog to squeeze. Fill the meter to the line and let go, and the dog slides off as the next one slides in. Every dog scores, and a dog right on the line scores the most; going over the line or missing the dog costs points. The higher score goes through until a champion is crowned, and after every round everyone sees the sloppiest dog served. Heats last 30 to 45 seconds (the lobby's time setting).",
+    activityLevel: "none",
+    requiresSameRoom: false,
+    requiresTV: false,
+    minPlayers: 2,
+    maxPlayers: 16,
+    tags: ["competitive", "bracket", "speed", "dexterity"],
+    estimatedMinutes: 5,
+    maxRounds: 1,
+    musicTrack: "entertainer",
+  },
+  {
+    id: "registry-35-bird-flight",
+    label: "Bird Flight",
+    description: "Pair up as one bird: each partner flaps a wing to steer through obstacles to the nest.",
+    detailDescription: "Players are paired into teams, and each team is one bird. Partners pick one word each to name their bird, then each player flaps their phone like a wing: the left wing on one side, the right wing on the other. Flap one wing harder and the bird turns, flap evenly to fly straight, and stop flapping to glide and slow down. The TV shows every bird from above, with the trees, poles, balloons and geese ahead, and a view from behind each bird that shows how hard each partner is flapping. A bonk stuns the bird and slows it down. Every team flies the same course, and the bird that flies farthest wins the round, with fewer bonks breaking ties. Both partners get the team's points. An odd player out joins a team as its tail and helps the weaker wing. No motion sensor? Tap the Flap button instead. Each flight lasts 30 to 90 seconds (the lobby's time setting, 45 by default).",
+    activityLevel: "full",
+    requiresSameRoom: true,
+    requiresTV: true,
+    minPlayers: 2,
+    maxPlayers: 16,
+    tags: ["team", "physical", "sensor", "co-op"],
+    estimatedMinutes: 6,
+    maxRounds: 5,
+    musicTrack: "hyperfun",
   },
 ];
 

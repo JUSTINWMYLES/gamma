@@ -1,6 +1,6 @@
 module github.com/JUSTINWMYLES/gamma/tts/api-go
 
-go 1.25.0
+go 1.27.5
 
 require (
 	github.com/gin-gonic/gin v1.10.0

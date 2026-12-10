@@ -7,8 +7,11 @@ here; everything game-specific lives in the game plugins (`../games`).
 
 ## KEY FILES
 - `GammaRoom.ts` — the room
+- `roomHandoff.ts` — the snapshot a room moves with (format, parsing, keys)
 - `playerNameUtils.ts` — `sanitizePlayerName` (NFKC, invisible-char stripping,
   20 code points) + comparison helpers
+- `../drain.ts` — SIGTERM drain, room placement across processes, per-pod
+  public address
 
 ## GAMMAROOM INTERNALS
 
@@ -51,7 +54,7 @@ pushes `game.requestRoundStateSync(tv)` at +1.5 s and +4 s.
   `viewScreenSessionIds` (capped).
 - Close / ServerError codes: 4001 origin rejected, 4002 name taken, 4004 game in
   progress, 4006 bad role, 4008 session replaced (opened elsewhere), 4009 room
-  full, 4010 kicked, 4011 too many displays.
+  full, 4010 kicked, 4011 too many displays, 4012 room moved to another server.
 
 ### Reconnect flow
 1. Colyseus `allowReconnection` with the client's reconnection token.
@@ -61,6 +64,26 @@ pushes `game.requestRoundStateSync(tv)` at +1.5 s and +4 s.
    ids migrate, and `game.onPlayerReconnected?.(oldId, newId, client)` runs.
    A matching key may also take over a half-open "connected" slot; the stale
    socket is closed with 4008.
+
+### Moving to another server (INF-10, ADR-009)
+When the process drains (SIGTERM with `GAMMA_DRAIN_MAX_SECONDS`), `drain.ts`
+calls `tryHandoff({ force })` on every room each second:
+- It moves only at a safe point: `lobby` (no start or game load in progress)
+  or `game_over` after 3 s. A running game finishes first. With `force` (the
+  drain limit), the game ends (scores kept) and the room moves in the lobby
+  (`interrupted: true`).
+- Moving: `_snapshot()` → presence `gamma:handoff:<random key>` (120 s) →
+  `matchMaker.createRoom("gamma_room", { handoff: key })` on another process,
+  whose `onCreate` reads/deletes the snapshot and `_restoreSnapshot`s it (slots
+  disconnected with their reclaim keys, host slot kept, cleanup after grace,
+  auto-dispose held off for the grace) → the old room re-points
+  `roomCode:<code>`, broadcasts `room_moved { roomId, interrupted }`, locks,
+  and closes with 4012 after 3 s. Control messages are ignored while moving.
+- A forged `create` with a `handoff` option fails (no readable snapshot).
+- Anything that does not survive a game boundary (game plugin state, bracket,
+  maps) is not moved. Keep `_snapshot`/`_restoreSnapshot` in step with new
+  lobby-level `RoomState`/`PlayerState` fields, and bump
+  `ROOM_SNAPSHOT_VERSION` when the format changes incompatibly.
 
 ### Host selection
 - First player to join becomes host (`hostSessionId`).

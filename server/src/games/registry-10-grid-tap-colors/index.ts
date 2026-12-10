@@ -29,6 +29,13 @@
  *   now (owner connected), so a disconnected or dropped phone never stalls a
  *   run; a target that goes offline is re-targeted by a watchdog (G10-3).
  *
+ *   Lanes are bands of whole rows (`planLaneGrid`): 8 → 4×2, 9–10 → 5×2,
+ *   11–12 → 3×4, 13–16 → 4×4, so no row is shared by two racers. Display
+ *   numbers still run in reading order over the floor grid.
+ *
+ *   A slapped phone that nobody is chasing is a miss: the phone buzzes on its
+ *   own and the TV marks the cell (`grid_miss`, display only).
+ *
  * Pre-game
  * ────────
  *   Devices show numbered placement indicators (colour-coded by lane in
@@ -43,11 +50,13 @@ import {
   buildPlayerGroups,
   getConcurrentPlayerCount,
   getSpeedTapMetrics,
-  getGridLayout,
+  laneGridLayout,
+  planLaneGrid,
   pickNextTarget,
   scoreSpeedTapRoundDetailed,
   LANE_COLORS,
   type CategoryWinner,
+  type LaneGridLayout,
   type PhoneAssignment,
   type SpeedTapPlacement,
   type SpeedTapPlayerResult,
@@ -91,6 +100,9 @@ const AWARDS_DISPLAY_MS = 5_000;
 
 /** G10-3: how often lit targets are checked for a phone that went offline. */
 const TARGET_WATCHDOG_MS = 500;
+
+/** A slapped phone that isn't lit shows on the TV at most this often (ms). */
+const MISS_COOLDOWN_MS = 400;
 
 // ── Per-run tracking ─────────────────────────────────────────────────────────
 
@@ -166,6 +178,12 @@ export default class GridTapColorsGame extends BaseGame {
   /** Phone grid assignments. */
   private phoneAssignments: PhoneAssignment[] = [];
 
+  /** Lane-aware grid (size + each lane's rows) sent to the clients. */
+  private gridLayout: LaneGridLayout = { cols: 2, rows: 1, lanes: [{ lane: 0, rowStart: 0, rowEnd: 0 }] };
+
+  /** Phone index → when it last reported a miss (unlit phone slapped mid-run). */
+  private lastMissAt: Map<number, number> = new Map();
+
   /** Player groups for round rotation. */
   private playerGroups: string[][] = [];
 
@@ -239,7 +257,10 @@ export default class GridTapColorsGame extends BaseGame {
     // ran alone (assignPhones(…, 1)), making 16-player rounds take ~9.6 min.
     // Groups of 2/4 now compete simultaneously, each in their own lane.
     this.concurrentPlayerCount = getConcurrentPlayerCount(playerIds.length);
+    // Lane-aware grid: head-to-head lanes are bands of whole rows, and the
+    // display numbers run in reading order over the physical grid.
     this.phoneAssignments = assignPhones(playerIds, this.concurrentPlayerCount);
+    this.gridLayout = laneGridLayout(planLaneGrid(playerIds.length, this.concurrentPlayerCount));
     this.playerGroups = buildPlayerGroups(playerIds, this.concurrentPlayerCount);
 
     this.gridSetupComplete = false;
@@ -511,6 +532,7 @@ export default class GridTapColorsGame extends BaseGame {
 
       this.syncPhase = "playing";
       this.groupGoAt = Date.now() + GROUP_START_DELAY_MS;
+      this.lastMissAt.clear();
       this.broadcast("grid_group_start", this._groupStartPayload(gi));
 
       await this.delay(GROUP_START_DELAY_MS);
@@ -629,7 +651,10 @@ export default class GridTapColorsGame extends BaseGame {
         break;
       }
     }
-    if (!run) return;
+    if (!run) {
+      this._reportMiss(phoneIndex);
+      return;
+    }
 
     const now = Date.now();
     const tapTime = now - run.litAt;
@@ -652,6 +677,28 @@ export default class GridTapColorsGame extends BaseGame {
     } else {
       this._advanceTarget(run, now);
     }
+  }
+
+  /**
+   * A phone nobody is chasing was slapped mid-run (a racer hit the wrong
+   * cell). The phone buzzes on its own; the TV marks the cell. Only after GO
+   * while some run is still going, at most once per MISS_COOLDOWN_MS a phone.
+   */
+  private _reportMiss(phoneIndex: number): void {
+    if (this.syncPhase !== "playing") return;
+    const now = Date.now();
+    if (now < this.groupGoAt) return;
+    let racing = false;
+    for (const r of this.activeSpeedTaps.values()) {
+      if (!r.completed) {
+        racing = true;
+        break;
+      }
+    }
+    if (!racing) return;
+    if (now - (this.lastMissAt.get(phoneIndex) ?? -Infinity) < MISS_COOLDOWN_MS) return;
+    this.lastMissAt.set(phoneIndex, now);
+    this.sendToViewScreens("grid_miss", { phoneIndex });
   }
 
   /** Pick and light the run's next target (or leave it at -1 if none is tappable). */
@@ -803,7 +850,7 @@ export default class GridTapColorsGame extends BaseGame {
       gameMode: "speed_tap",
       totalTaps: this.totalTaps,
       musicTrack: MUSIC_TRACK_ID,
-      gridLayout: getGridLayout(this.phoneAssignments.length),
+      gridLayout: this.gridLayout,
       playerGroups: this.playerGroups.map((group, gi) => ({
         groupIndex: gi,
         playerIds: group,
@@ -817,8 +864,11 @@ export default class GridTapColorsGame extends BaseGame {
       displayNumber: assignment.displayNumber,
       color: assignment.color,
       groupIndex: assignment.groupIndex,
+      // Lane-aware grid: where this phone lies (0-based), for the mini-map.
+      row: assignment.row,
+      col: assignment.col,
       totalGroups: this.playerGroups.length,
-      gridLayout: getGridLayout(this.phoneAssignments.length),
+      gridLayout: this.gridLayout,
     };
   }
 
@@ -856,7 +906,7 @@ export default class GridTapColorsGame extends BaseGame {
       playerNames: group.map((id) => this._playerName(id)),
       lanes: this._lanes(gi),
       readyDurationMs,
-      gridLayout: getGridLayout(this.phoneAssignments.length),
+      gridLayout: this.gridLayout,
       concurrentPlayers: this.concurrentPlayerCount,
     };
   }

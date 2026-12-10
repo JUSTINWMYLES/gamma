@@ -16,6 +16,13 @@ export interface WbTeam {
   doneHolderId: string | null;
 }
 
+/**
+ * How this phone's team came about this round. Teams stay together all
+ * game: "drawn" on the first round, then "kept"; a late joiner "joined" the
+ * smaller team; "moved" evened the teams up after players left.
+ */
+export type WbTeamNote = "drawn" | "kept" | "joined" | "moved";
+
 /** Phone-only: this phone's letters. Never says where the piece goes. */
 export interface WbSetupMsg {
   serverTimestamp: number;
@@ -27,6 +34,11 @@ export interface WbSetupMsg {
   hasDoneButton: boolean;
   roundDurationMs: number;
   remainingMs?: number;
+  teamNote?: WbTeamNote;
+  /** Team points banked before this round, by team id. */
+  teamTotals?: Record<string, number>;
+  /** Scored rounds banked before this round. */
+  scoredRounds?: number;
 }
 
 /** The shared build view (TVs, and phones that sit a round out). */
@@ -36,6 +48,8 @@ export interface WbGoMsg {
   roundDurationMs: number;
   remainingMs?: number;
   teams: WbTeam[];
+  teamTotals?: Record<string, number>;
+  scoredRounds?: number;
 }
 
 export interface WbTeamsUpdateMsg {
@@ -54,7 +68,10 @@ export interface WbTeamDoneMsg {
 
 export interface WbRevealMsg {
   correctWord: string;
+  /** Every real word some team's pieces can spell, the word itself first. */
   validWords: string[];
+  /** Per team: the real words ITS pieces can spell (≤ 3; each counts). */
+  validWordsByTeam?: Record<string, string[]>;
 }
 
 export type WbVerdictSource = "judge" | "self" | "unchallenged";
@@ -70,6 +87,8 @@ export interface WbClaim {
   verdict: boolean | null;
   source: WbVerdictSource | null;
   byName: string | null;
+  /** The real words the claiming team's pieces can spell (each counts). */
+  validWords?: string[];
 }
 
 export interface WbJudgingMsg {
@@ -88,6 +107,9 @@ export interface WbTeamResult {
   judgeTeamId: string | null;
   judgedBy: string | null;
   points: number;
+  /** The team's game total including this round (practice adds nothing). */
+  total?: number;
+  validWords?: string[];
   playerIds: string[];
   playerNames: string[];
 }
@@ -98,6 +120,10 @@ export interface WbResultMsg {
   scores: Record<string, number>;
   correctWord: string;
   validWords: string[];
+  validWordsByTeam?: Record<string, string[]>;
+  /** Game totals by team, including this round. */
+  teamTotals?: Record<string, number>;
+  scoredRounds?: number;
   practice?: boolean;
 }
 
@@ -130,6 +156,62 @@ export function fragmentFontSize(letterCount: number): string {
   if (letterCount === 3) return "clamp(5.5rem, min(31vw, 34vh), 10rem)";
   if (letterCount === 4) return "clamp(4.5rem, min(24vw, 28vh), 8rem)";
   return "clamp(3rem, min(16vw, 22vh), 6rem)";
+}
+
+/** The one-off line a phone shows about its team at the start of a round. */
+export function teamNoteText(note: WbTeamNote | undefined, teamId: string): string {
+  if (note === "drawn") return "Your team for the whole game";
+  if (note === "joined") return `You've joined ${teamLabel(teamId)}`;
+  if (note === "moved") return `You've moved to ${teamLabel(teamId)} to even up the teams`;
+  return "";
+}
+
+/** "Team A 150 · Team B 50", or "" before any points are banked. */
+export function totalsLine(totals: Record<string, number> | undefined): string {
+  if (!totals) return "";
+  const ids = Object.keys(totals).sort();
+  if (ids.length === 0) return "";
+  return ids.map((id) => `${teamLabel(id)} ${totals[id] ?? 0}`).join(" · ");
+}
+
+// ── Valid arrangements ──────────────────────────────────────────────────────
+
+/** The words besides `word` that also count. */
+export function otherWords(words: readonly string[] | undefined, word: string): string[] {
+  return (words ?? []).filter((w) => w !== word);
+}
+
+/**
+ * The reveal's small print: the other real words the pieces could spell,
+ * which count too. Team-specific when the teams' pieces differ
+ * ("Team A could also spell CANOE"); "" when there are none.
+ */
+export function alsoCountsLine(
+  correctWord: string,
+  validWordsByTeam: Record<string, string[]> | undefined,
+  validWords?: readonly string[],
+): string {
+  const byTeam = validWordsByTeam ?? {};
+  const ids = Object.keys(byTeam).sort();
+  if (ids.length === 0) {
+    const others = otherWords(validWords, correctWord);
+    return others.length ? `Also counts: ${others.join(" · ")}` : "";
+  }
+  const lists = ids.map((id) => otherWords(byTeam[id], correctWord));
+  if (lists.every((l) => l.length === 0)) return "";
+  const same = lists.every((l) => l.join() === lists[0].join());
+  if (same) return `Also counts: ${lists[0].join(" · ")}`;
+  return ids
+    .map((id, i) => (lists[i].length ? `${teamLabel(id)} could also spell ${lists[i].join(" or ")}` : ""))
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** On a judge card: "OCEAN or CANOE both count", or "" for a single word. */
+export function judgeWordsLine(words: readonly string[] | undefined): string {
+  if (!words || words.length < 2) return "";
+  const list = words.length === 2 ? words.join(" or ") : `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`;
+  return `${list} — ${words.length === 2 ? "both count" : "any of them counts"}.`;
 }
 
 // ── Timers (clock-skew safe) ────────────────────────────────────────────────

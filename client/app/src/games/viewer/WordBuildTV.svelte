@@ -6,7 +6,10 @@
    * phone (count only — never the letters); a team's tiles flip face-up when
    * it locks in. Reveal: the word flips in letter by letter, then each claim
    * and its verdict ("Team B says CORRECT"). Result: the winner headline,
-   * +100 / +50 chips per team, and confetti for the winner.
+   * +100 / +50 chips per team, and confetti for the winner. Teams stay
+   * together all game, so the lanes and result cards carry each team's
+   * running total; the reveal and result list any other real word a team's
+   * pieces could spell (each one counts).
    *
    * Server messages listened:
    *   wb_round_go, wb_teams_update, wb_team_done, wb_round_reveal,
@@ -21,6 +24,7 @@
   import Confetti from "../../components/Confetti.svelte";
   import WordBuildWord from "../shared/WordBuildWord.svelte";
   import {
+    alsoCountsLine,
     claimLine,
     formatSecs,
     judgedByLine,
@@ -57,6 +61,9 @@
   let practice = false;
   let teams: WbTeam[] = [];
   let doneByTeam: Record<string, WbTeamDoneMsg> = {};
+  /** Team points banked before this round, and how many rounds were scored. */
+  let teamTotals: Record<string, number> = {};
+  let scoredRounds = 0;
   let dropNotice = "";
   let dropTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -71,6 +78,8 @@
 
   // ── Reveal / judging / result ───────────────────────────────────
   let correctWord = "";
+  let validWords: string[] = [];
+  let validWordsByTeam: Record<string, string[]> = {};
   /** The word has flipped in once this round; later screens show it still. */
   let wordShown = false;
   /** When the reveal screen appeared (a reveal followed at once by the result never got seen). */
@@ -102,6 +111,8 @@
       claims = [];
       result = null;
       correctWord = "";
+      validWords = [];
+      validWordsByTeam = {};
       wordShown = false;
       judgeDeadline = 0;
       dropNotice = "";
@@ -109,6 +120,8 @@
     roundSkipped = false;
     practice = !!data.practice;
     teams = data.teams;
+    teamTotals = data.teamTotals ?? {};
+    scoredRounds = data.scoredRounds ?? 0;
     if (subPhase === "waiting" || subPhase === "result" || subPhase === "reveal") subPhase = "playing";
     const now = Date.now();
     buildTotalMs = data.roundDurationMs;
@@ -132,6 +145,8 @@
 
   function onRoundReveal(data: WbRevealMsg) {
     correctWord = data.correctWord;
+    validWords = data.validWords ?? [];
+    validWordsByTeam = data.validWordsByTeam ?? {};
     buildDeadline = 0;
     buildLeftMs = 0;
     if (subPhase !== "result") {
@@ -157,6 +172,8 @@
     wordShown = (subPhase === "reveal" && Date.now() - revealAt > 1500) || (subPhase === "result" && wordShown);
     result = data;
     correctWord = data.correctWord;
+    validWords = data.validWords ?? validWords;
+    validWordsByTeam = data.validWordsByTeam ?? validWordsByTeam;
     practice = !!data.practice || practice;
     judgeDeadline = 0;
     subPhase = "result";
@@ -199,6 +216,8 @@
   $: judgeFrac = judgeTotalMs > 0 ? Math.min(1, judgeLeftMs / judgeTotalMs) : 0;
   $: roundLabel = practice ? "Practice round" : `Round ${state.currentRound}`;
   $: headline = result ? resultHeadline(result) : "";
+  $: alsoCounts = alsoCountsLine(correctWord, validWordsByTeam, validWords);
+  $: showLaneTotals = !practice && scoredRounds > 0;
 </script>
 
 <div class="wbtv flex-1 flex flex-col items-center" data-testid="word-build-tv" data-sub-phase={subPhase}>
@@ -239,6 +258,9 @@
         >
           <div class="wbtv-lane-head">
             <span class="wbtv-lane-name"><span class="wbtv-dot"></span>{teamLabel(team.teamId)}</span>
+            {#if showLaneTotals}
+              <span class="wbtv-lane-total" data-testid="wb-tv-lane-total-{team.teamId}">{teamTotals[team.teamId] ?? 0} pts</span>
+            {/if}
             {#if done}
               <span class="wbtv-lane-status locked animate-pop-in" data-testid="wb-tv-locked-{team.teamId}">
                 <Icon name="lock" size="1.1em" /> Locked at {formatSecs(done.elapsedMs)}{done.byName ? ` · ${done.byName}` : ""}
@@ -280,6 +302,9 @@
       <p class="eyebrow wbtv-eyebrow">The word was</p>
     </header>
     <WordBuildWord word={correctWord} size="tv" testid="wb-tv-reveal-word" />
+    {#if alsoCounts}
+      <p class="wbtv-also" data-testid="wb-tv-also-counts">{alsoCounts}</p>
+    {/if}
 
     {#if claims.length > 0}
       <div class="wbtv-claims">
@@ -324,6 +349,9 @@
       <h2 class="display-title wbtv-title wbtv-headline animate-pop-in" data-testid="wb-tv-headline">{headline}</h2>
     </header>
     <WordBuildWord word={correctWord} size="tv-small" animate={!wordShown} testid="wb-tv-result-word" />
+    {#if alsoCounts}
+      <p class="wbtv-also small" data-testid="wb-tv-result-also-counts">{alsoCounts}</p>
+    {/if}
 
     <div class="wbtv-results">
       {#each result.teamResults as tr, i (tr.teamId)}
@@ -342,6 +370,9 @@
           {#if winner}<span class="wbtv-crown"><Icon name="crown" size="100%" /></span>{/if}
           <header class="wbtv-rcard-head">
             <span class="wbtv-lane-name"><span class="wbtv-dot"></span>{teamLabel(tr.teamId)}</span>
+            {#if !practice && typeof tr.total === "number"}
+              <span class="wbtv-total" data-testid="wb-tv-total-{tr.teamId}">{tr.total} total</span>
+            {/if}
             <span
               class="wbtv-points"
               class:scored={tr.points > 0 && !practice}
@@ -511,6 +542,32 @@
     text-transform: uppercase;
     font-size: clamp(1rem, 3vh, 1.9rem);
     color: var(--team-text);
+  }
+  .wbtv-lane-total {
+    padding: 0.2vh 0.8vw;
+    border-radius: 9999px;
+    background: color-mix(in srgb, var(--team) 18%, var(--bg-surface));
+    border: 1px solid color-mix(in srgb, var(--team) 45%, transparent);
+    font-family: var(--font-display);
+    font-size: clamp(1rem, 3vh, 1.8rem);
+    line-height: 1.1;
+    padding-top: 0.5vh;
+    color: var(--text-primary);
+  }
+  .wbtv-also {
+    font-size: clamp(1rem, 2.8vh, 1.7rem);
+    font-weight: 700;
+    color: var(--text-secondary);
+    text-align: center;
+    animation: rise-in 420ms cubic-bezier(0.2, 0.8, 0.2, 1) 700ms both;
+  }
+  .wbtv-also.small { font-size: clamp(0.9rem, 2.3vh, 1.4rem); animation-delay: 200ms; }
+  .wbtv-total {
+    margin-left: auto;
+    font-size: clamp(0.85rem, 2.2vh, 1.3rem);
+    font-weight: 700;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
   }
   .wbtv-lane-status {
     display: inline-flex;
@@ -743,6 +800,7 @@
     .wbtv-claim,
     .wbtv-rcard,
     .wbtv-points,
+    .wbtv-also,
     .wbtv-crown { animation-delay: 0ms !important; }
   }
 </style>

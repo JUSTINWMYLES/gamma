@@ -5,7 +5,12 @@
    * Flow sub-phases:
    *   category_choosing | category_waiting → gif_browsing ⇄ gif_confirmed →
    *   recording_prepare → my_recording (mine) | cover_ears (everyone else) →
-   *   playback → voting → results
+   *   playback → voting → results (→ final, after the last of several rounds)
+   *
+   * The host picks 1–5 rounds. Each round a different player chooses a
+   * category (ones played earlier are spent), the clips are fresh (none
+   * dubbed earlier in the game, and nobody else's this round: "Taken"), and
+   * the results add this round's points to the game's running total.
    *
    * The dubber records in secret: their mic opens during the 5 s "up next"
    * (pre-warm), they hold the button to record and let go to stop, and the
@@ -21,7 +26,7 @@
    *   gif_assigned, recording_prepare, recording_turn, recording_submitted,
    *   recording_rejected, playback_entry, playback_done,
    *   voting_start, vote_confirmed, vote_rejected, vote_count_update,
-   *   round_result, round_skipped
+   *   round_result, game_final, round_skipped
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
@@ -68,9 +73,28 @@
     | "cover_ears"
     | "playback"
     | "voting"
-    | "results";
+    | "results"
+    | "final";
 
   let subPhase: SubPhase = "waiting";
+
+  // ── Rounds ──────────────────────────────────────────────────────
+  /** Display round (0 = practice) and how many the host picked. */
+  let roundNumber = 0;
+  let totalRounds = 1;
+  let practiceRound = false;
+
+  function applyRound(data: { round?: number; totalRounds?: number; practice?: boolean }) {
+    if (typeof data.round === "number") roundNumber = data.round;
+    if (typeof data.totalRounds === "number") totalRounds = Math.max(1, data.totalRounds);
+    if (typeof data.practice === "boolean") practiceRound = data.practice;
+  }
+
+  function ordinal(n: number): string {
+    const rem100 = n % 100;
+    const suffix = rem100 >= 11 && rem100 <= 13 ? "th" : n % 10 === 1 ? "st" : n % 10 === 2 ? "nd" : n % 10 === 3 ? "rd" : "th";
+    return `${n}${suffix}`;
+  }
 
   /** One clock for every countdown (CLI-17: deadlines are local). */
   let now = Date.now();
@@ -88,6 +112,10 @@
     name: string;
     icon: string;
     description: string;
+    /** Played earlier in this game: spent (the server refuses it). */
+    played?: boolean;
+    /** The round it was played in (0 = practice). */
+    playedRound?: number;
   }
 
   let categories: CategoryInfo[] = [];
@@ -113,6 +141,10 @@
   let gifCategoryInfo: CategoryInfo | null = null;
   /** "stock": no GIF service — the pool and searches are the built-in clips. */
   let searchMode: "klipy" | "stock" = "klipy";
+  /** Clips someone holds this round (one clip, one dubber). */
+  let takenClips: string[] = [];
+  /** The stock clips ran out, so a few from earlier rounds are back. */
+  let poolRecycled = false;
 
   // ── Search ───────────────────────────────────────────────────────
 
@@ -137,6 +169,7 @@
   };
   const SELECTION_ERROR_MESSAGES: Record<string, string> = {
     unknown_gif: "That clip isn't available any more. Pick another one.",
+    clip_taken: "Someone else just took that clip. Pick another one.",
     mic_required: "Enable your microphone in the lobby to pick clips.",
     selection_closed: "Clip picking is over for this round.",
   };
@@ -233,11 +266,45 @@
     voteCount: number;
   }
 
+  interface StandingRow {
+    playerId: string;
+    playerName: string;
+    roundPoints: number;
+    total: number;
+    rank: number;
+  }
+
   let results: {
     winner: string | null;
     scores: Record<string, number>;
     category: string;
     entries: ResultEntry[];
+    round?: number;
+    totalRounds?: number;
+    practice?: boolean;
+    finalRound?: boolean;
+    totals?: Record<string, number>;
+    standings?: StandingRow[];
+  } | null = null;
+
+  // ── Final standings (after the last of several rounds) ─────────
+
+  interface RoundHistoryEntry {
+    round: number;
+    category: { id: string; name: string; icon: string };
+    winnerIds: string[];
+    winnerNames: string[];
+    gifUrl: string | null;
+    gifLabel: string | null;
+    entryNumber: number | null;
+    votes: number;
+  }
+
+  let finalStandings: {
+    totalRounds: number;
+    standings: (Omit<StandingRow, "roundPoints"> & { roundsWon: number })[];
+    champions: string[];
+    history: RoundHistoryEntry[];
   } | null = null;
 
   let roundSkipped = false;
@@ -535,8 +602,14 @@
   }
 
   function selectGif(url: string) {
+    if (isTakenByOther(url, takenClips, confirmedGifUrl)) return;
     selectedGifUrl = url;
     selectionNotice = "";
+  }
+
+  /** Someone else holds this clip this round (our own pick is ours). */
+  function isTakenByOther(url: string, taken: string[], mine: string): boolean {
+    return url !== mine && taken.includes(url);
   }
 
   function confirmGifSelection() {
@@ -614,7 +687,11 @@
     categories: CategoryInfo[];
     durationMs: number;
     elapsedMs?: number;
+    round?: number;
+    totalRounds?: number;
+    practice?: boolean;
   }) {
+    applyRound(data);
     categories = data.categories;
     categoryChooserName = data.chooserName;
     amCategoryChooser = data.chooserId === me?.id;
@@ -638,9 +715,17 @@
     durationMs: number;
     elapsedMs?: number;
     totalSelectors: number;
+    round?: number;
+    totalRounds?: number;
+    practice?: boolean;
+    recycled?: boolean;
+    taken?: string[];
   }) {
+    applyRound(data);
     subPhase = "gif_browsing";
     gifPool = Array.isArray(data.gifs) ? data.gifs : [];
+    takenClips = Array.isArray(data.taken) ? data.taken : [];
+    poolRecycled = data.recycled === true;
     gifCategoryInfo = data.category;
     searchMode = data.searchMode === "stock" ? "stock" : "klipy";
     selectedGifUrl = "";
@@ -674,11 +759,24 @@
   function onGifSelectionRejected(data: { reason?: string }) {
     selectionNotice =
       SELECTION_ERROR_MESSAGES[data?.reason ?? ""] ?? "That pick didn't go through. Try again.";
+    if (data?.reason === "clip_taken" && selectedGifUrl) {
+      // Lost a race for it: mark it taken and fall back to our standing pick.
+      if (!takenClips.includes(selectedGifUrl)) takenClips = [...takenClips, selectedGifUrl];
+      selectedGifUrl = confirmedGifUrl;
+    }
   }
 
-  function onGifSelectionUpdate(data: { submitted: number; total: number }) {
+  function onGifSelectionUpdate(data: { submitted: number; total: number; taken?: string[] }) {
     selectionsSubmitted = data.submitted;
     selectionsTotal = data.total;
+    if (Array.isArray(data.taken)) {
+      takenClips = data.taken;
+      // The clip we had our eye on just went to someone else.
+      if (selectedGifUrl && subPhase === "gif_browsing" && isTakenByOther(selectedGifUrl, takenClips, confirmedGifUrl)) {
+        selectedGifUrl = confirmedGifUrl;
+        selectionNotice = "Someone else just took that clip. Pick another one.";
+      }
+    }
   }
 
   function onGifSearchResults(data: { gifs?: GifEntry[]; query?: string; error?: string; fallback?: boolean }) {
@@ -871,8 +969,19 @@
   function onRoundResult(data: typeof results) {
     subPhase = "results";
     results = data;
+    if (data) applyRound(data);
     releaseMic();
     if (data?.winner && data.winner === me?.id) void vibrate([40, 40, 40, 40, 120]);
+  }
+
+  function onGameFinal(data: typeof finalStandings) {
+    if (!data) return;
+    const firstTime = subPhase !== "final";
+    subPhase = "final";
+    finalStandings = data;
+    totalRounds = Math.max(1, data.totalRounds);
+    releaseMic();
+    if (firstTime && data.champions.includes(me?.id ?? "")) void vibrate([60, 40, 60, 40, 200]);
   }
 
   function onRoundSkipped(data: { reason: string }) {
@@ -908,6 +1017,7 @@
       room.onMessage("vote_rejected", onVoteRejected),
       room.onMessage("vote_count_update", onVoteCountUpdate),
       room.onMessage("round_result", onRoundResult),
+      room.onMessage("game_final", onGameFinal),
       room.onMessage("round_skipped", onRoundSkipped),
     ];
   });
@@ -937,6 +1047,15 @@
   $: iWon = !!results?.winner && results.winner === me?.id;
   $: hasTake = !!audioPreviewUrl && !isRecording;
   $: myVoteEntryNumber = voteEntries.find((e) => e.playerId === me?.id)?.entryNumber ?? null;
+  /** "Round 2 of 3" (or "Practice round"); empty for a one-round game. */
+  $: roundLabel = practiceRound ? "Practice round" : totalRounds > 1 && roundNumber > 0 ? `Round ${roundNumber} of ${totalRounds}` : "";
+  $: multiRound = totalRounds > 1 && !practiceRound;
+  $: myStanding = results?.standings?.find((row) => row.playerId === me?.id) ?? null;
+  $: myFinal = finalStandings?.standings.find((row) => row.playerId === me?.id) ?? null;
+  $: iAmChampion = !!finalStandings && finalStandings.champions.includes(me?.id ?? "");
+  $: championNames = finalStandings
+    ? finalStandings.standings.filter((row) => finalStandings?.champions.includes(row.playerId)).map((row) => row.playerName)
+    : [];
 </script>
 
 <svelte:window on:pointerup={releaseRecord} on:pointercancel={releaseRecord} on:blur={releaseRecord} />
@@ -957,6 +1076,7 @@
     <!-- I'm the chosen player — pick a category -->
     <div class="w-full max-w-sm flex flex-col gap-3 min-h-0" data-testid="audio-overlay-category-pick">
       <div class="text-center">
+        {#if roundLabel}<span class="chip chip-accent mb-2" data-testid="audio-overlay-round">{roundLabel}</span>{/if}
         <h2 class="display-title"><span class="pop">You</span> choose!</h2>
         <p class="text-sm text-app-muted mt-1">Pick the theme everyone dubs</p>
         <span class="chip mt-2 font-mono">{fmt(categoryLeft)}</span>
@@ -966,15 +1086,22 @@
           <button
             type="button"
             class="cat-btn animate-rise-in"
+            class:played={cat.played}
             style="animation-delay:{i * 40}ms"
+            disabled={cat.played}
+            aria-label={cat.played ? `${cat.name}, already played` : cat.name}
             on:click={() => pickCategory(cat.id)}
             data-testid="audio-overlay-category-{cat.id}"
+            data-played={cat.played ? "true" : "false"}
           >
             <CategoryBadge icon={cat.icon} size="2.75rem" />
             <span class="min-w-0 flex-1 text-left">
               <span class="block font-bold text-app-primary">{cat.name}</span>
               <span class="block text-sm text-app-muted truncate">{cat.description}</span>
             </span>
+            {#if cat.played}
+              <span class="played-tag">{cat.playedRound ? `Played R${cat.playedRound}` : "Played"}</span>
+            {/if}
           </button>
         {/each}
       </div>
@@ -990,6 +1117,7 @@
         <p class="text-app-muted">{chosenCategory.description}</p>
         <p class="text-sm text-app-faint">Get ready to pick a clip!</p>
       {:else}
+        {#if roundLabel}<span class="chip chip-accent" data-testid="audio-overlay-round">{roundLabel}</span>{/if}
         <h2 class="display-title">Picking the <span class="pop">theme</span></h2>
         <p class="text-app-secondary">
           <span class="font-bold text-app-primary">{categoryChooserName}</span> is choosing
@@ -997,7 +1125,7 @@
         <span class="chip font-mono">{fmt(categoryLeft)}</span>
         <div class="grid grid-cols-4 gap-3 opacity-70 mt-2" aria-hidden="true">
           {#each categories as cat (cat.id)}
-            <CategoryBadge icon={cat.icon} size="3rem" />
+            <span class="wait-badge" class:played={cat.played}><CategoryBadge icon={cat.icon} size="3rem" /></span>
           {/each}
         </div>
       {/if}
@@ -1025,6 +1153,7 @@
       <div class="text-center">
         <h2 class="display-title">Pick a <span class="pop">clip</span></h2>
         <div class="mt-2 flex items-center justify-center gap-2 flex-wrap">
+          {#if roundLabel}<span class="chip chip-accent" data-testid="audio-overlay-round">{roundLabel}</span>{/if}
           {#if gifCategoryInfo}
             <span class="chip"><CategoryBadge icon={gifCategoryInfo.icon} size="1.25rem" /> {gifCategoryInfo.name}</span>
           {/if}
@@ -1061,6 +1190,10 @@
       </form>
       {#if searchNotice}
         <p class="text-sm text-app-secondary text-center" role="status" data-testid="audio-overlay-search-notice">{searchNotice}</p>
+      {:else if poolRecycled}
+        <p class="text-sm text-app-muted text-center" role="status" data-testid="audio-overlay-recycled">
+          You've dubbed almost every clip! A few from earlier rounds are back.
+        </p>
       {/if}
 
       {#if isSearching && gifPool.length === 0}
@@ -1073,18 +1206,24 @@
       {:else}
         <div class="grid grid-cols-2 gap-2 overflow-y-auto max-h-[50vh] pb-1" class:searching={isSearching}>
           {#each gifPool as gif}
+            {@const taken = isTakenByOther(gif.url, takenClips, confirmedGifUrl)}
             <button
               type="button"
               class="clip-tile"
               class:picked={selectedGifUrl === gif.url}
+              class:taken
               aria-pressed={selectedGifUrl === gif.url}
-              aria-label={gif.label}
+              aria-label={taken ? `${gif.label} (taken)` : gif.label}
+              disabled={taken}
               on:click={() => selectGif(gif.url)}
               data-testid="audio-overlay-clip-option"
+              data-taken={taken ? "true" : "false"}
             >
               <span class="tile-media"><ClipMedia src={gif.url} label={gif.label} lazy /></span>
               <span class="tile-label">{gif.label}</span>
-              {#if selectedGifUrl === gif.url}
+              {#if taken}
+                <span class="taken-badge animate-pop-in">Taken</span>
+              {:else if selectedGifUrl === gif.url}
                 <span class="tile-check animate-pop-in" aria-hidden="true"><Icon name="check" size="1.1rem" /></span>
               {/if}
             </button>
@@ -1333,6 +1472,7 @@
   {:else if subPhase === "results"}
     {#if iWon}<Confetti />{/if}
     <div class="w-full max-w-sm text-center flex flex-col items-center gap-4" data-testid="audio-overlay-results">
+      {#if roundLabel}<span class="chip chip-accent" data-testid="audio-overlay-round">{roundLabel}</span>{/if}
       <h2 class="display-title">The <span class="pop">winner</span></h2>
       {#if results}
         {#if winnerEntry}
@@ -1346,15 +1486,66 @@
           <p class="text-app-muted">No winner this time.</p>
         {/if}
         <div class="panel w-full p-4" data-testid="audio-overlay-my-score">
-          <p class="text-xs text-app-muted uppercase tracking-widest mb-1">Your score</p>
+          <p class="text-xs text-app-muted uppercase tracking-widest mb-1">{multiRound ? "This round" : "Your score"}</p>
           <p class="text-3xl font-black {myScore > 0 ? 'text-game-accent' : 'text-app-faint'}">+{myScore}</p>
           {#if myEntry}
             <p class="text-xs text-app-muted mt-1">
               {myEntry.entryNumber ? `Your dub was #${myEntry.entryNumber} · ` : ""}{myEntry.voteCount} vote{myEntry.voteCount !== 1 ? "s" : ""}
             </p>
           {/if}
+          {#if multiRound && myStanding}
+            <p class="total-line animate-rise-in" data-testid="audio-overlay-my-total">
+              Total <b>{myStanding.total}</b> · {ordinal(myStanding.rank)} of {results.standings?.length ?? 0}
+            </p>
+          {/if}
         </div>
-        <p class="text-sm text-app-faint">Watch the TV for the full results.</p>
+        {#if practiceRound}
+          <p class="text-sm text-app-faint">Practice round: points don't count.</p>
+        {:else if multiRound && !results.finalRound}
+          <p class="text-sm text-app-faint" data-testid="audio-overlay-next-round">Next up: round {roundNumber + 1} of {totalRounds}, with a new theme and fresh clips.</p>
+        {:else if multiRound}
+          <p class="text-sm text-app-faint">Final standings coming up…</p>
+        {:else}
+          <p class="text-sm text-app-faint">Watch the TV for the full results.</p>
+        {/if}
+      {/if}
+    </div>
+
+  {:else if subPhase === "final"}
+    {#if iAmChampion}<Confetti />{/if}
+    <div class="w-full max-w-sm text-center flex flex-col items-center gap-4" data-testid="audio-overlay-final">
+      <span class="chip chip-accent">After {totalRounds} rounds</span>
+      <h2 class="display-title">Final <span class="pop">standings</span></h2>
+      {#if finalStandings}
+        <div class="winner-card w-full animate-pop-in" data-testid="audio-overlay-champion">
+          <span class="crown-drop" aria-hidden="true"><Icon name="trophy" size="2.25rem" /></span>
+          <p class="text-xs uppercase tracking-widest text-app-muted">{championNames.length > 1 ? "Joint champions" : "Champion"}</p>
+          <p class="text-2xl font-black text-app-primary break-words">
+            {#if iAmChampion}You!{#if championNames.length > 1}<span class="text-base font-bold text-app-secondary"> (tied)</span>{/if}{:else}{championNames.join(" & ") || "Nobody this time"}{/if}
+          </p>
+        </div>
+        {#if myFinal}
+          <div class="panel w-full p-4" data-testid="audio-overlay-final-score">
+            <p class="text-xs text-app-muted uppercase tracking-widest mb-1">Your game</p>
+            <p class="text-3xl font-black {myFinal.total > 0 ? 'text-game-accent' : 'text-app-faint'}">{myFinal.total}</p>
+            <p class="text-xs text-app-muted mt-1">
+              {ordinal(myFinal.rank)} of {finalStandings.standings.length} · {myFinal.roundsWon} round{myFinal.roundsWon === 1 ? "" : "s"} won
+            </p>
+          </div>
+        {/if}
+        <ol class="w-full space-y-1.5 text-left" data-testid="audio-overlay-round-winners">
+          {#each finalStandings.history as entry, i (entry.round)}
+            <li class="round-row animate-rise-in" style="animation-delay:{200 + i * 80}ms">
+              <span class="round-num font-mono">R{entry.round}</span>
+              <CategoryBadge icon={entry.category.icon} size="1.6rem" />
+              <span class="min-w-0 flex-1 truncate font-semibold text-app-primary">
+                {entry.winnerNames.length > 0 ? entry.winnerNames.join(" & ") : "No votes"}
+              </span>
+              {#if entry.winnerIds.includes(me?.id ?? "")}<Icon name="crown" size="1.1rem" />{/if}
+              <span class="text-xs text-app-muted whitespace-nowrap">{entry.votes} vote{entry.votes === 1 ? "" : "s"}</span>
+            </li>
+          {/each}
+        </ol>
       {/if}
     </div>
   {/if}
@@ -1383,7 +1574,54 @@
     border: 1px solid var(--border-default);
     transition: transform 90ms ease, border-color 150ms ease;
   }
-  .cat-btn:active { transform: scale(0.97); border-color: var(--game-accent); }
+  .cat-btn:active:not(:disabled) { transform: scale(0.97); border-color: var(--game-accent); }
+  .cat-btn.played { opacity: 0.5; cursor: not-allowed; }
+  .played-tag {
+    flex-shrink: 0;
+    padding: 0.15rem 0.55rem;
+    border-radius: 9999px;
+    font-size: 0.7rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    background: var(--bg-surface-dim);
+  }
+  .wait-badge { display: inline-grid; place-items: center; }
+  .wait-badge.played { opacity: 0.35; filter: grayscale(1); }
+  .clip-tile.taken { opacity: 0.5; cursor: not-allowed; }
+  .taken-badge {
+    position: absolute;
+    top: 0.35rem;
+    right: 0.35rem;
+    padding: 0.15rem 0.55rem;
+    border-radius: 9999px;
+    font-size: 0.7rem;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: #ffffff;
+    background: rgba(20, 12, 40, 0.82);
+  }
+  .total-line {
+    margin-top: 0.5rem;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--border-default);
+    font-size: 0.9rem;
+    color: var(--text-secondary);
+  }
+  .total-line b { color: var(--text-primary); font-weight: 900; }
+  .round-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-height: 2.75rem;
+    padding: 0.4rem 0.75rem;
+    border-radius: 0.85rem;
+    background: var(--bg-surface-alt);
+    border: 1px solid var(--border-default);
+  }
+  .round-num { font-weight: 800; color: var(--text-muted); }
   .cat-btn:focus-visible { outline: 2px solid var(--game-accent); outline-offset: 2px; }
 
   /* Clip frames and tiles */

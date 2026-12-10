@@ -12,6 +12,9 @@ import {
   saveSavedPlayerName,
   saveSession,
   sendPlayerDrawingToRoom,
+  wireRoom,
+  CLOSE_CODE_ROOM_MOVED,
+  ROOM_MOVED_INTERRUPTED_MESSAGE,
 } from "./roomConnector";
 import { createEmptyIconDesign, serializeIconDesign } from "../../../shared/playerIconDesign";
 
@@ -114,5 +117,52 @@ describe("roomConnector drawing sync", () => {
 
     expect(sendPlayerDrawingToRoom(room, "bad-data")).toBe(false);
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("roomConnector room moves", () => {
+  /** A Room stand-in that records the listeners wireRoom registers. */
+  function fakeRoom() {
+    const messages = new Map<string, (payload?: unknown) => void>();
+    let leave: ((code: number) => void) | null = null;
+    const room = {
+      onStateChange: vi.fn(),
+      onError: vi.fn(),
+      onMessage: (type: string, cb: (payload?: unknown) => void) => messages.set(type, cb),
+      onLeave: (cb: (code: number) => void) => { leave = cb; },
+      removeAllListeners: vi.fn(),
+    };
+    return {
+      room: room as unknown as Parameters<typeof wireRoom>[0],
+      message: (type: string, payload?: unknown) => messages.get(type)?.(payload),
+      close: (code: number) => leave?.(code),
+    };
+  }
+
+  function wire() {
+    const fake = fakeRoom();
+    const onLeave = vi.fn();
+    wireRoom(fake.room, { onStateChange: vi.fn(), onServerMessage: vi.fn(), onLeave });
+    return { ...fake, onLeave };
+  }
+
+  it("follows the room as soon as the server says it moved", () => {
+    const { message, onLeave } = wire();
+    message("room_moved", { roomId: "abc" });
+    expect(onLeave).toHaveBeenCalledWith("", "moved");
+  });
+
+  it("explains a move that ended a game early", () => {
+    const { message, onLeave } = wire();
+    message("room_moved", { roomId: "abc", interrupted: true });
+    expect(onLeave).toHaveBeenCalledWith(ROOM_MOVED_INTERRUPTED_MESSAGE, "moved");
+  });
+
+  it("treats the room-moved close code as a move, not a drop", () => {
+    const { close, onLeave } = wire();
+    close(CLOSE_CODE_ROOM_MOVED);
+    expect(onLeave).toHaveBeenCalledWith("", "moved");
+    close(1006);
+    expect(onLeave).toHaveBeenLastCalledWith("Lost connection to the game server.", "dropped");
   });
 });

@@ -122,3 +122,125 @@ export function dotScale(tapMs: number): number {
   if (!Number.isFinite(tapMs)) return 0.4;
   return Math.min(1.15, Math.max(0.4, 1.15 - tapMs / 2000));
 }
+
+// ── Lane-aware grid (the floor layout) ──────────────────────────────────────
+
+/** A head-to-head lane's band of whole rows (server: `GridLaneBand`). */
+export interface GridLaneBand {
+  lane: number;
+  rowStart: number;
+  rowEnd: number;
+}
+
+/** `gridLayout` from grid_setup / grid_phone_assignment / grid_player_announce. */
+export interface GridLayoutInfo {
+  cols: number;
+  rows: number;
+  lanes?: GridLaneBand[];
+}
+
+/** A phone as the clients know it (row/col: where it lies on the floor). */
+export interface GridPhonePos {
+  displayNumber: number;
+  groupIndex: number;
+  row?: number;
+  col?: number;
+}
+
+/** Where phone `index` lies (reading order when the server sent no position). */
+export function phoneCell(p: GridPhonePos, index: number, cols: number): { row: number; col: number } {
+  const c = Math.max(1, cols);
+  if (Number.isInteger(p.row) && Number.isInteger(p.col)) return { row: p.row as number, col: p.col as number };
+  return { row: Math.floor(index / c), col: index % c };
+}
+
+export interface LaneBlockCell<P> {
+  phone: P;
+  /** Row inside the block (0 = the block's first row). */
+  row: number;
+  col: number;
+}
+
+export interface LaneBlock<P> {
+  /** Lane index; −1 = solo play (one block, drawn without a band). */
+  lane: number;
+  rowStart: number;
+  rows: number;
+  cells: LaneBlockCell<P>[];
+  /** Spots in the block with no phone (a lane's last row can end early). */
+  empties: Array<{ row: number; col: number }>;
+  /** Grid numbers in the block, first–last (null when it has no phones). */
+  range: { from: number; to: number } | null;
+}
+
+/**
+ * The grid as drawn: head-to-head, one block per lane (a band of whole
+ * rows); solo, a single block. Every phone keeps its floor position, so the
+ * TV and the phone's mini-map match where the phones really lie.
+ */
+export function laneBlocks<P extends GridPhonePos>(
+  phones: readonly P[],
+  layout: GridLayoutInfo,
+  headToHead: boolean,
+): LaneBlock<P>[] {
+  const cols = Math.max(1, layout.cols);
+  const placed = phones.map((phone, i) => ({ phone, ...phoneCell(phone, i, cols) }));
+  const totalRows = Math.max(layout.rows, ...placed.map((p) => p.row + 1), 1);
+
+  let bands: GridLaneBand[];
+  if (!headToHead) {
+    bands = [{ lane: -1, rowStart: 0, rowEnd: totalRows - 1 }];
+  } else if (layout.lanes && layout.lanes.length > 0) {
+    bands = layout.lanes;
+  } else {
+    // Older payloads: derive each lane's rows from its phones.
+    const lanes = [...new Set(placed.map((p) => p.phone.groupIndex))].sort((a, b) => a - b);
+    bands = lanes.map((lane) => {
+      const rows = placed.filter((p) => p.phone.groupIndex === lane).map((p) => p.row);
+      return { lane, rowStart: Math.min(...rows), rowEnd: Math.max(...rows) };
+    });
+  }
+
+  return bands.map((band) => {
+    const inBand = placed.filter((p) =>
+      band.lane < 0 ? true : p.phone.groupIndex === band.lane && p.row >= band.rowStart && p.row <= band.rowEnd,
+    );
+    const rows = band.rowEnd - band.rowStart + 1;
+    const taken = new Set(inBand.map((p) => `${p.row - band.rowStart}:${p.col}`));
+    const empties: Array<{ row: number; col: number }> = [];
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) if (!taken.has(`${r}:${c}`)) empties.push({ row: r, col: c });
+    }
+    const nums = inBand.map((p) => p.phone.displayNumber);
+    return {
+      lane: band.lane,
+      rowStart: band.rowStart,
+      rows,
+      cells: inBand.map((p) => ({ phone: p.phone, row: p.row - band.rowStart, col: p.col })),
+      empties,
+      range: nums.length > 0 ? { from: Math.min(...nums), to: Math.max(...nums) } : null,
+    };
+  });
+}
+
+/**
+ * The fixed (non-cell) length along each axis of a drawn lane grid, as a CSS
+ * length, so cells can be sized as (space − fixed) / count. Head-to-head
+ * blocks add their padding (--bpad) and the gaps between blocks (--bgap)
+ * instead of a plain row gap (--gap).
+ */
+export function laneGridFixed(blocks: ReadonlyArray<{ rows: number; lane: number }>, cols: number): { v: string; h: string } {
+  const banded = blocks.length > 0 && blocks[0].lane >= 0;
+  const rows = blocks.reduce((s, b) => s + b.rows, 0);
+  const n = blocks.length;
+  if (!banded) {
+    return {
+      v: `calc(${Math.max(0, rows - 1)} * var(--gap))`,
+      h: `calc(${Math.max(0, cols - 1)} * var(--gap))`,
+    };
+  }
+  return {
+    v: `calc(${Math.max(0, rows - n)} * var(--gap) + ${n * 2} * var(--bpad) + ${Math.max(0, n - 1)} * var(--bgap))`,
+    h: `calc(${Math.max(0, cols - 1)} * var(--gap) + 2 * var(--bpad))`,
+  };
+}

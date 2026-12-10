@@ -654,7 +654,9 @@ describe("GX-02: display round-state sync", () => {
     game._setRoundSync("gif_selection_start", { gifs: [], durationMs: 1000, serverTimestamp: 0 });
     game.sendRoundStateSync(tv);
     expect(sentOf(tv, "gif_selection_start")).toHaveLength(1);
-    expect(sentOf(tv, "gif_selection_update")).toEqual([{ submitted: 1, total: 3 }]);
+    expect(sentOf(tv, "gif_selection_update")).toEqual([
+      { submitted: 1, total: 3, taken: ["https://example.com/p1.gif"] },
+    ]);
     expect(sentOf(tv, "gif_selection_confirmed")).toHaveLength(0);
 
     tv.send.mockClear();
@@ -1294,7 +1296,9 @@ describe("Stock clips: playable with no GIF service", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 1_050));
     game.handleInput(p1, { action: "search_gifs", query: "submarine" });
-    await flushAsyncWork();
+    // The throttle reads Date.now(), the sleep a monotonic timer: if the wall
+    // clock lags, the search is held back a few ms, so wait for its answer.
+    await vi.waitFor(() => expect(sentOf(p1, "gif_search_results")).toHaveLength(2), { timeout: 2_000 });
     const miss = sentOf(p1, "gif_search_results")[1];
     expect(miss.fallback).toBe(true);
     expect(STOCK_CLIPS.find((c) => c.id === miss.gifs[0].url)?.category).toBe("yells");
@@ -1409,5 +1413,314 @@ describe("Pacing follows the room", () => {
     room.state.players.get("p3").isConnected = false;
     room.state.players.get("p3").disconnectedAt = 1; // long gone
     expect(game._turnInfo(0).upNext).not.toContain("Casey");
+  });
+});
+
+describe("Rounds: the game plays the rounds the host picks", () => {
+  /** Play one whole stock-clip round; `winnerId` gets everyone else's vote. */
+  async function playStockRound(
+    game: any,
+    room: ReturnType<typeof createRoomStub>,
+    round: number,
+    opts: { winnerId?: string; category?: string } = {},
+  ) {
+    room.state.currentRound = round;
+    const roundPromise = game.runRound(round);
+    const session = game.session;
+    const categoryStart = game.roundSync.payload;
+    const category =
+      opts.category ??
+      categoryStart.categories.find((c: { id: string; played: boolean }) => !c.played && c.id !== "any").id;
+    game.handleInput(getClient(room, session.categoryChooserId), { action: "select_category", category });
+    await advanceUntil(() => session.stage === "gif_selection");
+    const clipStart = game.roundSync.payload;
+
+    const ids = [...room.state.players.keys()] as string[];
+    ids.forEach((id, i) => {
+      game.handleInput(getClient(room, id), { action: "select_gif", gifUrl: clipStart.gifs[i].url });
+    });
+    await advanceUntil(() => session.stage === "recording");
+    for (let turn = 0; turn < session.recordingOrder.length; turn++) {
+      await advanceUntil(
+        () => game.roundSync?.type === "recording_turn" && game.roundSync.payload.playerId === session.recordingOrder[turn],
+      );
+      game.handleInput(getClient(room, session.recordingOrder[turn]), {
+        action: "submit_recording",
+        audioBase64: WEBM_CLIP_BASE64,
+        durationSecs: 1,
+        mimeType: "audio/webm",
+      });
+    }
+    await advanceUntil(() => session.stage === "voting");
+    const winnerId = opts.winnerId ?? ids[0];
+    const runnerUp = ids.find((id) => id !== winnerId)!;
+    for (const id of ids) {
+      game.handleInput(getClient(room, id), { action: "vote", targetId: id === winnerId ? runnerUp : winnerId });
+    }
+    await advanceUntil(() => game.roundSync?.type === "round_result");
+    const result = game.roundSync.payload;
+    return { roundPromise, session, categoryStart, clipStart, result, picks: [...session.selections.values()].map((s: { gifUrl: string }) => s.gifUrl) };
+  }
+
+  async function withoutKlipy<T>(fn: () => Promise<T>): Promise<T> {
+    const savedKey = process.env.KLIPY_API_KEY;
+    delete process.env.KLIPY_API_KEY;
+    try {
+      return await fn();
+    } finally {
+      if (savedKey === undefined) delete process.env.KLIPY_API_KEY;
+      else process.env.KLIPY_API_KEY = savedKey;
+    }
+  }
+
+  it("offers 1–5 rounds and clamps anything else", () => {
+    const statics = AudioOverlayGame as unknown as { maxRounds: number; minRounds: number; defaultRoundCount: number };
+    expect([statics.minRounds, statics.defaultRoundCount, statics.maxRounds]).toEqual([1, 1, 5]);
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    room.state.gameConfig.roundCount = 9;
+    expect(game.totalRounds()).toBe(5);
+    room.state.gameConfig.roundCount = 0;
+    expect(game.totalRounds()).toBe(1);
+    room.state.gameConfig.roundCount = 3;
+    expect(game.totalRounds()).toBe(3);
+  });
+
+  it("plays three rounds: new chooser and category, fresh clips, scores that add up, final standings", async () => {
+    vi.useFakeTimers();
+    await withoutKlipy(async () => {
+      const room = createRoomStub(["p1", "p2", "p3"]);
+      room.state.gameConfig.roundCount = 3;
+      addTv(room);
+      const game = new AudioOverlayGame(room) as any;
+      await game.onLoad();
+
+      const choosers: string[] = [];
+      const categories: string[] = [];
+      const clips: string[] = [];
+      const results: any[] = [];
+      for (const round of [1, 2, 3]) {
+        const { roundPromise, session, categoryStart, clipStart, result, picks } = await playStockRound(game, room, round, {
+          winnerId: round === 2 ? "p2" : "p1",
+        });
+        expect(categoryStart).toMatchObject({ round, totalRounds: 3, practice: false });
+        // Categories from earlier rounds are spent; "Anything Goes" never is.
+        const played = categoryStart.categories.filter((c: { played: boolean }) => c.played).map((c: { id: string }) => c.id);
+        expect(played).toEqual(categories);
+        expect(categoryStart.categories.find((c: { id: string }) => c.id === "any").played).toBe(false);
+        expect(clipStart).toMatchObject({ round, totalRounds: 3, recycled: false, taken: [] });
+        // Not one clip offered this round was dubbed in an earlier round.
+        expect(clipStart.gifs.some((g: { url: string }) => clips.includes(g.url))).toBe(false);
+        choosers.push(session.categoryChooserId);
+        categories.push(session.chosenCategory);
+        clips.push(...picks);
+        results.push(result);
+
+        if (round < 3) {
+          expect(result.finalRound).toBe(false);
+          await vi.advanceTimersByTimeAsync(12_500);
+          await roundPromise;
+          expect(game.roundSync.type).toBe("round_result"); // no final standings yet
+        } else {
+          expect(result.finalRound).toBe(true);
+          await advanceUntil(() => game.roundSync?.type === "game_final");
+          await vi.advanceTimersByTimeAsync(10_500);
+          await roundPromise;
+        }
+        game.scoreRound(round); // BaseGame banks the round after runRound
+      }
+
+      // Everyone chose once; three different categories; nine different clips.
+      expect(new Set(choosers)).toEqual(new Set(["p1", "p2", "p3"]));
+      expect(new Set(categories).size).toBe(3);
+      expect(new Set(clips).size).toBe(9);
+
+      // Round points: winner 25 + 2 × 50 + 100, runner-up 25 + 50, third 25.
+      expect(results[0].scores).toEqual({ p1: 225, p2: 75, p3: 25 });
+      expect(results[0].totals).toEqual({ p1: 225, p2: 75, p3: 25 });
+      expect(results[1].totals).toEqual({ p1: 300, p2: 300, p3: 50 });
+      expect(results[1].standings.map((r: { playerId: string; rank: number }) => [r.playerId, r.rank])).toEqual([
+        ["p2", 1], // tied on 300, but took more this round
+        ["p1", 1],
+        ["p3", 3],
+      ]);
+      expect(results[2].totals).toEqual({ p1: 525, p2: 375, p3: 75 });
+      expect(results[2].standings[0]).toMatchObject({ playerId: "p1", playerName: "Alex", roundPoints: 225, total: 525, rank: 1 });
+      expect(room.state.players.get("p1").score).toBe(525);
+
+      const final = game.roundSync.payload;
+      expect(final.totalRounds).toBe(3);
+      expect(final.champions).toEqual(["p1"]);
+      expect(final.standings.map((r: { playerId: string; total: number; roundsWon: number }) => [r.playerId, r.total, r.roundsWon])).toEqual([
+        ["p1", 525, 2],
+        ["p2", 375, 1],
+        ["p3", 75, 0],
+      ]);
+      expect(final.history.map((h: { round: number; winnerIds: string[]; votes: number }) => [h.round, h.winnerIds, h.votes])).toEqual([
+        [1, ["p1"], 2],
+        [2, ["p2"], 2],
+        [3, ["p1"], 2],
+      ]);
+      expect(final.history.map((h: { category: { id: string } }) => h.category.id)).toEqual(categories);
+      expect(final.history.every((h: { gifUrl: string }) => clips.includes(h.gifUrl))).toBe(true);
+      game.teardown();
+    });
+  });
+
+  it("a single-round game ends on its results; the practice round neither scores nor counts", async () => {
+    vi.useFakeTimers();
+    await withoutKlipy(async () => {
+      const room = createRoomStub(["p1", "p2"]);
+      room.state.gameConfig.roundCount = 1;
+      const game = new AudioOverlayGame(room) as any;
+      await game.onLoad();
+
+      room.state.isPracticeRound = true;
+      const practice = await playStockRound(game, room, 1);
+      expect(practice.categoryStart).toMatchObject({ round: 0, practice: true });
+      expect(practice.result).toMatchObject({ round: 0, practice: true, finalRound: false });
+      expect(practice.result.totals).toEqual({ p1: 0, p2: 0 });
+      await vi.advanceTimersByTimeAsync(12_500);
+      await practice.roundPromise;
+      expect(game.roundHistory).toEqual([]);
+
+      room.state.isPracticeRound = false;
+      const scored = await playStockRound(game, room, 1);
+      // Practice clips and its category are spent too: every round is fresh.
+      expect(scored.clipStart.gifs.some((g: { url: string }) => practice.picks.includes(g.url))).toBe(false);
+      expect(scored.categoryStart.categories.find((c: { id: string }) => c.id === practice.session.chosenCategory))
+        .toMatchObject({ played: true, playedRound: 0 });
+      expect(scored.session.categoryChooserId).not.toBe(practice.session.categoryChooserId);
+      expect(scored.result).toMatchObject({ round: 1, totalRounds: 1, finalRound: true });
+      await vi.advanceTimersByTimeAsync(12_500);
+      await scored.roundPromise;
+      // One round: its results are the final word, no separate final screen.
+      expect(game.roundSync.type).toBe("round_result");
+      game.teardown();
+    });
+  });
+
+  it("won't take a category played earlier in the game, and auto-picks an unplayed one", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.gifSearch = vi.fn(async () => ({ ok: false, gifs: [], unavailable: true }));
+    game.playedCategories = new Map([["animals", 1], ["dance", 2], ["sports", 3], ["yells", 4], ["vehicles", 5]]);
+
+    void game.runRound(1);
+    const session = game.session;
+    const chooser = getClient(room, session.categoryChooserId);
+    game.handleInput(chooser, { action: "select_category", category: "animals" });
+    expect(session.chosenCategory).toBeNull();
+    // Nobody picks: the one themed category left is chosen.
+    await advanceUntil(() => session.stage === "gif_selection");
+    expect(session.chosenCategory).toBe("evil_laughs");
+    game.teardown();
+
+    // With every themed category spent, "Anything Goes" is still there.
+    const game2 = new AudioOverlayGame(room) as any;
+    game2.playedCategories = new Map(["animals", "dance", "sports", "yells", "vehicles", "evil_laughs"].map((id, i) => [id, i]));
+    void game2.runRound(1);
+    game2.handleInput(getClient(room, game2.session.categoryChooserId), { action: "select_category", category: "any" });
+    expect(game2.session.chosenCategory).toBe("any");
+    game2.teardown();
+  });
+
+  it("gives each clip to one player per round", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({ stage: "gif_selection" });
+    game._registerAllowedGifs(game.session, TEST_GIFS);
+    const [p1, p2] = [getClient(room, "p1"), getClient(room, "p2")];
+
+    game.handleInput(p1, { action: "select_gif", gifUrl: TEST_GIFS[0].url });
+    expect(room.broadcast).toHaveBeenLastCalledWith("gif_selection_update", { submitted: 1, total: 3, taken: [TEST_GIFS[0].url] });
+    game.handleInput(p2, { action: "select_gif", gifUrl: TEST_GIFS[0].url });
+    expect(sentOf(p2, "gif_selection_rejected")).toEqual([{ reason: "clip_taken" }]);
+    // Picking it again yourself is fine (a refresh, a double tap).
+    game.handleInput(p1, { action: "select_gif", gifUrl: TEST_GIFS[0].url });
+    expect(sentOf(p1, "gif_selection_rejected")).toEqual([]);
+    // p1 changes their mind: the clip is free again.
+    game.handleInput(p1, { action: "select_gif", gifUrl: TEST_GIFS[1].url });
+    game.handleInput(p2, { action: "select_gif", gifUrl: TEST_GIFS[0].url });
+    expect(game.session.selections.get("p2").gifUrl).toBe(TEST_GIFS[0].url);
+    expect(room.broadcast).toHaveBeenLastCalledWith("gif_selection_update", {
+      submitted: 2,
+      total: 3,
+      taken: [TEST_GIFS[1].url, TEST_GIFS[0].url],
+    });
+
+    // Auto-assign skips held clips.
+    const auto = game._autoPickClip(game.session, [TEST_GIFS[0].url, TEST_GIFS[1].url], TEST_GIFS.map((g) => g.url));
+    expect(auto).toBe(TEST_GIFS[2].url);
+  });
+
+  it("never offers a GIF dubbed in an earlier round", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.gifServiceConfigured = () => true;
+    game.gifSearch = vi.fn(async () => ({ ok: true, gifs: TEST_GIFS }));
+    game.usedClips = new Map([[TEST_GIFS[0].url, 1]]);
+
+    void game.runRound(2);
+    const session = game.session;
+    game.handleInput(getClient(room, session.categoryChooserId), { action: "select_category", category: "dance" });
+    await advanceUntil(() => session.stage === "gif_selection");
+    expect(game.roundSync.payload.gifs.map((g: { url: string }) => g.url)).toEqual([TEST_GIFS[1].url, TEST_GIFS[2].url]);
+
+    // A search that turns it up again leaves it out, and it can't be picked.
+    await vi.advanceTimersByTimeAsync(1_100);
+    const p1 = getClient(room, "p1");
+    game.handleInput(p1, { action: "search_gifs", query: "party" });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(sentOf(p1, "gif_search_results").at(-1).gifs.map((g: { url: string }) => g.url)).toEqual([TEST_GIFS[1].url, TEST_GIFS[2].url]);
+    game.handleInput(p1, { action: "select_gif", gifUrl: TEST_GIFS[0].url });
+    expect(sentOf(p1, "gif_selection_rejected")).toEqual([{ reason: "unknown_gif" }]);
+    game.teardown();
+  });
+
+  it("tops the stock clips up with the oldest used ones only when fresh ones run out", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new AudioOverlayGame(room) as any;
+    const ids = STOCK_CLIPS.map((clip) => clip.id);
+    // 16 of 18 used: the first six in round 1, the rest in round 2.
+    game.usedClips = new Map(ids.slice(0, 16).map((id, i) => [id, i < 6 ? 1 : 2]));
+    const { gifs, recycled } = game._stockPool("dance", 3);
+    const urls = gifs.map((g: { url: string }) => g.url);
+    expect(recycled).toBe(true);
+    // Both fresh clips first, then three (3 pickers + 2 spare = 5) from round 1.
+    expect(urls.slice(0, 2).sort()).toEqual(ids.slice(16).sort());
+    expect(urls).toHaveLength(5);
+    expect(urls.slice(2).every((url: string) => game.usedClips.get(url) === 1)).toBe(true);
+
+    // Plenty left: fresh clips only.
+    game.usedClips = new Map(ids.slice(0, 6).map((id) => [id, 1]));
+    const roomy = game._stockPool("dance", 3);
+    expect(roomy.recycled).toBe(false);
+    expect(roomy.gifs).toHaveLength(12);
+  });
+
+  it("rotates the chooser so everyone picks a category before anyone repeats", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new AudioOverlayGame(room) as any;
+    const players = [...room.state.players.values()];
+    const rng = () => 0;
+    const picked = [1, 2, 3, 4].map(() => game._pickChooser(players, rng).id);
+    expect(new Set(picked.slice(0, 3))).toEqual(new Set(["p1", "p2", "p3"]));
+    expect(picked[3]).toBe("p1"); // a new lap
+  });
+
+  it("keeps a refreshed player's game totals, chooser turn and round wins", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.gameTotals = new Map([["p1", 225], ["p2", 75]]);
+    game.pastChoosers = ["p1"];
+    game.roundHistory = [{ round: 1, category: { id: "dance", name: "Dance", icon: "music" }, winnerIds: ["p1"], winnerNames: ["Alex"], gifUrl: null, gifLabel: null, entryNumber: 1, votes: 1 }];
+    migratePlayer(room, "p1", "p1b");
+    game.onPlayerReconnected("p1", "p1b", getClient(room, "p1b"));
+    expect([...game.gameTotals.entries()]).toEqual([["p2", 75], ["p1b", 225]]);
+    expect(game.pastChoosers).toEqual(["p1b"]);
+    expect(game.roundHistory[0].winnerIds).toEqual(["p1b"]);
   });
 });

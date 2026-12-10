@@ -6,6 +6,12 @@
    *
    * Everything is sized in vh / vw so it fits 1280×720 (and 4:3 sets)
    * without scrolling.
+   *
+   * The grid is drawn lane-aware: head-to-head, every racer's lane is its
+   * own boxed band of whole rows (tagged with its phone numbers, then with
+   * the racer racing in it), and each phone sits at its real floor spot.
+   * Sounds (gridTapFx, this TV's own switch in the corner): 3·2·1·GO beeps
+   * and a chime as each prize lands.
    */
   import { onDestroy, onMount } from "svelte";
   import type { Room } from "colyseus.js";
@@ -23,11 +29,21 @@
     formatLaneRange,
     formatSeconds,
     groupAwards,
+    laneBlocks,
+    laneGridFixed,
     laneRange,
     ordinal,
     type GridCategoryWinner,
+    type GridLayoutInfo,
     type GridPlacement,
   } from "../shared/gridTapColors";
+  import {
+    gridSoundEnabled,
+    installGridAudioUnlock,
+    playCountBeep,
+    playPrizeChime,
+    setGridSoundEnabled,
+  } from "../shared/gridTapFx";
 
   export let room: Room;
   export let state: RoomState;
@@ -49,10 +65,15 @@
     displayNumber: number;
     color: string;
     groupIndex: number;
+    /** Floor spot (lane-aware grid); missing = reading order. */
+    row?: number;
+    col?: number;
     lit: boolean;
     litColor: string;
     /** Bumped on each landed tap: replays the cell's ripple. */
     ripple: number;
+    /** Bumped when this unlit phone was slapped mid-run (grid_miss). */
+    miss: number;
   }
 
   interface Lane {
@@ -65,6 +86,8 @@
   interface Racer {
     playerId: string;
     playerName: string;
+    /** The lane (block of phones) this racer chases lights in, head-to-head. */
+    lane: number;
     color: string | null;
     tapCount: number;
     totalTaps: number;
@@ -91,7 +114,7 @@
   let subPhase: SubPhase = "setup";
   let phones: PhoneDisplay[] = [];
   let totalTaps = 10;
-  let gridLayout = { cols: 2, rows: 1 };
+  let gridLayout: GridLayoutInfo = { cols: 2, rows: 1 };
   let currentRound = 0;
   /** Racers per turn: 1 = solo, 2/4 = head-to-head lanes (G10-1). */
   let concurrentPlayers = 1;
@@ -118,6 +141,15 @@
   let ticker: ReturnType<typeof setInterval> | null = null;
   let innerHeight = 720;
 
+  /** This TV's sound switch (local only, never sent). */
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  /** 3·2·1·GO beeps for the current group. */
+  let beepTimers: ReturnType<typeof setTimeout>[] = [];
+  /** Prize chimes, once per awards screen (a resync doesn't replay them). */
+  let chimeTimers: ReturnType<typeof setTimeout>[] = [];
+  let chimedFor = "";
+
   const LEADERBOARD_ROWS = 8;
   const PLACEMENTS_SHOWN = 8;
   const GO_SHOW_MS = 800;
@@ -133,6 +165,9 @@
   $: showStartCount = subPhase === "playing" && startLeftMs > 0;
   $: showGo = subPhase === "playing" && startLeftMs <= 0 && startLeftMs > -GO_SHOW_MS;
   $: headToHead = concurrentPlayers > 1;
+  $: blocks = laneBlocks(phones, gridLayout, headToHead);
+  $: gridRows = blocks.reduce((sum, b) => sum + b.rows, 0) || rows;
+  $: fixed = laneGridFixed(blocks, cols);
   $: awards = groupAwards(categoryWinners);
   $: anyAwardWinner = categoryWinners.length > 0;
   $: placementsShown = placements.slice(0, PLACEMENTS_SHOWN);
@@ -161,6 +196,41 @@
     return range ? range.charAt(0).toUpperCase() + range.slice(1) : "";
   }
 
+  function rangeLabel(range: { from: number; to: number } | null): string {
+    const text = formatLaneRange(range);
+    return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
+  }
+
+  function racerInLane(lane: number): Racer | undefined {
+    return racers.find((r) => r.lane === lane);
+  }
+
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setGridSoundEnabled(soundOn);
+  }
+
+  function clearBeeps(): void {
+    for (const t of beepTimers) clearTimeout(t);
+    beepTimers = [];
+  }
+
+  /** 3 · 2 · 1 · GO, in step with the overlay (only beats still ahead). */
+  function scheduleBeeps(go: number): void {
+    clearBeeps();
+    const t = Date.now();
+    for (const k of [3, 2, 1, 0]) {
+      const delay = go - k * 1000 - t;
+      if (delay < -150) continue;
+      beepTimers.push(setTimeout(() => playCountBeep(k === 0), Math.max(0, delay)));
+    }
+  }
+
+  function clearChimes(): void {
+    for (const t of chimeTimers) clearTimeout(t);
+    chimeTimers = [];
+  }
+
   function dotSlots(res: GroupResult): Array<number | null> {
     const times = res.tapTimesMs ?? [];
     return Array.from({ length: Math.max(totalTaps, times.length) }, (_, i) => times[i] ?? null);
@@ -172,10 +242,12 @@
       displayNumber: number;
       color: string;
       groupIndex: number;
+      row?: number;
+      col?: number;
     }>;
     totalTaps: number;
     concurrentPlayers?: number;
-    gridLayout?: { cols: number; rows: number };
+    gridLayout?: GridLayoutInfo;
   }) {
     concurrentPlayers = data.concurrentPlayers ?? 1;
     phones = data.phoneAssignments.map((assignment) => ({
@@ -183,6 +255,7 @@
       lit: false,
       litColor: assignment.color,
       ripple: 0,
+      miss: 0,
     }));
     totalTaps = data.totalTaps;
     if (data.gridLayout) gridLayout = data.gridLayout;
@@ -215,7 +288,7 @@
     playerNames: string[];
     lanes?: Lane[];
     readyDurationMs: number;
-    gridLayout?: { cols: number; rows: number };
+    gridLayout?: GridLayoutInfo;
   }) {
     announceLanes = data.lanes ?? data.playerIds.map((playerId, i) => ({
       playerId,
@@ -244,13 +317,24 @@
     racers = data.playerIds.map((playerId, index) => ({
       playerId,
       playerName: data.playerNames[index] ?? "",
+      lane: data.lanes?.find((lane) => lane.playerId === playerId)?.lane ?? index,
       color: data.lanes?.find((lane) => lane.playerId === playerId)?.color ?? null,
       tapCount: 0,
       totalTaps,
       lastTapTimeMs: 0,
       completed: false,
     }));
+    // A new run: old ripples / miss marks must not replay when the grid remounts.
+    phones = phones.map((phone) => ({ ...phone, ripple: 0, miss: 0 }));
     subPhase = "playing";
+    // Only a run that hasn't started yet (a mid-run resync sends startsInMs: 0).
+    if ((data.startsInMs ?? 0) > 0) scheduleBeeps(goAt);
+  }
+
+  /** A slapped phone nobody was chasing: mark the cell (display only). */
+  function onMiss(data: { phoneIndex: number }) {
+    if (subPhase !== "playing") return;
+    phones = phones.map((phone, index) => (index === data.phoneIndex ? { ...phone, miss: phone.miss + 1 } : phone));
   }
 
   function onPhoneState(data: { phoneIndex: number; color: string; lit: boolean; tapped?: boolean }) {
@@ -322,6 +406,15 @@
     categoryWinners = data.categoryWinners ?? [];
     placements = data.placements ?? [];
     subPhase = "round_scores";
+    // A chime as each prize card lands (they flip in 250 ms apart).
+    const key = `${currentRound}:${isPractice}`;
+    if (chimedFor !== key) {
+      chimedFor = key;
+      clearChimes();
+      groupAwards(categoryWinners).forEach((award, i) => {
+        if (award.winners.length > 0) chimeTimers.push(setTimeout(playPrizeChime, 380 + i * 250));
+      });
+    }
   }
 
   function onMusic(data: { action: string }) {
@@ -341,12 +434,18 @@
       room.onMessage("grid_music", onMusic),
       room.onMessage("grid_player_announce", onPlayerAnnounce),
       room.onMessage("grid_waiting_for_admin", onWaitingForAdmin),
+      room.onMessage("grid_miss", onMiss),
     ];
     ticker = setInterval(() => (now = Date.now()), 100);
+    soundOn = gridSoundEnabled();
+    removeAudioUnlock = installGridAudioUnlock();
   });
 
   onDestroy(() => {
     if (ticker) clearInterval(ticker);
+    clearBeeps();
+    clearChimes();
+    removeAudioUnlock?.();
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
@@ -373,15 +472,35 @@
     <!-- ── Main view (P5: sized from the viewport) ──────────────────── -->
     <section class="tv-main">
       {#if subPhase === "setup" || subPhase === "waiting_admin" || subPhase === "white"}
+        <!-- Lane-aware: each phone at its floor spot; head-to-head, each lane
+             is a boxed band of whole rows tagged with its phone numbers. -->
         <div
-          class="place-grid"
+          class="lane-grid place-grid"
+          class:banded={headToHead}
           class:white={subPhase === "white"}
-          style="--cols: {cols}; --rows: {rows}"
+          style="--cols: {cols}; --rows: {gridRows}; --vfix: {fixed.v}; --hfix: {fixed.h}"
           data-testid="grid-tv-placement"
         >
-          {#each phones as phone, i (phone.displayNumber)}
-            <div class="place-cell" style="--c: {phone.color}; animation-delay: {i * 40}ms">
-              <span>{phone.displayNumber}</span>
+          {#each blocks as b (b.lane)}
+            <div class="band" style="--c: {b.cells[0]?.phone.color ?? 'var(--game-accent)'}" data-testid="grid-tv-lane" data-lane={b.lane}>
+              {#if b.lane >= 0 && b.range}
+                <span class="band-tag"><span class="lane-dot"></span>{rangeLabel(b.range)}</span>
+              {/if}
+              <div class="band-cells" style="--band-rows: {b.rows}">
+                {#each b.cells as cell (cell.phone.displayNumber)}
+                  <div
+                    class="place-cell"
+                    style="grid-row: {cell.row + 1}; grid-column: {cell.col + 1}; --c: {cell.phone.color}; animation-delay: {(cell.phone.displayNumber - 1) * 40}ms"
+                  >
+                    <span>{cell.phone.displayNumber}</span>
+                  </div>
+                {/each}
+                {#if subPhase !== "white"}
+                  {#each b.empties as e (`${e.row}:${e.col}`)}
+                    <div class="place-empty" style="grid-row: {e.row + 1}; grid-column: {e.col + 1}" aria-hidden="true"></div>
+                  {/each}
+                {/if}
+              </div>
             </div>
           {/each}
         </div>
@@ -408,24 +527,67 @@
         </div>
 
       {:else if subPhase === "playing"}
-        <div class="play-grid" style="--cols: {cols}; --rows: {rows}" data-testid="grid-tv-play">
-          {#each phones as phone (phone.displayNumber)}
-            <div class="cell" class:lit={phone.lit} style="--c: {phone.color}; --lit: {phone.litColor}">
-              <span class="fill"></span>
-              {#if phone.ripple > 0}
-                {#key phone.ripple}
-                  <span class="ripple"></span>
-                {/key}
+        <div
+          class="lane-grid play-grid"
+          class:banded={headToHead}
+          style="--cols: {cols}; --rows: {gridRows}; --vfix: {fixed.v}; --hfix: {fixed.h}"
+          data-testid="grid-tv-play"
+        >
+          {#each blocks as b (b.lane)}
+            {@const racer = b.lane >= 0 ? racerInLane(b.lane) : undefined}
+            <div
+              class="band"
+              class:idle={b.lane >= 0 && !racer}
+              style="--c: {racer?.color ?? b.cells[0]?.phone.color ?? 'var(--game-accent)'}"
+              data-testid="grid-tv-lane"
+              data-lane={b.lane}
+            >
+              {#if b.lane >= 0}
+                <span class="band-tag">
+                  {#if racer}
+                    <PlayerIcon player={state.players.get(racer.playerId)} size={Math.round(vh * 2.2)} />
+                    <span class="band-name">{racer.playerName}</span>
+                  {:else}
+                    <span class="lane-dot"></span>{rangeLabel(b.range)}
+                  {/if}
+                </span>
               {/if}
-              <span class="num">{phone.displayNumber}</span>
+              <div class="band-cells" style="--band-rows: {b.rows}">
+                {#each b.cells as cell (cell.phone.displayNumber)}
+                  {@const phone = cell.phone}
+                  <div
+                    class="cell"
+                    class:lit={phone.lit}
+                    style="grid-row: {cell.row + 1}; grid-column: {cell.col + 1}; --c: {phone.color}; --lit: {phone.litColor}"
+                    data-testid="grid-tv-cell"
+                    data-phone={phone.displayNumber}
+                  >
+                    <span class="fill"></span>
+                    {#if phone.ripple > 0}
+                      {#key phone.ripple}
+                        <span class="ripple"></span>
+                      {/key}
+                    {/if}
+                    <span class="num">{phone.displayNumber}</span>
+                    {#if phone.miss > 0}
+                      {#key phone.miss}
+                        <span class="miss" data-testid="grid-tv-miss"><Icon name="close" size="60%" /></span>
+                      {/key}
+                    {/if}
+                  </div>
+                {/each}
+              </div>
             </div>
           {/each}
         </div>
         {#if showStartCount}
           <div class="start-overlay" aria-live="polite" data-testid="grid-tv-countdown">
-            {#key startCount}
-              <span class="start-num">{startCount}</span>
-            {/key}
+            <!-- A solid disc, so the digit never reads together with a lane number behind it. -->
+            <span class="start-badge">
+              {#key startCount}
+                <span class="start-num">{startCount}</span>
+              {/key}
+            </span>
           </div>
         {:else if showGo}
           <div class="start-overlay" data-testid="grid-tv-go">
@@ -587,6 +749,20 @@
       {/if}
     </aside>
   </div>
+
+  <!-- This TV's sound switch: local only (never sent), tucked in the corner. -->
+  <button
+    type="button"
+    class="tv-sound"
+    aria-pressed={soundOn}
+    aria-label={soundOn ? "Sound on (click to mute)" : "Sound off (click to unmute)"}
+    title={soundOn ? "Sound on" : "Sound off"}
+    on:click={toggleSound}
+    data-testid="grid-tv-sound"
+    data-sound={soundOn ? "on" : "off"}
+  >
+    <Icon name={soundOn ? "speaker" : "speaker-off"} size="60%" />
+  </button>
 </div>
 
 <style>
@@ -641,12 +817,66 @@
   }
   .tv-side .eyebrow { font-size: clamp(0.7rem, 1.8vh, 1.05rem); }
 
+  /* ── Lane-aware grid: one block per lane (head-to-head, a boxed band of
+        whole rows), every phone at its floor spot. Cells are sized from
+        the viewport minus the fixed gaps/padding (--vfix / --hfix). ─────── */
+  .lane-grid {
+    --bpad: 1.2vh;
+    --bgap: 2vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--bgap);
+  }
+  .band { position: relative; border-radius: 2vh; }
+  .lane-grid.banded .band {
+    padding: var(--bpad);
+    background: color-mix(in srgb, var(--c) 9%, transparent);
+    box-shadow: inset 0 0 0 0.3vh color-mix(in srgb, var(--c) 60%, transparent);
+  }
+  .lane-grid.banded .band.idle { opacity: 0.55; }
+  .band-cells {
+    display: grid;
+    grid-template-columns: repeat(var(--cols), var(--cell));
+    grid-template-rows: repeat(var(--band-rows), auto);
+    gap: var(--gap);
+  }
+  /* The lane's tag sits on its top edge, like a label on a box. */
+  .band-tag {
+    position: absolute;
+    top: 0;
+    left: 1.2vw;
+    z-index: 3;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45em;
+    max-width: calc(100% - 2.4vw);
+    padding: 0.15vh 0.8vw;
+    border-radius: 9999px;
+    font-size: clamp(0.65rem, 1.6vh, 0.95rem);
+    font-weight: 800;
+    line-height: 1.25;
+    white-space: nowrap;
+    color: var(--text-secondary);
+    background: var(--bg-base);
+    box-shadow: inset 0 0 0 0.25vh color-mix(in srgb, var(--c) 60%, transparent);
+    transform: translateY(-50%);
+  }
+  .band-tag .lane-dot { width: 0.9em; height: 0.9em; flex: none; }
+  .band-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-primary); }
+
   /* ── Placement / grid-check grid: 3:4 phone-shaped cells (P5) ────── */
   .place-grid {
-    --w: min(calc((76vh - (var(--rows) - 1) * var(--gap)) / var(--rows) * 0.75), calc((62vw - (var(--cols) - 1) * var(--gap)) / var(--cols)), 32vh);
-    display: grid;
-    grid-template-columns: repeat(var(--cols), var(--w));
-    gap: var(--gap);
+    --w: min(calc((76vh - var(--vfix)) / var(--rows) * 0.75), calc((62vw - var(--hfix)) / var(--cols)), 32vh);
+    --cell: var(--w);
+  }
+  /* A spot with no phone (a lane's last row can end early): leave it empty. */
+  .place-empty {
+    width: var(--w);
+    height: calc(var(--w) * 4 / 3);
+    border-radius: calc(var(--w) * 0.14);
+    border: 0.3vh dashed var(--border-default);
+    opacity: 0.7;
   }
   .place-cell {
     display: grid;
@@ -696,10 +926,8 @@
 
   /* ── Play grid: square cells sized from the viewport (P5, §4.3) ──── */
   .play-grid {
-    --s: min(calc((72vh - (var(--rows) - 1) * var(--gap)) / var(--rows)), calc((60vw - (var(--cols) - 1) * var(--gap)) / var(--cols)), 30vh);
-    display: grid;
-    grid-template-columns: repeat(var(--cols), var(--s));
-    gap: var(--gap);
+    --s: min(calc((72vh - var(--vfix)) / var(--rows)), calc((60vw - var(--hfix)) / var(--cols)), 30vh);
+    --cell: var(--s);
   }
   .cell {
     position: relative;
@@ -742,6 +970,24 @@
     color: color-mix(in srgb, var(--c) 65%, var(--text-primary));
   }
   .cell.lit .num { color: var(--gtc-ink); }
+  /* A slapped phone nobody was chasing (the wrong cell). */
+  .miss {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+    animation: miss-pop 700ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+  }
+  @keyframes miss-pop {
+    0% { transform: scale(0.4) rotate(-12deg); opacity: 0; }
+    20% { transform: scale(1.1) rotate(6deg); opacity: 1; }
+    35% { transform: translateX(-6%) rotate(-4deg); }
+    50% { transform: translateX(6%) rotate(3deg); }
+    65% { transform: none; opacity: 1; }
+    100% { transform: scale(0.9); opacity: 0; }
+  }
   .ripple {
     position: absolute;
     inset: 0;
@@ -761,6 +1007,17 @@
     pointer-events: none;
     background: color-mix(in srgb, var(--bg-base) 55%, transparent);
   }
+  .start-badge {
+    display: grid;
+    place-items: center;
+    width: clamp(9rem, 32vh, 22rem);
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: var(--bg-surface);
+    border: 2px solid var(--border-default);
+    box-shadow: var(--shadow-panel), 0 0 6vh var(--accent-glow-strong);
+  }
+  .start-badge .start-num { font-size: clamp(5rem, 22vh, 15rem); }
   .start-num {
     font-family: var(--font-display);
     font-size: clamp(6rem, 34vh, 20rem);
@@ -913,6 +1170,39 @@
     from { transform: scale(0); opacity: 0; }
     to { transform: scale(var(--s)); opacity: 1; }
   }
+  /* This TV's sound switch: bottom-right, quiet until hovered. */
+  .tv-sound {
+    position: absolute;
+    right: max(0.6vw, 6px);
+    bottom: max(0.8vh, 6px);
+    z-index: 45;
+    display: grid;
+    place-items: center;
+    width: clamp(2.25rem, 4.6vh, 3rem);
+    height: clamp(2.25rem, 4.6vh, 3rem);
+    border-radius: 9999px;
+    background: var(--bg-overlay);
+    border: 1px solid var(--border-default);
+    color: var(--text-muted);
+    opacity: 0.55;
+    transition: opacity 160ms ease, transform 120ms ease;
+  }
+  .tv-sound::after { content: ""; position: absolute; inset: -5px; }
+  .tv-sound:hover,
+  .tv-sound:focus-visible { opacity: 1; }
+  .tv-sound:focus-visible { outline: none; box-shadow: var(--ring-focus); }
+  .tv-sound:active { transform: scale(0.94); }
+  .tv-sound[aria-pressed="false"] { opacity: 0.8; }
+
+  /* Reduced motion: the miss mark shows still for a moment, then fades. */
+  @media (prefers-reduced-motion: reduce) {
+    .miss { animation: miss-fade 700ms ease-out both !important; }
+  }
+  @keyframes miss-fade {
+    0%, 60% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+
   @keyframes award-flip {
     from { transform: perspective(900px) rotateY(-75deg) scale(0.92); opacity: 0; }
     to { transform: perspective(900px) rotateY(0) scale(1); opacity: 1; }

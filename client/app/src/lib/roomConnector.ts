@@ -39,9 +39,16 @@ export interface SessionInfo {
 /** Close codes sent by the server (mirrors server/src/rooms/GammaRoom.ts). */
 export const CLOSE_CODE_SESSION_REPLACED = 4008;
 export const CLOSE_CODE_KICKED = 4010;
+/** The room moved to another server (a server is shutting down). */
+export const CLOSE_CODE_ROOM_MOVED = 4012;
 
-/** Why a room connection ended, as seen by the app shell. */
-export type LeaveReason = "kicked" | "replaced" | "dropped";
+/** Why a room connection ended, as seen by the app shell. "moved": the room
+ *  now lives on another server — rejoin it by code, same name and device key. */
+export type LeaveReason = "kicked" | "replaced" | "dropped" | "moved";
+
+/** Shown after following a room that had to end its game to move. */
+export const ROOM_MOVED_INTERRUPTED_MESSAGE =
+  "The game server restarted for maintenance, so that game ended early. Everyone's still here.";
 
 export interface SavedPlayerProfile {
   name: string;
@@ -224,6 +231,12 @@ export function wireRoom(
   // The close code drives the outcome; these just avoid "not registered" noise.
   r.onMessage("kicked", () => {});
   r.onMessage("session_replaced", () => {});
+  // The server is shutting down and has moved this room to another server
+  // (same code, players, host and scores). Follow it right away instead of
+  // waiting for the close. `interrupted`: a game had to end early to move.
+  r.onMessage("room_moved", (payload: { interrupted?: unknown } | undefined) => {
+    callbacks.onLeave(payload?.interrupted === true ? ROOM_MOVED_INTERRUPTED_MESSAGE : "", "moved");
+  });
 
   // CLI-23: transport errors are always followed by onLeave, which decides
   // whether to reconnect; logging here avoids a misleading
@@ -237,6 +250,8 @@ export function wireRoom(
       callbacks.onLeave("You were removed from the room by the host.", "kicked");
     } else if (code === CLOSE_CODE_SESSION_REPLACED) {
       callbacks.onLeave("You're now playing from another tab or device.", "replaced");
+    } else if (code === CLOSE_CODE_ROOM_MOVED) {
+      callbacks.onLeave("", "moved");
     } else {
       callbacks.onLeave("Lost connection to the game server.", "dropped");
     }

@@ -54,19 +54,19 @@
 | registry-32-whackamole | Whack-a-Mole | ❌ | Unimplemented |
 | registry-33-partner-maze | Partner Maze | ❌ | Unimplemented |
 | registry-34-stack-em | Stack 'Em | ❌ | Unimplemented |
-| registry-35-bird-flight | Bird Flight | ❌ | Unimplemented |
+| registry-35-bird-flight | Bird Flight | ✅ | New (see docs/registry/registry-35-bird-flight.md) |
 | registry-36-balance | Balance | ❌ | Unimplemented |
 | registry-37-pizza-parlor | Pizza Parlor | ❌ | Unimplemented |
 | registry-38-a-bad-day | A Bad Day | ❌ | Unimplemented |
 | registry-39-patient-operation | Patient Operation | ❌ | Unimplemented |
 | registry-40-paint-match | Paint Match | ✅ | Diffs — see §2.15 |
-| registry-41-hot-dog-shop | Hot Dog Shop | ❌ | Unimplemented |
+| registry-41-hot-dog-shop | Hot Dog Shop | ✅ | New (see docs/registry/registry-41-hot-dog-shop.md) |
 | registry-42-pump-gas | Pump Gas | ❌ | Unimplemented |
 | registry-43-medical-story | Medical Story | ✅ | Diffs — see §2.16 |
 | registry-44-western-standoff | Western Standoff | ✅ | Diffs — see §2.17 |
 | registry-45-news-broadcast | News Broadcast | ✅ | Diffs — see §2.18 |
 
-**Headline numbers:** 18 games implemented and audited; 27 design docs have **no server plugin**; 2 structural doc gaps (empty `registry-26-phone-stack.md`, `registry-22`↔`26` numbering mismatch); registry index (`docs/registry.md`) and `server/src/games/AGENTS.md` stop at registry-43.
+**Headline numbers:** 20 games implemented (18 audited, plus Bird Flight and Hot Dog Shop built new); 25 design docs have **no server plugin**; 2 structural doc gaps (empty `registry-26-phone-stack.md`, `registry-22`↔`26` numbering mismatch); registry index (`docs/registry.md`) and `server/src/games/AGENTS.md` stop at registry-43.
 
 ---
 
@@ -200,7 +200,7 @@ This game's `docs/registry-14-design.md` describes a **different game** to what 
 4. **Player counts (CRITICAL)** — DOC: 6–20; GameMeta min 6 / max 20; `wordBuildLogic.MAX_PLAYERS = 20`. But the lobby caps at **16** (17–20 impossible) and the server class declares no statics, so a 4-player lobby starts a game that skips every round ("need 6+"). **Resolution:** `minPlayers = 6; maxPlayers = 16` statics (or raise the lobby cap to 20).
 5. **Latent empty-fragment bug** — `selectWord`'s fallback can emit empty fragments when `count >= word.length` — unreachable today only because 16 players → max team 8 → covered by 8-letter words. Reachable the moment maxPlayers is honored or the cap is raised. **Resolution:** re-scope the fallback to words with `len >= count`.
 
-**Resolved 2026-12:** phones no longer see their position; each team's word is judged by the other team (self-confirm only when nobody on the other team is connected; an unjudged claim stands); the reveal is part of the doc; min 6 / max 16 declared; the empty-fragment fallback is fixed; the word list covers 10 rounds + practice at every player count. Item 2 (a single valid arrangement per word) stays open.
+**Resolved 2026-12:** phones no longer see their position; each team's word is judged by the other team (self-confirm only when nobody on the other team is connected; an unjudged claim stands); the reveal is part of the doc; min 6 / max 16 declared; the empty-fragment fallback is fixed; the word list covers 10 rounds + practice at every player count. Item 2 resolved 2026-12: every word lists its hand-checked real rearrangements; each team's list is worked out from its own pieces, shown at the reveal and on the judging card, and a word is never dealt if any team's pieces allow more than 3. Teams are now fixed for the whole game, as the design intended.
 
 ### 2.14 registry-28-wanted-ad
 
@@ -292,7 +292,7 @@ See §2.14 #3. Doc schema says `number|null`; code coerces to string.
 
 ---
 
-## 4. Unimplemented design docs (27) — no server plugin exists
+## 4. Unimplemented design docs (25) — no server plugin exists
 
 These registry entries have a design doc (and in one case nothing at all) but **no `server/src/games/registry-<id>/` plugin**; they are not playable:
 
@@ -319,12 +319,10 @@ These registry entries have a design doc (and in one case nothing at all) but **
 | 32 | Whack-a-Mole | |
 | 33 | Partner Maze | |
 | 34 | Stack 'Em | |
-| 35 | Bird Flight | |
 | 36 | Balance | |
 | 37 | Pizza Parlor | |
 | 38 | A Bad Day | |
 | 39 | Patient Operation | |
-| 41 | Hot Dog Shop | |
 | 42 | Pump Gas | |
 
 ---

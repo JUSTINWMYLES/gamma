@@ -13,9 +13,13 @@
    * Funny Messages:
    *   - Browse: a 4×4 listing grid + an avatar strip with status rings
    *   - Reveal (P5): the ad, "Buyer #n is typing…", then the message as a DM,
-   *     and the seller's reply sticker (authors stay anonymous: E)
+   *     and the seller's reply sticker (authors stay anonymous: E). Players'
+   *     "Ha!" / "Savage" / "Cheap!" reactions float up over the message
+   *     (pooled float layer, anonymous) with a quiet pop, and a running tally
+   *     sits in the thread header
    *   - Voting: an anonymous ballot sized to fit 2–16 entries (G)
-   *   - Results: winners unmasked; ties shown as ties (F)
+   *   - Results: winners unmasked; ties shown as ties (F); the crowd
+   *     favourite (most reactions) gets a badge — cosmetic, no points
    *
    * Everything is sized in vh/clamp so it fits 1280×720 and 4:3 screens
    * without scrolling (A, G); long lists cap with "+N more".
@@ -24,8 +28,8 @@
    *   Classic: item_listing, bid_count_update, reveal_start,
    *            round_result, round_skipped
    *   Funny:   fm_browse_start, fm_deadline, fm_player_status, fm_write_update,
-   *            fm_reveal_entry, fm_voting_start, fm_vote_update,
-   *            fm_result, round_skipped
+   *            fm_reveal_entry, fm_reaction, fm_reaction_sync,
+   *            fm_voting_start, fm_vote_update, fm_result, round_skipped
    *
    * Display-only (GX-02): this component never sends. When the TV joins or
    * refreshes mid-round the server pushes the current phase snapshot
@@ -40,6 +44,8 @@
   import Icon from "../../components/Icon.svelte";
   import IconTile from "../../components/IconTile.svelte";
   import Confetti from "../../components/Confetti.svelte";
+  import LowballReactionFloats from "../shared/LowballReactionFloats.svelte";
+  import { installLowballAudioUnlock, playReactionPop } from "../shared/lowballFx";
   import {
     FM_REVEAL_MESSAGE_AT_MS,
     FM_SELLER_REPLY_AT_MS,
@@ -49,6 +55,7 @@
     bidsShown,
     classicPointsBreakdown,
     classicTimeline,
+    crowdFavouritesOf,
     emojiFor,
     fakeCondition,
     fakeLocation,
@@ -60,9 +67,12 @@
     fakeTimeAgo,
     fakeViews,
     formatPrice,
+    isReactionKind,
     laneCount,
     layoutPriceTags,
+    normaliseFmResults,
     phaseClock,
+    reactionSummary,
     revealRankings,
     sellerReply,
   } from "../shared/lowballMarketplace";
@@ -72,6 +82,8 @@
     ClassicRevealTimeline,
     FmBallotEntry,
     FmItem,
+    FmReactionMsg,
+    FmReactionSyncMsg,
     FmResultEntry,
     FmResults,
     FmRevealMsg,
@@ -194,6 +206,11 @@
   $: fmReplyShown = fmRevealElapsed >= FM_SELLER_REPLY_AT_MS;
   $: fmLongMessage = (fmReveal?.message.length ?? 0) > 110;
 
+  // P5: reactions to the message on screen — floats + a running tally.
+  let fmReactTotal = 0;
+  let tvFloats: LowballReactionFloats | null = null;
+  let removeAudioUnlock: (() => void) | null = null;
+
   let fmBallot: FmBallotEntry[] = [];
   let fmVotingClock: PhaseClock | null = null;
   let fmVotesIn = 0;
@@ -207,6 +224,14 @@
   $: fmWinnerEntries = fmResults ? winnersOf(fmResults) : [];
   $: fmSkipCopy = fmResults && fmResults.votingSkipped ? VOTING_SKIPPED_COPY[fmResults.votingSkipped] : null;
   $: fmListIcon = Math.round(innerHeight * 0.032);
+  /** P5: the most-reacted message(s) — a badge, never points. */
+  $: fmCrowdIds = fmResults?.crowdFavourites ?? [];
+  /** Crowd favourites without a winner card of their own (winner cards carry a corner badge). */
+  $: fmCrowdOnly = fmResults
+    ? crowdFavouritesOf(fmResults).filter((e) => !(fmWinnerEntries.length <= 2 && fmWinnerEntries.some((w) => w.playerId === e.playerId)))
+    : [];
+  /** Beside two winner cards the left column is full: the list badge carries it. */
+  $: fmShowCrowdCard = fmCrowdOnly.length > 0 && fmWinnerEntries.length !== 2;
 
   function winnersOf(r: FmResults): FmResultEntry[] {
     return r.entries.filter((e) => r.winners.includes(e.playerId));
@@ -301,9 +326,23 @@
   }
 
   function onFmRevealEntry(data: FmRevealMsg) {
+    if (subPhase !== "fm_reveal" || fmReveal?.index !== data.index) fmReactTotal = 0;
     subPhase = "fm_reveal";
     fmReveal = data;
     fmRevealClock = phaseClock(data.serverTimestamp, data.durationMs ?? 9_500);
+  }
+
+  /** P5: float one reaction over the message (dropped when the pool is full). */
+  function onFmReaction(data: FmReactionMsg) {
+    if (subPhase !== "fm_reveal" || !fmReveal || data?.index !== fmReveal.index || !isReactionKind(data.kind)) return;
+    if (Number.isFinite(data.total)) fmReactTotal = Math.max(fmReactTotal, data.total);
+    if (tvFloats?.spawn(data.kind)) playReactionPop(data.kind, 0.8);
+  }
+
+  /** P5: joined/refreshed mid-reveal — pick the tally up where it is. */
+  function onFmReactionSync(data: FmReactionSyncMsg) {
+    if (!fmReveal || data?.index !== fmReveal.index) return;
+    if (Number.isFinite(data.total)) fmReactTotal = data.total;
   }
 
   function onFmVotingStart(data: { durationMs: number; serverTimestamp: number; totalVoters: number; entries: FmBallotEntry[] }) {
@@ -322,7 +361,7 @@
   function onFmResult(data: FmResults) {
     const fresh = subPhase !== "fm_results";
     subPhase = "fm_results";
-    fmResults = { ...data, winners: Array.isArray(data.winners) ? data.winners : [], votingSkipped: data.votingSkipped ?? null };
+    fmResults = normaliseFmResults(data);
     if (fresh && fmResults.winners.length > 0) play(discoClap);
   }
 
@@ -340,6 +379,7 @@
     discoClap.volume = 0.6;
     cashRegister = new Audio("/cash_register.mp3");
     cashRegister.volume = 0.7;
+    removeAudioUnlock = installLowballAudioUnlock();
     ticker = setInterval(() => { now = Date.now(); }, 100);
 
     unsubs = [
@@ -354,6 +394,8 @@
       room.onMessage("fm_player_status", onFmPlayerStatus),
       room.onMessage("fm_write_update", onFmWriteUpdate),
       room.onMessage("fm_reveal_entry", onFmRevealEntry),
+      room.onMessage("fm_reaction", onFmReaction),
+      room.onMessage("fm_reaction_sync", onFmReactionSync),
       room.onMessage("fm_voting_start", onFmVotingStart),
       room.onMessage("fm_vote_update", onFmVoteUpdate),
       room.onMessage("fm_result", onFmResult),
@@ -364,6 +406,8 @@
 
   onDestroy(() => {
     if (ticker) clearInterval(ticker);
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
@@ -713,9 +757,28 @@
           <div class="lb-tv-thread panel">
             <p class="lb-tv-thread-head">
               <span class="lb-tv-buyer">#{fmReveal.buyerNo}</span>
-              <span>Message from <b>Buyer #{fmReveal.buyerNo}</b></span>
+              <span class="min-w-0 truncate">Message from <b>Buyer #{fmReveal.buyerNo}</b></span>
+              {#if fmReactTotal > 0}
+                {#key fmReactTotal}
+                  <span class="lb-tv-tally" data-testid="lb-tv-fm-react-tally" aria-label={`${fmReactTotal} reactions`}>
+                    <Icon name="party" /> {fmReactTotal}
+                  </span>
+                {/key}
+              {/if}
             </p>
             <div class="lb-tv-thread-body" aria-live="polite">
+              <!-- P5: reactions float up over the message (anonymous, pooled). -->
+              <div class="lb-tv-floats">
+                <LowballReactionFloats
+                  bind:this={tvFloats}
+                  slots={18}
+                  rise="18vh"
+                  size="2.5vh"
+                  lifeMs={1_200}
+                  band={[0.3, 0.9]}
+                  testid="lb-tv-fm-floats"
+                />
+              </div>
               {#if !fmMessageShown && fmTypingShown}
                 <div class="lb-tv-bubble typing lb-tv-bubble-in">
                   <span class="dots-loader" aria-label={`Buyer #${fmReveal.buyerNo} is typing`}><span></span><span></span><span></span></span>
@@ -787,6 +850,11 @@
           {#if fmWinnerEntries.length > 0 && fmWinnerEntries.length <= 2}
             {#each fmWinnerEntries as w (w.playerId)}
               <div class="lb-tv-fm-winner panel animate-pop-in" data-testid="lb-tv-fm-winner">
+                {#if fmCrowdIds.includes(w.playerId)}
+                  <span class="lb-tv-crowd-badge" data-testid="lb-tv-fm-crowd-badge">
+                    <Icon name="party" /> Crowd favourite · {w.reactions}
+                  </span>
+                {/if}
                 <div class="flex items-center gap-[1.6vh]">
                   <PlayerIcon player={state.players.get(w.playerId)} size={winnerIcon} />
                   <div class="min-w-0 text-left">
@@ -819,6 +887,25 @@
               <p class="lb-tv-sub">No votes landed this round — everyone keeps their participation points.</p>
             </div>
           {/if}
+
+          {#if fmShowCrowdCard}
+            {@const first = fmCrowdOnly[0]}
+            <div class="lb-tv-crowd panel animate-pop-in" data-testid="lb-tv-fm-crowd">
+              <IconTile name="party" size="6.5vh" />
+              <div class="min-w-0 flex-1 text-left">
+                <p class="lb-tv-eyebrow lb-tv-crowd-eyebrow">Crowd favourite{fmCrowdOnly.length > 1 ? "s" : ""} · no points</p>
+                <p class="lb-tv-crowd-name">
+                  {#each fmCrowdOnly.slice(0, 2) as c, i (c.playerId)}{i > 0 ? " & " : ""}{c.playerName} <span class="lb-tv-faint">(#{c.buyerNo})</span>{/each}{#if fmCrowdOnly.length > 2}<span class="lb-tv-faint"> +{fmCrowdOnly.length - 2} more</span>{/if}
+                </p>
+                {#if fmCrowdOnly.length === 1 && first}
+                  <p class="lb-tv-crowd-quote">“{first.message}”</p>
+                {/if}
+                {#if first}
+                  <p class="lb-tv-faint">{first.reactions} reaction{first.reactions === 1 ? "" : "s"}{fmCrowdOnly.length > 1 ? " each" : ` · ${reactionSummary(first.reactionCounts)}`}</p>
+                {/if}
+              </div>
+            </div>
+          {/if}
         </div>
 
         {#if fmResults.entries.length > 0}
@@ -834,7 +921,14 @@
                     <b>{entry.playerName}</b>
                   </span>
                   {#if isWinner}<Icon name="crown" label="Funniest" />{/if}
-                  <span class="ml-auto lb-tv-faint">{entry.voteCount} vote{entry.voteCount === 1 ? "" : "s"}</span>
+                  {#if entry.reactions > 0}
+                    <span
+                      class="ml-auto lb-tv-reacts"
+                      class:crowd={fmCrowdIds.includes(entry.playerId)}
+                      aria-label={`${entry.reactions} reactions${fmCrowdIds.includes(entry.playerId) ? ", crowd favourite" : ""}`}
+                    ><Icon name="party" /> {entry.reactions}</span>
+                  {/if}
+                  <span class="lb-tv-faint" class:ml-auto={entry.reactions <= 0}>{entry.voteCount} vote{entry.voteCount === 1 ? "" : "s"}</span>
                   <span class="lb-tv-row-pts">+{entry.points}</span>
                 </div>
                 <p class="lb-tv-msgrow-text"><span class="text-game-accent">{entry.itemName}:</span> “{entry.message}”</p>
@@ -863,6 +957,7 @@
     --lb-gold-text: #ffd84d;
     --lb-zone: rgba(255, 92, 120, 0.16);
     --lb-zone-strong: rgba(255, 92, 120, 0.75);
+    --lb-crowd: var(--pop-pink);
     flex: 1;
     min-height: 0;
     width: 100%;
@@ -882,6 +977,7 @@
     --lb-gold-text: #8a5a00;
     --lb-zone: rgba(220, 38, 38, 0.1);
     --lb-zone-strong: rgba(220, 38, 38, 0.6);
+    --lb-crowd: #be185d;
   }
 
   .lb-tv-label {
@@ -1324,7 +1420,24 @@
     color: var(--text-secondary);
     border-bottom: 1px solid var(--border-default);
   }
-  .lb-tv-thread-body { flex: 1; display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-end; gap: 1.4vh; padding: 2.2vh; }
+  .lb-tv-thread-body { position: relative; flex: 1; display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-end; gap: 1.4vh; padding: 2.2vh; }
+  /* P5: the float layer's baseline sits over the lower half of the bubble;
+     floats rise 18vh and the panel (overflow hidden) clips them at its edge. */
+  .lb-tv-floats { position: absolute; left: 0; right: 0; bottom: 6vh; height: 0; z-index: 4; }
+  .lb-tv-tally {
+    flex: none;
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5vh;
+    padding: 0.3vh 1.1vh;
+    border-radius: 9999px;
+    font-weight: 900;
+    font-variant-numeric: tabular-nums;
+    color: var(--lb-crowd);
+    background: color-mix(in srgb, var(--pop-pink) 14%, var(--bg-surface-alt));
+    animation: lb-tv-tick 220ms ease-out both;
+  }
   .lb-tv-buyer {
     flex: none;
     display: grid;
@@ -1401,6 +1514,7 @@
 
   /* ── FM results ───────────────────────────────────────────────── */
   .lb-tv-fm-winner {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -1423,6 +1537,54 @@
   }
   .lb-tv-quote.small { font-size: clamp(0.9rem, 2.5vh, 1.8rem); -webkit-line-clamp: 3; line-clamp: 3; }
   .lb-tv-tied { display: flex; flex-wrap: wrap; justify-content: center; gap: 1vh 2vh; }
+  /* P5: crowd favourite — a corner badge on a winner card (no extra height),
+     or its own compact card under the left column. */
+  .lb-tv-crowd-badge {
+    position: absolute;
+    top: 0;
+    right: 1.6vh;
+    transform: translateY(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5vh;
+    padding: 0.35vh 1.2vh;
+    border-radius: 9999px;
+    font-size: clamp(0.7rem, 1.8vh, 1.3rem);
+    font-weight: 900;
+    white-space: nowrap;
+    color: #1a1033;
+    background: var(--pop-pink);
+    box-shadow: 0 0.4vh 1.2vh -0.4vh rgba(0, 0, 0, 0.5);
+    animation: lb-tv-pop 360ms 500ms ease-out both;
+  }
+  .lb-tv-crowd {
+    display: flex;
+    align-items: center;
+    gap: 1.6vh;
+    padding: 1.6vh 2vh;
+    border: 2px solid color-mix(in srgb, var(--pop-pink) 55%, var(--border-default));
+    animation-delay: 300ms;
+  }
+  .lb-tv-crowd-eyebrow { color: var(--lb-crowd); }
+  .lb-tv-crowd-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: clamp(1rem, 2.6vh, 1.9rem);
+    font-weight: 900;
+    line-height: 1.2;
+    color: var(--text-primary);
+  }
+  .lb-tv-crowd-quote {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: clamp(0.8rem, 2vh, 1.45rem);
+    font-style: italic;
+    color: var(--text-secondary);
+  }
+  .lb-tv-reacts { display: inline-flex; align-items: center; gap: 0.4vh; font-size: clamp(0.7rem, 1.8vh, 1.3rem); font-weight: 800; color: var(--text-faint); }
+  .lb-tv-reacts.crowd { color: var(--lb-crowd); }
   .lb-tv-tied-one { display: inline-flex; align-items: center; gap: 0.8vh; font-size: clamp(0.85rem, 2.2vh, 1.6rem); font-weight: 800; color: var(--text-primary); }
   .lb-tv-msgrow {
     padding: 0.6vh 1.2vh;
@@ -1460,6 +1622,7 @@
     100% { scale: 1.1; }
   }
   @keyframes lb-tv-fade { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes lb-tv-tick { from { transform: scale(1.3); } to { transform: scale(1); } }
   @keyframes lb-tv-pop {
     0% { opacity: 0; transform: scale(0); }
     70% { opacity: 1; transform: scale(1.2); }

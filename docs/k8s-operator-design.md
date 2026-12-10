@@ -646,21 +646,20 @@ defense if infrastructure-level stickiness fails.
 
 ### Scale-Down Considerations
 
-When scaling down, active WebSocket connections on the removed pod will be
-terminated. To minimize disruption:
+A server pod that is stopped (rollout, scale-down, node drain) drains instead of
+ending its games (INF-10, [ADR-009](adr/009-multi-pod-handoff.md)):
 
-1. The server Deployment uses `maxUnavailable: 0` in its rolling update
-   strategy.
-2. A `preStop` hook gives the server process time to notify connected clients:
-   ```yaml
-   lifecycle:
-     preStop:
-       exec:
-         command: ["sh", "-c", "sleep 15"]
-   ```
-3. `terminationGracePeriodSeconds: 60` allows in-flight game rounds to
-   complete.
-4. When autoscaling is enabled, the HPA `scaleDown` stabilization window
+1. A `preStop` hook pauses 5 s so the pod has left the Service endpoints.
+2. On SIGTERM the server stops taking new rooms and moves each room to another
+   pod at its next lobby or results screen. Players follow automatically with
+   the same room code. A game in progress finishes first.
+3. The server exits once it hosts no rooms, or after `GAMMA_DRAIN_MAX_SECONDS`
+   (540). At that point a game still running ends early (scores kept) and
+   its room moves too. `terminationGracePeriodSeconds` is 575.
+4. With per-pod routing (2+ pods), each pod has its own Service and Ingress
+   path, so a draining pod stays reachable for the games it is finishing. A
+   PDB (`maxUnavailable: 1`) evicts one pod at a time.
+5. When autoscaling is enabled, the HPA `scaleDown` stabilization window
    prevents thrashing.
 
 ---
@@ -681,8 +680,9 @@ process. Concretely, Redis holds:
 Critically, **in-room game state is not in Redis**. Room state (scores, phase,
 round data) lives in the memory of the Colyseus room process and is pod-local;
 Redis persistence (AOF on the PVC) therefore provides no in-game HA
-durability, and server replicas are capped at 1 (a second pod cannot host the
-rooms created on the first — see `operator/AGENTS.md` "Single server replica").
+durability. More than one server pod needs per-pod routing (each client is
+sent to the pod hosting its room; see `operator/AGENTS.md` "Server replicas"
+and [ADR-009](adr/009-multi-pod-handoff.md)).
 
 ### Redis Architecture
 

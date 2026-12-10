@@ -4,16 +4,24 @@ import WesternStandoffGame, {
   CHAMPION_BONUS,
   CHAMPION_REVEAL_MS,
   DUEL_DISCONNECT_GRACE_MS,
+  FALSE_START_PAUSE_MS,
+  FALSE_START_WINDOW_MS,
+  FALSE_STARTS_TO_LOSE,
   MATCH_WIN_POINTS,
+  MAX_DOUBLE_FALSE_STARTS,
+  MAX_PICK_CHANGES,
   NO_MOTION_HANDICAP_MS,
+  PICK_BONUS,
   RUNNER_UP_BONUS,
   STEADY_MAX_MS,
   STEADY_MIN_MS,
 } from "../src/games/registry-44-western-standoff";
 import {
   MIN_TURN_DELTA_DEG,
+  FALSE_START_HOLD_MS,
   facingHeadingDeg,
   isCalibrationPose,
+  isFalseStartPose,
   isPhoneRaised,
   normalizeOrientation,
   pickDeterministicWinner,
@@ -98,6 +106,15 @@ function createMatch(overrides: Record<string, unknown> = {}) {
     timeoutSeed: 123,
     stageEndsAt: 0,
     noMotionPlayerIds: new Set<string>(),
+    picks: new Map<string, 1 | 2>(),
+    pickChanges: new Map<string, number>(),
+    picksLocked: false,
+    fouls: new Map<string, number>(),
+    doubleFouls: 0,
+    steadyRestarts: 0,
+    foulWindow: null,
+    lastFalseStart: null,
+    foulIds: [] as string[],
     ...overrides,
   };
 }
@@ -307,10 +324,12 @@ describe("westernStandoffLogic", () => {
           expect(clientPose.facingHeadingDeg(o)).toBe(facingHeadingDeg(o));
           expect(clientPose.isPhoneRaised(o)).toBe(isPhoneRaised(o));
           expect(clientPose.validateShotPose(CAL_ROLLED, o)).toEqual(validateShotPose(CAL_ROLLED, o));
+          expect(clientPose.isFalseStartPose(CAL_ROLLED, o)).toBe(isFalseStartPose(CAL_ROLLED, o));
         }
       }
     }
     expect(clientPose.MIN_TURN_DELTA_DEG).toBe(MIN_TURN_DELTA_DEG);
+    expect(clientPose.FALSE_START_HOLD_MS).toBe(FALSE_START_HOLD_MS);
   });
 
   it("picks timeout winners deterministically", () => {
@@ -765,9 +784,10 @@ describe("WesternStandoffGame audit fixes", () => {
     expect(tv.send.mock.calls.map(([type]: [string]) => type)).toEqual([
       "standoff_bracket_init",
       "standoff_match_preview",
+      "standoff_picks",
       "standoff_draw",
     ]);
-    expect(tv.send.mock.calls[2][1]).toEqual(expect.objectContaining({ timeoutMs: 3_000 }));
+    expect(tv.send.mock.calls[3][1]).toEqual(expect.objectContaining({ timeoutMs: 3_000 }));
 
     const spectator = getClient(room, "p3");
     game.requestRoundStateSync(spectator);
@@ -943,5 +963,454 @@ describe("WesternStandoffGame fix-and-polish pass", () => {
     }
     expect(new Set(holds).size).toBeGreaterThan(1);
     expect(game._steadyHoldMs("r1-h0")).toBe(holds[0]);
+  });
+});
+
+// ── Round 2: spectator "Who wins?" picks and server-enforced false starts ──
+
+/** p1 locks facing 0° (portrait, reading tilt), p2 facing 180° (upright). */
+const P1_CAL = CAL_PORTRAIT_READING;
+const P2_CAL = SHOT_ABOUT_FACE_UPRIGHT;
+/** Each duelist turned all the way round from their own lock. */
+const P1_TURNED = SHOT_ABOUT_FACE_UPRIGHT;
+const P2_TURNED = CAL_PORTRAIT_READING;
+
+function types(mock: { mock: { calls: unknown[][] } }): string[] {
+  return mock.mock.calls.map(([type]) => type as string);
+}
+
+function lastPayload(mock: { mock: { calls: unknown[][] } }, type: string): any {
+  const calls = mock.mock.calls.filter(([t]) => t === type);
+  return calls[calls.length - 1]?.[1];
+}
+
+/** Run a real duel (fake timers) to the start of "Steady…". */
+async function duelToSteady(room: any, game: any, options: { isPractice?: boolean; beforePaces?: () => void } = {}) {
+  game.bracketSeed = 77;
+  const outcome = game._runDuel({
+    matchId: "heat-9",
+    player1Id: "p1",
+    player2Id: "p2",
+    player1Name: "Alex",
+    player2Name: "Blair",
+    bracketRound: 1,
+    isPractice: options.isPractice ?? false,
+  });
+  await vi.advanceTimersByTimeAsync(10_000);
+  game.handleInput(getClient(room, "p1"), { action: "standoff_calibrate_done", ...P1_CAL });
+  game.handleInput(getClient(room, "p2"), { action: "standoff_calibrate_done", ...P2_CAL });
+  await Promise.resolve();
+  options.beforePaces?.();
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(game.currentMatch.stage).toBe("steady");
+  // Wrapped: returning the bare promise from an async function would make
+  // the caller's await wait for the whole duel.
+  return { outcome: outcome as Promise<any> };
+}
+
+describe("Western Standoff false-start pose", () => {
+  it("an early about-face that could have fired is a false start; facing away, a glance or a quarter turn is not", () => {
+    expect(isFalseStartPose(P1_CAL, P1_TURNED)).toBe(true);
+    expect(isFalseStartPose(P1_CAL, SHOT_ABOUT_FACE_SIDEWAYS)).toBe(true);
+    expect(isFalseStartPose(P1_CAL, SHOT_WOBBLE_MINUS)).toBe(true);
+    // Same rule as a shot: phone down at the hip can't fire, so it isn't flagged.
+    expect(isFalseStartPose(P1_CAL, SHOT_ABOUT_FACE_FLAT_AT_HIP)).toBe(false);
+    expect(isFalseStartPose(P1_CAL, SHOT_NO_TURN)).toBe(false);
+    expect(isFalseStartPose(P1_CAL, SHOT_QUARTER_PORTRAIT)).toBe(false);
+    expect(isFalseStartPose(P1_CAL, SHOT_QUARTER_PLUS_20)).toBe(false);
+    expect(isFalseStartPose(P1_CAL, PHONE_FACE_DOWN)).toBe(false);
+    expect(FALSE_START_HOLD_MS).toBe(300);
+  });
+
+  it("ignores a phone hanging at the player's side, whose back can face anywhere", () => {
+    // Facing away (0°), arm down, screen toward the floor-ahead: the back
+    // points behind the player and reads as a 180° "turn".
+    for (const tilt of [150, 165, 180]) {
+      for (const roll of [-20, 0, 20]) {
+        const hanging = grip(0, tilt, roll);
+        expect(validateShotPose(P1_CAL, hanging).turnedAround).toBe(true);
+        expect(isFalseStartPose(P1_CAL, hanging), `tilt ${tilt} roll ${roll}`).toBe(false);
+      }
+    }
+  });
+
+  it("sweep: pacing with wobble never fouls; any honest early about-face in the grip does", () => {
+    let pacing = 0;
+    let early = 0;
+    for (let face = 0; face < 360; face += 41) {
+      for (const calTilt of [-10, 0, 30, 60, 75]) {
+        for (const calRoll of [-20, 0, 20]) {
+          const calibration = grip(face, calTilt, calRoll);
+          // Pacing away: any grip (raised, nearly flat, sideways), up to 60° off.
+          for (const tilt of [-20, 0, 20, 45, 53, 60, 75, 85]) {
+            for (const roll of [-90, -60, -25, 0, 25, 60, 90]) {
+              for (const wobble of [-60, -45, -35, -15, 0, 15, 35, 45, 60]) {
+                pacing++;
+                expect(isFalseStartPose(calibration, grip(face + wobble, tilt, roll)), `pacing ${JSON.stringify({ face, calTilt, calRoll, tilt, roll, wobble })}`).toBe(false);
+              }
+            }
+          }
+          // Turned round early with the phone up (the firing pose).
+          for (const tilt of [-20, 0, 20, 45]) {
+            for (const roll of [-90, -25, 0, 25, 90]) {
+              for (const wobble of [-35, 0, 35]) {
+                early++;
+                expect(isFalseStartPose(calibration, grip(face + 180 + wobble, tilt, roll)), `early ${JSON.stringify({ face, calTilt, calRoll, tilt, roll, wobble })}`).toBe(true);
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(pacing).toBeGreaterThan(20_000);
+    expect(early).toBeGreaterThan(5_000);
+  });
+});
+
+describe("Western Standoff spectator picks", () => {
+  it("lets spectators pick and change sides, broadcasting the live split", () => {
+    const room = createRoomStub(["p1", "p2", "p3", "p4"], ["tv"]);
+    const game = new WesternStandoffGame(room) as any;
+    game.currentMatch = createMatch({ stage: "preview" });
+
+    game.handleInput(getClient(room, "p3"), { action: "standoff_pick", side: 1 });
+    expect(lastPayload(room.broadcast, "standoff_picks")).toEqual({
+      matchId: "heat-1", side1: ["p3"], side2: [], locked: false, bonus: PICK_BONUS,
+    });
+
+    game.currentMatch.stage = "calibrating";
+    game.handleInput(getClient(room, "p4"), { action: "standoff_pick", side: 2 });
+    game.currentMatch.stage = "countdown";
+    game.handleInput(getClient(room, "p3"), { action: "standoff_pick", side: 2 }); // changed their mind
+    expect(lastPayload(room.broadcast, "standoff_picks")).toEqual(
+      expect.objectContaining({ side1: [], side2: ["p3", "p4"], locked: false }),
+    );
+  });
+
+  it("ignores picks from duelists, the TV, strangers, bad sides and repeats", () => {
+    const room = createRoomStub(["p1", "p2", "p3"], ["tv"]);
+    const game = new WesternStandoffGame(room) as any;
+    game.currentMatch = createMatch({ stage: "preview" });
+    game.handleInput(getClient(room, "p1"), { action: "standoff_pick", side: 2 });
+    game.handleInput(getClient(room, "tv"), { action: "standoff_pick", side: 1 });
+    game.handleInput({ sessionId: "ghost", send: vi.fn() }, { action: "standoff_pick", side: 1 });
+    for (const side of [0, 3, "1", null, 1.5, undefined]) {
+      game.handleInput(getClient(room, "p3"), { action: "standoff_pick", side });
+    }
+    expect(types(room.broadcast)).not.toContain("standoff_picks");
+    expect(game.currentMatch.picks.size).toBe(0);
+
+    game.handleInput(getClient(room, "p3"), { action: "standoff_pick", side: 1 });
+    game.handleInput(getClient(room, "p3"), { action: "standoff_pick", side: 1 });
+    expect(types(room.broadcast).filter((t) => t === "standoff_picks")).toHaveLength(1);
+  });
+
+  it("caps pick changes per spectator per duel", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new WesternStandoffGame(room) as any;
+    game.currentMatch = createMatch({ stage: "preview" });
+    for (let i = 0; i < MAX_PICK_CHANGES + 10; i++) {
+      game.handleInput(getClient(room, "p3"), { action: "standoff_pick", side: (i % 2) + 1 });
+    }
+    expect(types(room.broadcast).filter((t) => t === "standoff_picks")).toHaveLength(MAX_PICK_CHANGES);
+  });
+
+  it("locks picks at 'Steady…' and pays a correct call PICK_BONUS when the duel is won", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-04-22T00:00:00.000Z"));
+    const room = createRoomStub(["p1", "p2", "p3", "p4"]);
+    const game = new WesternStandoffGame(room) as any;
+
+    const { outcome } = await duelToSteady(room, game, {
+      beforePaces: () => {
+        game.handleInput(getClient(room, "p3"), { action: "standoff_pick", side: 1 });
+        game.handleInput(getClient(room, "p4"), { action: "standoff_pick", side: 2 });
+      },
+    });
+
+    // Locked: the split went out with locked:true before "Steady…".
+    const sent = types(room.broadcast);
+    const lockedAt = room.broadcast.mock.calls.findIndex(([t, p]: [string, any]) => t === "standoff_picks" && p.locked);
+    expect(lockedAt).toBeGreaterThan(-1);
+    expect(lockedAt).toBeLessThan(sent.indexOf("standoff_steady"));
+    game.handleInput(getClient(room, "p4"), { action: "standoff_pick", side: 1 });
+    expect(game.currentMatch.picks.get("p4")).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(STEADY_MAX_MS);
+    game.handleInput(getClient(room, "p1"), { action: "standoff_shoot", ...P1_TURNED });
+    await outcome;
+
+    const result = lastPayload(room.broadcast, "standoff_match_result");
+    expect(result.picks).toEqual({ settled: true, winnerSide: 1, correctIds: ["p3"], wrongIds: ["p4"], bonus: PICK_BONUS });
+    expect(room.state.players.get("p3").score).toBe(PICK_BONUS);
+    expect(room.state.players.get("p4").score).toBe(0);
+    expect(PICK_BONUS).toBeLessThan(MATCH_WIN_POINTS / 5);
+  });
+
+  it("voids picks when the duel ends before they lock (calibration timeout)", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new WesternStandoffGame(room) as any;
+    game.bracketSeed = 5;
+    const outcome = game._runDuel({
+      matchId: "heat-2", player1Id: "p1", player2Id: "p2", player1Name: "Alex", player2Name: "Blair", bracketRound: 1, isPractice: false,
+    });
+    game.handleInput(getClient(room, "p3"), { action: "standoff_pick", side: 1 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    game.handleInput(getClient(room, "p1"), { action: "standoff_calibrate_done", ...P1_CAL });
+    await vi.advanceTimersByTimeAsync(20_000);
+    await outcome;
+
+    const result = lastPayload(room.broadcast, "standoff_match_result");
+    expect(result.winnerId).toBe("p1");
+    expect(result.picks).toEqual(expect.objectContaining({ settled: false, correctIds: [], bonus: 0 }));
+    expect(room.state.players.get("p3").score).toBe(0);
+  });
+
+  it("shows practice picks but doesn't score them", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new WesternStandoffGame(room) as any;
+    game.currentMatch = createMatch({ stage: "preview", isPractice: true });
+    game.handleInput(getClient(room, "p3"), { action: "standoff_pick", side: 2 });
+    expect(lastPayload(room.broadcast, "standoff_picks").bonus).toBe(0);
+    game._lockPicks(game.currentMatch);
+    game.currentMatch.stage = "live";
+    game._resolveCurrentMatch({ winnerId: "p2", loserId: "p1", shooterId: "p2", reactionMs: 300, reason: "shot" });
+    expect(lastPayload(room.broadcast, "standoff_match_result").picks).toEqual(
+      expect.objectContaining({ settled: true, correctIds: ["p3"], bonus: 0 }),
+    );
+    expect(room.state.players.get("p3").score).toBe(0);
+  });
+
+  it("gives a reconnecting spectator their pick back", () => {
+    const room = createRoomStub(["p1", "p2", "p3"], ["tv"]);
+    const game = new WesternStandoffGame(room) as any;
+    game.currentMatch = createMatch({ stage: "calibrating", stageEndsAt: Date.now() + 5_000 });
+    game.handleInput(getClient(room, "p3"), { action: "standoff_pick", side: 2 });
+
+    room.state.players.set("p3b", room.state.players.get("p3"));
+    room.state.players.delete("p3");
+    const fresh = { sessionId: "p3b", send: vi.fn() };
+    room.clients.push(fresh);
+    game.onPlayerReconnected("p3", "p3b", fresh);
+    expect(game.currentMatch.picks.get("p3b")).toBe(2);
+    expect(game.currentMatch.picks.has("p3")).toBe(false);
+
+    game.requestRoundStateSync(fresh);
+    expect(fresh.send).toHaveBeenCalledWith("standoff_picks", expect.objectContaining({ side2: ["p3b"], locked: false }));
+    // …and can still change it.
+    game.handleInput(fresh, { action: "standoff_pick", side: 1 });
+    expect(game.currentMatch.picks.get("p3b")).toBe(1);
+  });
+});
+
+describe("Western Standoff false starts (server-enforced)", () => {
+  it("first false start: 'False start!' then a fresh 'Steady…', and the duel plays on", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-04-22T00:00:00.000Z"));
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new WesternStandoffGame(room) as any;
+    const { outcome } = await duelToSteady(room, game);
+    const firstHold = game._steadyHoldMs("heat-9", 0);
+
+    game.handleInput(getClient(room, "p1"), { action: "standoff_false_start", ...P1_TURNED });
+    expect(game.currentMatch.stage).toBe("foul");
+    expect(types(room.broadcast)).not.toContain("standoff_false_start"); // waiting on the window
+    await vi.advanceTimersByTimeAsync(FALSE_START_WINDOW_MS);
+    expect(lastPayload(room.broadcast, "standoff_false_start")).toEqual(
+      expect.objectContaining({ offenderIds: ["p1"], double: false, strikes: { p1: 1 }, restartInMs: FALSE_START_PAUSE_MS, strikesToLose: FALSE_STARTS_TO_LOSE }),
+    );
+
+    // The steady hold that was running never fires the draw.
+    await vi.advanceTimersByTimeAsync(Math.min(firstHold, FALSE_START_PAUSE_MS - 100));
+    expect(types(room.broadcast)).not.toContain("standoff_draw");
+    game.handleInput(getClient(room, "p2"), { action: "standoff_shoot", ...P2_TURNED });
+    expect(getClient(room, "p2").send).toHaveBeenLastCalledWith("standoff_invalid_shot", expect.objectContaining({ reason: "too_early" }));
+
+    await vi.advanceTimersByTimeAsync(FALSE_START_PAUSE_MS);
+    expect(game.currentMatch.stage).toBe("steady");
+    expect(lastPayload(room.broadcast, "standoff_steady")).toEqual(expect.objectContaining({ restart: 1, strikes: { p1: 1 } }));
+
+    await vi.advanceTimersByTimeAsync(STEADY_MAX_MS);
+    expect(game.currentMatch.stage).toBe("live");
+    expect(lastPayload(room.broadcast, "standoff_draw").strikes).toEqual({ p1: 1 });
+    game.handleInput(getClient(room, "p1"), { action: "standoff_shoot", ...P1_TURNED });
+    expect((await outcome).winnerId).toBe("p1");
+  });
+
+  it("a second false start by the same duelist loses the duel", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new WesternStandoffGame(room) as any;
+    const { outcome } = await duelToSteady(room, game, {
+      beforePaces: () => game.handleInput(getClient(room, "p3"), { action: "standoff_pick", side: 1 }),
+    });
+
+    game.handleInput(getClient(room, "p2"), { action: "standoff_false_start", ...P2_TURNED });
+    await vi.advanceTimersByTimeAsync(FALSE_START_WINDOW_MS + FALSE_START_PAUSE_MS);
+    expect(game.currentMatch.stage).toBe("steady");
+
+    game.handleInput(getClient(room, "p2"), { action: "standoff_false_start", ...P2_TURNED });
+    await vi.advanceTimersByTimeAsync(FALSE_START_WINDOW_MS);
+    const result = await outcome;
+    expect(result).toEqual(expect.objectContaining({ winnerId: "p1", loserId: "p2", reason: "foul", foulIds: ["p2"] }));
+    const payload = lastPayload(room.broadcast, "standoff_match_result");
+    expect(payload).toEqual(expect.objectContaining({ reason: "foul", foulIds: ["p2"], shooterId: "" }));
+    // Picks had locked at the first "Steady…", so the call pays.
+    expect(payload.picks).toEqual(expect.objectContaining({ settled: true, correctIds: ["p3"] }));
+    expect(types(room.broadcast).filter((t) => t === "standoff_false_start")).toHaveLength(1);
+    expect(types(room.broadcast)).not.toContain("standoff_draw");
+  });
+
+  it("both turning early is a double false start: no strike, just a restart", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub();
+    const game = new WesternStandoffGame(room) as any;
+    const { outcome } = await duelToSteady(room, game);
+
+    game.handleInput(getClient(room, "p1"), { action: "standoff_false_start", ...P1_TURNED });
+    await vi.advanceTimersByTimeAsync(FALSE_START_WINDOW_MS - 100);
+    game.handleInput(getClient(room, "p2"), { action: "standoff_false_start", ...P2_TURNED });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(lastPayload(room.broadcast, "standoff_false_start")).toEqual(
+      expect.objectContaining({ offenderIds: ["p1", "p2"], double: true, strikes: {} }),
+    );
+
+    // A later single false start is only the first strike.
+    await vi.advanceTimersByTimeAsync(FALSE_START_PAUSE_MS);
+    game.handleInput(getClient(room, "p1"), { action: "standoff_false_start", ...P1_TURNED });
+    await vi.advanceTimersByTimeAsync(FALSE_START_WINDOW_MS);
+    expect(game.currentMatch.ended).toBe(false);
+    expect(lastPayload(room.broadcast, "standoff_false_start")).toEqual(
+      expect.objectContaining({ offenderIds: ["p1"], double: false, strikes: { p1: 1 } }),
+    );
+
+    await vi.advanceTimersByTimeAsync(FALSE_START_PAUSE_MS + STEADY_MAX_MS);
+    game.handleInput(getClient(room, "p2"), { action: "standoff_shoot", ...P2_TURNED });
+    expect((await outcome).winnerId).toBe("p2");
+  });
+
+  it("the rival's report after the window is not part of the false start", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub();
+    const game = new WesternStandoffGame(room) as any;
+    await duelToSteady(room, game);
+    game.handleInput(getClient(room, "p1"), { action: "standoff_false_start", ...P1_TURNED });
+    await vi.advanceTimersByTimeAsync(FALSE_START_WINDOW_MS);
+    game.handleInput(getClient(room, "p2"), { action: "standoff_false_start", ...P2_TURNED }); // during the pause
+    await vi.advanceTimersByTimeAsync(FALSE_START_PAUSE_MS);
+    expect(game.currentMatch.fouls.get("p2")).toBeUndefined();
+    expect(game.currentMatch.stage).toBe("steady");
+    game.teardown();
+  });
+
+  it(`settles repeated double false starts with the seeded tiebreak after ${MAX_DOUBLE_FALSE_STARTS}`, async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub();
+    const game = new WesternStandoffGame(room) as any;
+    const { outcome } = await duelToSteady(room, game);
+    for (let i = 0; i < MAX_DOUBLE_FALSE_STARTS; i++) {
+      game.handleInput(getClient(room, "p1"), { action: "standoff_false_start", ...P1_TURNED });
+      game.handleInput(getClient(room, "p2"), { action: "standoff_false_start", ...P2_TURNED });
+      await vi.advanceTimersByTimeAsync(FALSE_START_WINDOW_MS + FALSE_START_PAUSE_MS);
+    }
+    const result = await outcome;
+    expect(result.reason).toBe("foul");
+    expect(result.foulIds).toEqual(["p1", "p2"]);
+    expect(["p1", "p2"]).toContain(result.winnerId);
+    expect(types(room.broadcast).filter((t) => t === "standoff_false_start")).toHaveLength(MAX_DOUBLE_FALSE_STARTS - 1);
+  });
+
+  it("counts a false start during the paces and locks picks there", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new WesternStandoffGame(room) as any;
+    game.bracketSeed = 77;
+    void game._runDuel({ matchId: "heat-4", player1Id: "p1", player2Id: "p2", player1Name: "Alex", player2Name: "Blair", bracketRound: 1, isPractice: false });
+    await vi.advanceTimersByTimeAsync(10_000);
+    game.handleInput(getClient(room, "p1"), { action: "standoff_calibrate_done", ...P1_CAL });
+    game.handleInput(getClient(room, "p2"), { action: "standoff_calibrate_done", ...P2_CAL });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(game.currentMatch.stage).toBe("countdown");
+    game.handleInput(getClient(room, "p3"), { action: "standoff_pick", side: 2 });
+
+    game.handleInput(getClient(room, "p1"), { action: "standoff_false_start", ...P1_TURNED });
+    expect(game.currentMatch.picksLocked).toBe(true);
+    game.handleInput(getClient(room, "p3"), { action: "standoff_pick", side: 1 });
+    expect(game.currentMatch.picks.get("p3")).toBe(2);
+    await vi.advanceTimersByTimeAsync(FALSE_START_WINDOW_MS);
+    expect(lastPayload(room.broadcast, "standoff_false_start").offenderIds).toEqual(["p1"]);
+    // The remaining paces don't fire a draw either.
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(types(room.broadcast)).not.toContain("standoff_draw");
+    game.teardown();
+  });
+
+  it("ignores reports that aren't a false start", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new WesternStandoffGame(room) as any;
+    const p1 = getClient(room, "p1");
+
+    for (const stage of ["preview", "calibrating", "live"]) {
+      game.currentMatch = createMatch({ stage });
+      game.handleInput(p1, { action: "standoff_false_start", ...P1_TURNED });
+      expect(game.currentMatch.stage).toBe(stage);
+    }
+
+    game.currentMatch = createMatch({ stage: "steady" });
+    game.handleInput(p1, { action: "standoff_false_start", ...SHOT_NO_TURN }); // still facing away
+    game.handleInput(p1, { action: "standoff_false_start", ...SHOT_QUARTER_PORTRAIT }); // glance
+    game.handleInput(p1, { action: "standoff_false_start", alpha: "180", beta: 90, gamma: 0 });
+    game.handleInput(p1, { action: "standoff_false_start", ...grip(0, 170) }); // phone hanging at the side
+    game.handleInput(getClient(room, "p3"), { action: "standoff_false_start", ...P1_TURNED }); // a spectator
+    expect(game.currentMatch.stage).toBe("steady");
+
+    // No motion sensor: no early-turn check.
+    game.currentMatch = createMatch({ stage: "steady", noMotionPlayerIds: new Set(["p1"]) });
+    game.handleInput(p1, { action: "standoff_false_start", ...P1_TURNED });
+    expect(game.currentMatch.stage).toBe("steady");
+    expect(types(room.broadcast)).not.toContain("standoff_false_start");
+  });
+
+  it("resyncs the false start (remaining pause) and keeps strikes across a reconnect", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-04-22T00:00:00.000Z"));
+    const room = createRoomStub(["p1", "p2"], ["tv"]);
+    const game = new WesternStandoffGame(room) as any;
+    game.currentMatch = createMatch({ stage: "steady", drawAt: 0 });
+    game.handleInput(getClient(room, "p1"), { action: "standoff_false_start", ...P1_TURNED });
+
+    // Inside the window nothing has been ruled yet: a resync still sees "Steady…".
+    const tv = getClient(room, "tv");
+    game.requestRoundStateSync(tv);
+    expect(types(tv.send)).toContain("standoff_steady");
+    expect(types(tv.send)).not.toContain("standoff_false_start");
+
+    expect(game._adjudicateFalseStart(game.currentMatch)).toBe("restart");
+    vi.advanceTimersByTime(1_000);
+
+    room.state.players.set("p1b", room.state.players.get("p1"));
+    room.state.players.delete("p1");
+    const fresh = { sessionId: "p1b", send: vi.fn() };
+    room.clients.push(fresh);
+    game.onPlayerReconnected("p1", "p1b", fresh);
+    expect(game.currentMatch.fouls.get("p1b")).toBe(1);
+
+    game.requestRoundStateSync(fresh);
+    expect(lastPayload(fresh.send, "standoff_false_start")).toEqual(
+      expect.objectContaining({ offenderIds: ["p1b"], strikes: { p1b: 1 }, restartInMs: FALSE_START_PAUSE_MS - 1_000 }),
+    );
+    expect(fresh.send).toHaveBeenCalledWith("standoff_calibration_saved", expect.objectContaining({ baseline: P1_CAL }));
+  });
+
+  it("teardown during 'Steady…' ends the hold without hanging", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub();
+    const game = new WesternStandoffGame(room) as any;
+    const { outcome } = await duelToSteady(room, game);
+    game.teardown();
+    const result = await outcome;
+    expect(result.reason).toBe("timeout");
+    expect(game.preDrawAbort).toBeNull();
   });
 });

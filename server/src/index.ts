@@ -24,6 +24,13 @@ import { WebSocketTransport } from "@colyseus/ws-transport";
 import { RedisPresence } from "@colyseus/redis-presence";
 import { RedisDriver } from "@colyseus/redis-driver";
 import { GammaRoom } from "./rooms/GammaRoom";
+import {
+  drainMaxSecondsFromEnv,
+  drainRooms,
+  markDraining,
+  publicAddressFromEnv,
+  selectProcessIdToCreateRoom,
+} from "./drain";
 import { isOriginAllowed, isProduction } from "./config";
 import { fetchTTSArtifact, isTTSEnabled } from "./games/registry-45-news-broadcast/ttsApiClient";
 import {
@@ -220,6 +227,19 @@ async function main() {
     console.log("[gamma] using in-memory backend (no Redis)");
   }
 
+  // INF-10: multi-pod. Each pod advertises its own public address (per-pod
+  // routing, e.g. gamma.example.com/ws/p/1), so a client always connects to
+  // the pod hosting its room; new rooms go to the least-loaded pod that is
+  // not draining.
+  const publicAddress = publicAddressFromEnv();
+  if (publicAddress) {
+    serverOpts.publicAddress = publicAddress;
+    console.log(`[gamma] public address: ${publicAddress}`);
+  }
+  serverOpts.selectProcessIdToCreateRoom = selectProcessIdToCreateRoom as NonNullable<
+    typeof serverOpts.selectProcessIdToCreateRoom
+  >;
+
   // SRV-09: Colyseus' own signal/uncaughtException handlers are disabled; this
   // file owns the whole shutdown sequence (see below).
   serverOpts.gracefullyShutdown = false;
@@ -279,14 +299,39 @@ async function main() {
   // handlers as well; they raced this one ("already_shutting_down") and
   // exited before telemetry was flushed. They are disabled above
   // (`gracefullyShutdown: false`), so this is the only shutdown path.
+  //
+  // INF-10: SIGTERM first drains when GAMMA_DRAIN_MAX_SECONDS is set (the
+  // operator sets it): rooms move to another server pod at their next lobby or
+  // results screen (see drain.ts), and the process exits once it hosts none —
+  // or at the limit. A second signal (or SIGINT) skips the rest of the drain.
   const SHUTDOWN_TIMEOUT_MS = 10_000;
+  const DRAIN_MAX_SECONDS = drainMaxSecondsFromEnv();
+  const drainAbort = new AbortController();
   let shuttingDown = false;
-  const shutdown = (reason: string, exitCode = 0): void => {
-    if (shuttingDown) return;
+  const shutdown = (reason: string, exitCode = 0, opts: { drain?: boolean } = {}): void => {
+    if (shuttingDown) {
+      if (!drainAbort.signal.aborted) {
+        console.log(`[gamma] ${reason} — skipping the rest of the drain`);
+        drainAbort.abort();
+      }
+      return;
+    }
     shuttingDown = true;
-    console.log(`[gamma] ${reason} — shutting down gracefully`);
+    const drain = opts.drain === true && DRAIN_MAX_SECONDS > 0;
+    console.log(
+      `[gamma] ${reason} — ${drain ? `draining (up to ${DRAIN_MAX_SECONDS}s), then ` : ""}shutting down gracefully`,
+    );
     void (async () => {
       sweep?.stop();
+      if (drain) {
+        try {
+          await markDraining(DRAIN_MAX_SECONDS);
+          const { moved, remaining } = await drainRooms({ maxSeconds: DRAIN_MAX_SECONDS, signal: drainAbort.signal });
+          console.log(`[gamma] drain done — ${moved} room(s) moved, ${remaining} left to close`);
+        } catch (err) {
+          console.error("[gamma] drain failed:", err);
+        }
+      }
       try {
         await Promise.race([
           gameServer.gracefullyShutdown(false),
@@ -299,7 +344,7 @@ async function main() {
       process.exit(exitCode);
     })();
   };
-  process.on("SIGTERM", () => shutdown("SIGTERM received"));
+  process.on("SIGTERM", () => shutdown("SIGTERM received", 0, { drain: true }));
   process.on("SIGINT", () => shutdown("SIGINT received"));
 
   // SRV-01: a bug in one room (e.g. inside a game's own setTimeout, which the

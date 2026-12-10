@@ -8,6 +8,7 @@
   import Icon from "../../components/Icon.svelte";
   import IconTile from "../../components/IconTile.svelte";
   import Confetti from "../../components/Confetti.svelte";
+  import { installStandoffAudioUnlock, playFalseStartBuzz } from "../shared/westernStandoffFx";
 
   export let room: Room;
   export let state: RoomState;
@@ -19,7 +20,7 @@
     musictrackchange: { trackId: "le_grand_chase" | null };
   }>();
 
-  type SubPhase = "waiting" | "preview" | "calibrating" | "countdown" | "draw" | "result" | "between_rounds" | "skipped" | "champion";
+  type SubPhase = "waiting" | "preview" | "calibrating" | "countdown" | "foul" | "draw" | "result" | "between_rounds" | "skipped" | "champion";
   type Unsubscribe = () => void;
 
   interface StripPlayer { id: string; name: string; player: PlayerState | undefined }
@@ -45,10 +46,15 @@
   const STANDINGS_SHOWN = 8;
   const LEADERBOARD_SHOWN = 6;
   const LIVE_DUEL_MS = 12_000;
+  /** Backers' stickers shown per duelist card, then "+N" (the TV can't scroll). */
+  const CROWD_SHOWN = 6;
+  /** Pause after a false start; a resync with much less than this doesn't buzz again. */
+  const FALSE_START_PAUSE_MS = 3_000;
   const REASON_LABEL: Record<string, string> = {
     shot: "Clean shot",
     timeout: "Out of time — tiebreak",
     disconnect: "Rival left",
+    foul: "Two false starts",
   };
 
   let subPhase: SubPhase = "waiting";
@@ -84,6 +90,23 @@
   let drawKey = 0;
   let reducedMotion = false;
   let whipAudio: HTMLAudioElement | null = null;
+  let removeAudioUnlock: (() => void) | null = null;
+  // "Who wins?" — the crowd's live split, then who called it.
+  let pickSide1: string[] = [];
+  let pickSide2: string[] = [];
+  let picksLocked = false;
+  let pickBonus = 0;
+  let picksSettled = false;
+  let pickCorrectIds: string[] = [];
+  // False starts.
+  let strikes: Record<string, number> = {};
+  let strikesToLose = 2;
+  let steadyRestart = 0;
+  let falseStartOffenders: string[] = [];
+  let falseStartDouble = false;
+  /** Bumped on each fresh false start: restarts the stamp and the card shake. */
+  let falseStartKey = 0;
+  let resultFoulIds: string[] = [];
 
   let countdownInterval: ReturnType<typeof setInterval> | null = null;
   let timerInterval: ReturnType<typeof setInterval> | null = null;
@@ -149,6 +172,43 @@
     readyIds = [];
     readyCount = 0;
     steady = false;
+    pickSide1 = [];
+    pickSide2 = [];
+    picksLocked = false;
+    pickBonus = 0;
+    picksSettled = false;
+    pickCorrectIds = [];
+    strikes = {};
+    steadyRestart = 0;
+    falseStartOffenders = [];
+    falseStartDouble = false;
+    resultFoulIds = [];
+  }
+
+  function handlePicks(data: { side1?: string[]; side2?: string[]; locked?: boolean; bonus?: number }) {
+    pickSide1 = Array.isArray(data.side1) ? data.side1.filter((id) => typeof id === "string") : [];
+    pickSide2 = Array.isArray(data.side2) ? data.side2.filter((id) => typeof id === "string") : [];
+    picksLocked = data.locked === true;
+    pickBonus = data.bonus ?? 0;
+  }
+
+  function handleFalseStart(data: {
+    offenderIds?: string[];
+    double?: boolean;
+    strikes?: Record<string, number>;
+    strikesToLose?: number;
+    restartInMs?: number;
+  }) {
+    clearAllTimers();
+    subPhase = "foul";
+    steady = false;
+    falseStartOffenders = Array.isArray(data.offenderIds) ? data.offenderIds : [];
+    falseStartDouble = data.double === true;
+    strikes = { ...(data.strikes ?? {}) };
+    if (data.strikesToLose) strikesToLose = data.strikesToLose;
+    falseStartKey += 1;
+    // A TV joining mid-pause shows it quietly.
+    if ((data.restartInMs ?? 0) >= FALSE_START_PAUSE_MS - 500) playFalseStartBuzz();
   }
 
   function handleCalibrating() {
@@ -184,15 +244,19 @@
     }, 1000);
   }
 
-  function handleSteady() {
+  function handleSteady(data: { restart?: number; strikes?: Record<string, number>; strikesToLose?: number } = {}) {
     clearCountdown();
     subPhase = "countdown";
     countdownValue = 0;
     steady = true;
+    steadyRestart = data.restart ?? 0;
+    if (data.strikes) strikes = { ...data.strikes };
+    if (data.strikesToLose) strikesToLose = data.strikesToLose;
   }
 
-  function handleDraw(data: { timeoutMs: number }) {
+  function handleDraw(data: { timeoutMs: number; strikes?: Record<string, number> }) {
     clearAllTimers();
+    if (data.strikes) strikes = { ...data.strikes };
     subPhase = "draw";
     steady = false;
     drawEndsAt = Date.now() + data.timeoutMs;
@@ -220,9 +284,16 @@
     reason: string;
     reactionMs: number;
     isPractice?: boolean;
+    foulIds?: string[];
+    picks?: { settled?: boolean; correctIds?: string[]; bonus?: number };
   }) {
     clearAllTimers();
     subPhase = "result";
+    resultFoulIds = Array.isArray(data.foulIds) ? data.foulIds : [];
+    const verdict = data.picks;
+    picksSettled = verdict?.settled === true;
+    pickCorrectIds = verdict && Array.isArray(verdict.correctIds) ? verdict.correctIds : [];
+    if (verdict && typeof verdict.bonus === "number") pickBonus = verdict.bonus;
     resultWinnerId = data.winnerId;
     resultLoserId = data.loserId;
     resultWinnerName = data.winnerName;
@@ -277,6 +348,7 @@
     }
     whipAudio = new Audio("/whip_crack.wav");
     whipAudio.preload = "auto";
+    removeAudioUnlock = installStandoffAudioUnlock();
 
     unsubs = [
       room.onMessage("standoff_bracket_init", handleBracketInit),
@@ -285,6 +357,8 @@
       room.onMessage("standoff_ready", handleReady),
       room.onMessage("standoff_paces_countdown", handleCountdown),
       room.onMessage("standoff_steady", handleSteady),
+      room.onMessage("standoff_picks", handlePicks),
+      room.onMessage("standoff_false_start", handleFalseStart),
       room.onMessage("standoff_draw", handleDraw),
       room.onMessage("standoff_match_result", handleResult),
       room.onMessage("standoff_bracket_round_advance", handleRoundAdvance),
@@ -301,6 +375,8 @@
       whipAudio.pause();
       whipAudio = null;
     }
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
   });
 
   $: sortedPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);
@@ -309,7 +385,18 @@
   $: championPlayer = championId ? state.players.get(championId) : undefined;
   /** Counts down as duelists fall, not just at the next round. */
   $: stillStanding = [...state.players.values()].filter((p) => !p.isEliminated).length;
-  $: isDuelStage = subPhase === "preview" || subPhase === "calibrating" || subPhase === "countdown" || subPhase === "draw" || subPhase === "result";
+  $: isDuelStage = subPhase === "preview" || subPhase === "calibrating" || subPhase === "countdown" || subPhase === "foul" || subPhase === "draw" || subPhase === "result";
+  /** Phones that can call this duel (everyone but the two duelists). */
+  $: spectatorCount = [...state.players.values()].filter((p) => p.id !== player1Id && p.id !== player2Id).length;
+  $: showCrowd = spectatorCount > 0 && isDuelStage;
+  $: falseStartNames = falseStartOffenders.map((id) => state.players.get(id)?.name ?? "A duelist").join(" & ");
+  $: offenderStrikes = falseStartOffenders.length === 1 ? strikes[falseStartOffenders[0] ?? ""] ?? 0 : 0;
+  $: reasonLabel = resultReason === "foul" && resultFoulIds.length >= 2
+    ? "False starts — tiebreak"
+    : REASON_LABEL[resultReason] ?? resultReason;
+  $: calledIt = pickCorrectIds
+    .map((id) => state.players.get(id))
+    .filter((player): player is PlayerState => !!player);
   $: showResult = subPhase === "result";
   $: p1Won = showResult && resultWinnerId === player1Id;
   $: p2Won = showResult && resultWinnerId === player2Id;
@@ -427,15 +514,24 @@
 
     {:else if isDuelStage}
       <div class="ws-tv-duel">
-        {#each [{ side: 1, id: player1Id, name: player1Name, player: player1, won: p1Won, lost: p1Lost }, { side: 2, id: player2Id, name: player2Name, player: player2, won: p2Won, lost: p2Lost }] as d (d.side)}
+        {#each [{ side: 1, id: player1Id, name: player1Name, player: player1, won: p1Won, lost: p1Lost, backers: pickSide1 }, { side: 2, id: player2Id, name: player2Name, player: player2, won: p2Won, lost: p2Lost, backers: pickSide2 }] as d (d.side)}
+          {@const fouls = strikes[d.id] ?? 0}
+          {@const fouledNow = subPhase === "foul" && falseStartOffenders.includes(d.id)}
           <div
             class="ws-tv-duelist"
             class:ws-tv-p2={d.side === 2}
             class:ws-tv-winner={d.won}
             class:ws-tv-loser={d.lost}
+            class:ws-tv-fouled={fouledNow}
             data-testid="standoff-tv-duelist-{d.side}"
             data-outcome={d.won ? "win" : d.lost ? "lose" : ""}
           >
+            {#if fouls > 0 && subPhase !== "result"}
+              <span class="ws-tv-strike" data-testid="standoff-tv-strikes-{d.side}"><Icon name="flag" size="1em" /> False start ×{fouls}</span>
+            {/if}
+            {#if fouledNow}
+              {#key falseStartKey}<span class="ws-tv-shake-ring" aria-hidden="true"></span>{/key}
+            {/if}
             <div class="ws-tv-hat-wrap">
               <svg viewBox="-12 -8 24 12" class="ws-tv-hat" class:ws-tv-hat-fly={d.lost} aria-hidden="true">
                 <ellipse cx="0" cy="1.5" rx="11" ry="2.4" class="brim" />
@@ -452,6 +548,22 @@
               {/if}
             </div>
             <p class="ws-tv-name">{d.name}</p>
+            {#if showCrowd}
+              <div
+                class="ws-tv-crowd"
+                class:is-called={showResult && picksSettled && d.won}
+                class:is-missed={showResult && picksSettled && d.lost}
+                data-testid="standoff-tv-crowd-{d.side}"
+                data-count={d.backers.length}
+              >
+                <span class="ws-tv-crowd-count"><Icon name="vote" size="1em" /> {d.backers.length}</span>
+                {#each d.backers.slice(0, CROWD_SHOWN) as backerId (backerId)}
+                  {@const backer = state.players.get(backerId)}
+                  {#if backer}<span class="ws-tv-sticker"><PlayerIcon player={backer} size={26} /></span>{/if}
+                {/each}
+                {#if d.backers.length > CROWD_SHOWN}<span class="ws-tv-crowd-more">+{d.backers.length - CROWD_SHOWN}</span>{/if}
+              </div>
+            {/if}
             {#if d.won}
               <svg viewBox="-10 -10 20 20" class="ws-tv-muzzle" aria-hidden="true">
                 <path d="M0 -9 L2.6 -2.6 L9 0 L2.6 2.6 L0 9 L-1.6 2.6 L-6 0 L-1.6 -2.6 Z" />
@@ -465,13 +577,19 @@
             <p class="ws-tv-eyebrow">{isPractice ? "Practice duel" : "Up next"}</p>
             <p class="ws-tv-vs">VS</p>
             <p class="ws-tv-text">Stand back-to-back, phones up.</p>
+            {#if spectatorCount > 0}
+              <span class="ws-tv-chip ws-tv-chip-gold ws-tv-chip-wrap" data-testid="standoff-tv-pick-call">
+                <Icon name="vote" size="1.1em" /> Who wins? Pick on your phone{pickBonus > 0 ? ` · +${pickBonus}` : ""}
+              </span>
+            {/if}
           {:else if subPhase === "calibrating"}
             <Icon name="compass" size="clamp(2.5rem, 8vh, 4rem)" />
             <p class="ws-tv-eyebrow">Lock your direction</p>
             <p class="ws-tv-big">{readyCount}/{totalCount}</p>
             <p class="ws-tv-text">Back-to-back, facing away.</p>
+            {#if spectatorCount > 0}<span class="ws-tv-chip"><Icon name="vote" size="1em" /> Picks lock at Steady…</span>{/if}
           {:else if subPhase === "countdown"}
-            <p class="ws-tv-eyebrow">{steady ? "Hold it…" : "Take three paces"}</p>
+            <p class="ws-tv-eyebrow">{steady ? (steadyRestart > 0 ? "Again… hold it" : "Hold it…") : "Take three paces"}</p>
             {#if steady}
               <p class="ws-tv-steady" data-testid="standoff-tv-steady">Steady…</p>
             {:else}
@@ -479,6 +597,23 @@
                 <p class="ws-tv-pace">{countdownValue}</p>
               {/key}
             {/if}
+            {#if spectatorCount > 0}
+              <span class="ws-tv-chip" data-testid="standoff-tv-picks-state" data-locked={picksLocked ? "true" : "false"}>
+                <Icon name={picksLocked ? "lock" : "vote"} size="1em" /> {picksLocked ? "Picks locked" : "Picks lock at Steady…"}
+              </span>
+            {/if}
+          {:else if subPhase === "foul"}
+            {#key falseStartKey}
+              <p class="ws-tv-foul" data-testid="standoff-tv-false-start" data-double={falseStartDouble ? "true" : "false"}>False start!</p>
+            {/key}
+            <p class="ws-tv-text">
+              {#if falseStartDouble}
+                Both turned before the draw. No strike.
+              {:else}
+                {falseStartNames} turned before the draw · strike {offenderStrikes} of {strikesToLose}
+              {/if}
+            </p>
+            <p class="ws-tv-eyebrow">Face away · Steady… restarts</p>
           {:else if subPhase === "draw"}
             {#key drawKey}
               <p class="ws-tv-draw" data-testid="standoff-tv-draw">DRAW!</p>
@@ -491,8 +626,21 @@
             {#if resultReason === "shot" && reactionMs > 0}
               <p class="ws-tv-reaction"><Icon name="bolt" size="0.9em" /> {($reactionShown / 1000).toFixed(2)}s</p>
             {/if}
-            <span class="ws-tv-chip">{REASON_LABEL[resultReason] ?? resultReason}</span>
+            <span class="ws-tv-chip">{reasonLabel}</span>
             {#if !isPractice}<p class="ws-tv-text">{resultLoserName} is out.</p>{/if}
+            {#if picksSettled && spectatorCount > 0}
+              <div class="ws-tv-called animate-pop-in" data-testid="standoff-tv-called-it" data-count={calledIt.length}>
+                {#if calledIt.length > 0}
+                  <span class="ws-tv-called-label"><Icon name="star" size="1em" /> Called it{pickBonus > 0 ? ` · +${pickBonus} each` : ""}</span>
+                  {#each calledIt.slice(0, CROWD_SHOWN) as caller (caller.id)}
+                    <span class="ws-tv-sticker"><PlayerIcon player={caller} size={26} /></span>
+                  {/each}
+                  {#if calledIt.length > CROWD_SHOWN}<span class="ws-tv-crowd-more">+{calledIt.length - CROWD_SHOWN}</span>{/if}
+                {:else}
+                  <span class="ws-tv-called-label"><Icon name="vote" size="1em" /> Nobody called it</span>
+                {/if}
+              </div>
+            {/if}
           {/if}
         </div>
       </div>
@@ -680,6 +828,7 @@
     white-space: nowrap;
   }
   .ws-tv-chip-gold { border-color: rgba(255, 216, 77, 0.7); background: rgba(255, 216, 77, 0.16); color: #ffe9a3; }
+  .ws-tv-chip-wrap { max-width: 100%; white-space: normal; text-align: center; justify-content: center; }
 
   /* ── Duel ── */
   .ws-tv-duel {
@@ -764,6 +913,107 @@
     0% { opacity: 1; transform: scale(0.3); }
     40% { opacity: 1; transform: scale(1.25); }
     100% { opacity: 0; transform: scale(1); }
+  }
+
+  /* False start: the offender's card flashes red and shakes once. */
+  .ws-tv-fouled { border-color: #f87171; box-shadow: 0 0 50px -12px rgba(248, 113, 113, 0.8); }
+  .ws-tv-shake-ring {
+    position: absolute;
+    inset: -2px;
+    border-radius: inherit;
+    border: 3px solid #f87171;
+    pointer-events: none;
+    animation: ws-tv-foul-ring 700ms ease-out both;
+  }
+  @keyframes ws-tv-foul-ring {
+    0% { opacity: 1; transform: translateX(0); }
+    15% { transform: translateX(-10px); }
+    30% { transform: translateX(9px); }
+    45% { transform: translateX(-6px); }
+    60% { transform: translateX(4px); }
+    100% { opacity: 0.35; transform: translateX(0); }
+  }
+  .ws-tv-strike {
+    position: absolute;
+    top: 1.2vh;
+    left: 1vw;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3em;
+    padding: 0.3vh 0.7vw;
+    border-radius: 999px;
+    background: rgba(127, 29, 29, 0.85);
+    border: 1px solid rgba(252, 165, 165, 0.7);
+    font-size: clamp(0.7rem, 1.8vh, 0.95rem);
+    font-weight: 800;
+    color: #fff;
+    white-space: nowrap;
+  }
+  /* The crowd backing each duelist (spectators' "Who wins?" picks). */
+  .ws-tv-crowd {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35vw;
+    min-height: clamp(1.8rem, 4.6vh, 2.4rem);
+    max-width: 100%;
+    padding: 0.4vh 0.8vw;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06);
+    transition: opacity 400ms ease, box-shadow 400ms ease, background-color 400ms ease;
+  }
+  .ws-tv-crowd.is-called { background: rgba(255, 216, 77, 0.2); box-shadow: 0 0 0 2px rgba(255, 216, 77, 0.65); }
+  .ws-tv-crowd.is-missed { opacity: 0.45; }
+  .ws-tv-crowd-count {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25em;
+    margin-right: 0.2vw;
+    font-family: var(--font-display);
+    font-size: clamp(1.1rem, 3.2vh, 1.6rem);
+    line-height: 1;
+    color: #fef3c7;
+    font-variant-numeric: tabular-nums;
+  }
+  .ws-tv-sticker { display: inline-flex; animation: pop-in 320ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both; }
+  .ws-tv-crowd-more { font-size: clamp(0.75rem, 1.9vh, 1rem); font-weight: 800; color: #fde68a; }
+  .ws-tv-called {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35vw;
+    padding: 0.5vh 1vw;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 216, 77, 0.6);
+    background: rgba(255, 216, 77, 0.12);
+  }
+  .ws-tv-called-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3em;
+    margin-right: 0.3vw;
+    font-size: clamp(0.85rem, 2.2vh, 1.15rem);
+    font-weight: 800;
+    color: #ffe9a3;
+    white-space: nowrap;
+  }
+  /* FALSE START! slams in red, like DRAW! does in yellow. */
+  .ws-tv-foul {
+    font-family: var(--font-display);
+    font-size: clamp(4rem, 15vh, 8rem);
+    line-height: 0.85;
+    letter-spacing: 0.03em;
+    color: #fff4e0;
+    -webkit-text-stroke: 4px #b91c1c;
+    paint-order: stroke fill;
+    text-shadow: 0 0 40px rgba(220, 38, 38, 0.7);
+    animation: ws-tv-foul-slam 460ms cubic-bezier(0.2, 0.9, 0.3, 1.25) both;
+  }
+  @keyframes ws-tv-foul-slam {
+    0% { opacity: 0; transform: scale(1.6) rotate(4deg); }
+    60% { opacity: 1; transform: scale(0.96) rotate(-1deg); }
+    100% { opacity: 1; transform: scale(1) rotate(0deg); }
   }
 
   .ws-tv-mid { grid-area: mid; display: flex; flex-direction: column; align-items: center; gap: 1.2vh; text-align: center; min-width: 0; }
@@ -937,6 +1187,7 @@
   @media (prefers-reduced-motion: reduce) {
     .ws-white-flash, .ws-tv-muzzle { display: none; }
     .ws-tv-hat-fly { animation: none; opacity: 0; }
-    .ws-tv-steady, .ws-tv-heat.is-live::after { animation: none; }
+    .ws-tv-steady, .ws-tv-heat.is-live::after, .ws-tv-foul, .ws-tv-sticker, .ws-tv-shake-ring { animation: none; }
+    .ws-tv-crowd { transition: none; }
   }
 </style>

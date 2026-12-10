@@ -3,13 +3,15 @@
   import PlayerIcon from "../../components/PlayerIcon.svelte";
   import Icon from "../../components/Icon.svelte";
   import type { IconName } from "../../lib/icons";
-  import { displayRank } from "../../lib/ranking";
+  import { displayRank, teamWinName } from "../../lib/ranking";
   export let sortedPlayers: PlayerState[];
 
   $: allTied = sortedPlayers.length > 1 && sortedPlayers.every((p) => p.score === sortedPlayers[0].score);
   $: top3 = sortedPlayers.slice(0, 3);
   $: maxScore = top3[0]?.score ?? 0;
   $: winners = sortedPlayers.filter((p) => p.score === maxScore);
+  // Team games: teammates share the top score, which is a team win, not a tie.
+  $: teamWin = teamWinName(sortedPlayers);
 
   // A TV can't scroll, so everything has to fit on one screen. The podium
   // already shows the top three; everyone else gets a compact tile, at most
@@ -39,7 +41,9 @@
   <div class="text-center">
     <p class="eyebrow !text-[clamp(0.9rem,2.2vh,1.3rem)]">Game over</p>
     <h1 class="mt-1 text-[clamp(2.25rem,7.5vh,4.75rem)] font-extrabold leading-tight tracking-tight text-gradient-brand">
-      {#if allTied}
+      {#if teamWin}
+        {teamWin} wins!
+      {:else if allTied}
         It's a tie!
       {:else if winners.length > 1}
         {winners.map((w) => w.name).join(" & ")} tie for the win!
@@ -47,6 +51,9 @@
         {winners[0]?.name ?? "?"} wins!
       {/if}
     </h1>
+    {#if teamWin}
+      <p class="team-members" data-testid="game-over-team-members">{winners.map((w) => w.name).join(" · ")}</p>
+    {/if}
   </div>
 
   {#if top3.length > 0}
@@ -175,4 +182,10 @@
   .rest-score { font-weight: 800; color: var(--text-primary); font-variant-numeric: tabular-nums; }
   .more { font-size: clamp(0.85rem, 1.8vh, 1.05rem); color: var(--text-muted); }
   @keyframes grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+  .team-members {
+    margin-top: 0.6vh;
+    font-size: clamp(1rem, 2.6vh, 1.6rem);
+    font-weight: 700;
+    color: var(--text-secondary);
+  }
 </style>

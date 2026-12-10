@@ -11,7 +11,11 @@ import (
 )
 
 // reconcileIngress ensures the Ingress resource exists with WebSocket-aware annotations.
-func (r *GammaInstanceReconciler) reconcileIngress(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
+//
+// serverRoutes is the number of per-pod paths to add (per-pod routing mode):
+// /ws/p/<ordinal> → <instance>-server-<ordinal>, the address each server pod
+// advertises to clients for the rooms it hosts.
+func (r *GammaInstanceReconciler) reconcileIngress(ctx context.Context, instance *gammav1alpha1.GammaInstance, serverRoutes int32) error {
 	ingressName := instance.Name
 	serverName := fmt.Sprintf("%s-server", instance.Name)
 	clientName := fmt.Sprintf("%s-client", instance.Name)
@@ -59,15 +63,32 @@ func (r *GammaInstanceReconciler) reconcileIngress(ctx context.Context, instance
 		wsPort := int32(serverPort)
 		clientPort := int32(80)
 
+		// Per-pod paths come first; the longest Prefix wins either way.
+		var paths []networkingv1.HTTPIngressPath
+		for i := int32(0); i < serverRoutes; i++ {
+			paths = append(paths, networkingv1.HTTPIngressPath{
+				Path:     fmt.Sprintf("/ws/p/%d", i),
+				PathType: &pathTypePrefix,
+				Backend: networkingv1.IngressBackend{
+					Service: &networkingv1.IngressServiceBackend{
+						Name: serverPodServiceName(instance, i),
+						Port: networkingv1.ServiceBackendPort{
+							Number: wsPort,
+						},
+					},
+				},
+			})
+		}
+
 		rules := []networkingv1.IngressRule{
 			{
 				Host: instance.Spec.Networking.Ingress.Host,
 				IngressRuleValue: networkingv1.IngressRuleValue{
 					HTTP: &networkingv1.HTTPIngressRuleValue{
-						Paths: []networkingv1.HTTPIngressPath{
+						Paths: append(paths,
 							// Browsers fetch Audio Overlay clips from the Gamma server,
 							// which proxies private SeaweedFS object-store reads.
-							{
+							networkingv1.HTTPIngressPath{
 								Path:     "/api/audio-overlay",
 								PathType: &pathTypePrefix,
 								Backend: networkingv1.IngressBackend{
@@ -83,7 +104,7 @@ func (r *GammaInstanceReconciler) reconcileIngress(ctx context.Context, instance
 							// which proxies private TTS artifact requests upstream.
 							// Keep /api/tts routed to the server service instead of
 							// exposing the TTS API directly at the ingress edge.
-							{
+							networkingv1.HTTPIngressPath{
 								Path:     "/api/tts",
 								PathType: &pathTypePrefix,
 								Backend: networkingv1.IngressBackend{
@@ -95,7 +116,7 @@ func (r *GammaInstanceReconciler) reconcileIngress(ctx context.Context, instance
 									},
 								},
 							},
-							{
+							networkingv1.HTTPIngressPath{
 								Path:     "/ws",
 								PathType: &pathTypePrefix,
 								Backend: networkingv1.IngressBackend{
@@ -107,7 +128,7 @@ func (r *GammaInstanceReconciler) reconcileIngress(ctx context.Context, instance
 									},
 								},
 							},
-							{
+							networkingv1.HTTPIngressPath{
 								Path:     "/",
 								PathType: &pathTypePrefix,
 								Backend: networkingv1.IngressBackend{
@@ -119,7 +140,7 @@ func (r *GammaInstanceReconciler) reconcileIngress(ctx context.Context, instance
 									},
 								},
 							},
-						},
+						),
 					},
 				},
 			},

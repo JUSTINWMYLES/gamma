@@ -87,3 +87,17 @@ export function validateShotPose(baseline: OrientationSnapshot, current: Orienta
   const aimed = isPhoneRaised(current) && facingHeadingDeg(current) !== null;
   return { valid: turnedAround && aimed, turnedAround, aimed, turnDeg };
 }
+
+/** Top edge not hanging down (sin β): below this the facing isn't trusted for a false start. */
+export const FALSE_START_MIN_TOP_UP = -0.5;
+/** An early turn must be held this long before the phone reports a false start. */
+export const FALSE_START_HOLD_MS = 300;
+
+/**
+ * Turned around before the draw in a pose that could have fired (turned and
+ * raised, top edge not hanging down). The server re-checks the reported pose.
+ */
+export function isFalseStartPose(baseline: OrientationSnapshot, current: OrientationSnapshot): boolean {
+  if (!validateShotPose(baseline, current).valid) return false;
+  return orientationMatrix(current)[7] >= FALSE_START_MIN_TOP_UP;
+}

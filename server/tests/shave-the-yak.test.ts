@@ -27,6 +27,12 @@ import {
   NUDGE_ROT,
   POSE_RECOVER_MS,
   REVEAL_HOLD_MS,
+  WOBBLE_PER_MISS,
+  STEADY_POSE_KEEP,
+  STEADY_WOBBLE_STEP,
+  STEADY_MIN_INTERVAL_MS,
+  STEADY_EPSILON,
+  PHOTO_MAX_CHARS,
 } from "../src/games/registry-19-shave-the-yak";
 import type { YakMask, RoundResult } from "../src/games/registry-19-shave-the-yak/shavedPercent";
 
@@ -700,6 +706,237 @@ describe("ShaveYakGame miss physics (P1)", () => {
   });
 });
 
+describe("ShaveYakGame shake to steady", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-04-27T00:00:00.000Z"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function setup() {
+    const room = createRoomStub(["p1"]);
+    const tv = { sessionId: "tv", send: vi.fn() };
+    room.clients.push(tv);
+    room.getViewScreenSessionIds = () => new Set(["tv"]);
+    const game = new ShaveYakGame(room) as any;
+    game.roundLive = true;
+    game.playerRounds.set("p1", game._newPlayerRound(0));
+    const phone = room.clients[0];
+    const miss = () =>
+      game.handleInput(phone, { action: "swipe", strokeId: 1, points: [150, 220, 200, 220], onTarget: false });
+    const jolt = () => {
+      game.handleInput(phone, { action: "steady" });
+      vi.advanceTimersByTime(STEADY_MIN_INTERVAL_MS);
+    };
+    const lastSteady = () => {
+      const calls = phone.send.mock.calls.filter((c: unknown[]) => c[0] === "yak_steady");
+      return calls[calls.length - 1]?.[1];
+    };
+    return { game, room, tv, phone, pr: game.playerRounds.get("p1"), miss, jolt, lastSteady };
+  }
+
+  it("a slip rattles the yak: wobble rides along with the shove, capped at 1", () => {
+    const { pr, phone, miss } = setup();
+    miss();
+    expect(pr.wobble).toBeCloseTo(WOBBLE_PER_MISS, 9);
+    expect(phone.send).toHaveBeenCalledWith(
+      "yak_nudge",
+      expect.objectContaining({ wobble: WOBBLE_PER_MISS, unsteady: WOBBLE_PER_MISS }),
+    );
+    for (let i = 0; i < 5; i++) miss();
+    expect(pr.wobble).toBe(1);
+  });
+
+  it("each jolt halves the shove and turn and takes a step off the wobble", () => {
+    const { pr, miss, lastSteady, game, phone } = setup();
+    for (let i = 0; i < 3; i++) miss(); // offset 90, turn 0.6, wobble 1
+    const before = { x: pr.yakOffsetX, rot: pr.yakRotation, wobble: pr.wobble };
+    game.handleInput(phone, { action: "steady" });
+    expect(pr.yakOffsetX).toBeCloseTo(before.x * STEADY_POSE_KEEP, 6);
+    expect(pr.yakRotation).toBeCloseTo(before.rot * STEADY_POSE_KEEP, 6);
+    expect(pr.wobble).toBeCloseTo(before.wobble - STEADY_WOBBLE_STEP, 6);
+    expect(lastSteady()).toEqual(
+      expect.objectContaining({ steadied: false, steadies: 0, yakOffsetX: pr.yakOffsetX, wobble: pr.wobble }),
+    );
+  });
+
+  it("a few jolts snap the yak back to the centre and count as steadied", () => {
+    const { pr, miss, jolt, lastSteady } = setup();
+    miss();
+    let jolts = 0;
+    while (lastSteady()?.steadied !== true && jolts < 10) {
+      jolt();
+      jolts++;
+    }
+    expect(jolts).toBeLessThanOrEqual(3); // one slip ≈ half a second of shaking
+    expect(lastSteady()).toEqual(
+      expect.objectContaining({ steadied: true, steadies: 1, yakOffsetX: 0, yakOffsetY: 0, yakRotation: 0, wobble: 0, unsteady: 0 }),
+    );
+    expect(pr.steadies).toBe(1);
+    // A fully rattled yak takes a few more.
+    for (let i = 0; i < 6; i++) miss();
+    jolts = 0;
+    while (lastSteady()?.steadies !== 2 && jolts < 10) {
+      jolt();
+      jolts++;
+    }
+    expect(jolts).toBeGreaterThan(3);
+    expect(jolts).toBeLessThanOrEqual(5);
+  });
+
+  it("ignores jolts that come too fast, when the yak is calm, and after the timer", () => {
+    const { game, pr, phone, miss, jolt } = setup();
+    // Calm yak: nothing to steady, nothing sent.
+    jolt();
+    expect(phone.send).not.toHaveBeenCalled();
+
+    miss();
+    game.handleInput(phone, { action: "steady" });
+    const after = pr.wobble;
+    const sent = phone.send.mock.calls.length;
+    vi.advanceTimersByTime(STEADY_MIN_INTERVAL_MS - 10);
+    game.handleInput(phone, { action: "steady" }); // same jolt: changes nothing
+    expect(pr.wobble).toBe(after);
+    expect(phone.send.mock.calls.length).toBe(sent);
+
+    // Left alone long enough, it settles by itself (slowly) and a jolt does nothing.
+    vi.advanceTimersByTime(POSE_RECOVER_MS * 4);
+    phone.send.mockClear();
+    jolt();
+    expect(phone.send).not.toHaveBeenCalled();
+    expect(pr.steadies).toBe(0);
+
+    miss();
+    game.roundLive = false;
+    phone.send.mockClear();
+    jolt();
+    expect(phone.send).not.toHaveBeenCalled();
+  });
+
+  it("the wobble settles on its own, but slowly: shaking is the quick way", () => {
+    const { game, pr, miss } = setup();
+    miss();
+    vi.advanceTimersByTime(POSE_RECOVER_MS);
+    const payload = game._shaveUpdatePayload(pr);
+    expect(payload.wobble).toBeCloseTo(WOBBLE_PER_MISS / Math.E, 6);
+    expect(payload.unsteady).toBeCloseTo(WOBBLE_PER_MISS / Math.E, 6);
+    // Still unsteady well after a few seconds.
+    expect(payload.unsteady).toBeGreaterThan(STEADY_EPSILON);
+  });
+
+  it("the TV board carries how rattled each yak is and how often it was steadied", () => {
+    const { game, tv, miss, jolt } = setup();
+    miss();
+    game._broadcastProgress();
+    let row = tv.send.mock.calls[tv.send.mock.calls.length - 1][1].players[0];
+    expect(row).toEqual(expect.objectContaining({ unsteady: WOBBLE_PER_MISS, steadies: 0 }));
+    for (let i = 0; i < 4; i++) jolt();
+    game._broadcastProgress();
+    row = tv.send.mock.calls[tv.send.mock.calls.length - 1][1].players[0];
+    expect(row).toEqual(expect.objectContaining({ unsteady: 0, steadies: 1 }));
+  });
+
+  it("a phone that refreshes gets its yak's wobble back", () => {
+    const { game, phone, miss } = setup();
+    game.roundStart = { round: 1, participantIds: ["p1"], bracket: null, rules: {} };
+    miss();
+    phone.send.mockClear();
+    game.sendRoundStateSync(phone);
+    const update = phone.send.mock.calls.find((c: unknown[]) => c[0] === "shave_update")?.[1];
+    expect(update).toEqual(expect.objectContaining({ wobble: WOBBLE_PER_MISS, unsteady: WOBBLE_PER_MISS }));
+  });
+});
+
+describe("ShaveYakGame photo finish", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-04-27T00:00:00.000Z"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const PHOTO = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8U";
+
+  function setup() {
+    const room = createRoomStub(["p1", "p2"]);
+    const tv = { sessionId: "tv", send: vi.fn() };
+    room.clients.push(tv);
+    room.getViewScreenSessionIds = () => new Set(["tv"]);
+    room.state.gameConfig.timeLimitSecs = 1;
+    const game = new ShaveYakGame(room) as any;
+    const round = game.runRound(1);
+    return { room, tv, game, round, p1: room.clients[0], p2: room.clients[1] };
+  }
+
+  it("during the reveal each player's first photo goes to the displays only", async () => {
+    const { tv, game, round, p1, p2 } = setup();
+    // Not while shaving.
+    game.handleInput(p1, { action: "yak_photo", image: PHOTO });
+    expect(tv.send).not.toHaveBeenCalledWith("yak_photo", expect.anything());
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    game.handleInput(p1, { action: "yak_photo", image: PHOTO });
+    expect(tv.send).toHaveBeenCalledWith("yak_photo", { playerId: "p1", image: PHOTO });
+    expect(p2.send).not.toHaveBeenCalledWith("yak_photo", expect.anything());
+
+    // One per player per round.
+    tv.send.mockClear();
+    game.handleInput(p1, { action: "yak_photo", image: PHOTO + "AAAA" });
+    expect(tv.send).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(REVEAL_HOLD_MS);
+    await round;
+  });
+
+  it("drops anything that isn't a small base64 image data URL", async () => {
+    const { tv, game, round, p1 } = setup();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const bad: unknown[] = [
+      undefined,
+      42,
+      "https://example.com/yak.jpg",
+      "data:text/html;base64,PHNjcmlwdD4=",
+      "data:image/svg+xml;base64,PHN2Zz4=",
+      'data:image/jpeg;base64,abc"onerror="x',
+      "data:image/jpeg;base64," + "A".repeat(PHOTO_MAX_CHARS),
+    ];
+    for (const image of bad) game.handleInput(p1, { action: "yak_photo", image });
+    expect(tv.send).not.toHaveBeenCalledWith("yak_photo", expect.anything());
+    // A player who had no yak this round can't post one.
+    game.handleInput({ sessionId: "stranger", send: vi.fn() }, { action: "yak_photo", image: PHOTO });
+    expect(tv.send).not.toHaveBeenCalledWith("yak_photo", expect.anything());
+    await vi.advanceTimersByTimeAsync(REVEAL_HOLD_MS);
+    await round;
+  });
+
+  it("a TV that refreshes during the reveal gets the board, the result and the photos", async () => {
+    const { tv, game, round, p1 } = setup();
+    await vi.advanceTimersByTimeAsync(1_000);
+    game.handleInput(p1, { action: "yak_photo", image: PHOTO });
+    tv.send.mockClear();
+    game.sendRoundStateSync(tv);
+    expect(tv.send.mock.calls.map((c: unknown[]) => c[0])).toEqual([
+      "yak_round_start",
+      "shave_progress_all",
+      "yak_round_over",
+      "yak_photo",
+    ]);
+    // A reconnect keeps the photo under the new id.
+    game.onPlayerReconnected("p1", "p1b");
+    expect(game.photos.get("p1b")).toBe(PHOTO);
+    await vi.advanceTimersByTimeAsync(REVEAL_HOLD_MS);
+    await round;
+    // The next round starts without old photos.
+    const next = game.runRound(2);
+    expect(game.photos.size).toBe(0);
+    await vi.advanceTimersByTimeAsync(1_000 + REVEAL_HOLD_MS);
+    await next;
+  });
+});
+
 describe("ShaveYakGame audit fixes", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -909,7 +1146,13 @@ describe("ShaveYakGame audit fixes", () => {
         round: 1,
         participantIds: ["p1", "p2"],
         bracket: null,
-        rules: expect.objectContaining({ ranks: RANK_THRESHOLDS, comboCap: COMBO_MAX_LEVEL, poseRecoverMs: POSE_RECOVER_MS }),
+        rules: expect.objectContaining({
+          ranks: RANK_THRESHOLDS,
+          comboCap: COMBO_MAX_LEVEL,
+          poseRecoverMs: POSE_RECOVER_MS,
+          steadyEpsilon: STEADY_EPSILON,
+          steadyMinIntervalMs: STEADY_MIN_INTERVAL_MS,
+        }),
       }),
     );
     await vi.advanceTimersByTimeAsync(1_000 + REVEAL_HOLD_MS);

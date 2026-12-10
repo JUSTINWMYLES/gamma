@@ -12,10 +12,19 @@
    * Intentionally dark in both themes (`theme-dark`): the maze is one art
    * piece with its sidebar.
    *
+   * Fog round ("lights out", the final round): a third canvas between the
+   * maze and the live layer covers every tile nobody has explored yet. As
+   * `maze_reveal` arrives (everyone's exploration, stitched together) the
+   * fog fades off those tiles; at the recap it lifts from the whole maze.
+   * The exit glow and the runners stay above the fog.
+   *
+   * Sounds (escapeMazeFx.ts): the escape chime for live escapes, a low swell
+   * when the lights go out and an airy sweep when the fog lifts.
+   *
    * Server messages listened:
    *   maze_mode, maze_generated, maze_teams, maze_positions,
    *   maze_team_positions, maze_player_escaped, maze_team_escaped, maze_timer,
-   *   maze_round_over
+   *   maze_round_over, maze_reveal
    *
    * Display-only: never sends. After a mid-round (re)join the server pushes
    * the round snapshot to this screen (GX-02).
@@ -29,6 +38,11 @@
   import IconTile from "../../components/IconTile.svelte";
   import MazeArrow from "../shared/MazeArrow.svelte";
   import {
+    TILE_WALL,
+    applyTileDelta,
+    composeFog,
+    paintFogTexture,
+    writeFogMask,
     easeOutCubic,
     fanOffsets,
     fanRadius,
@@ -48,6 +62,7 @@
     type MazeTeamMember,
     type RunnerColor,
   } from "../shared/escapeMaze";
+  import { playEscape, playFogLift, playLightsOut } from "../shared/escapeMazeFx";
 
   export let room: Room;
   export let state: RoomState;
@@ -71,6 +86,30 @@
   // ── Maze ────────────────────────────────────────────────────────
 
   let maze: MazeLayout | null = null;
+
+  // ── Fog round ───────────────────────────────────────────────────
+
+  const FOG_REVEAL_MS = 420;
+  const FOG_LIFT_MS = 1100;
+  /** Tiles somebody has uncovered (1), null outside the fog round. */
+  let revealedMask: Uint8Array | null = null;
+  /** Tile → when it started fading out of the fog. */
+  const fogFading = new Map<number, number>();
+  let fogLiftAt = 0;
+  let fogDirty = false;
+  let fogCanvas: HTMLCanvasElement;
+  let fogTexture: HTMLCanvasElement | null = null;
+  let fogTextureKey = "";
+  let fogMask: HTMLCanvasElement | null = null;
+  /** Walkable tiles uncovered so far, and in the whole maze (sidebar %). */
+  let revealedCount = 0;
+  let walkableCount = 0;
+  $: fogRound = maze?.variant === "fog";
+  $: revealedShare = walkableCount > 0 ? Math.min(100, Math.round((100 * revealedCount) / walkableCount)) : 0;
+
+  /** "Lights out" banner over the maze at the start of the fog round. */
+  let lightsOutVisible = false;
+  let lightsOutTimer: ReturnType<typeof setTimeout> | null = null;
 
   // ── Runners (sprites) ───────────────────────────────────────────
 
@@ -199,6 +238,8 @@
   $: stageW = maze ? maze.width * ts : 0;
   $: stageH = maze ? maze.height * ts : 0;
   $: if (maze && ts > 0 && layerCanvas) paintLayer(maze, ts);
+  // A resize repaints the fog at the new size too.
+  $: if (ts > 0 || stageW > 0) fogDirty = true;
 
   function paintLayer(m: MazeLayout, size: number) {
     layerCanvas.width = Math.ceil(m.width * size * dpr);
@@ -226,6 +267,39 @@
       bursts = [];
       escapeEvents = [];
       recap = null;
+      fogFading.clear();
+      fogLiftAt = 0;
+      revealedCount = 0;
+      walkableCount = parsed.tiles.reduce((n, t) => n + (t !== TILE_WALL ? 1 : 0), 0);
+      revealedMask = parsed.variant === "fog" ? new Uint8Array(parsed.width * parsed.height) : null;
+      fogDirty = true;
+      if (lightsOutTimer) clearTimeout(lightsOutTimer);
+      lightsOutVisible = parsed.variant === "fog";
+      if (lightsOutVisible) {
+        playLightsOut();
+        lightsOutTimer = setTimeout(() => (lightsOutVisible = false), 3200);
+      }
+    }));
+
+    unsubs.push(room.onMessage("maze_reveal", (msg) => {
+      if (!revealedMask || !maze) return;
+      const tiles = maze.tiles;
+      const mask = revealedMask;
+      const reset = msg?.reset === true;
+      if (reset) fogFading.clear();
+      const fresh = applyTileDelta(mask, msg);
+      const now = performance.now();
+      // A resync snapshot shows at once; live reveals fade out of the fog.
+      if (!reset) for (const t of fresh) fogFading.set(t, now);
+      const walkable = (list: ArrayLike<number>) => {
+        let n = 0;
+        for (let i = 0; i < list.length; i++) if (tiles[list[i]] !== TILE_WALL) n++;
+        return n;
+      };
+      revealedCount = reset
+        ? walkable(Array.from(mask.keys()).filter((i) => mask[i]))
+        : revealedCount + walkable(fresh);
+      fogDirty = true;
     }));
 
     unsubs.push(room.onMessage("maze_teams", (msg) => {
@@ -280,9 +354,16 @@
 
     unsubs.push(room.onMessage("maze_round_over", (msg) => {
       if (!msg || !Array.isArray(msg.runners)) return;
+      const first = !recap;
       recap = msg as MazeDisplayRecap;
       recapAt = performance.now();
       timeRemaining = 0;
+      // The fog lifts so everyone sees the maze they were lost in.
+      if (revealedMask && !fogLiftAt) {
+        fogLiftAt = recapAt;
+        fogDirty = true;
+        if (first) playFogLift();
+      }
     }));
 
     return () => {
@@ -292,6 +373,7 @@
 
   onDestroy(() => {
     cancelAnimationFrame(raf);
+    if (lightsOutTimer) clearTimeout(lightsOutTimer);
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
@@ -301,6 +383,59 @@
     if (escapeEvents.some((e) => e.key === evt.key)) return;
     escapeEvents = [...escapeEvents, evt].sort((a, b) => a.order - b.order);
     bursts = [...bursts, { color: evt.color.fill, t0: performance.now() }];
+    // Chime for live escapes only, not for the log a resync replays.
+    const elapsed = (state.roundDurationSecs || 60) * 1000 - timeRemaining;
+    if (elapsed - evt.timeMs < 2500) playEscape(evt.order);
+  }
+
+  // ── Fog layer (fog round) ───────────────────────────────────────
+
+  /** Repaint the fog canvas when something changed or tiles are fading. */
+  function updateFog(now: number) {
+    if (!fogCanvas || !maze || ts <= 0) return;
+    const m = maze;
+    const mask = revealedMask;
+    if (!mask) {
+      if (fogDirty) {
+        fogCanvas.width = 1;
+        fogCanvas.height = 1;
+        fogDirty = false;
+      }
+      return;
+    }
+    const lifting = fogLiftAt > 0;
+    if (!fogDirty && fogFading.size === 0 && !(lifting && now - fogLiftAt < FOG_LIFT_MS + 50)) return;
+    fogDirty = false;
+
+    // The fog is soft, so it renders at CSS pixels (no device-pixel scaling).
+    const w = Math.max(1, Math.round(stageW));
+    const h = Math.max(1, Math.round(stageH));
+    if (fogCanvas.width !== w || fogCanvas.height !== h) {
+      fogCanvas.width = w;
+      fogCanvas.height = h;
+    }
+    const key = `${w}x${h}@${ts}`;
+    if (!fogTexture || fogTextureKey !== key) {
+      fogTexture = document.createElement("canvas");
+      fogTexture.width = w;
+      fogTexture.height = h;
+      const tctx = fogTexture.getContext("2d");
+      if (tctx) paintFogTexture(tctx, w, h, ts);
+      fogTextureKey = key;
+    }
+    if (!fogMask) fogMask = document.createElement("canvas");
+
+    const lift = lifting ? 1 - easeOutCubic((now - fogLiftAt) / FOG_LIFT_MS) : 1;
+    for (const [t, t0] of fogFading) {
+      if (now - t0 >= FOG_REVEAL_MS) fogFading.delete(t);
+    }
+    writeFogMask(fogMask, m.width, m.height, (i) => {
+      if (!mask[i]) return lift;
+      const t0 = fogFading.get(i);
+      return t0 === undefined ? 0 : lift * (1 - easeOutCubic((now - t0) / FOG_REVEAL_MS));
+    });
+    const fctx = fogCanvas.getContext("2d");
+    if (fctx) composeFog(fctx, fogTexture, fogMask, w, h);
   }
 
   // ── Draw loop (live layer) ──────────────────────────────────────
@@ -314,6 +449,7 @@
     if (now - lastDrawAt < FRAME_MS) return;
     lastDrawAt = now;
     if (!fxCanvas || !maze || ts <= 0) return;
+    updateFog(now);
 
     const W = Math.ceil(stageW * dpr);
     const H = Math.ceil(stageH * dpr);
@@ -509,7 +645,18 @@
     {/if}
     <div class="stage" style="width:{stageW}px;height:{stageH}px" data-testid="maze-tv-stage">
       <canvas bind:this={layerCanvas} class="layer" style="width:{stageW}px;height:{stageH}px" aria-hidden="true"></canvas>
+      <canvas bind:this={fogCanvas} class="fog" style="width:{stageW}px;height:{stageH}px" data-testid="maze-tv-fog" aria-hidden="true"></canvas>
       <canvas bind:this={fxCanvas} class="fx" style="width:{stageW}px;height:{stageH}px" data-testid="maze-tv-canvas" aria-label="The maze"></canvas>
+
+      {#if lightsOutVisible && !recap}
+        <div class="lights-out-wrap">
+          <div class="lights-out animate-pop-in" role="status" data-testid="maze-tv-lights-out">
+            <span class="eyebrow">Final round</span>
+            <span class="lights-out-title"><Icon name="torch" size="1em" /> Lights out</span>
+            <span class="lights-out-sub">Runners only see a few steps ahead. The maze lights up as you explore it. The flag still glows.</span>
+          </div>
+        </div>
+      {/if}
 
       {#if recap}
         <div class="recap-wrap">
@@ -553,11 +700,17 @@
       <p class="text-app-muted mt-1" style="font-size: clamp(0.75rem, 1.8vh, 0.95rem)">{getRoundProgressLabel(state)}</p>
     </div>
 
-    <div class="flex justify-center">
+    <div class="flex flex-wrap justify-center gap-1.5">
       <span class="chip" data-testid="maze-tv-mode">
         <Icon name={gameMode === "team" ? "team" : "walk"} class="chip-icon" />
         {gameMode === "team" ? "Team mode" : "Solo race"}
       </span>
+      {#if fogRound}
+        <span class="chip fog-chip" data-testid="maze-tv-fog-chip">
+          <Icon name="torch" class="chip-icon" />
+          Lights out · {revealedShare}%
+        </span>
+      {/if}
     </div>
 
     <!-- Escapes (V4) -->
@@ -736,6 +889,44 @@
     font-weight: 900;
     background: var(--bg-surface-dim);
     color: var(--text-primary);
+  }
+
+  .lights-out-wrap {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+  .lights-out {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.35rem;
+    max-width: 80%;
+    padding: 1rem 1.6rem 1.1rem;
+    border-radius: 1.2rem;
+    text-align: center;
+    background: rgba(8, 10, 20, 0.9);
+    box-shadow: 0 0 0 2px rgba(255, 216, 77, 0.5), 0 0 60px rgba(255, 216, 77, 0.18), 0 18px 40px rgba(0, 0, 0, 0.5);
+  }
+  .lights-out-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4em;
+    font-family: var(--font-display);
+    font-size: clamp(2.2rem, 7vh, 3.6rem);
+    line-height: 1;
+    color: #ffd84d;
+  }
+  .lights-out-sub {
+    font-size: clamp(0.95rem, 2.4vh, 1.25rem);
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+  .fog-chip {
+    box-shadow: inset 0 0 0 1px rgba(255, 216, 77, 0.45);
   }
 
   .recap-wrap {
