@@ -1,57 +1,59 @@
 /**
  * server/src/games/registry-14-dont-get-caught/index.ts
  *
- * "Don't Get Caught" — run from guards on a procedural stealth map.
+ * "Don't Get Caught" — a night-time heist: sneak around a walled map, grab
+ * coins, and stay out of the guards' torch beams.
  *
  * Game Rules
  * ──────────
- * • Players spawn on a fresh seeded tile map each round and move via joystick
- *   or device tilt.
- * • Guards wander for map coverage and respect walls (axis-sliding collision).
- * • 6 guards patrol every round (MAX_GUARDS).
- * • If a guard has LOS to a player, that player's detection meter fills.
- *   Detection is faster when the player is near the centre of the guard's
- *   vision cone (direct line of sight boost).
- *   At 100 the player is caught: respawned and a catch is charged.
- * • After CATCH_LIMIT catches the player is eliminated.
- * • Survivors score SURVIVAL_POINTS at round end, scaled by the share of the
- *   round they were actually connected (G14-2: a disconnected avatar can't
- *   be seen by guards, so it must not bank a full survival bonus or win a
- *   bracket heat by idling offline).
+ * • Players spawn at the map's edge each round and move with a floating
+ *   joystick or by tilting the phone. The phone sends its latest stick vector;
+ *   the server moves every player at PLAYER_SPEED_TPS × deflection each tick
+ *   (P12), so input jitter and message spam don't change the speed.
+ * • 6 guards carry torches and wander the map for coverage (walls block both
+ *   movement and sight).
+ * • A guard that can see you fills your detection meter — faster up close and
+ *   much faster in the middle of its beam — capped so 0 → 100 takes at least
+ *   ~0.8 s (P10).
+ * • Meter ≥ ALERT_THRESHOLD: that guard goes on alert (P2): it stops, turns
+ *   toward what it saw and creeps closer. It calms down ~1 s after it last saw
+ *   anyone suspicious.
+ * • Meter 100: that guard CHASES you (P1) at a run slightly slower than a
+ *   moving player. It only catches you on contact. Break line of sight and,
+ *   after ~2 s without seeing you, it gives up, checks the spot it last saw
+ *   you and goes back to its patrol. Stand still and you'll be caught.
+ * • A catch respawns you at the spawn farthest from the guards. Three catches
+ *   and you're out for the rest of THIS round (P9): everyone starts every
+ *   free-for-all round back in play.
+ * • Coins (6–10, seeded) sit in the open where the beams sweep; walking over
+ *   one is +10 and it respawns away from every player (P7b).
  *
- * Guard behaviour
- * ───────────────
- * • Smooth movement: facing angle is lerped rather than snapped — no twitching.
- * • Coverage wander: guards pick random far-off walkable destinations biased
- *   toward tiles they have not recently visited, so they sweep the whole map
- *   instead of cycling a fixed patrol loop (previously large regions stayed
- *   untouched and guards rattled along the same corridor route all round).
- * • Guards pause briefly at each destination and sweep their cone while idle.
- * • Guards collide with walls (axis-sliding), same as players.
- * • On alert (detection meter >= ALERT_THRESHOLD): enters "alert" mode.
- * • On full detection (meter >= 100): enters "chase" mode and pathfinds to
- *   the player. When the target escapes, the guard investigates its last
- *   known position before resuming wander.
+ * Scoring (each round, P7)
+ * ───────
+ *   + SURVIVAL_POINTS_PER_SEC for every second you were in play and connected
+ *   + CLEAN_ROUND_BONUS for a round with no catches (present for the round)
+ *   + COIN_POINTS per coin
+ *   − CAUGHT_PENALTY per catch          (running total floored at 0)
+ * When the clock runs out (or nobody is left), the round holds for
+ * ROUND_OVER_BEAT_MS while phones and the TV show each player's breakdown.
  *
- * Player movement
- * ───────────────
- * • Sub-tile collision: checks four corners of the player bounding box.
- * • Player-player soft push-apart collision.
+ * Bracket heats (unreachable from the lobby today) rank: present & surviving >
+ * present but caught out > absent, then fewest catches, then the least total
+ * exposure (detection meter summed over the round, P8).
  *
  * Server Update Loop (20 Hz)
  * ──────────────────────────
- *   1. Move all guards (wall collision + smooth angle lerp)
- *   2. For each player, run LOS check against each guard
- *   3. Update detection meters (with direct LOS boost)
- *   4. Handle catches / eliminations
- *   5. Apply player-player push-apart collision
+ *   1. Move players from their latest stick vectors
+ *   2. Move guards (patrol wander / alert creep / chase)
+ *   3. Detection meters, alert + chase state per guard
+ *   4. Contact catches, coin pickups, player push-apart
+ *   5. Round end when nobody is left in play
  */
 
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
 import { buildFixedBracket, type Finisher } from "../../utils/bracket";
-import { pickTopNSorted } from "../../utils/ranking";
-import { Heat, BracketState } from "../../schema/BracketState";
+import { BracketState } from "../../schema/BracketState";
 import {
   GAME_MAP,
   getSpawnPositions,
@@ -73,9 +75,14 @@ import { seededRng, seededShuffle, stringSeed } from "../../utils/rng";
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 const TICK_RATE_MS = 50;
+const TICK_DT = TICK_RATE_MS / 1000;
 
-/** M3/S56: minimum interval between accepted moves per player (~20 events/s). */
-const MOVE_DEBOUNCE_MS = 50;
+/** Player top speed in tiles/s at full stick deflection (P12). */
+export const PLAYER_SPEED_TPS = 3;
+/** A stick vector older than this many ticks is dropped (the phone stopped sending). */
+const MOVE_INTENT_TTL_TICKS = 4; // 200 ms
+/** Stick deflection below this counts as released. */
+const MOVE_DEADZONE = 0.08;
 
 /** Base detection meter increment per tick. */
 const BASE_DETECTION_INCREMENT = 2;
@@ -86,15 +93,43 @@ const BASE_DETECTION_INCREMENT = 2;
  */
 const DETECTION_PROXIMITY_MULTIPLIER = 2;
 const DETECTION_DECREMENT = 2;
+/** P10: the most the meter can rise in one tick, summed over every guard, so a
+ * catch-worthy 0 → 100 takes at least ~0.85 s (17 ticks) — time to react. */
+export const MAX_DETECTION_GAIN_PER_TICK = 6;
 
-const BASE_GUARD_SPEED = 2.64 * 1.2; // 20% faster than previous baseline
-const CHASE_SPEED_MULTIPLIER = 1.6;
-const CATCH_LIMIT = 3;
-const SURVIVAL_POINTS = 100;
-const CAUGHT_PENALTY = 20;
+/** Patrol walking speed (tiles/s) at round 1 (P1: below the chase run). */
+export const BASE_GUARD_SPEED = 2.2;
+/** Adaptive-difficulty cap for the patrol walk. With the ≤12 % per-guard
+ * variance it stays under CHASE_SPEED_TPS, so a chase is always a speed-up. */
+const MAX_GUARD_SPEED = 2.4;
+/** P1: chasing guards run slightly slower than a moving player, so running
+ * and breaking line of sight escapes — but standing still gets you caught. */
+export const CHASE_SPEED_TPS = PLAYER_SPEED_TPS * 0.9;
+/** A guard this close (tiles, centre to centre) to the player it chases catches them. */
+export const CATCH_RADIUS = 0.6;
+/** Ticks a chasing guard keeps going after it last saw its target (~2 s). */
+export const CHASE_LOST_TICKS = 40;
+/** How fast a chasing guard swings its torch onto its target (rad lerp/tick). */
+const CHASE_TURN_RATE = 0.3;
+/** Ticks an alerted guard stays alert after it last saw a suspicious player (~1 s). */
+export const ALERT_HOLD_TICKS = 20;
+/** An alerted guard creeps toward what it saw at this share of its walk. */
+const ALERT_MOVE_FACTOR = 0.35;
+/** How fast an alerted guard turns toward what it saw (rad lerp/tick). */
+const ALERT_TURN_RATE = 0.2;
+/** A guard that made a catch stands still this long (~1 s) — the TV's beat. */
+const CATCH_PAUSE_TICKS = 20;
+
+export const CATCH_LIMIT = 3;
+/** P7a: points per second survived (in play and connected). */
+export const SURVIVAL_POINTS_PER_SEC = 2;
+/** P7a: bonus for a round with no catches. */
+export const CLEAN_ROUND_BONUS = 50;
+export const CAUGHT_PENALTY = 20;
+export const COIN_POINTS = 10;
 const FOV_HALF_ANGLE = Math.PI / 4; // 45° each side = 90° total cone
 const GUARD_RANGE = 6;
-const ALERT_THRESHOLD = 30;
+export const ALERT_THRESHOLD = 30;
 
 /** Direct LOS bonus: if angle to player is within this from center, detection is boosted. */
 const DIRECT_LOS_HALF_ANGLE = Math.PI / 12; // 15° each side = 30° "direct" zone
@@ -141,12 +176,82 @@ const IDLE_TICKS_MAX = 12;
 /** Ticks after which a remembered last-seen player position goes stale. */
 const LAST_SEEN_STALE_TICKS = 120;
 
+/** Number of player map colours the clients draw (keep in step with the client palette). */
+export const PLAYER_COLOR_COUNT = 12;
+
+/** P7b: a player this close to a coin (tiles, centre to centre) picks it up. */
+export const COIN_PICKUP_RADIUS = 0.55;
+/** A (re)spawned coin keeps at least this far from every player in play. */
+const COIN_MIN_PLAYER_DIST = 5;
+/** …and from every other coin. */
+const COIN_MIN_COIN_DIST = 4;
+/** …and out of the spawn corners (they're where players wait). */
+const COIN_MIN_SPAWN_DIST = 3;
+/** Walkable tiles sampled per coin placement. */
+const COIN_SAMPLE_COUNT = 28;
+/** Ticks between full coin snapshots (a late-mounting screen catches up). */
+const COIN_SNAPSHOT_EVERY_TICKS = 40;
+
+/** How long the round holds after the clock runs out so every screen can show
+ * the round's breakdown before the shared round-end screen (V8). */
+const ROUND_OVER_BEAT_MS = 2200;
+
+/** Bracket heat tiebreak: exposure stays below one catch's weight. */
+const EXPOSURE_CAP = 999_999;
+
 // ── Input message type ────────────────────────────────────────────────────────
 
 interface InputMessage {
   action: "move";
   dx?: number;
   dy?: number;
+}
+
+/** Latest stick vector per player (P12). */
+interface MoveIntent {
+  dx: number;
+  dy: number;
+  /** Tick the vector arrived on. */
+  tick: number;
+}
+
+/** A coin on the map (P7b). Replicated by the `dgc_coins` message. */
+export interface DgcCoin {
+  id: number;
+  x: number;
+  y: number;
+}
+
+/** `dgc_coins` payload: the full coin layout, plus the grab that changed it. */
+export interface DgcCoinsPayload {
+  round: number;
+  /** True on the round's opening snapshot (clients start the spawn intro). */
+  start?: boolean;
+  coins: DgcCoin[];
+  grab?: { id: number; x: number; y: number; playerId: string; points: number };
+}
+
+/** One player's round breakdown (V8). */
+export interface DgcRoundLine {
+  playerId: string;
+  survivedSecs: number;
+  survivalPts: number;
+  coins: number;
+  coinPts: number;
+  catches: number;
+  penalty: number;
+  clean: boolean;
+  cleanPts: number;
+  /** Caught out (three catches) this round. */
+  out: boolean;
+  total: number;
+}
+
+/** `dgc_round_over` payload. */
+export interface DgcRoundOverPayload {
+  round: number;
+  practice: boolean;
+  lines: DgcRoundLine[];
 }
 
 // ── Guard runtime state (not in schema) ──────────────────────────────────────
@@ -159,6 +264,8 @@ interface GuardRuntime {
   bfsPath: Array<{ x: number; y: number }>;
   /** Tick count since last BFS recompute — prevents recomputing every tick. */
   bfsAge: number;
+  /** Goal tile (row * width + col) the current bfsPath leads to. */
+  bfsGoalKey: number;
   /** Previous position for stuck detection. */
   prevX: number;
   prevY: number;
@@ -172,12 +279,22 @@ interface GuardRuntime {
   lastKnownPos: { x: number; y: number } | null;
   /** Tick at which lastKnownPos was recorded. */
   lastKnownAt: number;
+  /** P2: last tick this guard saw a player whose meter was ≥ ALERT_THRESHOLD. */
+  alertSeenAt: number;
+  /** P2: where that player was — the alerted guard turns toward it. */
+  alertFocus: { x: number; y: number } | null;
+  /** P1: last tick this guard saw the player it chases. */
+  chaseSeenAt: number;
+  /** P1: where it last saw them (it runs there once it loses sight). */
+  chaseLastSeen: { x: number; y: number } | null;
 }
 
 /** Number of ticks with negligible movement before forcing BFS recompute. */
 const STUCK_TICK_THRESHOLD = 4;
 /** Distance threshold (tiles) below which a guard is considered "not moving". */
 const STUCK_DISTANCE_THRESHOLD = 0.02;
+
+const NEVER = -1_000_000;
 
 // ── Angle lerp helper ─────────────────────────────────────────────────────────
 
@@ -192,7 +309,9 @@ function lerpAngle(current: number, target: number, t: number): number {
 // ── Game class ────────────────────────────────────────────────────────────────
 
 export default class DontGetCaughtGame extends BaseGame {
-  static override requiresTV = false;
+  /** P3: the phone shows only a 9×9 glance map — the TV is where you see the
+   * guards coming, so the game needs one. */
+  static override requiresTV = true;
   static override supportsBracket = true;
   static override bracketCapable = true;
   /** Advertised 1–12 players; solo play is supported in normal mode, and the
@@ -230,8 +349,17 @@ export default class DontGetCaughtGame extends BaseGame {
   /** Total update ticks elapsed this round — used to timestamp guard memory. */
   private tickCount = 0;
 
-  /** G14-2: ticks each player spent connected (and in play) this round. */
+  /** G14-2: ticks each player spent connected this round (presence). */
   private connectedTicks = new Map<string, number>();
+
+  /** P7a: ticks each player spent in play AND connected (survival points). */
+  private survivalTicks = new Map<string, number>();
+
+  /** P8: detection meter summed over the round (bracket heat tiebreak). */
+  private exposure = new Map<string, number>();
+
+  /** P12: latest stick vector per player. */
+  private moveIntents = new Map<string, MoveIntent>();
 
   /**
    * Tick each tile was last occupied by any guard (global coverage memory).
@@ -239,10 +367,15 @@ export default class DontGetCaughtGame extends BaseGame {
    */
   private tileLastVisitAt: Int32Array | null = null;
 
-  /** M3/S56: last accepted move per player (ms), to enforce a per-move budget
-   * that caps effective speed at the intended ~20 events/s (the global 60 msg/s
-   * limiter alone allowed ~3× the designed speed). */
-  private lastMoveAt = new Map<string, number>();
+  /** P7b: coins on the map this round, and their seeded placement RNG. */
+  private coins: DgcCoin[] = [];
+  private nextCoinId = 1;
+  private coinRng: () => number = seededRng(1);
+
+  /** V8: the breakdown shown while the round holds after the clock runs out. */
+  private roundOverPayload: DgcRoundOverPayload | null = null;
+  /** Hold after the clock runs out (tests set 0). */
+  protected roundOverBeatMs = ROUND_OVER_BEAT_MS;
 
   /** Seed for bracket randomization. */
   private bracketSeed = 0;
@@ -262,9 +395,18 @@ export default class DontGetCaughtGame extends BaseGame {
     let s = this.room.state.dgcPlayers.get(sessionId);
     if (!s) {
       s = new DontGetCaughtPlayerState();
+      s.colorIndex = this._freeColorIndex();
       this.room.state.dgcPlayers.set(sessionId, s);
     }
     return s;
+  }
+
+  /** P4: the lowest map colour nobody holds yet (wraps after 12 players). */
+  private _freeColorIndex(): number {
+    const used = new Set<number>();
+    for (const s of this.room.state.dgcPlayers.values()) used.add(s.colorIndex);
+    for (let i = 0; i < PLAYER_COLOR_COUNT; i++) if (!used.has(i)) return i;
+    return used.size % PLAYER_COLOR_COUNT;
   }
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
@@ -273,14 +415,19 @@ export default class DontGetCaughtGame extends BaseGame {
     // Clear guards — map is regenerated per round in runRound()
     this.room.state.guards.clear();
 
-    // Initialise player fields (positions assigned in runRound after map is ready)
+    // Initialise player fields (positions assigned in runRound after map is ready).
+    // P4/P5: each player gets a map colour for the whole game, by join order;
+    // it lives on their dgc state, which follows them across a reconnect.
+    let colorIndex = 0;
     for (const p of this.room.state.players.values()) {
       p.isEliminated = false;
       p.isReady = false;
       const dgc = this._dgc(p.id);
+      dgc.colorIndex = colorIndex++ % PLAYER_COLOR_COUNT;
       dgc.isDetected = false;
       dgc.detectionMeter = 0;
       dgc.timesCaught = 0;
+      dgc.coins = 0;
     }
 
     this.bracketSeed = stringSeed(`${this.seedPrefix}:bracket`);
@@ -300,8 +447,8 @@ export default class DontGetCaughtGame extends BaseGame {
   /**
    * Override runRounds for bracket mode: drive the fixed-tree wave runner.
    * All players in the current wave play simultaneously on the same map;
-   * after scoring, each heat is resolved by survival (fewest catches, lowest
-   * detection) via `resolveHeatFixed` (deterministic tiebreak — S11).
+   * after scoring, each heat is resolved by survival (then fewest catches,
+   * then least exposure) via `resolveHeatFixed` (deterministic tiebreak — S11).
    */
   protected override async runRounds(): Promise<void> {
     if (this.room.state.gameConfig.matchMode !== "1v1_bracket") {
@@ -381,7 +528,10 @@ export default class DontGetCaughtGame extends BaseGame {
     this.currentRound = round;
     this.caughtThisRound.clear();
     this.connectedTicks.clear();
-    const isPractice = this.isPracticeRoundNow();
+    this.survivalTicks.clear();
+    this.exposure.clear();
+    this.moveIntents.clear();
+    this.roundOverPayload = null;
     // G14-3: the clients' round timer reads state.roundDurationSecs. The
     // bracket runner never set it, so bracket waves showed a stale value (60)
     // while the server ran gameConfig.timeLimitSecs.
@@ -396,6 +546,7 @@ export default class DontGetCaughtGame extends BaseGame {
     const seed = stringSeed(`${this.seedPrefix}:${this.roundSeedKey(round)}:map`);
     this.guardPatrolSeed = seed ^ 0x9e3779b9;
     this.guardDecisionRng = seededRng(this.guardPatrolSeed);
+    this.coinRng = seededRng(stringSeed(`${this.seedPrefix}:${this.roundSeedKey(round)}:coins`));
     resetMap(seed);
     refreshLegacyExports();
 
@@ -403,6 +554,15 @@ export default class DontGetCaughtGame extends BaseGame {
     this.room.state.mapTiles  = JSON.stringify(getCurrentTiles());
     this.room.state.mapWidth  = MAP_WIDTH;
     this.room.state.mapHeight = MAP_HEIGHT;
+
+    // P9: elimination is for the round — everyone starts a free-for-all round
+    // back in play (also clears what the practice round did, GX-05). Bracket
+    // waves keep the runner's isEliminated (knocked out of the bracket).
+    if (!this.waveParticipants) {
+      for (const p of this.room.state.players.values()) {
+        if (p.isEliminated) p.isEliminated = false;
+      }
+    }
 
     // Reset per-round player state and place them in the new map
     const mapCenter = { x: MAP_WIDTH / 2, y: MAP_HEIGHT / 2 };
@@ -413,19 +573,17 @@ export default class DontGetCaughtGame extends BaseGame {
     });
     const players = [...this.room.state.players.values()];
     players.forEach((p, i) => {
+      const dgc = this._dgc(p.id);
+      dgc.isDetected = false;
+      dgc.detectionMeter = 0;
+      dgc.coins = 0;
       if (this._inPlay(p)) {
-        const dgc = this._dgc(p.id);
-        dgc.isDetected = false;
-        dgc.detectionMeter = 0;
         dgc.timesCaught = 0;
         const spawn = spawnPositions[i % spawnPositions.length];
         dgc.x = spawn.x + 0.5;
         dgc.y = spawn.y + 0.5;
       } else if (!p.isEliminated) {
         // Benched for this wave: off the map (the TV skips x < 0).
-        const dgc = this._dgc(p.id);
-        dgc.isDetected = false;
-        dgc.detectionMeter = 0;
         dgc.x = -1;
         dgc.y = -1;
       }
@@ -433,6 +591,12 @@ export default class DontGetCaughtGame extends BaseGame {
 
     // Spawn guards as centrally as possible every round.
     this._spawnGuards(MAX_GUARDS);
+    this._spawnCoins();
+
+    // P15: the clients' round clock counts from here — the moment the round
+    // timeout below starts — not from the phase flip 500 ms earlier.
+    this.room.state.phaseStartedAt = Date.now();
+    this.broadcast("dgc_coins", this._coinSnapshot(true));
 
     const roundDurationMs = this.room.state.gameConfig.timeLimitSecs * 1000;
 
@@ -441,49 +605,37 @@ export default class DontGetCaughtGame extends BaseGame {
       this.tickInterval = setInterval(() => this._tick(), TICK_RATE_MS);
       this.roundTimeout = setTimeout(() => this._endRound(), roundDurationMs);
     });
-
-    // GX-05: practice-round catches/eliminations must not carry into round 1
-    // (runRound only resets players who are still in play).
-    if (isPractice) this._resetPracticeOutcome();
-  }
-
-  /** GX-05: clear everything the unscored practice round did to players. */
-  private _resetPracticeOutcome(): void {
-    for (const p of this.room.state.players.values()) {
-      p.isEliminated = false;
-      const dgc = this.room.state.dgcPlayers.get(p.id);
-      if (dgc) {
-        dgc.isDetected = false;
-        dgc.detectionMeter = 0;
-        dgc.timesCaught = 0;
-      }
-    }
-    this.caughtThisRound.clear();
-    this.connectedTicks.clear();
   }
 
   /**
    * One wave's result for a heat player, higher is better. The composite
-   * folds the multi-key ordering (tier → fewest catches → lowest detection)
-   * into one number so `resolveHeatFixed` reproduces `_pickHeatAdvancers`.
+   * folds the multi-key ordering (tier → fewest catches → least exposure)
+   * into one number for `resolveHeatFixed`.
    * G14-2: three tiers, so a player who sat the heat out disconnected
    * (guards can't see them, so they are never caught) ranks below everyone
    * who played, including players caught out:
    *   present & surviving  >  present but caught out  >  absent.
+   * P8: two clean survivors used to tie on the final tick's meter (usually 0
+   * for both, a coin flip); the meter summed over the round separates them.
    */
   private _heatScore(pid: string, caughtOut: ReadonlySet<string>): number {
     const catches = this.caughtThisRound.get(pid) ?? 0;
     const player = this.room.state.players.get(pid);
-    const meter = this.room.state.dgcPlayers.get(pid)?.detectionMeter ?? 100;
+    const exposure = Math.min(EXPOSURE_CAP, this.exposure.get(pid) ?? 0);
     const eliminated = !player || caughtOut.has(pid);
     const absent = !this._wasPresentForRound(pid);
     const tier = absent ? 0 : eliminated ? 1e12 : 2e12;
-    return tier - catches * 1e6 - meter;
+    return tier - catches * 1e6 - exposure;
   }
 
   /** Not eliminated and, during a bracket wave, in one of the wave's heats. */
   private _inPlay(p: { id: string; isEliminated: boolean }): boolean {
     return !p.isEliminated && (!this.waveParticipants || this.waveParticipants.has(p.id));
+  }
+
+  /** Took part in this round: everyone in free-for-all, the wave's heats in a bracket. */
+  private _participated(pid: string): boolean {
+    return !this.waveParticipants || this.waveParticipants.has(pid);
   }
 
   /** G14-2: share of this round's ticks the player was connected (0–1). */
@@ -501,23 +653,53 @@ export default class DontGetCaughtGame extends BaseGame {
     return this._connectedFraction(sessionId) >= 0.5;
   }
 
+  /** P7/V8: one player's points for the round, itemised. */
+  private _roundLine(pid: string): DgcRoundLine {
+    const player = this.room.state.players.get(pid);
+    const survivedSecs = (this.survivalTicks.get(pid) ?? 0) * TICK_DT;
+    const survivalPts = Math.round(SURVIVAL_POINTS_PER_SEC * survivedSecs);
+    const coins = this.room.state.dgcPlayers.get(pid)?.coins ?? 0;
+    const catches = this.caughtThisRound.get(pid) ?? 0;
+    const out = !!player?.isEliminated;
+    const clean = !out && catches === 0 && this._wasPresentForRound(pid);
+    const coinPts = coins * COIN_POINTS;
+    const cleanPts = clean ? CLEAN_ROUND_BONUS : 0;
+    const penalty = catches * CAUGHT_PENALTY;
+    return {
+      playerId: pid,
+      survivedSecs: Math.round(survivedSecs),
+      survivalPts,
+      coins,
+      coinPts,
+      catches,
+      penalty,
+      clean,
+      cleanPts,
+      out,
+      total: survivalPts + coinPts + cleanPts - penalty,
+    };
+  }
+
   protected override scoreRound(_round: number): void {
     for (const p of this.room.state.players.values()) {
-      if (this._inPlay(p)) {
-        // G14-2: scale the survival bonus by time actually connected.
-        p.score += Math.round(SURVIVAL_POINTS * this._connectedFraction(p.id));
-      }
-      const caught = this.caughtThisRound.get(p.id) ?? 0;
-      p.score = Math.max(0, p.score - caught * CAUGHT_PENALTY);
+      if (!this._participated(p.id)) continue;
+      const line = this._roundLine(p.id);
+      p.score = Math.max(0, p.score + line.total);
     }
 
-    // Adaptive difficulty: speed up guards if the round was easy
-    const totalPlayers = this.room.state.players.size;
-    const caughtCount = [...this.caughtThisRound.values()].filter((n) => n > 0).length;
-    if (caughtCount < totalPlayers / 2) {
-      this.guardSpeed = Math.min(this.guardSpeed * 1.15, BASE_GUARD_SPEED * 2);
+    // Adaptive difficulty: speed up the patrol if the round was easy. P16:
+    // count only the players who actually played it (not the benched, the
+    // absent or the bracket's knocked-out), so a struggling table isn't
+    // mistaken for an easy one.
+    const played = [...this.room.state.players.values()]
+      .filter((p) => this._participated(p.id) && this._wasPresentForRound(p.id))
+      .map((p) => p.id);
+    if (played.length === 0) return;
+    const caughtCount = played.filter((id) => (this.caughtThisRound.get(id) ?? 0) > 0).length;
+    if (caughtCount < played.length / 2) {
+      this.guardSpeed = Math.min(this.guardSpeed * 1.05, MAX_GUARD_SPEED);
     } else {
-      this.guardSpeed = Math.max(this.guardSpeed * 0.95, BASE_GUARD_SPEED);
+      this.guardSpeed = Math.max(this.guardSpeed * 0.97, BASE_GUARD_SPEED);
     }
   }
 
@@ -534,6 +716,16 @@ export default class DontGetCaughtGame extends BaseGame {
     }
   }
 
+  /**
+   * GX-02: a screen that (re)joins or mounts mid-round gets the coin layout
+   * (and, during the post-round hold, the breakdown).
+   */
+  override sendRoundStateSync(client: Client): void {
+    if (this.room.state.phase !== "in_round") return;
+    client.send("dgc_coins", this._coinSnapshot(false));
+    if (this.roundOverPayload) client.send("dgc_round_over", this.roundOverPayload);
+  }
+
   override teardown(): void {
     super.teardown();
     this.waveParticipants = null;
@@ -547,7 +739,10 @@ export default class DontGetCaughtGame extends BaseGame {
     }
     this.room.state.guards.clear();
     this.room.state.dgcPlayers.clear();
-    this.lastMoveAt.clear();
+    this.moveIntents.clear();
+    this.coins = [];
+    // P16: let an in-flight runRound settle (BaseGame sees the cancel and stops).
+    this._finishRound();
   }
 
   override onPlayerReconnected(oldId: string, newId: string): void {
@@ -555,26 +750,24 @@ export default class DontGetCaughtGame extends BaseGame {
     // page refresh mid-round preserves their catch penalty instead of
     // resetting it to 0 (which was a scoring advantage) and keeps their
     // bracket placement (S52).
-    if (this.caughtThisRound.has(oldId)) {
-      const catches = this.caughtThisRound.get(oldId)!;
-      this.caughtThisRound.delete(oldId);
-      this.caughtThisRound.set(newId, (this.caughtThisRound.get(newId) ?? 0) + catches);
+    for (const map of [this.caughtThisRound, this.connectedTicks, this.survivalTicks, this.exposure]) {
+      const value = map.get(oldId);
+      if (value === undefined) continue;
+      map.delete(oldId);
+      map.set(newId, (map.get(newId) ?? 0) + value);
     }
-    if (this.connectedTicks.has(oldId)) {
-      const ticks = this.connectedTicks.get(oldId)!;
-      this.connectedTicks.delete(oldId);
-      this.connectedTicks.set(newId, (this.connectedTicks.get(newId) ?? 0) + ticks);
-    }
-    const lastMove = this.lastMoveAt.get(oldId);
-    if (lastMove !== undefined) {
-      this.lastMoveAt.delete(oldId);
-      this.lastMoveAt.set(newId, lastMove);
-    }
-    // Migrate the replicated per-player game state to the new sessionId.
+    // A stale stick vector must not keep steering the new session.
+    this.moveIntents.delete(oldId);
+    // Migrate the replicated per-player game state (position, catches, map
+    // colour) to the new sessionId.
     const dgc = this.room.state.dgcPlayers.get(oldId);
     if (dgc) {
       this.room.state.dgcPlayers.delete(oldId);
       this.room.state.dgcPlayers.set(newId, dgc);
+    }
+    // A guard chasing the old session keeps chasing the same person.
+    for (const guard of this.room.state.guards.values()) {
+      if (guard.targetPlayerId === oldId) guard.targetPlayerId = newId;
     }
     this._replaceBracketPlayerId(oldId, newId);
     if (this.waveParticipants?.delete(oldId)) this.waveParticipants.add(newId);
@@ -582,14 +775,16 @@ export default class DontGetCaughtGame extends BaseGame {
 
   override onPlayerDropped(sessionId: string): void {
     // A permanently-removed slot leaves orphaned per-session state behind:
-    // dgcPlayers is replicated to every client, and lastMoveAt/caughtThisRound
-    // linger until the next round. Clean them up (onPlayerReconnected already
+    // dgcPlayers is replicated to every client, and the per-round maps linger
+    // until the next round. Clean them up (onPlayerReconnected already
     // migrated the state for grace-period reconnects, so deleting here can't
     // lose an in-flight player).
     this.room.state.dgcPlayers.delete(sessionId);
-    this.lastMoveAt.delete(sessionId);
+    this.moveIntents.delete(sessionId);
     this.caughtThisRound.delete(sessionId);
     this.connectedTicks.delete(sessionId);
+    this.survivalTicks.delete(sessionId);
+    this.exposure.delete(sessionId);
   }
 
   /** Remap a player's sessionId across all bracket heats/advancers. */
@@ -645,6 +840,7 @@ export default class DontGetCaughtGame extends BaseGame {
         speedMultiplier: 1 + this.guardDecisionRng() * 0.12,
         bfsPath: [],
         bfsAge: 0,
+        bfsGoalKey: -1,
         prevX: g.x,
         prevY: g.y,
         stuckTicks: 0,
@@ -652,6 +848,10 @@ export default class DontGetCaughtGame extends BaseGame {
         idleTicks: 0,
         lastKnownPos: null,
         lastKnownAt: 0,
+        alertSeenAt: NEVER,
+        alertFocus: null,
+        chaseSeenAt: NEVER,
+        chaseLastSeen: null,
       };
       this.guardRuntimes.push(rt);
 
@@ -671,28 +871,81 @@ export default class DontGetCaughtGame extends BaseGame {
     // independently of elimination: a player caught out mid-round was still
     // there, and must not rank as "absent" in bracket scoring.
     for (const p of this.room.state.players.values()) {
-      if (p.isConnected) {
-        this.connectedTicks.set(p.id, (this.connectedTicks.get(p.id) ?? 0) + 1);
+      if (!p.isConnected) continue;
+      this.connectedTicks.set(p.id, (this.connectedTicks.get(p.id) ?? 0) + 1);
+      // P7a: survival time only counts while in play (and connected — a
+      // disconnected avatar can't be seen, so it mustn't bank time either).
+      if (this._inPlay(p)) {
+        this.survivalTicks.set(p.id, (this.survivalTicks.get(p.id) ?? 0) + 1);
       }
     }
+    this._movePlayers();
     this._moveAllGuards();
     this._checkDetections();
+    this._checkContacts();
+    this._checkCoinPickups();
     this._applyPlayerCollisions();
+    if (this.tickCount % COIN_SNAPSHOT_EVERY_TICKS === 0 && this.coins.length > 0) {
+      this.broadcast("dgc_coins", this._coinSnapshot(false));
+    }
     this._checkRoundEnd();
+  }
+
+  // ── Player movement (P12) ─────────────────────────────────────────────────
+
+  /** Record a player's latest stick vector; `_movePlayers` applies it each tick. */
+  private _handleMove(sessionId: string, dx: number, dy: number): void {
+    if (!this.room.state.dgcPlayers.has(sessionId)) return;
+    let x = Math.max(-1, Math.min(1, dx));
+    let y = Math.max(-1, Math.min(1, dy));
+    const len = Math.hypot(x, y);
+    if (len < MOVE_DEADZONE) {
+      this.moveIntents.delete(sessionId);
+      return;
+    }
+    // Analog: a small deflection sneaks, full deflection runs (never faster).
+    if (len > 1) {
+      x /= len;
+      y /= len;
+    }
+    this.moveIntents.set(sessionId, { dx: x, dy: y, tick: this.tickCount });
+  }
+
+  private _movePlayers(): void {
+    const step = PLAYER_SPEED_TPS * TICK_DT;
+    for (const [id, intent] of this.moveIntents) {
+      if (this.tickCount - intent.tick > MOVE_INTENT_TTL_TICKS) {
+        this.moveIntents.delete(id);
+        continue;
+      }
+      const player = this.room.state.players.get(id);
+      const dgc = this.room.state.dgcPlayers.get(id);
+      if (!player || !dgc || !player.isConnected || !this._inPlay(player) || dgc.x < 0) continue;
+
+      const nx = dgc.x + intent.dx * step;
+      const ny = dgc.y + intent.dy * step;
+      // Bounding box collision — try full move, then axis-slide
+      if (this._positionWalkable(nx, ny)) {
+        dgc.x = nx;
+        dgc.y = ny;
+      } else if (this._positionWalkable(nx, dgc.y)) {
+        dgc.x = nx;
+      } else if (this._positionWalkable(dgc.x, ny)) {
+        dgc.y = ny;
+      }
+      // Fully blocked — no movement applied
+    }
   }
 
   // ── Guard movement ────────────────────────────────────────────────────────
 
   private _moveAllGuards(): void {
-    const dt = TICK_RATE_MS / 1000;
-
     for (let i = 0; i < this.guardRuntimes.length; i++) {
       const rt = this.guardRuntimes[i];
       const guard = this.room.state.guards.get(rt.id);
       if (!guard) continue;
 
-      const patrolSpeed = this.guardSpeed * rt.speedMultiplier * dt;
-      const chaseSpeed = patrolSpeed * CHASE_SPEED_MULTIPLIER;
+      const patrolSpeed = this.guardSpeed * rt.speedMultiplier * TICK_DT;
 
       rt.bfsAge++;
 
@@ -701,54 +954,101 @@ export default class DontGetCaughtGame extends BaseGame {
         this.tileLastVisitAt[Math.floor(guard.y) * MAP_WIDTH + Math.floor(guard.x)] = this.tickCount;
       }
 
-      // ── Chase mode: pathfind towards target player ─────────────────────
       if (guard.guardMode === "chase" && guard.targetPlayerId) {
-        const target = this.room.state.players.get(guard.targetPlayerId);
-        const targetDgc = this.room.state.dgcPlayers.get(guard.targetPlayerId);
-        if (!target || !targetDgc || !this._inPlay(target) || !target.isConnected) {
-          // Target gone — investigate where we last saw them, then wander.
-          this._transitionToPatrol(guard, rt);
-        } else {
-          // Recompute BFS path every 10 ticks (0.5s) or if no path
-          if (rt.bfsPath.length === 0 || rt.bfsAge >= 10) {
-            const newPath = findPath(guard.x, guard.y, targetDgc.x, targetDgc.y);
-            if (newPath && newPath.length > 0) {
-              rt.bfsPath = newPath;
-            }
-            rt.bfsAge = 0;
-          }
-
-          // Follow BFS path
-          if (rt.bfsPath.length > 0) {
-            const nextWp = rt.bfsPath[0];
-            const result = this._moveTowardsSmooth(
-              guard, nextWp.x, nextWp.y,
-              chaseSpeed,
-            );
-            if (result.arrived) {
-              rt.bfsPath.shift();
-            } else if (result.blocked) {
-              // Path step blocked — recompute next tick
-              rt.bfsPath = [];
-              rt.bfsAge = 10;
-            }
-          } else {
-            // No BFS path — fall back to direct movement (close range)
-            const result = this._moveTowardsSmooth(
-              guard, targetDgc.x, targetDgc.y,
-              chaseSpeed,
-            );
-            if (result.blocked) {
-              this._transitionToPatrol(guard, rt);
-            }
-          }
-        }
-        continue;
+        this._runChase(guard, rt, CHASE_SPEED_TPS * TICK_DT);
+      } else if (guard.guardMode === "alert" && rt.alertFocus) {
+        this._runAlert(guard, rt, patrolSpeed);
+      } else {
+        this._runPatrol(guard, rt, patrolSpeed);
       }
-
-      // ── Patrol mode: coverage wander ──────────────────────────────────
-      this._runPatrol(guard, rt, patrolSpeed);
     }
+  }
+
+  /**
+   * P1 chase: run at the target while it's in sight; once it isn't, run to
+   * where it was last seen and search there. `_checkDetections` ends the
+   * chase after CHASE_LOST_TICKS without a sighting.
+   */
+  private _runChase(guard: GuardState, rt: GuardRuntime, speed: number): void {
+    const target = this.room.state.players.get(guard.targetPlayerId);
+    const targetDgc = this.room.state.dgcPlayers.get(guard.targetPlayerId);
+    if (!target || !targetDgc || !this._inPlay(target) || !target.isConnected) {
+      // Target gone — investigate where we last saw them, then wander.
+      this._transitionToPatrol(guard, rt);
+      return;
+    }
+
+    const inSight = this.tickCount - rt.chaseSeenAt <= 1;
+    const goal = inSight || !rt.chaseLastSeen
+      ? { x: targetDgc.x, y: targetDgc.y }
+      : rt.chaseLastSeen;
+    const arrived = this._moveGuardTo(guard, rt, goal.x, goal.y, speed);
+
+    if (!inSight && arrived) {
+      // Lost them: stand at the spot and sweep the torch around.
+      guard.facingAngle += 0.09;
+    } else {
+      // Keep the torch on the target (or where it vanished).
+      const desired = Math.atan2(goal.y - guard.y, goal.x - guard.x);
+      guard.facingAngle = lerpAngle(guard.facingAngle, desired, CHASE_TURN_RATE);
+    }
+  }
+
+  /**
+   * P2 alert: the guard noticed something. It stops its patrol, turns toward
+   * where it saw the player and creeps closer — a visible warning (and a
+   * real threat: turning puts you in the bright middle of its beam).
+   */
+  private _runAlert(guard: GuardState, rt: GuardRuntime, patrolSpeed: number): void {
+    const focus = rt.alertFocus;
+    if (!focus) return;
+    rt.idleTicks = 0; // whatever it was doing, it's looking now
+    const desired = Math.atan2(focus.y - guard.y, focus.x - guard.x);
+    const dist = Math.hypot(focus.x - guard.x, focus.y - guard.y);
+    if (dist > 1.2 && hasLineOfSight(GAME_MAP, { x: guard.x, y: guard.y }, focus)) {
+      this._moveTowardsSmooth(guard, focus.x, focus.y, patrolSpeed * ALERT_MOVE_FACTOR);
+    }
+    guard.facingAngle = lerpAngle(guard.facingAngle, desired, ALERT_TURN_RATE);
+    rt.prevX = guard.x;
+    rt.prevY = guard.y;
+    rt.stuckTicks = 0;
+  }
+
+  /**
+   * Move a guard toward a goal: straight there when it's in sight, otherwise
+   * along a BFS path (recomputed every few ticks or when the goal tile
+   * changes). Returns true once the guard stands on the goal.
+   */
+  private _moveGuardTo(guard: GuardState, rt: GuardRuntime, goalX: number, goalY: number, speed: number): boolean {
+    if (Math.hypot(goalX - guard.x, goalY - guard.y) < 0.05) return true;
+
+    if (hasLineOfSight(GAME_MAP, { x: guard.x, y: guard.y }, { x: goalX, y: goalY })) {
+      const direct = this._moveTowardsSmooth(guard, goalX, goalY, speed);
+      if (!direct.blocked) {
+        rt.bfsPath = [];
+        return direct.arrived;
+      }
+    }
+
+    const goalKey = Math.floor(goalY) * MAP_WIDTH + Math.floor(goalX);
+    if (rt.bfsPath.length === 0 || rt.bfsAge >= 6 || rt.bfsGoalKey !== goalKey) {
+      const path = findPath(guard.x, guard.y, goalX, goalY);
+      rt.bfsPath = path ?? [];
+      rt.bfsGoalKey = goalKey;
+      rt.bfsAge = 0;
+    }
+    if (rt.bfsPath.length === 0) {
+      // Same tile (or unreachable): close in directly.
+      return this._moveTowardsSmooth(guard, goalX, goalY, speed).arrived;
+    }
+    const step = rt.bfsPath[0];
+    const result = this._moveTowardsSmooth(guard, step.x, step.y, speed);
+    if (result.arrived) rt.bfsPath.shift();
+    else if (result.blocked) {
+      rt.bfsPath = [];
+      rt.bfsAge = 6;
+    }
+    return false;
   }
 
   /**
@@ -816,7 +1116,7 @@ export default class DontGetCaughtGame extends BaseGame {
    */
   private _pickWanderTarget(
     guard: GuardState,
-    rt: GuardRuntime,
+    _rt: GuardRuntime,
   ): { x: number; y: number } | null {
     if (this.walkableTiles.length === 0) return null;
 
@@ -915,6 +1215,8 @@ export default class DontGetCaughtGame extends BaseGame {
     guard.targetPlayerId = "";
     rt.bfsPath = [];
     rt.idleTicks = 0;
+    rt.chaseSeenAt = NEVER;
+    rt.chaseLastSeen = null;
 
     if (
       rt.lastKnownPos &&
@@ -925,6 +1227,17 @@ export default class DontGetCaughtGame extends BaseGame {
     } else {
       rt.wanderTarget = this._pickWanderTarget(guard, rt);
     }
+  }
+
+  /** P1: start (or retarget) a chase on a player the guard can see at 100. */
+  private _startChase(guard: GuardState, rt: GuardRuntime, playerId: string, pos: { x: number; y: number }): void {
+    guard.guardMode = "chase";
+    guard.targetPlayerId = playerId;
+    rt.chaseSeenAt = this.tickCount;
+    rt.chaseLastSeen = { ...pos };
+    rt.bfsPath = [];
+    rt.idleTicks = 0;
+    rt.alertFocus = null;
   }
 
   private _runtimeForGuard(guardId: string): GuardRuntime | null {
@@ -970,15 +1283,6 @@ export default class DontGetCaughtGame extends BaseGame {
     }
 
     const candidates: Array<{ x: number; y: number; angle: number; score: number }> = [];
-
-    if (this._guardPositionWalkable(moveX, moveY)) {
-      candidates.push({
-        x: moveX,
-        y: moveY,
-        angle: desiredAngle,
-        score: this._scoreGuardMoveCandidate(entity.x, entity.y, moveX, moveY, desiredAngle, targetX, targetY),
-      });
-    }
 
     if (this._guardPositionWalkable(moveX, entity.y)) {
       candidates.push({
@@ -1129,74 +1433,116 @@ export default class DontGetCaughtGame extends BaseGame {
       if (!player.isConnected || !this._inPlay(player)) continue;
 
       const dgc = this._dgc(player.id);
-      let seenByAnyGuard = false;
+      // Benched (x < 0) or not placed on the map yet: nothing to see.
+      if (!isWalkable(Math.floor(dgc.x), Math.floor(dgc.y))) continue;
+      const pos = { x: dgc.x, y: dgc.y };
+      let gain = 0;
+      const seenBy: Array<{ guard: GuardState; rt: GuardRuntime }> = [];
 
       for (const guard of this.room.state.guards.values()) {
         const visible = canGuardSeeTarget(
           { x: guard.x, y: guard.y },
           guard.facingAngle,
-          { x: dgc.x, y: dgc.y },
+          pos,
           GAME_MAP,
           FOV_HALF_ANGLE,
           GUARD_RANGE,
         );
+        if (!visible) continue;
 
-        if (visible) {
-          seenByAnyGuard = true;
-
+        const rt = this._runtimeForGuard(guard.id);
+        if (rt) {
           // Remember where this guard last saw a player, so a chase that ends
           // in an escape becomes an investigation of that spot before the
           // guard resumes wandering.
-          const rt = this._runtimeForGuard(guard.id);
-          if (rt) {
-            rt.lastKnownPos = { x: dgc.x, y: dgc.y };
-            rt.lastKnownAt = this.tickCount;
+          rt.lastKnownPos = { ...pos };
+          rt.lastKnownAt = this.tickCount;
+          if (guard.guardMode === "chase" && guard.targetPlayerId === player.id) {
+            rt.chaseSeenAt = this.tickCount;
+            rt.chaseLastSeen = { ...pos };
           }
-
-          // Detection rate increases with proximity
-          const dx = guard.x - dgc.x;
-          const dy = guard.y - dgc.y;
-          const dist = Math.sqrt(dx * dx + dy * dy);
-          const proximity = Math.max(0, 1 - dist / GUARD_RANGE); // 1 at point blank, 0 at edge of range
-          let increment =
-            BASE_DETECTION_INCREMENT * (1 + proximity * DETECTION_PROXIMITY_MULTIPLIER);
-
-          // Direct LOS boost: if player is near the center of the guard's vision cone,
-          // detection is dramatically faster (they're staring right at you)
-          const angleToPlayer = Math.atan2(dgc.y - guard.y, dgc.x - guard.x);
-          let angleDiff = angleToPlayer - guard.facingAngle;
-          while (angleDiff > Math.PI) angleDiff -= 2 * Math.PI;
-          while (angleDiff < -Math.PI) angleDiff += 2 * Math.PI;
-          if (Math.abs(angleDiff) < DIRECT_LOS_HALF_ANGLE) {
-            increment *= DIRECT_LOS_MULTIPLIER;
-          }
-
-          // M23: dirty-check before assigning — Colyseus marks a field dirty on
-          // every assignment even when the value is unchanged, so ~680 fields/s
-          // were being replicated at 20 Hz. Writing only on real change cuts
-          // the steady-state patch churn substantially.
-          const newMeter = Math.min(100, dgc.detectionMeter + increment);
-          if (newMeter !== dgc.detectionMeter) dgc.detectionMeter = newMeter;
-
-          if (guard.guardMode === "patrol" && dgc.detectionMeter >= ALERT_THRESHOLD) {
-            guard.guardMode = "alert";
-          }
-          if (dgc.detectionMeter >= 100 && guard.guardMode !== "chase") {
-            guard.guardMode = "chase";
-            guard.targetPlayerId = player.id;
-          }
+          seenBy.push({ guard, rt });
         }
+
+        // Detection rate increases with proximity
+        const dx = guard.x - dgc.x;
+        const dy = guard.y - dgc.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        const proximity = Math.max(0, 1 - dist / GUARD_RANGE); // 1 at point blank, 0 at edge of range
+        let increment =
+          BASE_DETECTION_INCREMENT * (1 + proximity * DETECTION_PROXIMITY_MULTIPLIER);
+
+        // Direct LOS boost: if player is near the center of the guard's vision cone,
+        // detection is dramatically faster (they're staring right at you)
+        const angleToPlayer = Math.atan2(dgc.y - guard.y, dgc.x - guard.x);
+        let angleDiff = angleToPlayer - guard.facingAngle;
+        while (angleDiff > Math.PI) angleDiff -= 2 * Math.PI;
+        while (angleDiff < -Math.PI) angleDiff += 2 * Math.PI;
+        if (Math.abs(angleDiff) < DIRECT_LOS_HALF_ANGLE) {
+          increment *= DIRECT_LOS_MULTIPLIER;
+        }
+        gain += increment;
       }
 
-      if (seenByAnyGuard) {
+      if (seenBy.length > 0) {
         if (!dgc.isDetected) dgc.isDetected = true;
-        if (dgc.detectionMeter >= 100) {
-          this._catchPlayer(player.id);
+        // P10: cap the gain so a catch-worthy meter always takes ~0.85 s.
+        // M23: dirty-check before assigning — Colyseus marks a field dirty on
+        // every assignment even when the value is unchanged.
+        const newMeter = Math.min(100, dgc.detectionMeter + Math.min(gain, MAX_DETECTION_GAIN_PER_TICK));
+        if (newMeter !== dgc.detectionMeter) dgc.detectionMeter = newMeter;
+
+        for (const { guard, rt } of seenBy) {
+          if (dgc.detectionMeter >= ALERT_THRESHOLD) {
+            rt.alertSeenAt = this.tickCount;
+            rt.alertFocus = { ...pos };
+          }
+          // P1: full meter → this guard gives chase (catch only on contact).
+          if (dgc.detectionMeter >= 100 && guard.guardMode !== "chase") {
+            this._startChase(guard, rt, player.id, pos);
+          }
         }
       } else {
         if (dgc.isDetected) dgc.isDetected = false;
         const decayed = Math.max(0, dgc.detectionMeter - DETECTION_DECREMENT);
         if (decayed !== dgc.detectionMeter) dgc.detectionMeter = decayed;
+      }
+
+      // P8: exposure over the round — the bracket heat tiebreak.
+      if (dgc.detectionMeter > 0) {
+        this.exposure.set(player.id, (this.exposure.get(player.id) ?? 0) + dgc.detectionMeter);
+      }
+    }
+
+    this._updateGuardModes();
+  }
+
+  /** P1/P2: give up lost chases; set alert vs patrol from each guard's own sightings. */
+  private _updateGuardModes(): void {
+    for (const rt of this.guardRuntimes) {
+      const guard = this.room.state.guards.get(rt.id);
+      if (!guard) continue;
+      if (guard.guardMode === "chase") {
+        if (this.tickCount - rt.chaseSeenAt >= CHASE_LOST_TICKS) this._transitionToPatrol(guard, rt);
+        continue;
+      }
+      const alert = this.tickCount - rt.alertSeenAt <= ALERT_HOLD_TICKS;
+      const mode = alert ? "alert" : "patrol";
+      if (guard.guardMode !== mode) guard.guardMode = mode;
+      if (!alert) rt.alertFocus = null;
+    }
+  }
+
+  // ── Contact catches (P1) ──────────────────────────────────────────────────
+
+  private _checkContacts(): void {
+    for (const guard of this.room.state.guards.values()) {
+      if (guard.guardMode !== "chase" || !guard.targetPlayerId) continue;
+      const target = this.room.state.players.get(guard.targetPlayerId);
+      const dgc = this.room.state.dgcPlayers.get(guard.targetPlayerId);
+      if (!target || !dgc || !target.isConnected || !this._inPlay(target)) continue;
+      if (Math.hypot(guard.x - dgc.x, guard.y - dgc.y) <= CATCH_RADIUS) {
+        this._catchPlayer(target.id);
       }
     }
   }
@@ -1244,15 +1590,27 @@ export default class DontGetCaughtGame extends BaseGame {
     dgc.timesCaught++;
     dgc.detectionMeter = 0;
     dgc.isDetected = false;
+    this.moveIntents.delete(sessionId);
 
     const roundCatches = (this.caughtThisRound.get(sessionId) ?? 0) + 1;
     this.caughtThisRound.set(sessionId, roundCatches);
 
-    // ALL guards that were chasing or on alert return to patrol immediately
+    // P2: only the guards involved — the ones chasing this player — stand
+    // down. They pause a beat (the TV's catch moment), then wander on.
     for (const guard of this.room.state.guards.values()) {
-      if (guard.targetPlayerId === sessionId || guard.guardMode === "alert") {
-        guard.guardMode = "patrol";
-        guard.targetPlayerId = "";
+      if (guard.targetPlayerId !== sessionId) continue;
+      guard.guardMode = "patrol";
+      guard.targetPlayerId = "";
+      const rt = this._runtimeForGuard(guard.id);
+      if (rt) {
+        rt.chaseSeenAt = NEVER;
+        rt.chaseLastSeen = null;
+        rt.alertSeenAt = NEVER;
+        rt.alertFocus = null;
+        rt.lastKnownPos = null;
+        rt.bfsPath = [];
+        rt.wanderTarget = null;
+        rt.idleTicks = CATCH_PAUSE_TICKS;
       }
     }
 
@@ -1290,42 +1648,6 @@ export default class DontGetCaughtGame extends BaseGame {
     }
   }
 
-  // ── Move handling ─────────────────────────────────────────────────────────
-
-  private _handleMove(sessionId: string, dx: number, dy: number): void {
-    const dgc = this.room.state.dgcPlayers.get(sessionId);
-    if (!dgc) return;
-
-    // M3/S56: per-move debounce so spamming inputs can't outrun the designed
-    // speed. PLAYER_SPEED is calibrated for ~20 events/s (50 ms apart); the
-    // global 60 msg/s cap alone allowed 3× that.
-    const now = Date.now();
-    const last = this.lastMoveAt.get(sessionId) ?? 0;
-    if (now - last < MOVE_DEBOUNCE_MS) return;
-    this.lastMoveAt.set(sessionId, now);
-
-    const len = Math.sqrt(dx * dx + dy * dy);
-    if (len === 0) return;
-    const ndx = dx / len;
-    const ndy = dy / len;
-
-    const PLAYER_SPEED = 0.15; // tiles per input event (~20 events/s)
-
-    const nx = dgc.x + ndx * PLAYER_SPEED;
-    const ny = dgc.y + ndy * PLAYER_SPEED;
-
-    // Bounding box collision — try full move, then axis-slide
-    if (this._positionWalkable(nx, ny)) {
-      dgc.x = nx;
-      dgc.y = ny;
-    } else if (this._positionWalkable(nx, dgc.y)) {
-      dgc.x = nx;
-    } else if (this._positionWalkable(dgc.x, ny)) {
-      dgc.y = ny;
-    }
-    // Fully blocked — no movement applied
-  }
-
   /**
    * Returns true only if all 4 corners of the player bounding box at (x, y)
    * are on walkable tiles. This prevents the player from clipping into walls
@@ -1341,42 +1663,111 @@ export default class DontGetCaughtGame extends BaseGame {
     );
   }
 
-  // ── Bracket helpers ───────────────────────────────────────────────────────
+  // ── Coins (P7b) ───────────────────────────────────────────────────────────
+
+  private _coinSnapshot(start: boolean): DgcCoinsPayload {
+    const payload: DgcCoinsPayload = {
+      round: this.currentRound,
+      coins: this.coins.map((c) => ({ ...c })),
+    };
+    if (start) payload.start = true;
+    return payload;
+  }
+
+  private _spawnCoins(): void {
+    this.coins = [];
+    const inPlay = [...this.room.state.players.values()].filter((p) => this._inPlay(p)).length;
+    const count = Math.min(10, 6 + Math.floor(inPlay / 3));
+    for (let i = 0; i < count; i++) {
+      const spot = this._pickCoinSpot();
+      if (!spot) break;
+      this.coins.push({ id: this.nextCoinId++, ...spot });
+    }
+  }
 
   /**
-   * Pick exactly `advanceCount` advancers from a heat by survival performance
-   * (non-eliminated first, then fewest catches, then lowest detection meter),
-   * breaking ties at the cut deterministically with the bracket seed (S11).
+   * A coin spot: a walkable tile centre in the open (more floor around it,
+   * so the beams reach it), on the guards' recent beat, away from every
+   * player, every other coin and the spawn corners. Seeded per round.
    */
-  private _pickHeatAdvancers(
-    heatId: string,
-    playerIds: string[],
-    advanceCount: number,
-  ): string[] {
-    const results = playerIds.map((pid) => {
-      const catches = this.caughtThisRound.get(pid) ?? 0;
-      const player = this.room.state.players.get(pid);
-      const meter = this.room.state.dgcPlayers.get(pid)?.detectionMeter ?? 100;
-      const eliminated = player?.isEliminated ?? true;
-      return { playerId: pid, catches, meter, eliminated };
-    });
+  private _pickCoinSpot(ignore?: DgcCoin): { x: number; y: number } | null {
+    if (this.walkableTiles.length === 0) return null;
+    const playerPositions = [...this.room.state.players.values()]
+      .filter((p) => this._inPlay(p))
+      .map((p) => this.room.state.dgcPlayers.get(p.id))
+      .filter((d): d is DontGetCaughtPlayerState => !!d && d.x >= 0);
+    const spawns = getSpawnPositions();
+    const guards = [...this.room.state.guards.values()];
 
-    // Sort: non-eliminated before eliminated, fewer catches first, lower meter first
-    results.sort((a, b) => {
-      if (a.eliminated !== b.eliminated) return a.eliminated ? 1 : -1;
-      if (a.catches !== b.catches) return a.catches - b.catches;
-      return a.meter - b.meter;
-    });
+    const scoreTile = (tx: number, ty: number, strict: boolean): number | null => {
+      const cx = tx + 0.5;
+      const cy = ty + 0.5;
+      for (const d of playerPositions) {
+        if (Math.hypot(d.x - cx, d.y - cy) < (strict ? COIN_MIN_PLAYER_DIST : 2)) return null;
+      }
+      for (const c of this.coins) {
+        if (c === ignore) continue;
+        if (Math.hypot(c.x - cx, c.y - cy) < (strict ? COIN_MIN_COIN_DIST : 1)) return null;
+      }
+      if (strict) {
+        for (const s of spawns) {
+          if (Math.hypot(s.x + 0.5 - cx, s.y + 0.5 - cy) < COIN_MIN_SPAWN_DIST) return null;
+        }
+        for (const g of guards) {
+          if (Math.hypot(g.x - cx, g.y - cy) < 1.5) return null;
+        }
+      }
+      let open = 0;
+      for (let oy = -2; oy <= 2; oy++) {
+        for (let ox = -2; ox <= 2; ox++) {
+          if (isWalkable(tx + ox, ty + oy)) open++;
+        }
+      }
+      const lastVisit = this.tileLastVisitAt ? this.tileLastVisitAt[ty * MAP_WIDTH + tx] : -100_000;
+      const onBeat = this.tickCount - lastVisit < RECENT_GLOBAL_WINDOW ? 4 : 0;
+      return open + onBeat + this.coinRng() * 3;
+    };
 
-    const samePerformance = (
-      a: (typeof results)[number],
-      b: (typeof results)[number],
-    ): boolean => a.eliminated === b.eliminated && a.catches === b.catches && a.meter === b.meter;
-
-    const seed = this.bracketSeed + stringSeed(heatId);
-    const picked = pickTopNSorted(results, samePerformance, advanceCount, seed);
-    return picked.map((r) => r.playerId);
+    for (const strict of [true, false]) {
+      let best: { x: number; y: number } | null = null;
+      let bestScore = -Infinity;
+      for (let i = 0; i < COIN_SAMPLE_COUNT; i++) {
+        const tile = this.walkableTiles[Math.floor(this.coinRng() * this.walkableTiles.length)];
+        const score = scoreTile(tile.x, tile.y, strict);
+        if (score === null || score <= bestScore) continue;
+        bestScore = score;
+        best = { x: tile.x + 0.5, y: tile.y + 0.5 };
+      }
+      if (best) return best;
+    }
+    return null;
   }
+
+  private _checkCoinPickups(): void {
+    if (this.coins.length === 0) return;
+    for (const player of this.room.state.players.values()) {
+      if (!player.isConnected || !this._inPlay(player)) continue;
+      const dgc = this.room.state.dgcPlayers.get(player.id);
+      if (!dgc || dgc.x < 0) continue;
+      for (const coin of this.coins) {
+        if (Math.hypot(coin.x - dgc.x, coin.y - dgc.y) > COIN_PICKUP_RADIUS) continue;
+        dgc.coins++;
+        const grab = { id: coin.id, x: coin.x, y: coin.y, playerId: player.id, points: COIN_POINTS };
+        const next = this._pickCoinSpot(coin);
+        if (next) {
+          coin.id = this.nextCoinId++;
+          coin.x = next.x;
+          coin.y = next.y;
+        } else {
+          this.coins = this.coins.filter((c) => c !== coin);
+        }
+        this.broadcast("dgc_coins", { ...this._coinSnapshot(false), grab });
+        break; // one coin per player per tick
+      }
+    }
+  }
+
+  // ── Bracket helpers ───────────────────────────────────────────────────────
 
   /**
    * Check whether a player still appears in any non-complete heat in the
@@ -1417,6 +1808,10 @@ export default class DontGetCaughtGame extends BaseGame {
     }
   }
 
+  /**
+   * The clock ran out (or nobody is left): stop the world, show every screen
+   * the round's breakdown (V8), then hand back to BaseGame after the hold.
+   */
   private _endRound(): void {
     if (!this.tickInterval) return;
 
@@ -1428,10 +1823,30 @@ export default class DontGetCaughtGame extends BaseGame {
       this.roundTimeout = null;
     }
 
-    if (this.roundResolve) {
-      this.roundResolve();
-      this.roundResolve = null;
+    this.moveIntents.clear();
+    for (const dgc of this.room.state.dgcPlayers.values()) {
+      if (dgc.isDetected) dgc.isDetected = false;
     }
+    this.roundOverPayload = {
+      round: this.currentRound,
+      practice: this.isPracticeRoundNow(),
+      lines: [...this.room.state.players.values()]
+        .filter((p) => this._participated(p.id))
+        .map((p) => this._roundLine(p.id)),
+    };
+    this.broadcast("dgc_round_over", this.roundOverPayload);
+
+    if (this.roundOverBeatMs <= 0) {
+      this._finishRound();
+    } else {
+      void this.delay(this.roundOverBeatMs).then(() => this._finishRound());
+    }
+  }
+
+  private _finishRound(): void {
+    const resolve = this.roundResolve;
+    this.roundResolve = null;
+    resolve?.();
   }
 
   private async _runBracketPracticeRound(): Promise<void> {
@@ -1447,17 +1862,20 @@ export default class DontGetCaughtGame extends BaseGame {
 
     await this.runRound(1);
 
+    this.setPhase("round_end");
+    await this.delay(4000);
+
+    // P16: clear the practice outcome only after its round-end screen, so a
+    // player caught out in practice sees "You were caught!", not "evaded".
     for (const p of this.room.state.players.values()) {
       p.isEliminated = false;
       const dgc = this._dgc(p.id);
       dgc.isDetected = false;
       dgc.detectionMeter = 0;
       dgc.timesCaught = 0;
+      dgc.coins = 0;
     }
     this.caughtThisRound.clear();
-
-    this.setPhase("round_end");
-    await this.delay(4000);
 
     this.room.state.isPracticeRound = false;
   }

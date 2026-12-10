@@ -2,29 +2,64 @@
   /**
    * Phone game component for "Medical Story" (registry-43).
    *
-   * Sub-phases during `in_round`:
- *   role_voting → roles_assigned → submission → voting → results_pending → phase_result → round_recap
+   * One round is one patient's story, written by the room:
+   *   intro (ambulance) → role vote → roles → for each phase
+   *   (complaint → diagnosis → procedure → catchphrase):
+   *   preview → submission → voting → drumroll → result → recap (the story)
+   * The practice round draws roles and plays the complaint only.
    *
-   * The game cycles through four creative phases:
-   *   complaint → diagnosis → procedure → catchphrase
+   * Each phase's winner becomes canon: "The story so far" sits above every
+   * prompt and the prompts name the cast and build on the earlier winners
+   * (helpers in games/shared/medicalStory.ts). The phone works without a TV.
    *
-   * Server messages listened:
- *   ms_role_phase, ms_roles_assigned, ms_submission_phase,
- *   ms_submit_ack, ms_voting_phase, ms_vote_ack, ms_role_vote_ack (resync),
- *   ms_results_pending, ms_phase_result, ms_round_recap, round_skipped
+   * Server messages listened (see the server header for payloads):
+   *   ms_intro, ms_role_phase, ms_role_vote_ack, ms_roles_assigned,
+   *   ms_phase_preview, ms_submission_phase, ms_submit_ack, ms_voting_phase,
+   *   ms_vote_ack, ms_progress, ms_results_pending, ms_phase_result,
+   *   ms_round_recap, round_skipped
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
   import type { RoomState, PlayerState } from "../../../../shared/types";
   import { requestRoundState } from "../roundStateSync";
   import MedicalStoryBodyModel from "../../components/MedicalStoryBodyModel.svelte";
+  import Icon from "../../components/Icon.svelte";
+  import Confetti from "../../components/Confetti.svelte";
+  import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import MedicalStoryGlyph from "../shared/MedicalStoryGlyph.svelte";
+  import MedicalStoryChart from "../shared/MedicalStoryChart.svelte";
+  import MedicalStoryDoneRow from "../shared/MedicalStoryDoneRow.svelte";
+  import MedicalStoryAmbulance from "../shared/MedicalStoryAmbulance.svelte";
+  import MedicalStoryHeartbeat from "../shared/MedicalStoryHeartbeat.svelte";
+  import { errorHaptic, impactHaptic, selectionHaptic, successHaptic } from "../../lib/haptics";
+  import {
+    ALL_PHASES,
+    META_GLYPH,
+    PHASE_META,
+    ROLE_META,
+    asRole,
+    createTicker,
+    elapsedMs,
+    phaseBoostCopy,
+    phasePrompt,
+    storyCast,
+    storyLine,
+    storyLines,
+    voteWeight,
+    type GamePhase,
+    type HistoryEntry,
+    type PhaseResult,
+    type Progress,
+    type RecapTimelineEntry,
+    type StoryEntry,
+    type StoryPayload,
+  } from "../shared/medicalStory";
 
   export let room: Room;
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
-  /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
-   * every room.onMessage handler (the player side leaked all 11). */
+  /** C9: per-handler unsubscribe fns so onDestroy deregisters every handler. */
   interface Unsubscribe {
     (): void;
   }
@@ -33,6 +68,7 @@
   // ── Sub-phase tracking ──────────────────────────────────────────────
   type SubPhase =
     | "waiting"
+    | "intro"
     | "role_voting"
     | "roles_assigned"
     | "phase_preview"
@@ -41,40 +77,32 @@
     | "results_pending"
     | "phase_result"
     | "round_recap";
-  type GamePhase = "complaint" | "diagnosis" | "procedure" | "catchphrase";
-  type VotingSubmission = {
-    playerId: string;
-    text: string;
-    bodyPart?: string;
-    action?: string;
-    tests?: string[];
-  };
-  type PhaseResult = VotingSubmission & { voteCount: number };
-  type PhaseHistoryEntry = { phase: GamePhase; winner: PhaseResult | null };
+  type MainRole = "patient" | "doctor" | "nurse";
+  type Timed = { durationMs: number; serverTimestamp: number };
+
   let subPhase: SubPhase = "waiting";
+  let practiceRound = false;
+
+  // ── Story context (every phase message carries it) ──────────────────
+  let roles: Record<string, string> = {};
+  let history: HistoryEntry[] = [];
+  let phases: GamePhase[] = [...ALL_PHASES];
+  let currentPhase: GamePhase = "complaint";
+
+  // ── Timer (M15: skew-safe) and progress (M3) ────────────────────────
+  let secs = 0;
+  let timerTotal = 1;
+  const ticker = createTicker((left) => (secs = left));
+  let progress: Progress | null = null;
 
   // ── Role voting ──────────────────────────────────────────────────────
+  const ROLE_PICKS: MainRole[] = ["patient", "doctor", "nurse"];
   let playerList: { id: string; name: string }[] = [];
-  let roleVoteTimeLeft = 0;
-  let roleVoteEndTime = 0;
-  let roleVoteTimer: ReturnType<typeof setInterval> | null = null;
-
-  let selectedPatient = "";
-  let selectedDoctor = "";
-  let selectedNurse = "";
-  let roleVoteSubmitted = false;
-  type RoleSelectionKey = "selectedPatient" | "selectedDoctor" | "selectedNurse";
-
-  // ── Role assignment ──────────────────────────────────────────────────
-  let roles: Record<string, string> = {};
-  let myRole = "";
+  let picks: Record<MainRole, string> = { patient: "", doctor: "", nurse: "" };
+  let roleVoteStatus: "idle" | "sending" | "accepted" = "idle";
+  let roleVoteError = "";
 
   // ── Submission phase ─────────────────────────────────────────────────
-  let currentPhase: GamePhase = "complaint";
-  let submissionTimeLeft = 0;
-  let submissionEndTime = 0;
-  let submissionTimer: ReturnType<typeof setInterval> | null = null;
-
   let submissionText = "";
   let selectedBodyPart = "";
   let selectedAction = "";
@@ -82,130 +110,150 @@
   let submitted = false;
   let submitting = false;
   let submitError = "";
+  let submitErrorKey = 0;
+  let mySubmittedText = "";
+  let showPartList = false;
 
   let bodyParts: string[] = [];
   let actions: string[] = [];
   let funnyTests: string[] = [];
-  let phaseHistory: PhaseHistoryEntry[] = [];
   let catchphraseExamples: string[] = [];
 
-  // ── Voting phase ─────────────────────────────────────────────────────
-  let votingTimeLeft = 0;
-  let votingEndTime = 0;
-  let votingTimer: ReturnType<typeof setInterval> | null = null;
-  let votingSubmissions: VotingSubmission[] = [];
+  // ── Voting phase (M8: select, then Vote; changeable until it closes) ─
+  let votingSubmissions: StoryEntry[] = [];
+  let myEntry: StoryEntry | null = null;
+  let selectedVote = "";
   let votedFor = "";
-  let voteSubmitted = false;
+  let voteSending = false;
+  let voteError = "";
+  let voteErrorKey = 0;
 
   // ── Phase result ─────────────────────────────────────────────────────
   let phaseResults: PhaseResult[] = [];
   let phaseWinner: PhaseResult | null = null;
   /** G43-1: every tied first-place entry (empty when nobody voted). */
   let tiedWinners: PhaseResult[] = [];
+  let resultCanon: PhaseResult | null = null;
   let phasePoints: Record<string, number> = {};
+  /** Phases already celebrated (a resync replays the result). */
+  let celebrated = new Set<string>();
+  let showConfetti = false;
 
   // ── Round recap ──────────────────────────────────────────────────────
-  let phaseWinners: Record<string, PhaseResult | null> = {};
   let roundScores: Record<string, number> = {};
+  let recapTimeline: RecapTimelineEntry[] = [];
+  let recapRevealed = 0;
+  let recapTimer: ReturnType<typeof setInterval> | null = null;
 
   // ── Round skipped ────────────────────────────────────────────────────
   let roundSkipped = false;
   let skipReason = "";
 
-  // ── Phase labels ─────────────────────────────────────────────────────
-  const phaseLabels: Record<string, string> = {
-    complaint: "Patient's Complaint",
-    diagnosis: "Diagnosis",
-    procedure: "Procedure",
-    catchphrase: "Catchphrase",
-  };
+  // ── Helpers ──────────────────────────────────────────────────────────
 
-  const phasePrompts: Record<string, string> = {
-    complaint: "What is the patient's primary complaint?",
-    diagnosis: "Invent a hilariously fake medical term and optionally add up to 3 funny tests.",
-    procedure: "Devise an emergency procedure name!",
-    catchphrase: 'Complete: "That\'s why they call me ___."',
-  };
+  function playerOf(id: string): PlayerState | undefined {
+    return state.players.get(id);
+  }
 
-  const phaseIcons: Record<string, string> = {
-    complaint: "🤕",
-    diagnosis: "🔬",
-    procedure: "🏥",
-    catchphrase: "🎤",
-  };
+  function getPlayerName(id: string): string {
+    return state.players.get(id)?.name ?? "Someone";
+  }
 
-  const allPhases: GamePhase[] = ["complaint", "diagnosis", "procedure", "catchphrase"];
+  function applyStory(data: StoryPayload) {
+    if (data.roles) roles = data.roles;
+    if (data.history) history = data.history;
+    if (data.phases && data.phases.length > 0) phases = data.phases;
+  }
 
-  const roleOptions: { role: string; emoji: string; label: string; bind: RoleSelectionKey }[] = [
-    { role: "patient", emoji: "🤒", label: "Patient", bind: "selectedPatient" },
-    { role: "doctor", emoji: "👨‍⚕️", label: "Doctor", bind: "selectedDoctor" },
-    { role: "nurse", emoji: "👩‍⚕️", label: "Nurse", bind: "selectedNurse" },
-  ];
+  function startTimer(data: Timed) {
+    timerTotal = Math.max(1, data.durationMs / 1000);
+    ticker.start(data.serverTimestamp, data.durationMs);
+  }
 
-  const roleBonusCopy: Record<string, string> = {
-    patient: "Your votes count double during Patient's Complaint.",
-    nurse: "Your votes count double during Diagnosis.",
-    doctor: "Your votes count double during Catchphrase.",
-    bystander: "You do not get a double-vote bonus, but you still submit and vote every phase.",
-  };
+  function stopTimers() {
+    ticker.stop();
+    if (recapTimer) {
+      clearInterval(recapTimer);
+      recapTimer = null;
+    }
+  }
 
   // ── Message handlers ─────────────────────────────────────────────────
 
-  function onRolePhase(data: { playerList: { id: string; name: string }[]; durationMs: number; serverTimestamp: number }) {
+  function onIntro(data: StoryPayload & Timed & { practice?: boolean }) {
+    subPhase = "intro";
+    practiceRound = Boolean(data.practice);
+    roundSkipped = false;
+    progress = null;
+    celebrated = new Set();
+    applyStory(data);
+    stopTimers();
+    impactHaptic("medium");
+  }
+
+  function onRolePhase(data: StoryPayload & Timed & { playerList: { id: string; name: string }[] }) {
     subPhase = "role_voting";
     playerList = data.playerList;
-    roleVoteEndTime = data.serverTimestamp + data.durationMs;
-    roleVoteSubmitted = false;
-    selectedPatient = "";
-    selectedDoctor = "";
-    selectedNurse = "";
-
-    clearAllTimers();
-    roleVoteTimer = setInterval(() => {
-      roleVoteTimeLeft = Math.max(0, (roleVoteEndTime - Date.now()) / 1000);
-    }, 200);
+    picks = { patient: "", doctor: "", nurse: "" };
+    roleVoteStatus = "idle";
+    roleVoteError = "";
+    progress = null;
+    applyStory(data);
+    startTimer(data);
   }
 
-  function onRolesAssigned(data: { roles: Record<string, string> }) {
+  function onRoleVoteAck(data: { accepted?: boolean; reason?: string; playerList?: { id: string; name: string }[] } = {}) {
+    if (data.accepted === false) {
+      roleVoteStatus = "idle";
+      roleVoteError = data.reason ?? "That vote didn't go through. Try again.";
+      if (data.playerList) {
+        playerList = data.playerList;
+        const ids = new Set(playerList.map((p) => p.id));
+        picks = {
+          patient: ids.has(picks.patient) ? picks.patient : "",
+          doctor: ids.has(picks.doctor) ? picks.doctor : "",
+          nurse: ids.has(picks.nurse) ? picks.nurse : "",
+        };
+      }
+      errorHaptic();
+      return;
+    }
+    // Accepted (a resync after a refresh sends `{ accepted: true }`).
+    roleVoteStatus = "accepted";
+    roleVoteError = "";
+  }
+
+  function onRolesAssigned(data: StoryPayload & Timed & { practice?: boolean }) {
     subPhase = "roles_assigned";
-    roles = data.roles;
-    myRole = roles[me?.id ?? ""] ?? "bystander";
-    clearAllTimers();
+    practiceRound = Boolean(data.practice);
+    progress = null;
+    applyStory(data);
+    stopTimers();
+    impactHaptic("light");
   }
 
-  // ── Phase preview ───────────────────────────────────────────────────
-  let previewTimeLeft = 0;
-  let previewEndTime = 0;
-  let previewTimer: ReturnType<typeof setInterval> | null = null;
-
-  function onPhasePreview(data: { phase: typeof currentPhase; durationMs: number; serverTimestamp: number }) {
+  function onPhasePreview(data: StoryPayload & Timed & { phase: GamePhase }) {
     subPhase = "phase_preview";
     currentPhase = data.phase;
-    previewEndTime = data.serverTimestamp + data.durationMs;
-
-    clearAllTimers();
-    previewTimer = setInterval(() => {
-      previewTimeLeft = Math.max(0, (previewEndTime - Date.now()) / 1000);
-    }, 200);
+    progress = null;
+    applyStory(data);
+    startTimer(data);
   }
 
-  function onSubmissionPhase(data: {
-    phase: typeof currentPhase;
-    durationMs: number;
-    serverTimestamp: number;
-    bodyParts?: string[];
-    actions?: string[];
-    tests?: string[];
-    history?: PhaseHistoryEntry[];
-    promptExamples?: string[];
-  }) {
+  function onSubmissionPhase(
+    data: StoryPayload & Timed & {
+      phase: GamePhase;
+      bodyParts?: string[];
+      actions?: string[];
+      tests?: string[];
+      promptExamples?: string[];
+    },
+  ) {
     subPhase = "submission";
     currentPhase = data.phase;
-    submissionEndTime = data.serverTimestamp + data.durationMs;
     bodyParts = data.bodyParts ?? [];
     actions = data.actions ?? [];
     funnyTests = data.tests ?? [];
-    phaseHistory = data.history ?? [];
     catchphraseExamples = data.promptExamples ?? [];
     submissionText = "";
     selectedBodyPart = "";
@@ -214,11 +262,11 @@
     submitted = false;
     submitting = false;
     submitError = "";
-
-    clearAllTimers();
-    submissionTimer = setInterval(() => {
-      submissionTimeLeft = Math.max(0, (submissionEndTime - Date.now()) / 1000);
-    }, 200);
+    mySubmittedText = "";
+    showPartList = false;
+    progress = null;
+    applyStory(data);
+    startTimer(data);
   }
 
   function onSubmitAck(data: { accepted: boolean; reason?: string }) {
@@ -226,95 +274,158 @@
     if (data.accepted) {
       submitted = true;
       submitError = "";
+      mySubmittedText = mySubmittedText || submissionText.trim();
+      successHaptic();
     } else {
       submitError = data.reason ?? "Submission failed";
+      submitErrorKey += 1;
+      errorHaptic();
     }
   }
 
-  function onVotingPhase(data: {
-    phase: typeof currentPhase;
-    submissions: typeof votingSubmissions;
-    durationMs: number;
-    serverTimestamp: number;
-    history?: PhaseHistoryEntry[];
-  }) {
+  function onVotingPhase(data: StoryPayload & Timed & { phase: GamePhase; submissions: StoryEntry[] }) {
     subPhase = "voting";
     currentPhase = data.phase;
-    votingEndTime = data.serverTimestamp + data.durationMs;
     votingSubmissions = data.submissions.filter((s) => s.playerId !== me?.id);
-    phaseHistory = data.history ?? phaseHistory;
+    myEntry = data.submissions.find((s) => s.playerId === me?.id) ?? null;
+    selectedVote = "";
     votedFor = "";
-    voteSubmitted = false;
-
-    clearAllTimers();
-    votingTimer = setInterval(() => {
-      votingTimeLeft = Math.max(0, (votingEndTime - Date.now()) / 1000);
-    }, 200);
+    voteSending = false;
+    voteError = "";
+    progress = null;
+    applyStory(data);
+    startTimer(data);
   }
 
-  function onVoteAck(data: { targetPlayerId?: string | null } = {}) {
-    voteSubmitted = true;
-    // Resync after a refresh tells us who we already voted for.
-    if (data.targetPlayerId) votedFor = data.targetPlayerId;
+  /**
+   * The server answers every vote with the vote it now holds. A rejection
+   * carries a `reason`, and `removedId` when that entry left the vote (its
+   * author left the game), so it is taken off the list here.
+   */
+  function onVoteAck(data: { targetPlayerId?: string | null; reason?: string; removedId?: string } = {}) {
+    voteSending = false;
+    const removedId = data.removedId;
+    if (removedId) {
+      votingSubmissions = votingSubmissions.filter((s) => s.playerId !== removedId);
+      if (selectedVote === removedId) selectedVote = "";
+    }
+    votedFor = data.targetPlayerId ?? "";
+    // A resync after a refresh tells us who we already voted for.
+    if (votedFor && !selectedVote) selectedVote = votedFor;
+    voteError = data.reason ?? "";
+    if (data.reason) {
+      voteErrorKey += 1;
+      errorHaptic();
+    }
   }
 
-  function onRoleVoteAck() {
-    roleVoteSubmitted = true;
+  function onProgress(data: Progress) {
+    progress = data;
   }
 
-  function onResultsPending(data: { phase: typeof currentPhase }) {
+  function onResultsPending(data: StoryPayload & Timed & { phase: GamePhase }) {
     subPhase = "results_pending";
     currentPhase = data.phase;
-    clearAllTimers();
+    progress = null;
+    applyStory(data);
+    stopTimers();
   }
 
-  function onPhaseResult(data: {
-    phase: typeof currentPhase;
-    results: typeof phaseResults;
-    phaseWinner: typeof phaseWinner;
-    phaseWinners?: PhaseResult[];
-    points: Record<string, number>;
-    history?: PhaseHistoryEntry[];
-  }) {
+  function onPhaseResult(
+    data: StoryPayload & {
+      phase: GamePhase;
+      results: PhaseResult[];
+      phaseWinner: PhaseResult | null;
+      phaseWinners?: PhaseResult[];
+      canon?: PhaseResult | null;
+      points: Record<string, number>;
+    },
+  ) {
     subPhase = "phase_result";
     currentPhase = data.phase;
     phaseResults = data.results;
     phaseWinner = data.phaseWinner;
     tiedWinners = data.phaseWinners ?? (data.phaseWinner ? [data.phaseWinner] : []);
+    resultCanon = data.canon ?? data.phaseWinner ?? null;
     phasePoints = data.points;
-    phaseHistory = data.history ?? phaseHistory;
-    clearAllTimers();
+    applyStory(data);
+    stopTimers();
+
+    const won = Boolean(me && tiedWinners.some((w) => w.playerId === me?.id));
+    showConfetti = false;
+    if (won && !celebrated.has(data.phase)) {
+      celebrated = new Set(celebrated).add(data.phase);
+      showConfetti = true;
+      successHaptic();
+    }
   }
 
-  function onRoundRecap(data: {
-    phaseWinners: typeof phaseWinners;
-    scores: Record<string, number>;
-    roles: Record<string, string>;
-  }) {
+  function onRoundRecap(
+    data: StoryPayload & Partial<Timed> & {
+      scores: Record<string, number>;
+      recapTimeline?: RecapTimelineEntry[];
+    },
+  ) {
+    const replay = subPhase === "round_recap";
     subPhase = "round_recap";
-    phaseWinners = data.phaseWinners;
-    roundScores = data.scores;
-    clearAllTimers();
+    roundScores = data.scores ?? {};
+    recapTimeline = data.recapTimeline ?? [];
+    applyStory(data);
+    if (replay && recapTimer) return;
+    stopTimers();
+
+    const receivedAt = Date.now();
+    const serverTs = data.serverTimestamp ?? receivedAt;
+    const duration = data.durationMs ?? 12_000;
+    const tick = () => {
+      if (recapTimeline.length === 0) {
+        recapRevealed = phases.length;
+      } else {
+        const elapsed = elapsedMs(Date.now(), serverTs, receivedAt, duration);
+        recapRevealed = recapTimeline.filter((entry) => elapsed >= entry.revealAtMs).length;
+      }
+      if (recapRevealed >= phases.length && recapTimer) {
+        clearInterval(recapTimer);
+        recapTimer = null;
+      }
+    };
+    recapRevealed = 0;
+    recapTimer = setInterval(tick, 150);
+    tick();
   }
 
   function onRoundSkipped(data: { reason: string }) {
     roundSkipped = true;
     skipReason = data.reason;
+    stopTimers();
   }
 
   // ── Actions ──────────────────────────────────────────────────────────
 
-  function submitRoleVote() {
-    if (!selectedPatient || !selectedDoctor || !selectedNurse) return;
-    if (selectedPatient === selectedDoctor || selectedPatient === selectedNurse || selectedDoctor === selectedNurse) return;
+  function pick(role: MainRole, playerId: string) {
+    roleVoteError = "";
+    picks = { ...picks, [role]: picks[role] === playerId ? "" : playerId };
+    selectionHaptic();
+  }
 
+  /** The other role this player is already picked for, if any. */
+  function pickedElsewhere(role: MainRole, playerId: string): MainRole | null {
+    for (const other of ROLE_PICKS) {
+      if (other !== role && picks[other] === playerId) return other;
+    }
+    return null;
+  }
+
+  function submitRoleVote() {
+    if (!roleVoteValid || roleVoteStatus !== "idle") return;
+    roleVoteStatus = "sending";
+    roleVoteError = "";
     room.send("game_input", {
       action: "ms_role_vote",
-      patient: selectedPatient,
-      doctor: selectedDoctor,
-      nurse: selectedNurse,
+      patient: picks.patient,
+      doctor: picks.doctor,
+      nurse: picks.nurse,
     });
-    roleVoteSubmitted = true;
   }
 
   function submitEntry() {
@@ -322,6 +433,7 @@
 
     submitError = "";
     submitting = true;
+    mySubmittedText = submissionText.trim();
 
     room.send("game_input", {
       action: "ms_submit",
@@ -332,28 +444,10 @@
     });
   }
 
-  function castVote(targetPlayerId: string) {
-    if (voteSubmitted) return;
-    votedFor = targetPlayerId;
-    room.send("game_input", {
-      action: "ms_vote",
-      targetPlayerId,
-    });
-  }
-
-  // ── Helpers ──────────────────────────────────────────────────────────
-
-  function clearAllTimers() {
-    if (roleVoteTimer) { clearInterval(roleVoteTimer); roleVoteTimer = null; }
-    if (submissionTimer) { clearInterval(submissionTimer); submissionTimer = null; }
-    if (votingTimer) { clearInterval(votingTimer); votingTimer = null; }
-    if (previewTimer) { clearInterval(previewTimer); previewTimer = null; }
-  }
-
-  function setRoleSelection(bind: RoleSelectionKey, playerId: string) {
-    if (bind === "selectedPatient") selectedPatient = playerId;
-    else if (bind === "selectedDoctor") selectedDoctor = playerId;
-    else selectedNurse = playerId;
+  function submitEntryFromKeyboard(event: KeyboardEvent) {
+    if (event.key !== "Enter" || !canSubmitEntry) return;
+    event.preventDefault();
+    submitEntry();
   }
 
   function toggleFunnyTest(test: string) {
@@ -365,45 +459,35 @@
     selectedTests = [...selectedTests, test];
   }
 
-  function getPhaseVoteBoost(phase: GamePhase): string {
-    if (phase === "complaint") return "Patient votes count double this phase.";
-    if (phase === "diagnosis") return "Nurse votes count double this phase.";
-    if (phase === "catchphrase") return "Doctor votes count double this phase.";
-    return "";
+  function chooseVote(playerId: string) {
+    selectedVote = playerId;
+    voteError = "";
+    selectionHaptic();
   }
 
-  function hasBodyModel(result: PhaseResult | null, phase: GamePhase): boolean {
-    return phase === "complaint" && Boolean(result?.bodyPart);
+  function castVote() {
+    if (!selectedVote || selectedVote === votedFor || voteSending) return;
+    voteSending = true;
+    room.send("game_input", { action: "ms_vote", targetPlayerId: selectedVote });
   }
 
-  function getPlayerName(id: string): string {
-    return state.players.get(id)?.name ?? id;
-  }
+  // ── Reactive state ───────────────────────────────────────────────────
+  $: myRole = asRole(roles[me?.id ?? ""]);
+  $: hasRoles = Object.keys(roles).length > 0;
+  $: cast = storyCast(roles, (id) => state.players.get(id)?.name);
+  $: lines = storyLines(history, cast, phases);
+  $: prompt = phasePrompt(currentPhase, history, cast);
+  $: meta = PHASE_META[currentPhase];
+  $: partNumber = Math.max(1, phases.indexOf(currentPhase) + 1);
+  $: myWeight = voteWeight(myRole, currentPhase);
+  $: boostCopy = phaseBoostCopy(currentPhase);
+  $: showPhaseHeader = subPhase === "phase_preview" || subPhase === "submission" || subPhase === "voting";
 
-  function getRoleEmoji(role: string): string {
-    const emojis: Record<string, string> = {
-      patient: "🤒",
-      doctor: "👨‍⚕️",
-      nurse: "👩‍⚕️",
-      bystander: "👀",
-    };
-    return emojis[role] ?? "👤";
-  }
-
-  function submitEntryFromKeyboard(event: KeyboardEvent) {
-    if (event.key !== "Enter" || !canSubmitEntry) return;
-    event.preventDefault();
-    submitEntry();
-  }
-
-  // ── Reactive checks ──────────────────────────────────────────────────
   $: roleVoteValid =
-    selectedPatient &&
-    selectedDoctor &&
-    selectedNurse &&
-    selectedPatient !== selectedDoctor &&
-    selectedPatient !== selectedNurse &&
-    selectedDoctor !== selectedNurse;
+    Boolean(picks.patient && picks.doctor && picks.nurse) &&
+    picks.patient !== picks.doctor &&
+    picks.patient !== picks.nurse &&
+    picks.doctor !== picks.nurse;
 
   $: requiresBodyPart = bodyParts.length > 0;
   $: requiresAction = actions.length > 0;
@@ -411,15 +495,28 @@
     Boolean(submissionText.trim()) &&
     (!requiresBodyPart || Boolean(selectedBodyPart)) &&
     (!requiresAction || Boolean(selectedAction));
+
   $: sortedPhaseResults = [...phaseResults].sort((a, b) => {
     if (b.voteCount !== a.voteCount) return b.voteCount - a.voteCount;
     return getPlayerName(a.playerId).localeCompare(getPlayerName(b.playerId));
   });
   $: topPhaseResults = sortedPhaseResults.slice(0, 3);
+  $: maxVotes = Math.max(1, ...phaseResults.map((r) => r.voteCount));
   $: myPhaseResult = sortedPhaseResults.find((result) => result.playerId === me?.id) ?? null;
-  $: myPhasePlacement = myPhaseResult ? sortedPhaseResults.findIndex((result) => result.playerId === myPhaseResult.playerId) + 1 : 0;
+  $: myPhasePlacement = myPhaseResult ? sortedPhaseResults.findIndex((result) => result.playerId === myPhaseResult?.playerId) + 1 : 0;
   $: myPhaseResultInTopThree = topPhaseResults.some((result) => result.playerId === me?.id);
   $: myPhasePoints = me ? phasePoints[me.id] : undefined;
+  $: iWon = Boolean(me && tiedWinners.some((w) => w.playerId === me?.id));
+  $: resultLine = resultCanon ? storyLine(currentPhase, resultCanon, cast, !phaseWinner) : null;
+  $: myRoundScore = me ? roundScores[me.id] ?? 0 : 0;
+
+  $: voteLabel = voteSending
+    ? "Sending…"
+    : !votedFor
+      ? "Vote"
+      : selectedVote && selectedVote !== votedFor
+        ? "Change vote"
+        : "Voted";
 
   // ── Lifecycle ────────────────────────────────────────────────────────
 
@@ -429,14 +526,16 @@
     requestRoundState(room);
 
     unsubs = [
+      room.onMessage("ms_intro", onIntro),
       room.onMessage("ms_role_phase", onRolePhase),
+      room.onMessage("ms_role_vote_ack", onRoleVoteAck),
       room.onMessage("ms_roles_assigned", onRolesAssigned),
       room.onMessage("ms_phase_preview", onPhasePreview),
       room.onMessage("ms_submission_phase", onSubmissionPhase),
       room.onMessage("ms_submit_ack", onSubmitAck),
       room.onMessage("ms_voting_phase", onVotingPhase),
       room.onMessage("ms_vote_ack", onVoteAck),
-      room.onMessage("ms_role_vote_ack", onRoleVoteAck),
+      room.onMessage("ms_progress", onProgress),
       room.onMessage("ms_results_pending", onResultsPending),
       room.onMessage("ms_phase_result", onPhaseResult),
       room.onMessage("ms_round_recap", onRoundRecap),
@@ -445,7 +544,7 @@
   });
 
   onDestroy(() => {
-    clearAllTimers();
+    stopTimers();
     // C9: deregister every room.onMessage handler so stale closures don't run
     // against destroyed state across playlist games / phase remounts.
     for (const unsub of unsubs) unsub();
@@ -453,492 +552,803 @@
   });
 </script>
 
-<div class="flex-1 flex w-full flex-col items-center justify-start gap-4 overflow-y-auto rounded-[28px] border border-app-strong bg-app-overlay p-4 pb-24 sm:justify-center" style="--game-accent: #14b8a6; --game-accent-strong: #0d9488;" data-testid="medical-story">
+<div
+  class="ms-phone flex-1 flex w-full flex-col items-center justify-start gap-4 overflow-y-auto rounded-[28px] border border-app-strong bg-app-overlay px-4 pt-4"
+  style="--game-accent: #14b8a6; --game-accent-strong: #0d9488;"
+  data-testid="medical-story"
+  data-subphase={roundSkipped ? "round_skipped" : subPhase}
+>
   {#if roundSkipped}
-    <!-- ── Round skipped ────────────────────────────────────────── -->
-    <div class="flex-1 flex items-center justify-center">
-      <div class="text-center space-y-3">
-        <h2 class="text-xl font-black text-yellow-400">Round Skipped</h2>
-        <p class="text-app-secondary">{skipReason}</p>
-      </div>
+    <!-- ── Round skipped (held ~4 s by the server) ─────────────── -->
+    <div class="flex-1 flex flex-col items-center justify-center gap-3 text-center" data-testid="ms-round-skipped">
+      <Icon name="close" size="3rem" />
+      <h2 class="display-title">Round skipped</h2>
+      <p class="text-app-secondary">{skipReason}</p>
     </div>
 
-  {:else if subPhase === "waiting"}
-    <!-- ── Waiting ──────────────────────────────────────────────── -->
-    <div class="flex-1 flex items-center justify-center">
-      <div class="text-center space-y-2">
-        <p class="text-4xl">🚑</p>
-        <p class="text-app-muted">A patient is arriving...</p>
-      </div>
+  {:else if subPhase === "waiting" || subPhase === "intro"}
+    <!-- ── The ambulance arrives ─────────────────────────────────── -->
+    <div class="flex-1 flex flex-col items-center justify-center gap-4 text-center" data-testid="ms-intro">
+      <MedicalStoryAmbulance width="11rem" drive={subPhase === "intro"} />
+      {#if subPhase === "intro"}
+        <h2 class="display-title ms-rise">Patient <span class="pop">incoming!</span></h2>
+        <p class="text-app-muted ms-rise" style="animation-delay: 250ms">
+          {practiceRound ? "Practice round: just the complaint, no points." : "Clear the corridor. Roles first."}
+        </p>
+      {:else}
+        <p class="text-app-muted">A patient is on the way…</p>
+      {/if}
     </div>
 
   {:else if subPhase === "role_voting"}
     <!-- ── Role voting ──────────────────────────────────────────── -->
-    <div class="w-full max-w-sm space-y-4">
-      <div class="text-center">
-        <h2 class="text-xl font-black text-blue-400">Assign Roles</h2>
-        <p class="text-sm text-app-muted mt-1">
-          {Math.ceil(roleVoteTimeLeft)}s remaining
-        </p>
-        <p class="mt-2 text-xs text-app-faint">
-          Pick one player for each job. Once someone is chosen, they are locked out of the other roles.
-        </p>
-      </div>
+    <div class="w-full max-w-sm space-y-4" data-testid="ms-role-vote">
+      <header class="flex items-center gap-3">
+        <Icon name="team" size="2.5rem" />
+        <div class="min-w-0 flex-1">
+          <p class="eyebrow">New patient</p>
+          <h2 class="ms-title">Assign roles</h2>
+        </div>
+        <span class="ms-timer" class:hot={secs <= 10} data-testid="ms-timer"><Icon name="timer" size="1.1rem" />{Math.ceil(secs)}</span>
+      </header>
 
-      {#if roleVoteSubmitted}
-        <div class="bg-green-900/50 border border-green-600 rounded-xl p-4 text-center">
-          <p class="text-green-200 font-bold">Vote submitted!</p>
-          <p class="text-green-400 text-sm">Waiting for others...</p>
+      {#if roleVoteStatus === "accepted"}
+        <div class="panel ms-done-panel animate-pop-in" data-testid="ms-role-voted">
+          <p class="flex items-center justify-center gap-2 font-bold text-app-primary"><Icon name="check" size="1.3rem" /> Vote in!</p>
+          <p class="text-sm text-app-muted">The roles are revealed when everyone has voted.</p>
+          {#if progress && progress.expectedIds.length > 0}
+            <div class="flex items-center justify-center gap-3" data-testid="ms-progress">
+              <MedicalStoryDoneRow expectedIds={progress.expectedIds} doneIds={progress.doneIds} {playerOf} size={28} max={7} compact />
+              <span class="text-sm font-semibold text-app-secondary">{progress.doneIds.length} of {progress.expectedIds.length} in</span>
+            </div>
+          {/if}
         </div>
       {:else}
-        {#each roleOptions as roleOption}
-          <div class="space-y-1">
-            <p class="text-xs text-app-muted uppercase tracking-widest">
-              {roleOption.emoji} {roleOption.label}
-            </p>
+        <p class="text-sm text-app-muted">
+          Pick one player for each job. Each role has a superpower: its vote counts double in one phase.
+        </p>
+        {#each ROLE_PICKS as role (role)}
+          {@const roleMeta = ROLE_META[role]}
+          <section class="space-y-2" data-testid="ms-role-group-{role}">
+            <div class="flex items-center gap-2">
+              <MedicalStoryGlyph glyph={roleMeta.glyph} tile size="2.25rem" />
+              <div class="min-w-0">
+                <p class="font-bold text-app-primary leading-tight">{roleMeta.label}</p>
+                <p class="text-xs text-app-muted">Vote ×2 in {roleMeta.bonusPhase ? PHASE_META[roleMeta.bonusPhase].short : ""}</p>
+              </div>
+            </div>
             <div class="flex flex-wrap gap-2">
-              {#each playerList as player}
-                {@const currentSelection = roleOption.bind === "selectedPatient"
-                  ? selectedPatient
-                  : roleOption.bind === "selectedDoctor"
-                    ? selectedDoctor
-                    : selectedNurse}
-                {@const isSelected = currentSelection === player.id}
-                {@const isDisabled = !isSelected && (
-                  (roleOption.bind !== "selectedPatient" && selectedPatient === player.id) ||
-                  (roleOption.bind !== "selectedDoctor" && selectedDoctor === player.id) ||
-                  (roleOption.bind !== "selectedNurse" && selectedNurse === player.id)
-                )}
+              {#each playerList as player (player.id)}
+                {@const isSelected = picks[role] === player.id}
+                {@const elsewhere = pickedElsewhere(role, player.id)}
                 <button
                   type="button"
-                  class={`flex min-h-[44px] items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium border transition-colors ${
-                    isSelected
-                      ? roleOption.role === "patient"
-                        ? "border-red-400 bg-red-600 text-white shadow-[0_0_0_1px_rgba(248,113,113,0.45)]"
-                        : roleOption.role === "doctor"
-                          ? "border-blue-400 bg-blue-600 text-white shadow-[0_0_0_1px_rgba(96,165,250,0.45)]"
-                          : "border-pink-400 bg-pink-600 text-white shadow-[0_0_0_1px_rgba(244,114,182,0.45)]"
-                      : isDisabled
-                        ? "border-app-strong bg-app-overlay text-app-dim cursor-not-allowed opacity-60"
-                        : "border-app bg-app-surface-alt text-app-secondary active:border-blue-500"
-                  }`}
+                  class="ms-pick ms-pick-{role}"
+                  class:on={isSelected}
+                  disabled={Boolean(elsewhere)}
                   aria-pressed={isSelected}
-                  disabled={isDisabled}
-                  on:click={() => setRoleSelection(roleOption.bind, player.id)}
+                  on:click={() => pick(role, player.id)}
+                  data-testid="ms-role-chip"
+                  data-role={role}
+                  data-player-id={player.id}
                 >
-                  <span>{player.name}</span>
-                  {#if isSelected}
-                    <span class="text-[10px] font-bold uppercase tracking-widest opacity-80">Selected</span>
+                  <PlayerIcon player={playerOf(player.id)} size={24} />
+                  <span class="truncate">{player.name}</span>
+                  {#if elsewhere}
+                    <span class="text-[10px] font-bold uppercase tracking-widest">{ROLE_META[elsewhere].label}</span>
                   {/if}
                 </button>
               {/each}
             </div>
-          </div>
+          </section>
         {/each}
-
-        {#if selectedPatient || selectedDoctor || selectedNurse}
-          <button
-            type="button"
-            class="btn btn-secondary btn-block"
-            on:click={() => { selectedPatient = ""; selectedDoctor = ""; selectedNurse = ""; }}
-          >
-            Reset Selections
-          </button>
+        {#if roleVoteError}
+          {#key roleVoteError}
+            <p class="form-error justify-center animate-shake" role="alert" data-testid="ms-role-error">{roleVoteError}</p>
+          {/key}
         {/if}
-
-        <button
-          type="button"
-          class="btn btn-primary btn-block"
-          disabled={!roleVoteValid}
-          on:click={submitRoleVote}
-        >
-          Submit Vote
-        </button>
       {/if}
     </div>
 
   {:else if subPhase === "roles_assigned"}
-    <!-- ── Roles assigned ───────────────────────────────────────── -->
-    <div class="w-full max-w-sm space-y-4 text-center">
-      <h2 class="text-xl font-black text-emerald-400">Roles Assigned!</h2>
-      <div class="bg-app-surface-alt rounded-xl p-4 space-y-2">
-        {#each Object.entries(roles) as [playerId, role]}
-          <div class="flex items-center justify-between">
-            <span class="text-sm text-app-secondary">{getPlayerName(playerId)}</span>
-            <span class="text-sm font-bold {role === 'patient' ? 'text-red-400' : role === 'doctor' ? 'text-blue-400' : role === 'nurse' ? 'text-pink-400' : 'text-app-faint'}">
-              {getRoleEmoji(role)} {role}
-            </span>
-          </div>
-        {/each}
-      </div>
-      <div class="rounded-xl border border-amber-500/40 bg-amber-950/40 p-4 text-left">
-        <p class="text-xs font-semibold uppercase tracking-widest text-amber-300">Double-vote bonus</p>
-        <p class="mt-1 text-sm text-amber-100">{roleBonusCopy[myRole] ?? roleBonusCopy.bystander}</p>
-        <p class="mt-2 text-xs text-amber-200">
-          Patient doubles complaint votes. Nurse doubles diagnosis votes. Doctor doubles catchphrase votes.
-        </p>
-      </div>
-      <p class="text-lg">You are the {getRoleEmoji(myRole)} <span class="font-bold capitalize">{myRole}</span>!</p>
-    </div>
-
-  {:else if subPhase === "phase_preview"}
-    <!-- ── Phase preview (info before countdown) ────────────────── -->
-    <div class="w-full max-w-sm space-y-4 text-center">
-      <p class="text-5xl">{phaseIcons[currentPhase]}</p>
-      <h2 class="text-xl font-black text-amber-400">Next Up</h2>
-      <p class="text-lg font-bold text-app-primary">{phaseLabels[currentPhase]}</p>
-      <p class="text-sm text-app-secondary">{phasePrompts[currentPhase]}</p>
-      {#if getPhaseVoteBoost(currentPhase)}
-        <p class="mt-1 text-xs font-semibold uppercase tracking-widest text-amber-300">{getPhaseVoteBoost(currentPhase)}</p>
-      {/if}
-      <p class="text-app-muted">Get ready... {Math.ceil(previewTimeLeft)}s</p>
-    </div>
-
-  {:else if subPhase === "submission"}
-    <!-- ── Submission phase ─────────────────────────────────────── -->
-    <div class="w-full max-w-sm space-y-4">
-      <div class="text-center">
-        <p class="text-3xl">{phaseIcons[currentPhase]}</p>
-        <h2 class="text-lg font-black text-amber-400">{phaseLabels[currentPhase]}</h2>
-        <p class="text-sm text-app-muted mt-1">
-          {Math.ceil(submissionTimeLeft)}s remaining
-        </p>
-      </div>
-
-      {#if submitted}
-        <div class="bg-green-900/50 border border-green-600 rounded-xl p-4 text-center">
-          <p class="text-green-200 font-bold">Submitted! ✅</p>
-          <p class="text-green-400 text-sm">Waiting for others...</p>
-        </div>
-      {:else}
-        <!-- Prompt -->
-        <div class="bg-app-surface-alt rounded-xl p-3 text-center">
-          <p class="text-sm text-app-secondary">{phasePrompts[currentPhase]}</p>
-          {#if getPhaseVoteBoost(currentPhase)}
-            <p class="mt-2 text-xs font-semibold uppercase tracking-widest text-amber-300">
-              {getPhaseVoteBoost(currentPhase)}
-            </p>
-          {/if}
-        </div>
-
-        <!-- Text input -->
-        <div class="space-y-2">
-          {#if currentPhase === "catchphrase"}
-            <div class="rounded-xl border border-indigo-700/60 bg-indigo-950/40 p-3 text-sm text-indigo-100">
-              <p class="font-semibold">Finish the brag:</p>
-              <p class="mt-1 text-base font-black text-app-primary">"That's why they call me ..."</p>
-              {#if catchphraseExamples.length > 0}
-                <p class="mt-2 text-xs text-indigo-200">
-                  Examples: {catchphraseExamples.join(" • ")}
-                </p>
-              {/if}
-            </div>
-          {/if}
-          <input
-            type="text"
-            maxlength="60"
-            placeholder={currentPhase === "catchphrase" ? "the coupon surgeon / Dr. Oops-But-It-Worked / ..." : "Type your answer..."}
-            bind:value={submissionText}
-            class="w-full px-4 py-3 rounded-xl bg-app-surface-alt border border-app text-app-primary placeholder-app focus:border-amber-500 focus:outline-none"
-            on:keydown={submitEntryFromKeyboard}
-          />
-          <p class="text-xs text-app-faint text-right">{submissionText.length}/60</p>
-        </div>
-
-        <!-- Body part selector (complaint) -->
-        {#if bodyParts.length > 0}
-          <div class="space-y-2">
-            <p class="text-xs text-app-muted uppercase tracking-widest">Select body part *</p>
-            <MedicalStoryBodyModel
-              allowedParts={bodyParts}
-              bind:selectedPart={selectedBodyPart}
-              interactive={true}
-              compact={true}
-            />
-            <div class="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
-              {#each bodyParts as part}
-                <button
-                  class="min-h-[44px] px-3 py-1 rounded-lg text-xs font-medium border transition-colors
-                    {selectedBodyPart === part
-                      ? 'border-amber-500 bg-amber-900/60 text-amber-200'
-                      : 'border-app bg-app-surface-alt text-app-muted active:border-amber-500'}"
-                  on:click={() => selectedBodyPart = part}
-                >
-                  {part}
-                </button>
-              {/each}
-            </div>
-          </div>
-        {/if}
-
-        {#if funnyTests.length > 0}
-          <div class="space-y-2">
-            <div class="flex items-center justify-between">
-              <p class="text-xs text-app-muted uppercase tracking-widest">Funny tests run</p>
-              <p class="text-xs text-app-faint">Optional, up to 3</p>
-            </div>
-            <div class="flex flex-wrap gap-2">
-              {#each funnyTests as test}
-                <button
-                  class="min-h-[44px] px-3 py-2 rounded-xl text-xs font-semibold border transition-colors
-                    {selectedTests.includes(test)
-                      ? 'border-cyan-400 bg-cyan-900/60 text-cyan-100'
-                      : selectedTests.length >= 3
-                        ? 'border-app-strong bg-app-overlay text-app-dim cursor-not-allowed'
-                        : 'border-app bg-app-surface-alt text-app-secondary active:border-cyan-500'}"
-                  disabled={!selectedTests.includes(test) && selectedTests.length >= 3}
-                  on:click={() => toggleFunnyTest(test)}
-                >
-                  {test}
-                </button>
-              {/each}
-            </div>
-          </div>
-        {/if}
-
-        <!-- Action selector (procedure) -->
-        {#if actions.length > 0}
-          <div class="space-y-2">
-            <p class="text-xs text-app-muted uppercase tracking-widest">Select action *</p>
-            <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
-              {#each actions as actionItem}
-                <button
-                  class="min-h-[44px] px-2 py-3 rounded-xl text-sm font-bold border transition-colors
-                    {selectedAction === actionItem
-                      ? 'border-amber-500 bg-amber-900/60 text-amber-200'
-                      : 'border-app bg-app-surface-alt text-app-muted active:border-amber-500'}"
-                  on:click={() => selectedAction = actionItem}
-                >
-                  {actionItem}
-                </button>
-              {/each}
-            </div>
-          </div>
-        {/if}
-
-        {#if submitError}
-          <p class="form-error justify-center" role="alert">{submitError}</p>
-        {/if}
-
-        <button
-          type="button"
-          class="btn btn-warning btn-block"
-          disabled={!canSubmitEntry || submitting}
-          aria-busy={submitting}
-          on:click={submitEntry}
-        >
-          {submitting ? 'Submitting...' : 'Submit'}
-        </button>
-        {#if requiresBodyPart && !selectedBodyPart}
-          <p class="text-xs text-amber-300 text-center">Pick a body part to finish your answer.</p>
-        {:else if requiresAction && !selectedAction}
-          <p class="text-xs text-amber-300 text-center">Pick an action to finish your answer.</p>
-        {/if}
-      {/if}
-    </div>
-
-  {:else if subPhase === "voting"}
-    <!-- ── Voting phase ─────────────────────────────────────────── -->
-    <div class="w-full max-w-sm space-y-4">
-      <div class="text-center">
-        <p class="text-3xl">{phaseIcons[currentPhase]}</p>
-        <h2 class="text-lg font-black text-indigo-400">Vote: {phaseLabels[currentPhase]}</h2>
-        <p class="text-sm text-app-muted mt-1">
-          {Math.ceil(votingTimeLeft)}s remaining
-        </p>
-        {#if getPhaseVoteBoost(currentPhase)}
-          <p class="mt-2 text-xs font-semibold uppercase tracking-widest text-indigo-300">
-            {getPhaseVoteBoost(currentPhase)}
+    <!-- ── Roles: your card first (M11 / V5) ──────────────────────── -->
+    <div class="w-full max-w-sm space-y-4" data-testid="ms-roles">
+      <div class="ms-role-card panel animate-pop-in" data-testid="ms-my-role" data-role={myRole}>
+        <MedicalStoryGlyph glyph={ROLE_META[myRole].glyph} tile size="4.5rem" />
+        <div class="min-w-0">
+          <p class="eyebrow">{practiceRound ? "Practice: drawn at random" : "Your role"}</p>
+          <p class="ms-role-name">You're the {ROLE_META[myRole].label.toLowerCase()}</p>
+          <p class="text-sm text-app-secondary">
+            {#if ROLE_META[myRole].bonusPhase}
+              Your vote counts ×2 in the {PHASE_META[ROLE_META[myRole].bonusPhase ?? "complaint"].short.toLowerCase()}.
+            {:else}
+              No double vote, but you write and vote in every phase.
+            {/if}
           </p>
-        {/if}
+        </div>
       </div>
+      <ul class="space-y-1.5">
+        {#each Object.entries(roles).filter(([id]) => id !== me?.id) as [playerId, role], i (playerId)}
+          {@const r = asRole(role)}
+          <li class="ms-cast-row ms-rise" style="animation-delay: {150 + i * 70}ms">
+            <PlayerIcon player={playerOf(playerId)} size={28} />
+            <span class="min-w-0 flex-1 truncate text-sm font-semibold text-app-primary">{getPlayerName(playerId)}</span>
+            <span class="chip"><MedicalStoryGlyph glyph={ROLE_META[r].glyph} class="chip-icon" />{ROLE_META[r].label}</span>
+          </li>
+        {/each}
+      </ul>
+    </div>
 
-      {#if voteSubmitted}
-        <div class="bg-green-900/50 border border-green-600 rounded-xl p-4 text-center">
-          <p class="text-green-200 font-bold">Vote cast! ✅</p>
+  {:else if showPhaseHeader}
+    <!-- ── Preview, writing and voting share a header (M11 role chip) ── -->
+    <div class="w-full max-w-sm space-y-3">
+      <header data-testid="ms-phase-header">
+        <div class="flex items-center gap-3">
+          {#key currentPhase}
+            <span class="animate-pop-in"><MedicalStoryGlyph glyph={meta.glyph} tile size="3rem" /></span>
+          {/key}
+          <div class="min-w-0 flex-1">
+            <p class="eyebrow">
+              {practiceRound ? "Practice · " : ""}Part {partNumber} of {phases.length}{subPhase === "voting" ? " · Vote" : subPhase === "phase_preview" ? " · Next up" : ""}
+            </p>
+            <h2 class="ms-title">{meta.label}</h2>
+          </div>
+          {#if subPhase !== "phase_preview"}
+            <span class="ms-timer" class:hot={secs <= 10} data-testid="ms-timer"><Icon name="timer" size="1.1rem" />{Math.ceil(secs)}</span>
+          {/if}
         </div>
-      {:else if votingSubmissions.length === 0}
-        <p class="text-app-muted text-center">No other submissions to vote on.</p>
+        {#if hasRoles}
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            <span class="chip" data-testid="ms-role-chip-me"><MedicalStoryGlyph glyph={ROLE_META[myRole].glyph} class="chip-icon" />You're the {ROLE_META[myRole].label.toLowerCase()}</span>
+            {#if myWeight === 2}
+              <span class="chip ms-chip-boost" data-testid="ms-vote-boost">Your vote ×2 this phase</span>
+            {/if}
+            {#if progress && progress.expectedIds.length > 0 && subPhase !== "phase_preview"}
+              <span class="chip" data-testid="ms-progress-count">{progress.doneIds.length}/{progress.expectedIds.length} in</span>
+            {/if}
+          </div>
+        {/if}
+      </header>
+
+      {#if subPhase === "phase_preview"}
+        <!-- Think time: the prompt and the story before typing opens (V9). -->
+        <div class="ms-prompt panel ms-rise" data-testid="ms-prompt">
+          <p class="ms-prompt-head">{prompt.headline}</p>
+          <p class="ms-prompt-detail">{prompt.detail}</p>
+        </div>
+        <MedicalStoryChart {lines} variant="card" />
+        {#if boostCopy}
+          <p class="text-center text-xs font-semibold uppercase tracking-widest text-app-muted">{boostCopy}</p>
+        {/if}
+        <div class="ms-meter" aria-hidden="true"><span style="transform: scaleX({Math.min(1, secs / timerTotal)})"></span></div>
+        <p class="text-center text-sm text-app-muted">Writing opens in {Math.ceil(secs)}s</p>
+
+      {:else if subPhase === "submission"}
+        {#if submitted}
+          <div class="panel ms-done-panel animate-pop-in" data-testid="ms-submitted">
+            <p class="flex items-center justify-center gap-2 font-bold text-app-primary"><Icon name="check" size="1.3rem" /> Entry in!</p>
+            {#if mySubmittedText}
+              <p class="text-sm text-app-secondary break-words">“{mySubmittedText}”</p>
+            {/if}
+            {#if progress && progress.expectedIds.length > 0}
+              <div class="flex items-center justify-center gap-3" data-testid="ms-progress">
+                <MedicalStoryDoneRow expectedIds={progress.expectedIds} doneIds={progress.doneIds} {playerOf} size={28} max={7} compact />
+                <span class="text-sm font-semibold text-app-secondary">{progress.doneIds.length} of {progress.expectedIds.length} in</span>
+              </div>
+            {/if}
+          </div>
+          <MedicalStoryChart {lines} variant="card" />
+        {:else}
+          <MedicalStoryChart {lines} variant="card" />
+          <div class="ms-prompt panel" data-testid="ms-prompt">
+            <p class="ms-prompt-head">{prompt.headline}</p>
+            <p class="ms-prompt-detail">{prompt.detail}</p>
+            {#if currentPhase === "catchphrase" && catchphraseExamples.length > 0}
+              <p class="mt-2 text-xs text-app-muted">Like: {catchphraseExamples.join(" · ")}</p>
+            {/if}
+          </div>
+
+          <div class="space-y-1">
+            <label class="field-label" for="ms-entry">
+              {currentPhase === "catchphrase" ? "That's why they call me…" : currentPhase === "complaint" ? "The complaint" : currentPhase === "diagnosis" ? "Your diagnosis" : "The procedure"}
+            </label>
+            <input
+              id="ms-entry"
+              type="text"
+              maxlength="60"
+              enterkeyhint="send"
+              autocomplete="off"
+              placeholder={currentPhase === "catchphrase" ? "the coupon surgeon" : currentPhase === "diagnosis" ? "Acute Wobble Syndrome" : currentPhase === "procedure" ? "the Reverse Hiccup" : "my elbow is humming"}
+              bind:value={submissionText}
+              class="field"
+              on:keydown={submitEntryFromKeyboard}
+              data-testid="ms-entry-input"
+            />
+            <p class="text-right text-xs text-app-faint">{submissionText.length}/60</p>
+          </div>
+
+          {#if bodyParts.length > 0}
+            <section class="space-y-2" data-testid="ms-body-picker">
+              <p class="field-label">Where does it hurt? *</p>
+              <MedicalStoryBodyModel allowedParts={bodyParts} bind:selectedPart={selectedBodyPart} interactive={true} compact={true} />
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm btn-block"
+                aria-expanded={showPartList}
+                on:click={() => (showPartList = !showPartList)}
+                data-testid="ms-part-list-toggle"
+              >
+                {showPartList ? "Hide the list" : "Or pick from a list"}
+              </button>
+              {#if showPartList}
+                <div class="flex flex-wrap gap-1.5" data-testid="ms-part-list">
+                  {#each bodyParts as part (part)}
+                    <button
+                      type="button"
+                      class="ms-opt"
+                      class:on={selectedBodyPart === part}
+                      aria-pressed={selectedBodyPart === part}
+                      on:click={() => { selectedBodyPart = part; selectionHaptic(); }}
+                      data-testid="ms-part-chip"
+                      data-part={part}
+                    >{part}</button>
+                  {/each}
+                </div>
+              {/if}
+            </section>
+          {/if}
+
+          {#if funnyTests.length > 0}
+            <section class="space-y-2" data-testid="ms-tests">
+              <div class="flex items-center justify-between">
+                <p class="field-label !mb-0 flex items-center gap-1.5"><MedicalStoryGlyph glyph={META_GLYPH.tests} /> Tests you ran</p>
+                <p class="text-xs text-app-faint">Optional · {selectedTests.length}/3</p>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                {#each funnyTests as test (test)}
+                  <button
+                    type="button"
+                    class="ms-opt"
+                    class:on={selectedTests.includes(test)}
+                    aria-pressed={selectedTests.includes(test)}
+                    disabled={!selectedTests.includes(test) && selectedTests.length >= 3}
+                    on:click={() => toggleFunnyTest(test)}
+                    data-testid="ms-test-chip"
+                  >{test}</button>
+                {/each}
+              </div>
+            </section>
+          {/if}
+
+          {#if actions.length > 0}
+            <section class="space-y-2" data-testid="ms-actions">
+              <p class="field-label flex items-center gap-1.5"><MedicalStoryGlyph glyph={META_GLYPH.action} /> The move *</p>
+              <div class="grid grid-cols-3 gap-2">
+                {#each actions as actionItem (actionItem)}
+                  <button
+                    type="button"
+                    class="ms-opt ms-opt-big"
+                    class:on={selectedAction === actionItem}
+                    aria-pressed={selectedAction === actionItem}
+                    on:click={() => { selectedAction = actionItem; selectionHaptic(); }}
+                    data-testid="ms-action-chip"
+                  >{actionItem}</button>
+                {/each}
+              </div>
+            </section>
+          {/if}
+
+          {#if submitError}
+            {#key submitErrorKey}
+              <p class="form-error justify-center animate-shake" role="alert">{submitError}</p>
+            {/key}
+          {/if}
+          {#if requiresBodyPart && !selectedBodyPart}
+            <p class="text-center text-xs text-app-muted">Pick where it hurts to finish your answer.</p>
+          {:else if requiresAction && !selectedAction}
+            <p class="text-center text-xs text-app-muted">Pick a move to finish your answer.</p>
+          {/if}
+        {/if}
+
       {:else}
-        <!-- TODO: Replace with 3D scene for voting (Three.js) -->
-        <div class="space-y-3">
-          {#each votingSubmissions as sub}
-            <button
-              class="w-full text-left px-4 py-3 rounded-xl border transition-colors
-                {votedFor === sub.playerId
-                  ? 'border-indigo-500 bg-indigo-900 text-app-primary'
-                  : 'border-app bg-app-surface-alt text-app-secondary active:border-indigo-500'}"
-              on:click={() => castVote(sub.playerId)}
-              disabled={voteSubmitted}
-            >
-              <p class="font-semibold text-sm">"{sub.text}"</p>
-              {#if sub.bodyPart}
-                <p class="text-xs text-app-muted mt-1">📍 {sub.bodyPart}</p>
-              {/if}
-              {#if sub.action}
-                <p class="text-xs text-app-muted mt-1">⚡ {sub.action}</p>
-              {/if}
-              {#if sub.tests && sub.tests.length > 0}
-                <p class="text-xs text-app-muted mt-1">🧪 {sub.tests.join(", ")}</p>
-              {/if}
-            </button>
-          {/each}
-        </div>
+        <!-- ── Voting (M2: no names; M8: select, then Vote) ──────── -->
+        <MedicalStoryChart {lines} variant="card" />
+        {#if votingSubmissions.length === 0}
+          <div class="panel p-4 text-center text-sm text-app-muted" data-testid="ms-no-vote">No other entries to vote for, so sit this one out.</div>
+        {:else}
+          <p class="text-sm text-app-muted">
+            {votedFor ? "Vote in. You can switch until everyone has voted." : "Tap your favourite, then press Vote."}
+            {#if boostCopy}<span class="block text-xs font-semibold uppercase tracking-widest">{boostCopy}</span>{/if}
+          </p>
+          <ul class="space-y-2.5" data-testid="ms-vote-list">
+            {#each votingSubmissions as sub, i (sub.playerId)}
+              <li class="ms-rise" style="animation-delay: {i * 60}ms">
+                <button
+                  type="button"
+                  class="ms-vote-card"
+                  class:selected={selectedVote === sub.playerId}
+                  aria-pressed={selectedVote === sub.playerId}
+                  on:click={() => chooseVote(sub.playerId)}
+                  data-testid="ms-vote-card"
+                  data-entry={sub.playerId}
+                >
+                  <span class="block font-semibold text-app-primary break-words">“{sub.text}”</span>
+                  {#if sub.bodyPart}
+                    <span class="ms-meta"><MedicalStoryGlyph glyph={META_GLYPH.bodyPart} /> {sub.bodyPart}</span>
+                  {/if}
+                  {#if sub.action}
+                    <span class="ms-meta"><MedicalStoryGlyph glyph={META_GLYPH.action} /> {sub.action}</span>
+                  {/if}
+                  {#if sub.tests && sub.tests.length > 0}
+                    <span class="ms-meta"><MedicalStoryGlyph glyph={META_GLYPH.tests} /> {sub.tests.join(", ")}</span>
+                  {/if}
+                  {#if votedFor === sub.playerId}
+                    <span class="ms-voted-tag"><Icon name="check" size="1em" /> Your vote</span>
+                  {/if}
+                </button>
+              </li>
+            {/each}
+          </ul>
+          {#if voteError}
+            {#key voteErrorKey}
+              <p class="form-error justify-center animate-shake" role="alert" data-testid="ms-vote-error">{voteError}</p>
+            {/key}
+          {/if}
+          {#if votedFor && progress && progress.expectedIds.length > 0}
+            <div class="flex items-center justify-center gap-3" data-testid="ms-progress">
+              <MedicalStoryDoneRow expectedIds={progress.expectedIds} doneIds={progress.doneIds} {playerOf} size={28} max={7} compact />
+              <span class="text-sm font-semibold text-app-secondary">{progress.doneIds.length} of {progress.expectedIds.length} voted</span>
+            </div>
+          {/if}
+        {/if}
+        {#if myEntry}
+          <p class="text-center text-xs text-app-faint break-words">Your entry, “{myEntry.text}”, is in the vote too (you can't vote for it).</p>
+        {/if}
       {/if}
     </div>
 
   {:else if subPhase === "results_pending"}
-    <!-- ── Results pending ─────────────────────────────────────── -->
-    <div class="flex-1 flex items-center justify-center">
-      <div class="w-full max-w-sm space-y-4 text-center">
-        <p class="text-4xl">{phaseIcons[currentPhase]}</p>
-        <h2 class="text-2xl font-black text-emerald-300">The results are in...</h2>
-        <p class="text-sm text-app-muted">
-          Revealing the winning {phaseLabels[currentPhase].toLowerCase()} next.
-        </p>
-      </div>
+    <!-- ── Drumroll (V2) ─────────────────────────────────────────── -->
+    <div class="flex-1 flex flex-col items-center justify-center gap-5 text-center" data-testid="ms-pending">
+      <MedicalStoryHeartbeat size="5.5rem" onBeat={selectionHaptic} />
+      <h2 class="display-title">The results <span class="pop">are in…</span></h2>
+      <p class="text-app-muted">Which {PHASE_META[currentPhase].short.toLowerCase()} makes the chart?</p>
     </div>
 
   {:else if subPhase === "phase_result"}
     <!-- ── Phase result ─────────────────────────────────────────── -->
-    <div class="w-full max-w-sm space-y-4 text-center">
-      <p class="text-3xl">{phaseIcons[currentPhase]}</p>
-      <h2 class="text-lg font-black text-emerald-400">
-        {phaseLabels[currentPhase]} {tiedWinners.length > 1 ? "— It's a Tie!" : tiedWinners.length === 1 ? "Winner!" : "— No Winner"}
-      </h2>
+    <div class="w-full max-w-sm space-y-4 text-center" data-testid="ms-result">
+      {#if showConfetti}
+        <Confetti count={24} />
+      {/if}
+      <div class="flex items-center justify-center gap-3">
+        <MedicalStoryGlyph glyph={meta.glyph} tile size="2.75rem" />
+        <div class="text-left">
+          <p class="eyebrow">{practiceRound ? "Practice · " : ""}Part {partNumber} of {phases.length}</p>
+          <h2 class="ms-title">
+            {meta.short}: {tiedWinners.length > 1 ? "it's a tie!" : tiedWinners.length === 1 ? "winner!" : "no votes"}
+          </h2>
+        </div>
+      </div>
+
+      {#if iWon}
+        <div class="ms-won-banner animate-pop-in" data-testid="ms-you-won">
+          <span>You won the {meta.short.toLowerCase()}!</span>
+          <span class="ms-points-rise" aria-hidden="true">+{myPhasePoints ?? 0}</span>
+        </div>
+      {/if}
 
       {#if tiedWinners.length > 1}
-        <div class="bg-gradient-to-br from-amber-900/50 to-yellow-900/50 border border-amber-500 rounded-xl p-4 space-y-3">
-          <p class="text-xs text-amber-400 uppercase tracking-widest">
-            {tiedWinners.length}-way tie · {tiedWinners[0].voteCount} vote{tiedWinners[0].voteCount !== 1 ? 's' : ''} each
-          </p>
+        <div class="ms-winner-card panel space-y-3 animate-pop-in" data-testid="ms-winner-card">
+          <p class="eyebrow">{tiedWinners.length}-way tie · {tiedWinners[0].voteCount} vote{tiedWinners[0].voteCount !== 1 ? "s" : ""} each · everyone scores</p>
           {#each tiedWinners as winner (winner.playerId)}
-            <div class="rounded-lg bg-app-overlay p-3 text-left">
-              <p class="font-bold text-app-primary break-words">"{winner.text}"</p>
-              {#if winner.bodyPart}
-                <p class="text-xs text-app-secondary">📍 {winner.bodyPart}</p>
-              {/if}
-              {#if winner.action}
-                <p class="text-xs text-app-secondary">⚡ {winner.action}</p>
-              {/if}
-              {#if winner.tests && winner.tests.length > 0}
-                <p class="text-xs text-app-secondary">🧪 {winner.tests.join(", ")}</p>
-              {/if}
-              <p class="text-xs text-app-muted">by {getPlayerName(winner.playerId)} · +{phasePoints[winner.playerId] ?? 0}</p>
+            <div class="rounded-xl bg-app-surface-alt p-3 text-left">
+              <p class="font-bold text-app-primary break-words">“{winner.text}”</p>
+              <p class="mt-1 flex items-center gap-1.5 text-xs text-app-muted">
+                <PlayerIcon player={playerOf(winner.playerId)} size={18} /> {getPlayerName(winner.playerId)} · +{phasePoints[winner.playerId] ?? 0}
+              </p>
             </div>
           {/each}
         </div>
       {:else if phaseWinner}
-        <div class="bg-gradient-to-br from-amber-900/50 to-yellow-900/50 border border-amber-500 rounded-xl p-6 space-y-2">
-          {#if hasBodyModel(phaseWinner, currentPhase)}
-            <MedicalStoryBodyModel
-              allowedParts={bodyParts}
-              selectedPart={phaseWinner.bodyPart}
-              compact={true}
-            />
+        <div class="ms-winner-card panel space-y-2 animate-pop-in" data-testid="ms-winner-card">
+          {#if currentPhase === "complaint" && phaseWinner.bodyPart}
+            <MedicalStoryBodyModel allowedParts={bodyParts} selectedPart={phaseWinner.bodyPart} compact={true} />
           {/if}
-          <p class="text-xs text-amber-400 uppercase tracking-widest">Winner</p>
-          <p class="text-lg font-bold text-app-primary">"{phaseWinner.text}"</p>
+          <p class="text-lg font-bold text-app-primary break-words">“{phaseWinner.text}”</p>
           {#if phaseWinner.bodyPart}
-            <p class="text-sm text-amber-200">📍 {phaseWinner.bodyPart}</p>
+            <p class="ms-meta justify-center"><MedicalStoryGlyph glyph={META_GLYPH.bodyPart} /> {phaseWinner.bodyPart}</p>
           {/if}
           {#if phaseWinner.action}
-            <p class="text-sm text-amber-200">⚡ {phaseWinner.action}</p>
+            <p class="ms-meta justify-center"><MedicalStoryGlyph glyph={META_GLYPH.action} /> {phaseWinner.action}</p>
           {/if}
           {#if phaseWinner.tests && phaseWinner.tests.length > 0}
-            <p class="text-sm text-amber-200">🧪 {phaseWinner.tests.join(", ")}</p>
+            <p class="ms-meta justify-center"><MedicalStoryGlyph glyph={META_GLYPH.tests} /> {phaseWinner.tests.join(", ")}</p>
           {/if}
-          <p class="text-sm text-app-secondary">by {getPlayerName(phaseWinner.playerId)}</p>
-          <p class="text-amber-300 font-bold">{phaseWinner.voteCount} vote{phaseWinner.voteCount !== 1 ? 's' : ''}</p>
+          <p class="flex items-center justify-center gap-2 text-sm text-app-secondary">
+            <PlayerIcon player={playerOf(phaseWinner.playerId)} size={22} />
+            <span>by <strong class="text-app-primary">{getPlayerName(phaseWinner.playerId)}</strong> · {phaseWinner.voteCount} vote{phaseWinner.voteCount !== 1 ? "s" : ""}</span>
+          </p>
         </div>
-      {:else if phaseResults.length > 0}
-        <p class="text-app-muted">No votes were cast, so nobody wins this phase.</p>
+      {:else if resultCanon}
+        <p class="text-sm text-app-muted">Nobody voted, so nobody scores. The chart takes a random entry.</p>
       {:else}
-        <p class="text-app-muted">No winner this round.</p>
+        <p class="text-app-muted">No entries this time.</p>
       {/if}
 
-      {#if topPhaseResults.length > 0}
-        <div class="space-y-2">
-          <p class="text-xs font-semibold uppercase tracking-widest text-app-muted">Top 3 Results</p>
-          {#each topPhaseResults as result, i}
-            <div class={`rounded-xl border p-3 text-left ${i === 0 ? "border-amber-500 bg-amber-950/20" : "border-app bg-app-overlay"}`}>
+      {#if resultLine}
+        <div class="panel ms-chart-add text-left ms-rise" style="animation-delay: 350ms" data-testid="ms-chart-line">
+          <p class="eyebrow">Added to the chart</p>
+          <p class="mt-1 text-sm leading-snug text-app-secondary">
+            {#each resultLine.segments as seg}{#if seg.kind === "fill"}<span class="ms-fill">{seg.text}</span>{:else if seg.kind === "name"}<strong class="text-app-primary">{seg.text}</strong>{:else}{seg.text}{/if}{/each}
+          </p>
+        </div>
+      {/if}
+
+      {#if topPhaseResults.length > 0 && tiedWinners.length <= 1}
+        <div class="space-y-2 text-left">
+          <p class="eyebrow">Top 3</p>
+          {#each topPhaseResults as result, i (result.playerId)}
+            <div class="ms-result-row" class:first={i === 0}>
               <div class="flex items-start justify-between gap-3">
-                <div class="flex-1 min-w-0">
-                  <p class={`text-xs uppercase tracking-widest ${i === 0 ? "text-amber-300" : "text-app-faint"}`}>#{i + 1} · {getPlayerName(result.playerId)}</p>
-                  <p class="mt-1 text-sm font-semibold text-app-primary break-words">"{result.text}"</p>
-                  {#if result.bodyPart}
-                    <p class="mt-1 text-xs text-app-secondary">📍 {result.bodyPart}</p>
-                  {/if}
-                  {#if result.action}
-                    <p class="mt-1 text-xs text-app-secondary">⚡ {result.action}</p>
-                  {/if}
-                  {#if result.tests && result.tests.length > 0}
-                    <p class="mt-1 text-xs text-app-secondary">🧪 {result.tests.join(", ")}</p>
-                  {/if}
+                <div class="min-w-0 flex-1">
+                  <p class="text-xs font-semibold text-app-muted">#{i + 1} · {getPlayerName(result.playerId)}</p>
+                  <p class="mt-0.5 text-sm font-semibold text-app-primary break-words">“{result.text}”</p>
                 </div>
                 <div class="text-right text-xs whitespace-nowrap">
-                  <p class="font-bold text-app-secondary">{result.voteCount}🗳️</p>
-                  <p class={`mt-1 font-semibold ${(phasePoints[result.playerId] ?? 0) > 0 ? "text-emerald-300" : "text-app-faint"}`}>+{phasePoints[result.playerId] ?? 0}</p>
+                  <p class="flex items-center justify-end gap-1 font-bold text-app-secondary">{result.voteCount} <Icon name="vote" size="1.1em" /></p>
+                  <p class="mt-0.5 font-semibold" class:ms-plus={(phasePoints[result.playerId] ?? 0) > 0}>+{phasePoints[result.playerId] ?? 0}</p>
                 </div>
               </div>
+              <div class="ms-bar" aria-hidden="true"><span style="--v:{result.voteCount / maxVotes}; animation-delay: {500 + i * 120}ms"></span></div>
             </div>
           {/each}
         </div>
       {/if}
 
       {#if myPhaseResult && !myPhaseResultInTopThree}
-        <div class="rounded-xl border border-emerald-600/40 bg-emerald-950/20 p-4 text-left">
-          <p class="text-xs font-semibold uppercase tracking-widest text-emerald-300">Your result</p>
-          <div class="mt-2 flex items-start justify-between gap-3">
-            <div class="flex-1 min-w-0">
-              <p class="text-sm font-semibold text-app-primary">#{myPhasePlacement} · "{myPhaseResult.text}"</p>
-              <p class="mt-1 text-xs text-app-muted">{myPhaseResult.voteCount} vote{myPhaseResult.voteCount !== 1 ? 's' : ''}</p>
-            </div>
-            <p class={`text-sm font-bold ${((myPhasePoints ?? 0) > 0) ? "text-emerald-300" : "text-app-faint"}`}>+{myPhasePoints ?? 0}</p>
+        <div class="ms-result-row text-left" data-testid="ms-my-result">
+          <p class="text-xs font-semibold text-app-muted">Your entry · #{myPhasePlacement}</p>
+          <div class="mt-0.5 flex items-start justify-between gap-3">
+            <p class="min-w-0 flex-1 text-sm font-semibold text-app-primary break-words">“{myPhaseResult.text}”</p>
+            <p class="text-xs font-bold text-app-secondary whitespace-nowrap">{myPhaseResult.voteCount} vote{myPhaseResult.voteCount !== 1 ? "s" : ""}</p>
           </div>
         </div>
       {/if}
 
-      <!-- My points -->
-      {#if me && myPhasePoints !== undefined}
-        <p class={`text-2xl font-black ${(myPhasePoints ?? 0) > 0 ? "text-green-400" : "text-app-faint"}`}>+{myPhasePoints ?? 0} pts</p>
+      {#if me && myPhasePoints !== undefined && !iWon}
+        <p class="text-2xl font-black ms-plus animate-pop-in">+{myPhasePoints} pts</p>
+      {/if}
+      {#if practiceRound}
+        <p class="text-xs text-app-muted">Practice: points don't count. The real rounds start next.</p>
       {/if}
     </div>
 
   {:else if subPhase === "round_recap"}
-    <!-- ── Round recap ──────────────────────────────────────────── -->
-    <div class="w-full max-w-sm space-y-4 text-center">
-      <h2 class="text-xl font-black text-fuchsia-400">Round Recap</h2>
-
-      <div class="space-y-3">
-        {#each allPhases as phase}
-          <div class="bg-app-surface-alt rounded-xl p-3 text-left">
-            <p class="text-xs text-app-muted uppercase tracking-widest mb-1">
-              {phaseIcons[phase]} {phaseLabels[phase]}
-            </p>
-            {#if phaseWinners[phase]}
-              <p class="text-sm text-app-primary font-medium">"{phaseWinners[phase]?.text}"</p>
-              {#if phaseWinners[phase]?.tests && phaseWinners[phase]?.tests?.length}
-                <p class="text-xs text-app-secondary mt-1">🧪 {phaseWinners[phase]?.tests?.join(", ")}</p>
-              {/if}
-              {#if phaseWinners[phase]?.action}
-                <p class="text-xs text-app-secondary mt-1">⚡ {phaseWinners[phase]?.action}</p>
-              {/if}
-              <p class="text-xs text-app-muted">by {getPlayerName(phaseWinners[phase]?.playerId ?? '')}</p>
-            {:else}
-              <p class="text-sm text-app-faint">No winner</p>
-            {/if}
-          </div>
-        {/each}
-      </div>
-
-      <!-- My total points this round -->
-      {#if me && roundScores[me.id]}
-        <div class="bg-gradient-to-r from-emerald-900 to-green-900 border border-emerald-500 rounded-xl p-4">
-          <p class="text-xs text-emerald-400 uppercase tracking-widest">Your Round Score</p>
-          <p class="text-3xl font-black text-emerald-300">+{roundScores[me.id]}</p>
+    <!-- ── Recap: the whole story (V1) ────────────────────────────── -->
+    <div class="w-full max-w-sm space-y-5 pt-2" data-testid="ms-recap">
+      <h2 class="display-title text-center">The <span class="pop">whole story</span></h2>
+      <MedicalStoryChart {lines} {phases} variant="recap" revealed={recapRevealed} {playerOf} patientName={cast.patient} />
+      {#if me && recapRevealed >= phases.length}
+        <div class="ms-round-score panel animate-pop-in" data-testid="ms-round-score">
+          <p class="eyebrow">Your round</p>
+          <p class="text-3xl font-black" class:ms-plus={myRoundScore > 0}>+{myRoundScore}</p>
         </div>
       {/if}
     </div>
   {/if}
+
+  <!-- ── Sticky action bar ──────────────────────────────────────────── -->
+  {#if !roundSkipped && subPhase === "role_voting" && roleVoteStatus !== "accepted"}
+    <div class="ms-actionbar sticky bottom-0 z-10 mt-auto w-full max-w-sm pt-3">
+      <button
+        type="button"
+        class="btn btn-primary btn-lg btn-block"
+        disabled={!roleVoteValid || roleVoteStatus === "sending"}
+        aria-busy={roleVoteStatus === "sending"}
+        on:click={submitRoleVote}
+        data-testid="ms-role-submit"
+      >
+        {roleVoteStatus === "sending" ? "Sending…" : roleVoteValid ? "Lock in roles" : "Pick all three roles"}
+      </button>
+    </div>
+  {:else if !roundSkipped && subPhase === "submission" && !submitted}
+    <div class="ms-actionbar sticky bottom-0 z-10 mt-auto w-full max-w-sm pt-3">
+      <button
+        type="button"
+        class="btn btn-primary btn-lg btn-block"
+        disabled={!canSubmitEntry || submitting}
+        aria-busy={submitting}
+        on:click={submitEntry}
+        data-testid="ms-submit"
+      >
+        {submitting ? "Sending…" : "Submit"}
+      </button>
+    </div>
+  {:else if !roundSkipped && subPhase === "voting" && votingSubmissions.length > 0}
+    <div class="ms-actionbar sticky bottom-0 z-10 mt-auto w-full max-w-sm pt-3">
+      <button
+        type="button"
+        class="btn btn-lg btn-block {votedFor && selectedVote === votedFor ? 'btn-success' : 'btn-primary'}"
+        disabled={!selectedVote || selectedVote === votedFor || voteSending}
+        aria-busy={voteSending}
+        on:click={castVote}
+        data-testid="ms-vote-submit"
+      >
+        {#if votedFor && selectedVote === votedFor}<Icon name="check" mono size="1.3em" />{/if}
+        {voteLabel}
+      </button>
+    </div>
+  {:else}
+    <div class="h-4 flex-none" aria-hidden="true"></div>
+  {/if}
 </div>
+
+<style>
+  .ms-actionbar {
+    padding-bottom: calc(env(safe-area-inset-bottom) + 0.75rem);
+    background: linear-gradient(to top, var(--bg-surface) 65%, transparent);
+  }
+
+  .ms-title {
+    font-size: 1.25rem;
+    font-weight: 900;
+    line-height: 1.15;
+    letter-spacing: -0.01em;
+    color: var(--text-primary);
+  }
+
+  .ms-timer {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    min-width: 3.6rem;
+    justify-content: center;
+    padding: 0.35rem 0.7rem;
+    border-radius: 9999px;
+    font-weight: 900;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+    background: var(--bg-surface-alt);
+    border: 1px solid var(--border-default);
+  }
+  .ms-timer.hot {
+    color: #f87171;
+    border-color: color-mix(in srgb, #f87171 50%, transparent);
+    animation: ms-tick 1s ease-in-out infinite;
+  }
+  :global(.light) .ms-timer.hot { color: #b91c1c; }
+
+  .ms-chip-boost {
+    color: var(--text-primary);
+    background: color-mix(in srgb, var(--pop-pink) 18%, var(--bg-surface));
+    border-color: color-mix(in srgb, var(--pop-pink) 50%, transparent);
+  }
+
+  /* Role picks: the role's colour behind white text when chosen. */
+  .ms-pick {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-height: 44px;
+    max-width: 100%;
+    padding: 0.35rem 0.8rem 0.35rem 0.4rem;
+    border-radius: 9999px;
+    font-size: 0.875rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+    background: var(--bg-surface-alt);
+    border: 1.5px solid var(--border-default);
+    transition: transform 140ms ease, background-color 160ms ease, border-color 160ms ease;
+  }
+  .ms-pick:active:not(:disabled) { transform: scale(0.96); }
+  .ms-pick:disabled { opacity: 0.45; cursor: not-allowed; }
+  .ms-pick.on { color: #ffffff; transform: scale(1.03); }
+  .ms-pick-patient.on { background: #dc2626; border-color: #fca5a5; }
+  .ms-pick-doctor.on { background: #2563eb; border-color: #93c5fd; }
+  .ms-pick-nurse.on { background: #db2777; border-color: #f9a8d4; }
+
+  .ms-done-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    padding: 1rem;
+    text-align: center;
+  }
+
+  .ms-role-card {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    padding: 1.1rem;
+  }
+  .ms-role-name {
+    font-family: var(--font-display);
+    font-size: 2rem;
+    line-height: 1;
+    letter-spacing: 0.02em;
+    color: var(--text-primary);
+  }
+  .ms-cast-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.45rem 0.6rem;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-alt);
+  }
+
+  .ms-prompt { padding: 0.9rem 1rem; border-radius: var(--radius-md); }
+  .ms-prompt-head {
+    font-size: 1.05rem;
+    font-weight: 800;
+    line-height: 1.3;
+    color: var(--text-primary);
+  }
+  .ms-prompt-detail { margin-top: 0.3rem; font-size: 0.875rem; color: var(--text-muted); }
+
+  .ms-meter {
+    height: 0.4rem;
+    border-radius: 9999px;
+    overflow: hidden;
+    background: var(--bg-surface-dim);
+  }
+  .ms-meter span {
+    display: block;
+    height: 100%;
+    background: var(--game-accent);
+    transform-origin: left;
+    transition: transform 200ms linear;
+  }
+
+  .ms-opt {
+    min-height: 44px;
+    padding: 0.4rem 0.8rem;
+    border-radius: 0.85rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background: var(--bg-surface-alt);
+    border: 1.5px solid var(--border-default);
+    transition: transform 140ms ease, background-color 160ms ease, border-color 160ms ease;
+  }
+  .ms-opt:active:not(:disabled) { transform: scale(0.96); }
+  .ms-opt:disabled { opacity: 0.45; cursor: not-allowed; }
+  .ms-opt.on {
+    color: var(--text-primary);
+    font-weight: 800;
+    background: color-mix(in srgb, var(--game-accent) 20%, var(--bg-surface));
+    border-color: var(--game-accent);
+  }
+  .ms-opt-big { padding: 0.7rem 0.3rem; font-size: 0.9rem; font-weight: 800; }
+
+  .ms-vote-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    width: 100%;
+    padding: 0.9rem 1rem;
+    text-align: left;
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    border: 1.5px solid var(--border-default);
+    transition: transform 180ms cubic-bezier(0.2, 0.9, 0.3, 1.3), border-color 160ms ease, box-shadow 160ms ease;
+  }
+  .ms-vote-card.selected {
+    transform: scale(1.02);
+    border-color: var(--game-accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--game-accent) 35%, transparent), 0 14px 28px -18px rgba(0, 0, 0, 0.6);
+  }
+  .ms-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+  }
+  .ms-voted-tag {
+    position: absolute;
+    top: -0.55rem;
+    right: 0.8rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.1rem 0.5rem;
+    border-radius: 9999px;
+    font-size: 0.7rem;
+    font-weight: 800;
+    color: #04170c;
+    background: #4ade80;
+    animation: ms-pop 300ms cubic-bezier(0.2, 0.9, 0.3, 1.5) both;
+  }
+
+  .ms-winner-card { padding: 1rem; transform-origin: center; }
+  .ms-won-banner {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.6rem;
+    padding: 0.9rem 1rem;
+    border-radius: var(--radius-md);
+    font-size: 1.15rem;
+    font-weight: 900;
+    color: #ffffff;
+    background-image: var(--tile-pop-gradient);
+    box-shadow: 0 18px 36px -20px rgba(192, 77, 255, 0.9);
+  }
+  .ms-points-rise {
+    display: inline-block;
+    font-size: 1.4rem;
+    animation: ms-rise-up 900ms cubic-bezier(0.2, 0.8, 0.2, 1) 300ms both;
+  }
+
+  .ms-chart-add { padding: 0.8rem 0.95rem; border-radius: var(--radius-md); }
+  .ms-fill {
+    color: var(--text-primary);
+    font-weight: 700;
+    background: linear-gradient(transparent 58%, color-mix(in srgb, var(--game-accent) 34%, transparent) 58%);
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+  }
+
+  .ms-result-row {
+    padding: 0.7rem 0.85rem;
+    border-radius: var(--radius-md);
+    background: var(--bg-surface-alt);
+    border: 1px solid var(--border-default);
+  }
+  .ms-result-row.first { border-color: color-mix(in srgb, var(--game-accent) 55%, var(--border-default)); }
+  /* The "heart-rate" vote bar (V2): grows with scaleX. */
+  .ms-bar {
+    margin-top: 0.5rem;
+    height: 0.35rem;
+    border-radius: 9999px;
+    overflow: hidden;
+    background: var(--bg-surface-dim);
+  }
+  .ms-bar span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, var(--game-accent), var(--pop-pink));
+    transform-origin: left;
+    transform: scaleX(var(--v));
+    animation: ms-grow 500ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+  .ms-plus { color: #34d399; }
+  :global(.light) .ms-plus { color: #047857; }
+
+  .ms-round-score {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.9rem 1.1rem;
+  }
+
+  .ms-rise { animation: ms-rise-in 420ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+
+  @keyframes ms-rise-in {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes ms-pop {
+    0% { transform: scale(0.5); opacity: 0; }
+    65% { transform: scale(1.15); opacity: 1; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+  @keyframes ms-grow {
+    from { transform: scaleX(0); }
+    to { transform: scaleX(var(--v)); }
+  }
+  @keyframes ms-rise-up {
+    0% { opacity: 0; transform: translateY(8px) scale(0.8); }
+    30% { opacity: 1; transform: translateY(0) scale(1.15); }
+    100% { opacity: 1; transform: translateY(-6px) scale(1); }
+  }
+  @keyframes ms-tick {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.08); }
+  }
+</style>

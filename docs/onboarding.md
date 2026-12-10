@@ -17,7 +17,7 @@ This document walks a new developer through setting up the project locally, runn
 
 | Secret | Used by | How to get |
 |--------|---------|-----------|
-| `KLIPY_API_KEY` | Audio Overlay game (GIF search) | https://klipy.com |
+| `KLIPY_API_KEY` | Audio Overlay GIF search (optional: without it the game uses built-in stock clips) | https://klipy.com |
 
 ---
 

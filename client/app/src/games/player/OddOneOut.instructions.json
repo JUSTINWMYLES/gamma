@@ -4,7 +4,7 @@
     "default": [
       {
         "heading": "Odd One Out",
-        "body": "Can you spot who is different?",
+        "body": "Everyone gets a secret action. Can you spot who got a different one?",
         "bgClass": "bg-gradient-to-br from-violet-900 via-purple-900 to-indigo-900",
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-200",
@@ -12,8 +12,8 @@
         "icon": "mark-odd-one-out"
       },
       {
-        "heading": "Secret Roles",
-        "body": "One or more players secretly get a subtle action to perform. Everyone else gets nothing — just watch closely for who is doing it.",
+        "heading": "Secret Cards",
+        "body": "Hold your card to peek. Most players share one action — the odd one out gets a slightly different one. Every phone looks the same, so keep yours hidden!",
         "bgClass": "bg-gradient-to-br from-slate-900 via-gray-900 to-zinc-900",
         "headingColor": "text-amber-400",
         "bodyColor": "text-gray-200",
@@ -21,8 +21,8 @@
         "icon": "phone"
       },
       {
-        "heading": "Observe!",
-        "body": "Watch each other closely during the observation windows. Look for the odd one out.",
+        "heading": "Act & Watch",
+        "body": "In each 10-second window, do your action once and tap \"I did it\". Then watch everyone — who did something slightly different?",
         "bgClass": "bg-gradient-to-br from-cyan-900 via-teal-900 to-emerald-900",
         "headingColor": "text-cyan-300",
         "bodyColor": "text-teal-100",
@@ -30,13 +30,22 @@
         "icon": "eye"
       },
       {
-        "heading": "Vote Fast!",
-        "body": "Vote on who you think is the odd one out. Faster correct votes earn more points!",
+        "heading": "Vote",
+        "body": "Voting opens after window 1. Lock in who you think is odd — the first correct votes earn a speed bonus. The odd ones vote too, to blend in.",
         "bgClass": "bg-gradient-to-br from-rose-900 via-red-900 to-orange-900",
         "headingColor": "text-rose-300",
         "bodyColor": "text-rose-100",
         "fontClass": "font-black",
-        "icon": "bolt"
+        "icon": "vote"
+      },
+      {
+        "heading": "Scoring",
+        "body": "Spot an odd one: 100 + speed bonus. Odd one out: up to 150 for every player you fool. Everyone: +10 for each window you do your action.",
+        "bgClass": "bg-gradient-to-br from-amber-900 via-orange-900 to-rose-900",
+        "headingColor": "text-amber-300",
+        "bodyColor": "text-amber-100",
+        "fontClass": "font-bold",
+        "icon": "trophy"
       }
     ]
   }

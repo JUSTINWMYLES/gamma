@@ -184,12 +184,19 @@ describe("Representative game reconnect/drop handling", () => {
     const room = createRoomStub("registry-20-odd-one-out");
     const game = new OddOneOutGame(room) as any;
 
+    // Everyone votes in Odd One Out (the odd one's vote is a decoy).
     game.roundData = {
       oddPlayerIds: new Set(["p1"]),
-      votes: new Map([["p2", "p1"]]),
-      voteTimestamps: new Map([["p2", Date.now()]]),
-      votingStartedAt: Date.now(),
+      votes: new Map([["p1", "p2"], ["p2", "p1"]]),
+      voteTimestamps: new Map([["p1", Date.now()], ["p2", Date.now()]]),
+      actionsDone: new Map(),
+      votingOpen: true,
       promptPairIndex: 0,
+      voteTargets: [{ id: "p1", name: "Alex" }, { id: "p2", name: "Blair" }, { id: "p3", name: "Casey" }],
+      windowsPlayed: 1,
+      departed: new Set(),
+      votingClosed: false,
+      results: null,
     };
 
     expect(game._allVotesIn()).toBe(false);
@@ -197,10 +204,10 @@ describe("Representative game reconnect/drop handling", () => {
     disconnectPastWaitTolerance(room, "p3");
 
     expect(game._allVotesIn()).toBe(true);
-    expect(game._votesInCount()).toBe(1);
+    expect(game._votesInCount()).toBe(2);
   });
 
-  it("Odd One Out drop cleanup removes stale target and resolves once remaining blocking voters are done", () => {
+  it("Odd One Out drop removes the leaver's own vote, keeps votes against them, and resolves once remaining blocking voters are done", () => {
     const room = createRoomStub("registry-20-odd-one-out");
     const game = new OddOneOutGame(room) as any;
     const resolve = vi.fn();
@@ -208,25 +215,33 @@ describe("Representative game reconnect/drop handling", () => {
     game.roundResolve = resolve;
     game.roundData = {
       oddPlayerIds: new Set(["p1"]),
-      votes: new Map([["p2", "p1"], ["p3", "p2"]]),
-      voteTimestamps: new Map([["p2", Date.now()], ["p3", Date.now()]]),
-      votingStartedAt: Date.now(),
+      votes: new Map([["p1", "p3"], ["p2", "p1"], ["p3", "p2"]]),
+      voteTimestamps: new Map([["p1", Date.now()], ["p2", Date.now()], ["p3", Date.now()]]),
+      actionsDone: new Map(),
+      votingOpen: true,
       promptPairIndex: 0,
+      voteTargets: [{ id: "p1", name: "Alex" }, { id: "p2", name: "Blair" }, { id: "p3", name: "Casey" }],
+      windowsPlayed: 1,
+      departed: new Set(),
+      votingClosed: false,
+      results: null,
     };
 
     disconnectPastWaitTolerance(room, "p3");
     game.onPlayerDropped("p3");
 
-    expect(game.roundData.votes.size).toBe(1);
+    expect(game.roundData.votes.size).toBe(2);
     expect(game.roundData.votes.get("p2")).toBe("p1");
-    expect(game.roundData.voteTimestamps.size).toBe(1);
+    expect(game.roundData.votes.get("p1")).toBe("p3");
+    expect(game.roundData.voteTimestamps.size).toBe(2);
     expect(resolve).toHaveBeenCalledOnce();
   });
 
   it("Hot Potato voting denominator shrinks after wait tolerance", () => {
-    const room = createRoomStub("registry-07-hot-potato");
+    const room = createRoomStub("registry-07-hot-potato", ["p1", "p2", "p3", "p4"]);
     const game = new HotPotatoGame(room) as any;
 
+    // p2 (holder) and p3 (target) are on trial and don't vote: the jury is p1 and p4.
     game.round = {
       potatoDeviceId: "p1",
       holderId: "p2",
@@ -235,14 +250,13 @@ describe("Representative game reconnect/drop handling", () => {
       exploded: true,
       passCount: 0,
       passCounts: new Map(),
-      votes: new Map([["p1", "p2"]]),
+      votes: new Map([["p4", "p2"]]),
       votingOpen: true,
     };
 
     expect(game._allVotesIn()).toBe(false);
 
-    disconnectPastWaitTolerance(room, "p2");
-    disconnectPastWaitTolerance(room, "p3");
+    disconnectPastWaitTolerance(room, "p1");
 
     expect(game._allVotesIn()).toBe(true);
     expect(game._votesInCount()).toBe(1);

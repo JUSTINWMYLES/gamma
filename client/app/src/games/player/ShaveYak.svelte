@@ -8,15 +8,27 @@
    *   - Three.js scene with procedurally built yak model from basic geometries
    *   - Fur texture: a canvas texture painted brown, erased along swipe paths
    *   - Pink "skin" material underneath, revealed when fur is shaved
-   *   - OrbitControls for camera pan/rotate (two-finger gesture or right-drag)
-   *   - Single-finger swipe = shave (raycast to UV, erase fur texture)
-   *   - 3D particle puffs on shave
+   *   - A swipe that starts on the fur shaves (raycast to UV, erase the fur
+   *     texture); a drag that starts beside the yak turns the camera
+   *     (OrbitControls; two fingers on the grass also zoom)
+   *   - Slipping off the yak mid-swipe is a miss: the server shoves the yak
+   *     (whole-group pose only) and it drifts back to the centre
+   *   - Fur clippings fall from the razor; "+N %" floaters, a rank ladder and
+   *     a combo multiplier on the HUD; a "time's up" reveal that turns the
+   *     camera once around the shaved yak
+   *
+   * THE YAK'S LOOK IS FROZEN: YAK_W / YAK_H / SHAVE_RADIUS, createFurCanvas(),
+   * eraseSwipeLine(), buildYak(), the renderer settings (createRenderer) and
+   * the lights must not change. Only the pose of the whole yakGroup and the
+   * camera may move.
    *
    * Swipe coords are mapped to YAK_W x YAK_H space per fur shell (body or
    * head). Per-frame samples are batched into polylines sent at most every
    * SEND_INTERVAL_MS (G19-1: 90–120 Hz phones used to exceed the room's
-   * 60 msg/s limit), tagged with a per-gesture strokeId (combo counts per
-   * stroke) and the shell they were erased on (G19-3).
+   * 60 msg/s limit), tagged with a per-gesture strokeId and the shell they
+   * were erased on (G19-3). A miss is sent as two points in viewport space
+   * (scaled to YAK_W × YAK_H, centred on the yak) so the server can read the
+   * push's direction and torque.
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
@@ -24,6 +36,8 @@
   import { requestRoundState } from "../roundStateSync";
   import * as THREE from "three";
   import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+  import Icon from "../../components/Icon.svelte";
+  import { errorHaptic, impactHaptic, successHaptic } from "../../lib/haptics";
 
   export let room: Room;
   export let state: RoomState;
@@ -46,21 +60,107 @@
   const MAX_PATH_POINTS = 32;
   /** A jump of more than half the texture in U is the sphere's UV seam. */
   const SEAM_JUMP_U = 0.5;
-  const PARTICLES_PER_SWIPE = 4;
-  const MAX_PARTICLES = 48;
-  const PARTICLE_MAX_AGE = 30;
+  /** Fur clippings per erased sample (1 with reduced motion). */
+  const CLIPPINGS_PER_SAMPLE = 3;
+  const MAX_CLIPPINGS = 60;
+  const CLIPPING_LIFE_MS = 900;
+  /** The fur's own browns, copied as values (createFurCanvas is untouched). */
+  const CLIPPING_COLORS = [0x8b6914, 0x7c5b3a, 0x6b4f0a];
+  /** Height of the ground disc; clippings settle on it. */
+  const GROUND_Y = -0.75;
+  /** A shove of this many viewport px (YAK_W space) moves the yak 1 world unit. */
+  const SHOVE_PX_PER_UNIT = 150;
+  /** Fallback until yak_round_start brings the server's rules. */
+  const DEFAULT_POSE_RECOVER_MS = 3000;
+  /** Camera: orbit target, default direction, and the portrait fit (P7). */
+  const CAMERA_TARGET = new THREE.Vector3(0, 0.3, 0);
+  const CAMERA_DIR = new THREE.Vector3(0, 1.2, 3.5).normalize();
+  const CAMERA_BASE_DISTANCE = Math.hypot(1.2, 3.5);
+  const CAMERA_FOV = 50;
+  /** Half the fur body's width (1.42) plus a margin, kept inside the view. */
+  const FIT_HALF_WIDTH = 1.42 * 1.12;
+  /** Reveal (P4): when the slow turn around the yak starts and how long it takes. */
+  const REVEAL_SPIN_DELAY_MS = 450;
+  const REVEAL_SPIN_MS = 2700;
+  /** A drag beside the yak longer than this counts as "turned" (hides the hint). */
+  const DRAG_TURN_PX = 12;
+  /** Floaters and rank pops only follow fresh local shaving (not a resync). */
+  const LIVE_FEEDBACK_MS = 800;
+
+  type Rank = "S" | "A" | "B" | "C" | "D";
+  const RANK_ORDER: Rank[] = ["S", "A", "B", "C", "D"];
+  interface RankRung {
+    rank: Rank;
+    min: number;
+  }
+  /** The server's rules (shavedPercent.ts) — the phone keeps no copy. */
+  interface YakRules {
+    ranks: RankRung[];
+    comboCap: number;
+    comboStepPercent: number;
+    bonusPerLevel: number;
+    poseRecoverMs: number;
+  }
+  interface RoundResult {
+    playerId: string;
+    playerName: string;
+    slot: number;
+    shavedPercent: number;
+    rank: Rank;
+    score: number;
+    comboMax: number;
+    hits: number;
+    misses: number;
+    place: number;
+  }
+  interface Floater {
+    id: number;
+    x: number;
+    y: number;
+    text: string;
+  }
 
   // ── Reactive state ────────────────────────────────────────────────────
   let shavedPercent = 0;
+  let rank: Rank = "D";
   let score = 0;
   let combo = 0;
+  let multiplier = 1;
   let timeLeft = 0;
   /** G19-2: false when this phone sits out the round (bracket bye / eliminated). */
   let participating = true;
+  /** Shaving starts once the server's yak_round_start arrives (not in the grace). */
+  let roundReady = false;
   let bracketInfo: { wave: number; totalWaves: number } | null = null;
   let currentRoundNum: number | null = null;
-  /** Absolute yak rotation from the server; animate() eases toward it. */
-  let yakTargetRotation = 0;
+  let rules: YakRules | null = null;
+  /** P4: this phone's result once time is up (null while shaving). */
+  let result: RoundResult | null = null;
+  let resultOf = 0;
+  let practiceResult = false;
+  /** Hint stays until the player has shaved or turned the yak (P6). */
+  let hasShaved = false;
+  let hasTurned = false;
+  /** Keys that replay one-shot animations. */
+  let missFlash = 0;
+  let rankPop = 0;
+  let comboAnim: "" | "pop" | "shake" = "";
+  let comboKey = 0;
+  let floaters: Floater[] = [];
+  let floaterSeq = 0;
+  let lastFloaterPct = 0;
+  let webglFailed = false;
+  const reducedMotion =
+    typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+
+  // ── Yak pose (P1) ─────────────────────────────────────────────────────
+  /** Server pose (viewport px + yaw) as of `at`; it decays toward 0. */
+  let pose = { x: 0, y: 0, rot: 0, at: 0 };
+  let hopAt = -Infinity;
+  const poseTarget = new THREE.Vector3();
+  const camForward = new THREE.Vector3();
+  const camRight = new THREE.Vector3();
+  const yakCentre = new THREE.Vector3();
 
   // ── Three.js refs ─────────────────────────────────────────────────────
   let containerEl: HTMLDivElement;
@@ -79,7 +179,13 @@
   let headFurTexture: THREE.CanvasTexture;
   let raycaster: THREE.Raycaster;
   let animFrameId: number;
+  let lastFrameAt = 0;
   let containerRect: DOMRect | null = null;
+  let resizeObserver: ResizeObserver | null = null;
+  /** P4: the camera's turn around the shaved yak. */
+  let revealAt: number | null = null;
+  let revealSpherical: THREE.Spherical | null = null;
+  const spinSpherical = new THREE.Spherical();
 
   const pointerNdc = new THREE.Vector2();
   const raycastTargets: THREE.Object3D[] = [];
@@ -99,6 +205,18 @@
   let lastSendAt = 0;
   /** Set after crossing a non-fur part: the next fur hit starts a new segment. */
   let needsRestart = false;
+  /**
+   * What the current non-shaving gesture is: "orbit" (started beside the
+   * yak; OrbitControls turns the camera) or "locked" (a slip or a second
+   * finger ended a shave — the camera stays still until the finger lifts).
+   */
+  let gesture: "none" | "orbit" | "locked" = "none";
+  let orbitFrom: { x: number; y: number } | null = null;
+  /** Client px of the finger's last spot on the fur (start of a miss). */
+  let lastFurClient: { x: number; y: number } | null = null;
+  /** Container-relative px of the last shaving pointer (floaters spawn here). */
+  let lastPointer: { x: number; y: number } | null = null;
+  let lastPointerAt = -Infinity;
 
   interface PendingSwipeSegment {
     u: number;
@@ -370,79 +488,108 @@
     return group;
   }
 
-  // ── 3D Particles ──────────────────────────────────────────────────────
-  interface ParticleState {
+  /** The renderer, exactly as it has always been set up (frozen). */
+  function createRenderer(w: number, h: number) {
+    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(w, h);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setClearColor(0x000000, 0);
+  }
+
+  // ── Fur clippings (scene FX, outside yakGroup) ────────────────────────
+  interface Clipping {
     mesh: THREE.Mesh;
     material: THREE.MeshBasicMaterial;
     velocity: THREE.Vector3;
-    age: number;
+    spin: THREE.Vector3;
+    bornAt: number;
     active: boolean;
+    landed: boolean;
   }
 
-  let particleGeometry: THREE.SphereGeometry | null = null;
-  const particlePool: ParticleState[] = [];
-  let nextParticleIndex = 0;
+  let clippingGeometry: THREE.BoxGeometry | null = null;
+  const clippingPool: Clipping[] = [];
+  let nextClipping = 0;
 
-  function initParticlePool() {
-    if (!scene || particlePool.length > 0) return;
-
-    particleGeometry = new THREE.SphereGeometry(1, 6, 4);
-
-    for (let i = 0; i < MAX_PARTICLES; i++) {
+  function initClippingPool() {
+    if (!scene || clippingPool.length > 0) return;
+    clippingGeometry = new THREE.BoxGeometry(1, 0.22, 0.5);
+    for (let i = 0; i < MAX_CLIPPINGS; i++) {
       const material = new THREE.MeshBasicMaterial({
-        color: 0xf5e6d3,
+        color: CLIPPING_COLORS[i % CLIPPING_COLORS.length],
         transparent: true,
         opacity: 0,
       });
-      const mesh = new THREE.Mesh(particleGeometry, material);
+      const mesh = new THREE.Mesh(clippingGeometry, material);
       mesh.visible = false;
       scene.add(mesh);
-      particlePool.push({
+      clippingPool.push({
         mesh,
         material,
         velocity: new THREE.Vector3(),
-        age: 0,
+        spin: new THREE.Vector3(),
+        bornAt: 0,
         active: false,
+        landed: false,
       });
     }
   }
 
-  function spawn3DParticles(pointX: number, pointY: number, pointZ: number) {
-    if (particlePool.length === 0) return;
-
-    for (let i = 0; i < PARTICLES_PER_SWIPE; i++) {
-      const particle = particlePool[nextParticleIndex];
-      nextParticleIndex = (nextParticleIndex + 1) % particlePool.length;
-
-      const size = 0.02 + Math.random() * 0.03;
-      particle.active = true;
-      particle.age = 0;
-      particle.mesh.visible = true;
-      particle.mesh.position.set(pointX, pointY, pointZ);
-      particle.mesh.scale.setScalar(size);
-      particle.velocity.set(
-        (Math.random() - 0.5) * 0.08,
-        Math.random() * 0.06 + 0.02,
-        (Math.random() - 0.5) * 0.08,
+  /** Snip a few clippings off at a world-space hit point; they tumble down. */
+  function spawnClippings(pointX: number, pointY: number, pointZ: number) {
+    if (clippingPool.length === 0) return;
+    const now = performance.now();
+    // Outward from the yak's middle, so they fly off the fur, not into it.
+    yakCentre.set(pointX, pointY, pointZ).sub(yakGroup.position);
+    yakCentre.y -= 0.3;
+    yakCentre.normalize();
+    const count = reducedMotion ? 1 : CLIPPINGS_PER_SAMPLE;
+    for (let i = 0; i < count; i++) {
+      const c = clippingPool[nextClipping];
+      nextClipping = (nextClipping + 1) % clippingPool.length;
+      c.active = true;
+      c.landed = false;
+      c.bornAt = now;
+      c.mesh.visible = true;
+      c.mesh.position.set(pointX, pointY, pointZ);
+      c.mesh.scale.setScalar(0.05 + Math.random() * 0.04);
+      c.mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, 0);
+      c.velocity.set(
+        yakCentre.x * 0.9 + (Math.random() - 0.5) * 0.8,
+        yakCentre.y * 0.9 + Math.random() * 0.6,
+        yakCentre.z * 0.9 + (Math.random() - 0.5) * 0.8,
       );
-      particle.material.opacity = 1;
+      c.spin.set((Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12);
+      c.material.opacity = 1;
     }
   }
 
-  function updateParticles() {
-    for (const particle of particlePool) {
-      if (!particle.active) continue;
-
-      particle.age++;
-      particle.mesh.position.add(particle.velocity);
-      particle.velocity.y -= 0.001; // gravity
-      particle.material.opacity = Math.max(0, 1 - particle.age / PARTICLE_MAX_AGE);
-
-      if (particle.age > PARTICLE_MAX_AGE) {
-        particle.active = false;
-        particle.mesh.visible = false;
-        particle.material.opacity = 0;
+  /** Time-based (not per frame), so 120 Hz screens look the same as 60 Hz. */
+  function updateClippings(now: number, dt: number) {
+    for (const c of clippingPool) {
+      if (!c.active) continue;
+      const age = now - c.bornAt;
+      if (age > CLIPPING_LIFE_MS) {
+        c.active = false;
+        c.mesh.visible = false;
+        c.material.opacity = 0;
+        continue;
       }
+      if (!c.landed) {
+        c.velocity.y -= 6 * dt; // gravity
+        c.mesh.position.addScaledVector(c.velocity, dt);
+        c.mesh.rotation.x += c.spin.x * dt;
+        c.mesh.rotation.y += c.spin.y * dt;
+        c.mesh.rotation.z += c.spin.z * dt;
+        if (c.mesh.position.y <= GROUND_Y + 0.01) {
+          // Settle flat on the grass for the rest of its short life.
+          c.mesh.position.y = GROUND_Y + 0.01;
+          c.mesh.rotation.x = 0;
+          c.mesh.rotation.z = 0;
+          c.landed = true;
+        }
+      }
+      c.material.opacity = Math.min(1, (1 - age / CLIPPING_LIFE_MS) / 0.4);
     }
   }
 
@@ -499,6 +646,7 @@
     needsRestart = false;
   }
 
+  /** End the shaving stroke. The camera stays put until the finger lifts (P6). */
   function resetStroke() {
     swiping = false;
     swipingHead = false;
@@ -508,19 +656,56 @@
     sendAnchor = null;
     pathPoints = [];
     needsRestart = false;
-    if (controls) controls.enabled = true; // re-enable orbit
   }
 
-  function onPointerDown(e: PointerEvent) {
-    if (!participating) return;
-    if (e.pointerType === "touch" && e.isPrimary === false) return; // multi-touch = orbit
+  function rememberPointer(e: PointerEvent) {
+    if (!containerRect) return;
+    lastPointer = { x: e.clientX - containerRect.left, y: e.clientY - containerRect.top };
+    lastPointerAt = performance.now();
+  }
+
+  /**
+   * Capture phase on the viewport, so it runs BEFORE OrbitControls' own
+   * pointerdown on the canvas: a finger that lands on fur switches the
+   * controls off before they ever track it (P6), and a finger beside the yak
+   * leaves them on to turn the camera.
+   */
+  function onPointerDownCapture(e: PointerEvent) {
+    if (!renderer || e.target !== renderer.domElement || !controls) return;
+    if (result) {
+      controls.enabled = false;
+      return;
+    }
+    if (e.pointerType === "touch" && !e.isPrimary) {
+      // A second finger mid-shave ends the stroke; the rest of the gesture
+      // does nothing. Two fingers that start beside the yak still zoom/turn.
+      if (swiping) {
+        flushStroke();
+        resetStroke();
+        gesture = "locked";
+      }
+      return;
+    }
     updateContainerRect();
-    const hit = getUVFromPointer(e.clientX, e.clientY);
+    const hit = participating && roundReady ? getUVFromPointer(e.clientX, e.clientY) : null;
     if (hit && hit !== "blocked") {
+      controls.enabled = false; // before OrbitControls sees this pointer
+      try {
+        renderer.domElement.setPointerCapture(e.pointerId);
+      } catch {
+        // Pointer already gone — the move/up handlers cope.
+      }
       swiping = true;
+      gesture = "none";
       strokeId++;
       startSegment(hit);
-      controls.enabled = false; // disable orbit while shaving
+      lastFurClient = { x: e.clientX, y: e.clientY };
+      rememberPointer(e);
+      impactHaptic("light");
+    } else {
+      controls.enabled = true;
+      gesture = "orbit";
+      orbitFrom = { x: e.clientX, y: e.clientY };
     }
   }
 
@@ -531,8 +716,9 @@
     const ctx = swipingHead ? headFurCtx : furCtx;
     const tex = swipingHead ? headFurTexture : furTexture;
     eraseSwipeLine(lastUV.u, lastUV.v, pendingSwipe.u, pendingSwipe.v, ctx, tex);
-    spawn3DParticles(pendingSwipe.pointX, pendingSwipe.pointY, pendingSwipe.pointZ);
+    spawnClippings(pendingSwipe.pointX, pendingSwipe.pointY, pendingSwipe.pointZ);
     pathPoints.push(pendingSwipe.x, pendingSwipe.y);
+    hasShaved = true;
 
     lastUV = { u: pendingSwipe.u, v: pendingSwipe.v };
     lastPt = { x: pendingSwipe.x, y: pendingSwipe.y };
@@ -572,6 +758,9 @@
   // teardown.
   function onPointerMove(e: PointerEvent) {
     if (e.pointerType === "touch" && e.isPrimary === false) return;
+    if (gesture === "orbit" && orbitFrom && !hasTurned) {
+      if (Math.hypot(e.clientX - orbitFrom.x, e.clientY - orbitFrom.y) > DRAG_TURN_PX) hasTurned = true;
+    }
     if (!swiping) return;
     const hit = getUVFromPointer(e.clientX, e.clientY);
 
@@ -585,6 +774,8 @@
       needsRestart = true;
       return;
     }
+    lastFurClient = { x: e.clientX, y: e.clientY };
+    rememberPointer(e);
 
     const refU = pendingSwipe ? pendingSwipe.u : lastUV?.u;
     const seamJump = refU !== undefined && Math.abs(hit.uv.x - refU) > SEAM_JUMP_U;
@@ -611,98 +802,343 @@
     };
   }
 
-  function onPointerUp() {
+  function onPointerUp(e: PointerEvent) {
+    if (e.pointerType === "touch" && e.isPrimary === false) return;
     if (swiping) {
       flushStroke();
       resetStroke();
     }
+    gesture = "none";
+    orbitFrom = null;
+    if (controls) controls.enabled = !result;
   }
 
-  // Off-target swipe: the finger left the yak mid-stroke.
+  /** Where the yak's middle is on screen now (client px). */
+  function yakScreenCentre(rect: DOMRect): { x: number; y: number } {
+    if (!camera || !yakGroup) return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    yakCentre.set(yakGroup.position.x, yakGroup.position.y + 0.3, yakGroup.position.z).project(camera);
+    return {
+      x: rect.left + ((yakCentre.x + 1) / 2) * rect.width,
+      y: rect.top + ((1 - yakCentre.y) / 2) * rect.height,
+    };
+  }
+
+  // Off-target swipe: the finger left the yak mid-stroke (P1).
   function onMissSwipe(e: PointerEvent) {
     flushStroke();
     if (!containerRect) updateContainerRect();
     const rect = containerRect;
-    if (lastPt && rect && rect.width > 0 && rect.height > 0) {
-      const nx = ((e.clientX - rect.left) / rect.width) * YAK_W;
-      const ny = ((e.clientY - rect.top) / rect.height) * YAK_H;
+    if (lastFurClient && rect && rect.width > 0 && rect.height > 0) {
+      // Viewport space scaled to YAK_W × YAK_H, with the yak's centre in the
+      // middle: start = last spot on the fur, end = where the finger left.
+      const c = yakScreenCentre(rect);
+      const toYak = (cx: number, cy: number) => [
+        ((cx - c.x) / rect.width) * YAK_W + YAK_W / 2,
+        ((cy - c.y) / rect.height) * YAK_H + YAK_H / 2,
+      ];
       room.send("game_input", {
         action: "swipe",
         strokeId,
         part: swipingHead ? "head" : "body",
-        points: [lastPt.x, lastPt.y, nx, ny],
+        points: [...toYak(lastFurClient.x, lastFurClient.y), ...toYak(e.clientX, e.clientY)],
         onTarget: false,
       });
     }
     resetStroke();
+    gesture = "locked"; // P6: no camera swing under the finger after a slip
+    missFlash++;
+    errorHaptic();
   }
 
   // ── Server messages ───────────────────────────────────────────────────
+  function isRank(v: unknown): v is Rank {
+    return typeof v === "string" && (RANK_ORDER as string[]).includes(v);
+  }
+
+  function setPose(x: unknown, y: unknown, rot: unknown) {
+    const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+    pose = { x: num(x), y: num(y), rot: num(rot), at: performance.now() };
+  }
+
+  function setCombo(next: number, nextMultiplier: number, anim: "pop" | "shake") {
+    if (next === combo && anim === "pop") return;
+    combo = next;
+    multiplier = nextMultiplier;
+    comboAnim = anim;
+    comboKey++;
+  }
+
+  function spawnFloater(text: string) {
+    if (!lastPointer || reducedMotion) return;
+    const id = ++floaterSeq;
+    floaters = [...floaters.slice(-2), { id, x: lastPointer.x, y: lastPointer.y, text }];
+    setTimeout(() => {
+      floaters = floaters.filter((f) => f.id !== id);
+    }, 700);
+  }
+
   function onShaveUpdate(data: {
     shavedPercent: number;
     score: number;
     combo: number;
+    multiplier?: number;
+    rank?: string;
+    yakOffsetX?: number;
+    yakOffsetY?: number;
     yakRotation?: number;
   }) {
+    if (!data || typeof data.shavedPercent !== "number" || result) return;
+    const live = performance.now() - lastPointerAt < LIVE_FEEDBACK_MS;
+    const prevRank = rank;
     shavedPercent = data.shavedPercent;
     score = data.score;
-    combo = data.combo;
-    if (typeof data.yakRotation === "number") yakTargetRotation = data.yakRotation;
+    if (isRank(data.rank)) rank = data.rank;
+    if (typeof data.combo === "number") setCombo(data.combo, data.multiplier ?? 1, "pop");
+    setPose(data.yakOffsetX, data.yakOffsetY, data.yakRotation);
+
+    // "+N %" at the finger for every whole percent gained (P1-2).
+    if (!live) {
+      lastFloaterPct = shavedPercent;
+    } else if (shavedPercent - lastFloaterPct >= 1) {
+      spawnFloater(`+${Math.floor(shavedPercent - lastFloaterPct)}%`);
+      lastFloaterPct = shavedPercent;
+    }
+    // Climbing a rank: the chip pops (P1-3).
+    if (live && RANK_ORDER.indexOf(rank) < RANK_ORDER.indexOf(prevRank)) {
+      rankPop++;
+      successHaptic();
+    }
   }
 
   function onYakNudge(data: {
-    yakRotation: number;
+    yakOffsetX?: number;
+    yakOffsetY?: number;
+    yakRotation?: number;
+    combo?: number;
+    multiplier?: number;
   }) {
-    // G19-3: `yakRotation` is the server's ABSOLUTE pose (clamped ±0.5 rad).
-    // It used to be added as a delta every nudge, so the phone's yak drifted
-    // away from the server model. animate() eases toward the target.
-    if (typeof data.yakRotation === "number") yakTargetRotation = data.yakRotation;
+    if (!data || result) return;
+    // P1: the server's ABSOLUTE pose; animate() eases toward it and lets it
+    // drift back to the centre. A little hop sells the shove.
+    setPose(data.yakOffsetX, data.yakOffsetY, data.yakRotation);
+    hopAt = performance.now();
+    // P5: the combo resets on the miss itself, not on the next hit.
+    if (typeof data.combo === "number") setCombo(data.combo, data.multiplier ?? 1, "shake");
   }
 
   function onYakRoundStart(data: {
     round: number;
     participantIds: string[];
     bracket: { wave: number; totalWaves: number } | null;
+    rules?: YakRules;
   }) {
     if (!data || !Array.isArray(data.participantIds)) return;
     if (data.round !== currentRoundNum) {
       currentRoundNum = data.round;
       shavedPercent = 0;
+      rank = "D";
       score = 0;
       combo = 0;
-      yakTargetRotation = 0;
+      multiplier = 1;
+      lastFloaterPct = 0;
+      result = null;
+      revealAt = null;
+      setPose(0, 0, 0);
     }
     participating = data.participantIds.includes(room.sessionId);
     bracketInfo = data.bracket ?? null;
+    if (data.rules && Array.isArray(data.rules.ranks)) rules = data.rules;
+    roundReady = true;
     if (!participating && swiping) resetStroke();
   }
 
+  /** P4: time's up — stop shaving, stamp the result, turn once around the yak. */
+  function onYakRoundOver(data: { round: number; practice?: boolean; players: RoundResult[] }) {
+    if (!data || !Array.isArray(data.players)) return;
+    if (swiping) {
+      flushStroke();
+      resetStroke();
+    }
+    gesture = "none";
+    const mine = data.players.find((p) => p.playerId === room.sessionId);
+    if (!mine || result) return;
+    result = mine;
+    resultOf = data.players.length;
+    practiceResult = data.practice === true;
+    shavedPercent = mine.shavedPercent;
+    if (isRank(mine.rank)) rank = mine.rank;
+    score = mine.score;
+    floaters = [];
+    setPose(0, 0, 0); // the yak settles back to the middle for its close-up
+    if (controls) controls.enabled = false;
+    if (camera && !reducedMotion) {
+      revealSpherical = new THREE.Spherical().setFromVector3(camera.position.clone().sub(CAMERA_TARGET));
+      revealAt = performance.now();
+    }
+    if (mine.place === 1 && resultOf > 1) successHaptic();
+    else impactHaptic("medium");
+  }
+
+  /** P8: a refresh mid-round — clear what the server says is already shaved. */
+  function onMaskSync(data: { bodyWidth: number; headWidth: number; body: number[]; head: number[] }) {
+    if (!data || !furCtx || !headFurCtx) return;
+    clearShavedRuns(data.body, data.bodyWidth, furCtx, furTexture);
+    clearShavedRuns(data.head, data.headWidth, headFurCtx, headFurTexture);
+    hasShaved = true;
+  }
+
+  /**
+   * Replay run lengths (fur, shaved, fur, … — server `encodeMaskRuns`) onto a
+   * fur canvas: every shaved cell becomes transparent, exactly as the brush
+   * left it. The fur drawing itself (createFurCanvas) is untouched.
+   */
+  function clearShavedRuns(
+    runs: unknown,
+    maskW: unknown,
+    ctx: CanvasRenderingContext2D,
+    texture: THREE.CanvasTexture,
+  ) {
+    if (!Array.isArray(runs) || typeof maskW !== "number" || !(maskW > 0)) return;
+    const scale = YAK_W / maskW;
+    const total = maskW * Math.round(YAK_H / scale);
+    ctx.save();
+    ctx.globalCompositeOperation = "destination-out";
+    ctx.fillStyle = "rgba(0,0,0,1)";
+    let idx = 0;
+    let fur = true;
+    for (const raw of runs) {
+      const n = typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+      if (!fur && n > 0) {
+        let start = idx;
+        const end = Math.min(total, idx + n);
+        while (start < end) {
+          const row = Math.floor(start / maskW);
+          const rowEnd = Math.min(end, (row + 1) * maskW);
+          ctx.fillRect((start - row * maskW) * scale, row * scale, (rowEnd - start) * scale, scale);
+          start = rowEnd;
+        }
+      }
+      idx += n;
+      fur = !fur;
+      if (idx >= total) break;
+    }
+    ctx.restore();
+    texture.needsUpdate = true;
+  }
+
+  // ── Camera (P7) ───────────────────────────────────────────────────────
+  /** Far enough that the fur body fits the width of a portrait view. */
+  function fittedDistance(aspect: number): number {
+    const tanHalfW = Math.tan(THREE.MathUtils.degToRad(CAMERA_FOV / 2)) * Math.max(0.2, aspect);
+    return Math.max(CAMERA_BASE_DISTANCE, FIT_HALF_WIDTH / tanHalfW);
+  }
+
+  /** Dolly along the current (or the default) direction to the fitted distance. */
+  function applyCameraFit(keepDirection: boolean) {
+    const d = fittedDistance(camera.aspect);
+    const dir = keepDirection ? camera.position.clone().sub(CAMERA_TARGET).normalize() : CAMERA_DIR;
+    camera.position.copy(CAMERA_TARGET).addScaledVector(dir, d);
+    camera.lookAt(CAMERA_TARGET);
+    if (controls) controls.maxDistance = Math.max(6, d * 1.25);
+  }
+
   // ── Animation loop ────────────────────────────────────────────────────
-  function animate() {
+  /** P1: ease the whole yak toward its (decaying) shove; pose only. */
+  function updatePose(now: number) {
+    if (!yakGroup) return;
+    const recover = rules?.poseRecoverMs ?? DEFAULT_POSE_RECOVER_MS;
+    const k = Math.exp(-Math.max(0, now - pose.at) / recover);
+    // Screen right → the camera's right on the ground; screen down → toward
+    // the camera. The yak skids across the grass and never leaves it.
+    camera.getWorldDirection(camForward);
+    camForward.y = 0;
+    if (camForward.lengthSq() < 1e-6) camForward.set(0, 0, -1);
+    camForward.normalize();
+    camRight.set(-camForward.z, 0, camForward.x);
+    poseTarget
+      .copy(camRight)
+      .multiplyScalar((pose.x * k) / SHOVE_PX_PER_UNIT)
+      .addScaledVector(camForward, -(pose.y * k) / SHOVE_PX_PER_UNIT);
+    const hop = (now - hopAt) / 280;
+    poseTarget.y = !reducedMotion && hop >= 0 && hop < 1 ? 0.09 * Math.sin(Math.PI * hop) : 0;
+    yakGroup.position.lerp(poseTarget, 0.22);
+    yakGroup.rotation.y += (pose.rot * k - yakGroup.rotation.y) * 0.22;
+  }
+
+  function easeInOutCubic(t: number): number {
+    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  }
+
+  /** P4: one slow turn around the frozen, shaved yak, ending where it began. */
+  function spinCamera(now: number) {
+    if (!revealSpherical || revealAt === null) return;
+    const t = (now - revealAt - REVEAL_SPIN_DELAY_MS) / REVEAL_SPIN_MS;
+    if (t <= 0) return;
+    spinSpherical.copy(revealSpherical);
+    spinSpherical.theta += easeInOutCubic(Math.min(1, t)) * Math.PI * 2;
+    camera.position.setFromSpherical(spinSpherical).add(CAMERA_TARGET);
+    camera.lookAt(CAMERA_TARGET);
+  }
+
+  function animate(now: number) {
     animFrameId = requestAnimationFrame(animate);
+    const dt = lastFrameAt ? Math.min(0.05, (now - lastFrameAt) / 1000) : 1 / 60;
+    lastFrameAt = now;
     pumpSwipe();
-    if (yakGroup) yakGroup.rotation.y += (yakTargetRotation - yakGroup.rotation.y) * 0.25;
-    controls.update();
-    updateParticles();
+    updatePose(now);
+    if (revealAt !== null) spinCamera(now);
+    else controls.update();
+    updateClippings(now, dt);
     renderer.render(scene, camera);
   }
 
   // ── Lifecycle ─────────────────────────────────────────────────────────
   let timerInterval: ReturnType<typeof setInterval>;
 
+  function onResize() {
+    if (!containerEl || !renderer || !camera) return;
+    const nw = containerEl.clientWidth;
+    const nh = containerEl.clientHeight;
+    if (nw === 0 || nh === 0) return;
+    camera.aspect = nw / nh;
+    camera.updateProjectionMatrix();
+    renderer.setSize(nw, nh);
+    if (revealAt === null) applyCameraFit(true);
+    updateContainerRect();
+  }
+
   onMount(() => {
     // M21 (theme #1): a refresh mid-round lost the player's shave progress;
     // ask the server to re-send the current shavedPercent/score/combo.
     requestRoundState(room);
 
+    // Server messages (the HUD works even if 3D can't start)
+    unsubs = [
+      room.onMessage("shave_update", onShaveUpdate),
+      room.onMessage("yak_nudge", onYakNudge),
+      room.onMessage("yak_round_start", onYakRoundStart),
+      room.onMessage("yak_round_over", onYakRoundOver),
+      room.onMessage("yak_mask_sync", onMaskSync),
+    ];
+
+    // Timer
+    timerInterval = setInterval(() => {
+      const elapsed = (Date.now() - state.phaseStartedAt) / 1000;
+      timeLeft = Math.max(0, state.roundDurationSecs - elapsed);
+    }, 100);
+
     // Setup Three.js
     const w = containerEl.clientWidth;
     const h = containerEl.clientHeight;
 
-    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setSize(w, h);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setClearColor(0x000000, 0);
+    try {
+      createRenderer(w, h);
+    } catch (err) {
+      // P15: no WebGL2 (old iOS, GPU blocklist) — say so instead of a blank view.
+      console.warn("[ShaveYak] WebGL unavailable:", err);
+      webglFailed = true;
+      return;
+    }
     containerEl.appendChild(renderer.domElement);
 
     scene = new THREE.Scene();
@@ -717,21 +1153,22 @@
     fillLight.position.set(-2, 1, -2);
     scene.add(fillLight);
 
-    // Camera
-    camera = new THREE.PerspectiveCamera(50, w / h, 0.1, 100);
-    camera.position.set(0, 1.5, 3.5);
-    camera.lookAt(0, 0.3, 0);
+    // Camera — same direction as always; dollied out so a portrait phone
+    // sees the whole body (P7).
+    camera = new THREE.PerspectiveCamera(CAMERA_FOV, h > 0 ? w / h : 0.6, 0.1, 100);
+    applyCameraFit(false);
 
-    // Controls — orbit with 2 fingers / right mouse
+    // Controls — a drag that starts beside the yak turns it; two fingers on
+    // the grass zoom and turn.
     controls = new OrbitControls(camera, renderer.domElement);
-    controls.target.set(0, 0.3, 0);
+    controls.target.copy(CAMERA_TARGET);
     controls.enableDamping = true;
     controls.dampingFactor = 0.1;
     controls.minDistance = 1.5;
-    controls.maxDistance = 6;
+    controls.maxDistance = Math.max(6, fittedDistance(camera.aspect) * 1.25);
     controls.maxPolarAngle = Math.PI * 0.85;
     controls.touches = {
-      ONE: THREE.TOUCH.ROTATE, // will be disabled during shaving
+      ONE: THREE.TOUCH.ROTATE, // switched off for a finger that lands on fur
       TWO: THREE.TOUCH.DOLLY_ROTATE,
     };
 
@@ -741,7 +1178,7 @@
     // Build yak
     yakGroup = buildYak();
     scene.add(yakGroup);
-    initParticlePool();
+    initClippingPool();
     updateContainerRect();
 
     // Ground plane
@@ -752,47 +1189,33 @@
     });
     const ground = new THREE.Mesh(groundGeom, groundMat);
     ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -0.75;
+    ground.position.y = GROUND_Y;
     scene.add(ground);
 
-    // Pointer events
-    renderer.domElement.addEventListener("pointerdown", onPointerDown);
+    // Pointer events (pointerdown in the capture phase — see onPointerDownCapture)
+    containerEl.addEventListener("pointerdown", onPointerDownCapture, { capture: true });
     renderer.domElement.addEventListener("pointermove", onPointerMove);
     renderer.domElement.addEventListener("pointerup", onPointerUp);
     renderer.domElement.addEventListener("pointercancel", onPointerUp);
     renderer.domElement.style.touchAction = "none"; // prevent browser scroll
 
-    // Server messages
-    unsubs = [
-      room.onMessage("shave_update", onShaveUpdate),
-      room.onMessage("yak_nudge", onYakNudge),
-      room.onMessage("yak_round_start", onYakRoundStart),
-    ];
-
-    // Timer
-    timerInterval = setInterval(() => {
-      const elapsed = (Date.now() - state.phaseStartedAt) / 1000;
-      timeLeft = Math.max(0, state.roundDurationSecs - elapsed);
-    }, 100);
-
     // Start render loop
-    animate();
+    animate(performance.now());
 
-    // Handle resize
-    const onResize = () => {
-      const nw = containerEl.clientWidth;
-      const nh = containerEl.clientHeight;
-      camera.aspect = nw / nh;
-      camera.updateProjectionMatrix();
-      renderer.setSize(nw, nh);
-      updateContainerRect();
-    };
-    window.addEventListener("resize", onResize);
+    // Handle resize (P15: the viewport, not just the window)
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(() => onResize());
+      resizeObserver.observe(containerEl);
+    } else {
+      window.addEventListener("resize", onResize);
+    }
 
     return () => {
+      resizeObserver?.disconnect();
+      resizeObserver = null;
       window.removeEventListener("resize", onResize);
-      // C10: remove the pointer listeners added to the canvas above.
-      renderer.domElement.removeEventListener("pointerdown", onPointerDown);
+      // C10: remove the pointer listeners added above.
+      containerEl?.removeEventListener("pointerdown", onPointerDownCapture, { capture: true });
       renderer.domElement.removeEventListener("pointermove", onPointerMove);
       renderer.domElement.removeEventListener("pointerup", onPointerUp);
       renderer.domElement.removeEventListener("pointercancel", onPointerUp);
@@ -802,6 +1225,7 @@
   onDestroy(() => {
     cancelAnimationFrame(animFrameId);
     clearInterval(timerInterval);
+    controls?.dispose();
     if (furTexture) furTexture.dispose();
     if (headFurTexture) headFurTexture.dispose();
     if (renderer) {
@@ -824,14 +1248,14 @@
       scene?.remove(yakGroup);
       yakGroup = null as unknown as THREE.Group;
     }
-    for (const particle of particlePool) {
-      scene?.remove(particle.mesh);
-      particle.material.dispose();
-      particle.active = false;
+    for (const clipping of clippingPool) {
+      scene?.remove(clipping.mesh);
+      clipping.material.dispose();
+      clipping.active = false;
     }
-    particlePool.length = 0;
-    particleGeometry?.dispose();
-    particleGeometry = null;
+    clippingPool.length = 0;
+    clippingGeometry?.dispose();
+    clippingGeometry = null;
     // C9: deregister every room.onMessage handler so stale closures don't run
     // against destroyed state across playlist games / phase remounts.
     for (const unsub of unsubs) unsub();
@@ -839,67 +1263,155 @@
   });
 
   // ── Derived values ────────────────────────────────────────────────────
-  $: comboColor = combo >= 8 ? "#f59e0b" : combo >= 5 ? "#a78bfa" : combo >= 3 ? "#6366f1" : "#94a3b8";
-  $: urgentTimer = timeLeft < 6;
+  function ordinal(n: number): string {
+    const s = ["th", "st", "nd", "rd"];
+    const v = n % 100;
+    return n + (s[(v - 20) % 10] || s[v] || s[0]);
+  }
+
+  function multiplierText(m: number): string {
+    return `×${m.toFixed(2)}`;
+  }
+
+  $: urgentTimer = timeLeft < 6 && !result;
+  $: timerSecs = Math.ceil(timeLeft);
   $: amEliminated = !!state.players.get(room.sessionId)?.isEliminated;
+  $: comboMaxed = !!rules && combo >= rules.comboCap;
+  $: comboTier = combo === 0 ? "0" : comboMaxed ? "max" : combo >= 3 ? "hi" : "lo";
+  $: rungs = rules ? rules.ranks.filter((r) => r.min > 0 && r.min < 100) : [];
+  $: fill = Math.max(0, Math.min(1, shavedPercent / 100));
+  $: bestMultiplier = result && rules ? 1 + Math.min(result.comboMax, rules.comboCap) * rules.bonusPerLevel : 1;
+  $: showHint = participating && !result && !webglFailed && !hasShaved && !hasTurned;
 </script>
 
-<div class="flex-1 flex flex-col select-none overflow-hidden bg-gradient-to-b from-sky-900 via-sky-900 to-emerald-900" style="--game-accent: #f43f5e; --game-accent-strong: #e11d48;" data-testid="shave-yak-game">
+<div
+  class="yak-root flex-1 flex flex-col select-none overflow-hidden bg-gradient-to-b from-sky-900 via-sky-900 to-emerald-900"
+  data-testid="shave-yak-game"
+>
   <!-- Top HUD -->
-  <div class="px-4 py-3 bg-black/40 flex items-center gap-3 z-10">
-    <!-- Shaved % bar -->
-    <div class="flex-1">
-      <p class="text-xs text-sky-300 mb-1 font-bold tracking-wide">
-        Shaved{#if bracketInfo}<span class="ml-2 font-mono" data-testid="yak-wave-label">· Wave {bracketInfo.wave}/{bracketInfo.totalWaves}</span>{/if}
-      </p>
-      <div class="h-3 bg-app-surface-dim rounded-full overflow-hidden">
+  <div class="px-4 pt-2.5 pb-2 bg-black/40 z-10">
+    <div class="flex items-center gap-3">
+      <!-- Shaved % with the rank ladder (P1-3) -->
+      <div class="flex-1 min-w-0">
+        <div class="flex items-baseline justify-between gap-2">
+          <p class="text-xs font-bold tracking-wide text-app-secondary truncate">
+            Shaved{#if bracketInfo}<span class="ml-2 font-mono" data-testid="yak-wave-label">· Wave {bracketInfo.wave}/{bracketInfo.totalWaves}</span>{/if}
+          </p>
+          <p class="hud-pct text-app-primary" data-testid="yak-percent">{shavedPercent.toFixed(1)}%</p>
+        </div>
+        <div class="bar-track" data-testid="shave-progress-track">
+          <div
+            class="bar-fill"
+            style="transform: scaleX({fill});"
+            data-testid="shave-progress"
+            data-percent={shavedPercent.toFixed(1)}
+          ></div>
+          {#each rungs as rung (rung.rank)}
+            <span class="bar-tick" class:passed={shavedPercent >= rung.min} style="left: {rung.min}%;"></span>
+          {/each}
+        </div>
+        {#if rungs.length > 0}
+          <div class="tick-labels" aria-hidden="true">
+            {#each rungs as rung (rung.rank)}
+              <span class="tick-label" class:passed={shavedPercent >= rung.min} style="left: {rung.min}%;">{rung.rank}</span>
+            {/each}
+          </div>
+        {/if}
+      </div>
+
+      <!-- Current rank -->
+      {#key rankPop}
         <div
-          class="h-full rounded-full transition-all duration-200"
-          style="width:{shavedPercent}%;
-            background: linear-gradient(90deg, #6366f1, #a78bfa, #f59e0b);"
-          data-testid="shave-progress"
-        ></div>
+          class="rank-chip rank-{rank}"
+          class:rank-pop={rankPop > 0}
+          data-testid="yak-rank"
+          aria-label="Rank {rank}"
+        >{rank}</div>
+      {/key}
+
+      <!-- Timer -->
+      <div class="w-9 text-right">
+        {#key urgentTimer ? timerSecs : -1}
+          <p
+            class="timer-num {urgentTimer ? 'text-red-400 timer-tick' : 'text-app-primary'}"
+            data-testid="yak-timer"
+          >{timerSecs}</p>
+        {/key}
       </div>
-      <p class="text-xs text-sky-200 mt-0.5 font-mono">{shavedPercent.toFixed(1)}%</p>
     </div>
 
-    <!-- Combo -->
-    {#if combo > 0}
-      <div
-        class="px-2 py-1 rounded-lg text-xs font-black animate-bounce"
-        style="background:{comboColor}; color:#fff;"
-        data-testid="combo-badge"
-      >
-        x{combo}
-      </div>
-    {/if}
-
-    <!-- Timer -->
-    <div class="text-right">
-      <p
-        class="text-2xl font-mono font-black transition-colors {urgentTimer ? 'text-red-400 animate-pulse' : 'text-app-primary'}"
-        data-testid="yak-timer"
-      >{Math.ceil(timeLeft)}</p>
+    <!-- Score + combo multiplier (P1-6) -->
+    <div class="mt-1.5 flex items-center justify-between gap-2">
+      <span class="text-sm font-mono font-bold text-app-secondary" data-testid="yak-score">
+        <Icon name="star" size={14} /> {score} pts
+      </span>
+      {#key comboKey}
+        <span
+          class="combo-pill combo-{comboTier}"
+          class:animate-pop-in={comboAnim === "pop" && combo > 0}
+          class:animate-shake={comboAnim === "shake"}
+          data-testid="combo-badge"
+          data-combo={combo}
+          aria-label="Combo multiplier {multiplierText(multiplier)}"
+        >
+          <Icon name="flame" mono size={14} />
+          {multiplierText(multiplier)}{#if comboMaxed}<span class="ml-1">MAX</span>{/if}
+        </span>
+      {/key}
     </div>
-  </div>
-
-  <!-- Score -->
-  <div class="text-center py-1 bg-black/20">
-    <span class="text-sm text-sky-300 font-mono font-bold">Score: {score}</span>
   </div>
 
   <!-- 3D viewport -->
   <div
     bind:this={containerEl}
-    class="flex-1 relative touch-none"
+    class="flex-1 relative touch-none overflow-hidden"
     data-testid="yak-3d-viewport"
   >
-    <!-- Orbit hint (fixed dark scrim: `bg-black/60` turns near-transparent in light mode) -->
-    {#if participating && shavedPercent === 0 && timeLeft > 18}
-      <div class="absolute bottom-4 left-0 right-0 text-center animate-bounce z-10 pointer-events-none">
-        <span class="text-white px-4 py-2 rounded-full text-sm font-bold" style="background: rgba(0, 0, 0, 0.65);">
-          Swipe on the yak to shave! Pinch to rotate.
+    <!-- Miss: a pink flash around the edge (P1-1) -->
+    {#key missFlash}
+      {#if missFlash > 0}
+        <div class="miss-vignette" aria-hidden="true" data-testid="yak-miss-flash"></div>
+      {/if}
+    {/key}
+
+    <!-- "+N %" floaters at the finger (P1-2) -->
+    {#each floaters as f (f.id)}
+      <span class="floater" style="left: {f.x}px; top: {f.y}px;" aria-hidden="true">{f.text}</span>
+    {/each}
+
+    <!-- How to play, until the first shave or turn (P6). Fixed dark scrim:
+         `bg-black/60` turns near-transparent in light mode. -->
+    {#if showHint}
+      <div class="hint" data-testid="yak-hint">
+        <span class="hint-pill">
+          <Icon name="swipe" size={20} />
+          <span>Swipe fur to shave · Drag grass to turn</span>
         </span>
+      </div>
+    {/if}
+
+    {#if webglFailed}
+      <div class="absolute inset-0 z-20 flex items-center justify-center p-6 text-center" data-testid="yak-webgl-error">
+        <p class="hint-pill">This phone can't draw the 3D yak. Try another browser next round.</p>
+      </div>
+    {/if}
+
+    <!-- P4: time's up — rank stamp, place and score over the spinning yak -->
+    {#if result}
+      <div class="reveal" data-testid="yak-reveal" role="status">
+        <p class="reveal-stamp" data-testid="yak-times-up">Time's up!</p>
+        <div class="reveal-card">
+          <div class="reveal-rank rank-{result.rank}" data-testid="yak-reveal-rank">{result.rank}</div>
+          <div class="min-w-0">
+            <p class="reveal-place" data-testid="yak-reveal-place">
+              {#if resultOf > 1}{ordinal(result.place)} of {resultOf} · {/if}{result.shavedPercent.toFixed(1)}% shaved
+            </p>
+            <p class="reveal-sub">
+              <Icon name="star" size={14} /> {result.score} pts{#if practiceResult}&nbsp;(practice){/if}
+              · <Icon name="flame" size={14} /> best {multiplierText(bestMultiplier)}
+            </p>
+          </div>
+        </div>
       </div>
     {/if}
 
@@ -910,6 +1422,7 @@
         style="background: rgba(2, 6, 23, 0.78);"
         data-testid="yak-sitting-out"
       >
+        <Icon name="eye" size={40} />
         <p class="text-2xl font-black text-white">
           {amEliminated ? "You're out of the bracket" : "Sitting out this wave"}
         </p>
@@ -924,5 +1437,283 @@
 <style>
   :global(body) {
     overscroll-behavior: none;
+  }
+
+  /* Accent = the game card's mint (P13). Fills carry dark text; the deeper
+     light-mode stops keep the bar visible on pastel. */
+  .yak-root {
+    --game-accent: #40f0a0;
+    --game-accent-strong: #1fc47f;
+    --game-accent-contrast: #062a1b;
+    --yak-fill-from: #40f0a0;
+    --yak-fill-to: #b6f24a;
+    --yak-track: rgba(255, 255, 255, 0.16);
+    --yak-ink: #16141f;
+  }
+  :global(:root.light) .yak-root {
+    --game-accent-strong: #0b7a4b;
+    --yak-fill-from: #0b8a55;
+    --yak-fill-to: #4d8a0c;
+    --yak-track: rgba(22, 20, 31, 0.12);
+  }
+
+  .hud-pct {
+    font-family: var(--font-display);
+    font-size: 1.35rem;
+    line-height: 1;
+    letter-spacing: 0.03em;
+  }
+
+  /* Progress bar: transform only (P1-3), with rank ticks. */
+  .bar-track {
+    position: relative;
+    height: 0.75rem;
+    margin-top: 0.25rem;
+    border-radius: 9999px;
+    background: var(--yak-track);
+    overflow: hidden;
+  }
+  .bar-fill {
+    position: absolute;
+    inset: 0;
+    border-radius: 9999px;
+    background: linear-gradient(90deg, var(--yak-fill-from), var(--yak-fill-to));
+    transform-origin: left center;
+    transition: transform 220ms ease-out;
+  }
+  .bar-tick {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    margin-left: -1px;
+    background: var(--text-primary);
+    opacity: 0.35;
+  }
+  .bar-tick.passed {
+    background: var(--yak-ink);
+    opacity: 0.55;
+  }
+  .tick-labels {
+    position: relative;
+    height: 0.8rem;
+  }
+  .tick-label {
+    position: absolute;
+    top: 0.05rem;
+    transform: translateX(-50%);
+    font-size: 0.62rem;
+    font-weight: 800;
+    line-height: 1;
+    color: var(--text-muted);
+  }
+  .tick-label.passed {
+    color: var(--text-primary);
+  }
+
+  /* Rank colours: solid fills with dark letters (AA in both themes). */
+  .rank-S { background: #ffd84d; color: #16141f; }
+  .rank-A { background: #b6f24a; color: #16141f; }
+  .rank-B { background: #3cf2dc; color: #16141f; }
+  .rank-C { background: #a5b4fc; color: #16141f; }
+  .rank-D { background: var(--bg-surface-dim); color: var(--text-primary); }
+
+  .rank-chip {
+    display: grid;
+    place-items: center;
+    width: 2.6rem;
+    height: 2.6rem;
+    flex: none;
+    border-radius: 0.85rem;
+    border: 2px solid rgba(22, 20, 31, 0.35);
+    font-family: var(--font-display);
+    font-size: 1.7rem;
+    line-height: 1;
+  }
+  .rank-pop {
+    animation: yak-rank-pop 260ms cubic-bezier(0.2, 0.9, 0.3, 1.4) both;
+  }
+  @keyframes yak-rank-pop {
+    0% { transform: scale(1); }
+    50% { transform: scale(1.25); }
+    100% { transform: scale(1); }
+  }
+
+  .timer-num {
+    font-family: var(--font-display);
+    font-size: 2rem;
+    line-height: 1;
+  }
+  .timer-tick {
+    animation: yak-tick 420ms cubic-bezier(0.2, 0.9, 0.3, 1.3) both;
+  }
+  @keyframes yak-tick {
+    0% { transform: scale(1.22); }
+    100% { transform: scale(1); }
+  }
+
+  .combo-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    min-height: 1.75rem;
+    padding: 0.15rem 0.6rem;
+    border-radius: 9999px;
+    font-size: 0.8rem;
+    font-weight: 900;
+    font-variant-numeric: tabular-nums;
+    color: #16141f;
+  }
+  .combo-0 { background: var(--bg-surface-dim); color: var(--text-secondary); }
+  .combo-lo { background: #ffd84d; }
+  .combo-hi { background: #b6f24a; }
+  .combo-max { background: #ff8a3d; }
+
+  .miss-vignette {
+    position: absolute;
+    inset: 0;
+    z-index: 15;
+    pointer-events: none;
+    box-shadow: inset 0 0 0 6px var(--pop-pink), inset 0 0 48px 10px rgba(255, 92, 200, 0.55);
+    opacity: 0;
+    animation: yak-vignette 300ms ease-out both;
+  }
+  @keyframes yak-vignette {
+    0% { opacity: 0; }
+    25% { opacity: 0.95; }
+    100% { opacity: 0; }
+  }
+
+  .floater {
+    position: absolute;
+    z-index: 16;
+    pointer-events: none;
+    font-family: var(--font-display);
+    font-size: 1.7rem;
+    line-height: 1;
+    color: #ffd84d;
+    -webkit-text-stroke: 2px #16141f;
+    paint-order: stroke fill;
+    animation: yak-float 650ms ease-out both;
+  }
+  @keyframes yak-float {
+    0% { opacity: 0; transform: translate(-50%, -70%) scale(0.8); }
+    20% { opacity: 1; transform: translate(-50%, -100%) scale(1.05); }
+    100% { opacity: 0; transform: translate(-50%, calc(-100% - 28px)) scale(1); }
+  }
+
+  .hint {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 1rem;
+    z-index: 10;
+    display: flex;
+    justify-content: center;
+    padding: 0 1rem;
+    pointer-events: none;
+    animation: rise-in 420ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+  .hint-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    max-width: 100%;
+    padding: 0.55rem 1rem;
+    border-radius: 1.25rem;
+    background: rgba(0, 0, 0, 0.68);
+    color: #fff;
+    font-size: 0.875rem;
+    font-weight: 700;
+    text-align: center;
+  }
+
+  /* P4 reveal: stamp at the top, result card at the bottom, the yak between. */
+  .reveal {
+    position: absolute;
+    inset: 0;
+    z-index: 18;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    padding: 1.25rem 1rem 1.25rem;
+  }
+  .reveal-stamp {
+    font-family: var(--font-display);
+    font-size: clamp(2.6rem, 13vw, 3.6rem);
+    line-height: 1;
+    letter-spacing: 0.04em;
+    color: #16141f;
+    background: #ffd84d;
+    padding: 0.12em 0.45em 0.05em;
+    border: 3px solid #16141f;
+    border-radius: 14px;
+    box-shadow: 0 6px 0 rgba(22, 20, 31, 0.35);
+    transform: rotate(-4deg);
+    animation: yak-stamp 420ms cubic-bezier(0.2, 0.9, 0.3, 1.4) both;
+  }
+  @keyframes yak-stamp {
+    0% { opacity: 0; transform: rotate(-4deg) scale(0.6); }
+    100% { opacity: 1; transform: rotate(-4deg) scale(1); }
+  }
+  .reveal-card {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    width: 100%;
+    max-width: 22rem;
+    padding: 0.75rem 1rem;
+    border-radius: 20px;
+    border: 2px solid var(--game-accent);
+    background: rgba(10, 12, 28, 0.84);
+    color: #fff;
+    animation: rise-in 420ms 650ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+  .reveal-rank {
+    display: grid;
+    place-items: center;
+    width: 3.6rem;
+    height: 3.6rem;
+    flex: none;
+    border-radius: 16px;
+    border: 2px solid rgba(255, 255, 255, 0.5);
+    font-family: var(--font-display);
+    font-size: 2.6rem;
+    line-height: 1;
+    animation: yak-stamp-in 380ms 900ms cubic-bezier(0.2, 0.9, 0.3, 1.4) both;
+  }
+  .reveal-card .rank-D {
+    background: #2a2840;
+    color: #fff;
+  }
+  @keyframes yak-stamp-in {
+    0% { opacity: 0; transform: scale(1.6) rotate(-8deg); }
+    100% { opacity: 1; transform: scale(1) rotate(0); }
+  }
+  .reveal-place {
+    font-family: var(--font-display);
+    font-size: 1.5rem;
+    line-height: 1.05;
+    letter-spacing: 0.02em;
+  }
+  .reveal-sub {
+    margin-top: 0.15rem;
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: rgba(255, 255, 255, 0.85);
+  }
+
+  /* Reduced motion: no shakes or pops; the miss flash shows still for 400 ms. */
+  @media (prefers-reduced-motion: reduce) {
+    .miss-vignette {
+      animation: yak-vignette-still 400ms steps(1, end) both !important;
+      animation-duration: 400ms !important;
+    }
+    @keyframes yak-vignette-still {
+      0% { opacity: 0.9; }
+      100% { opacity: 0; }
+    }
   }
 </style>

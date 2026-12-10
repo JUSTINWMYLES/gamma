@@ -7,11 +7,11 @@
 
 // ── Tiers ─────────────────────────────────────────────────────────────────────
 
-/** Ordered from highest to lowest; used for tie-breaking. */
+/** Ordered from highest to lowest. */
 export const TIERS = ["S", "A", "B", "C", "D"] as const;
 export type Tier = (typeof TIERS)[number];
 
-/** Points awarded to a player for correctly predicting the consensus tier. */
+/** Points a player earns for an item when their tier is the room's consensus. */
 export const TIER_POINTS: Record<Tier, number> = {
   S: 5,
   A: 4,
@@ -19,6 +19,10 @@ export const TIER_POINTS: Record<Tier, number> = {
   C: 2,
   D: 1,
 };
+
+export function isTier(value: unknown): value is Tier {
+  return typeof value === "string" && (TIERS as readonly string[]).includes(value);
+}
 
 // ── Category suggestions ──────────────────────────────────────────────────────
 
@@ -43,7 +47,58 @@ export const CATEGORY_SUGGESTIONS: string[] = [
   "Reality TV shows",
   "Rock bands",
   "Sandwiches",
+  "Breakfast foods",
+  "Chip flavors",
+  "Pixar movies",
+  "Card games",
+  "Zoo animals",
+  "Pasta shapes",
+  "Kitchen gadgets",
+  "Cartoon villains",
+  "Desserts",
+  "School subjects",
+  "Soft drinks",
+  "Vacation spots",
+  "Halloween candy",
+  "Dance moves",
+  "Superpowers",
+  "Condiments",
 ];
+
+/** How many suggestions the chooser is offered each round. */
+export const SUGGESTIONS_SHOWN = 8;
+
+/** Lowercase, trimmed, single-spaced — the key used to spot a repeated category. */
+export function normalizeCategory(category: string): string {
+  return category.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+/** Fisher–Yates with an injected RNG (never Math.random on the server). */
+function shuffleWith<T>(items: readonly T[], rng: () => number): T[] {
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+/**
+ * This round's suggestions: the curated list minus categories this game has
+ * already played, shuffled, trimmed to `count`. If every suggestion has been
+ * used (10 rounds of 36 can't, but be safe) the full list is offered again.
+ */
+export function roundSuggestions(
+  usedCategories: Iterable<string>,
+  rng: () => number,
+  count = SUGGESTIONS_SHOWN,
+): string[] {
+  const used = new Set<string>();
+  for (const c of usedCategories) used.add(normalizeCategory(c));
+  const fresh = CATEGORY_SUGGESTIONS.filter((s) => !used.has(normalizeCategory(s)));
+  const pool = fresh.length > 0 ? fresh : CATEGORY_SUGGESTIONS;
+  return shuffleWith(pool, rng).slice(0, Math.max(1, count));
+}
 
 // ── Category chooser ──────────────────────────────────────────────────────────
 
@@ -51,24 +106,44 @@ export const CATEGORY_SUGGESTIONS: string[] = [
  * Randomly select one player to be the category chooser.
  *
  * @param playerIds  Array of active player session IDs
- * @param rng        Optional random function for testability
+ * @param rng        Seeded random function (see utils/rng.ts)
  * @returns          The chosen player's session ID
  */
 export function selectCategoryChooser(
   playerIds: string[],
-  rng: () => number = Math.random,
+  rng: () => number,
 ): string {
   return playerIds[Math.floor(rng() * playerIds.length)];
 }
 
 /**
- * Pick a random category suggestion.
- *
- * @param rng  Optional random function for testability
- * @returns    A category string from CATEGORY_SUGGESTIONS
+ * P7: deal choosers like a seeded shuffle — every active player chooses once
+ * before anyone chooses twice. `alreadyChose` holds who has chosen in the
+ * current cycle; when nobody is left the cycle restarts (`newCycle`), and the
+ * caller clears its set before recording the new chooser.
  */
-export function pickRandomSuggestion(rng: () => number = Math.random): string {
-  return CATEGORY_SUGGESTIONS[Math.floor(rng() * CATEGORY_SUGGESTIONS.length)];
+export function nextCategoryChooser(
+  playerIds: string[],
+  alreadyChose: ReadonlySet<string>,
+  rng: () => number,
+): { chooserId: string; newCycle: boolean } {
+  if (playerIds.length === 0) return { chooserId: "", newCycle: false };
+  const fresh = playerIds.filter((id) => !alreadyChose.has(id));
+  const newCycle = fresh.length === 0;
+  return { chooserId: selectCategoryChooser(newCycle ? playerIds : fresh, rng), newCycle };
+}
+
+/**
+ * Pick a random category suggestion (the auto-pick when the chooser runs out
+ * of time). Draws from `pool` — the suggestions the chooser was shown — so
+ * the room never gets a category it has already played.
+ */
+export function pickRandomSuggestion(
+  rng: () => number,
+  pool: readonly string[] = CATEGORY_SUGGESTIONS,
+): string {
+  const list = pool.length > 0 ? pool : CATEGORY_SUGGESTIONS;
+  return list[Math.floor(rng() * list.length)];
 }
 
 // ── Entry normalization & deduplication ───────────────────────────────────────
@@ -116,7 +191,7 @@ export function haveAllExpectedPlayersResponded(
   return responded.size === expected.size;
 }
 
-// ── Vote aggregation ──────────────────────────────────────────────────────────
+// ── Consensus ─────────────────────────────────────────────────────────────────
 
 export interface VoteCounts {
   S: number;
@@ -126,30 +201,48 @@ export interface VoteCounts {
   D: number;
 }
 
-export interface ItemResult {
-  item: string;
-  tier: Tier;
-  voteCounts: VoteCounts;
-}
-
-const REVEAL_TIER_ORDER: Record<Tier, number> = {
-  D: 0,
-  C: 1,
-  B: 2,
-  A: 3,
-  S: 4,
-};
+/**
+ * A tier needs at least this many votes to be the room's pick. A lone vote is
+ * never a consensus, so nobody can score by agreeing with themselves (in a
+ * 2-player room, S vs D is "no agreement", not an S/D tie both sides win).
+ */
+export const MIN_CONSENSUS_VOTES = 2;
 
 /**
- * Aggregate per-player tier votes and compute the consensus tier for each item.
- *
- * Consensus = the tier with the most votes.
- * Ties are broken in favour of the higher tier (S > A > B > C > D).
- * Items with no votes default to C tier.
+ * P4: THE consensus function — the TV board, the phone cards and the scoring
+ * all use it, so what the room is shown is exactly what everyone is scored
+ * against. Returns every tier tied for the most votes (highest tier first),
+ * or `[]` when no tier reached {@link MIN_CONSENSUS_VOTES} ("no agreement").
+ */
+export function consensusTiers(voteCounts: VoteCounts): Tier[] {
+  let best = 0;
+  for (const tier of TIERS) best = Math.max(best, voteCounts[tier] ?? 0);
+  if (best < MIN_CONSENSUS_VOTES) return [];
+  return TIERS.filter((tier) => voteCounts[tier] === best);
+}
+
+/** Points one pick earns against an item's consensus (0 when it isn't one of the consensus tiers). */
+export function pointsForPick(consensus: readonly Tier[], pick: Tier | null | undefined): number {
+  return pick && consensus.includes(pick) ? TIER_POINTS[pick] : 0;
+}
+
+export interface ItemResult {
+  item: string;
+  /** The room's consensus: every tied top tier, highest first; `[]` = no agreement. */
+  tiers: Tier[];
+  /** The board row the item lands in: the highest consensus tier, or null (no agreement). */
+  tier: Tier | null;
+  voteCounts: VoteCounts;
+  /** Each player's counted pick for this item (players who left it unranked are absent). */
+  picks: Record<string, Tier>;
+}
+
+/**
+ * Tally every player's counted picks and work out each item's consensus with
+ * {@link consensusTiers}.
  *
  * @param votes  Map of playerId → (Map of item → tier)
  * @param items  Ordered list of all items in the round
- * @returns      Array of ItemResult objects
  */
 export function aggregateVotes(
   votes: Map<string, Map<string, Tier>>,
@@ -157,104 +250,110 @@ export function aggregateVotes(
 ): ItemResult[] {
   return items.map((item) => {
     const counts: VoteCounts = { S: 0, A: 0, B: 0, C: 0, D: 0 };
-
-    for (const playerVotes of votes.values()) {
+    const picks: Record<string, Tier> = {};
+    for (const [playerId, playerVotes] of votes.entries()) {
       const tier = playerVotes.get(item);
-      if (tier && (TIERS as readonly string[]).includes(tier)) {
-        counts[tier as Tier]++;
+      if (isTier(tier)) {
+        counts[tier]++;
+        picks[playerId] = tier;
       }
     }
-
-    // Pick the tier with the highest count; ties prefer higher tiers (S first)
-    // Only assign a tier if at least one vote was cast; otherwise default to C.
-    const totalVotes = Object.values(counts).reduce((a, b) => a + b, 0);
-    if (totalVotes === 0) {
-      return { item, tier: "C" as Tier, voteCounts: counts };
-    }
-
-    let bestTier: Tier = "S";
-    let bestCount = -1;
-    for (const tier of TIERS) {
-      if (counts[tier] > bestCount) {
-        bestCount = counts[tier];
-        bestTier = tier;
-      }
-    }
-
-    return { item, tier: bestTier, voteCounts: counts };
+    const tiers = consensusTiers(counts);
+    return { item, tiers, tier: tiers[0] ?? null, voteCounts: counts, picks };
   });
 }
 
 // ── Scoring ───────────────────────────────────────────────────────────────────
 
 /**
- * G11-3: the tier(s) one player is scored against for one item — the most
- * voted tier(s) among the OTHER players' votes.
+ * Per-player points for a round: for each item, TIER_POINTS[your pick] when
+ * your pick is one of the item's consensus tiers ({@link consensusTiers}),
+ * otherwise 0. Items a player left unranked score 0.
  *
- * A player's own vote never counts toward the consensus they are judged by
- * (otherwise, in a 2–3 player room, voting S on everything won every 1–1 tie
- * because ties were broken upward), and ties are not broken toward the higher
- * tier: every tied top tier counts as a match.
- *
- * `voteCounts` are the item's full counts (including `ownVote`); returns an
- * empty array when nobody else voted on the item.
- */
-export function othersConsensusTiers(voteCounts: VoteCounts, ownVote: Tier | undefined | null): Tier[] {
-  const others: VoteCounts = { ...voteCounts };
-  if (ownVote && (TIERS as readonly string[]).includes(ownVote) && others[ownVote] > 0) {
-    others[ownVote]--;
-  }
-  let best = 0;
-  for (const tier of TIERS) best = Math.max(best, others[tier] ?? 0);
-  if (best <= 0) return [];
-  return TIERS.filter((tier) => others[tier] === best);
-}
-
-/**
- * Compute per-player scores for a round.
- *
- * For each item, a player earns TIER_POINTS[theirVote] when their vote is one
- * of the most popular tiers among the other players' votes (see
- * {@link othersConsensusTiers}), otherwise 0.
- *
- * @param playerVotes  Map of playerId → (Map of item → tier submitted by player)
- * @param results      Results from aggregateVotes() (their voteCounts include
- *                     every player's vote)
- * @returns            Map of playerId → total points earned this round
+ * @param playerVotes  Map of playerId → (Map of item → tier)
+ * @param results      Results from aggregateVotes()
  */
 export function scoreRound(
   playerVotes: Map<string, Map<string, Tier>>,
   results: ItemResult[],
 ): Map<string, number> {
   const scores = new Map<string, number>();
-
   for (const [playerId, votes] of playerVotes.entries()) {
     let total = 0;
-    for (const { item, voteCounts } of results) {
-      const own = votes.get(item);
-      if (own && othersConsensusTiers(voteCounts, own).includes(own)) {
-        total += TIER_POINTS[own];
-      }
-    }
+    for (const { item, tiers } of results) total += pointsForPick(tiers, votes.get(item));
     scores.set(playerId, total);
   }
-
   return scores;
 }
 
+/** Board order for the reveal: "no agreement" first, then D, C, B, A, S. */
+const REVEAL_ORDER: Record<Tier | "none", number> = { none: 0, D: 1, C: 2, B: 3, A: 4, S: 5 };
+
 /**
- * Order results for the TV reveal from lowest tier to highest tier while
- * preserving original item order within each tier.
+ * Order results for the reveal — "no agreement" items, then the lowest tier
+ * up to the highest — keeping the original item order within each group.
  */
-export function orderResultsForReveal(results: ItemResult[]): ItemResult[] {
+export function orderResultsForReveal<T extends { tier: Tier | null }>(results: T[]): T[] {
   return results
     .map((result, index) => ({ result, index }))
     .sort((a, b) => {
-      const tierDiff = REVEAL_TIER_ORDER[a.result.tier] - REVEAL_TIER_ORDER[b.result.tier];
-      if (tierDiff !== 0) return tierDiff;
-      return a.index - b.index;
+      const diff = REVEAL_ORDER[a.result.tier ?? "none"] - REVEAL_ORDER[b.result.tier ?? "none"];
+      return diff !== 0 ? diff : a.index - b.index;
     })
     .map(({ result }) => result);
+}
+
+// ── Reveal timeline ──────────────────────────────────────────────────────────
+
+/** "The room has spoken…" beat before the first item. */
+export const REVEAL_INTRO_MS = 2_000;
+/**
+ * P9: time each item holds centre stage, by where it lands. Low tiers move
+ * quickly; S gets a drum-roll hold before it drops.
+ */
+export const REVEAL_STEP_MS: Record<Tier | "none", number> = {
+  none: 2_200,
+  D: 2_500,
+  C: 2_500,
+  B: 3_500,
+  A: 3_500,
+  S: 5_000,
+};
+/** The item reveal never runs longer than this; big rounds are paced faster. */
+export const REVEAL_BUDGET_MS = 40_000;
+/** …but no item is on screen for less than this. */
+export const REVEAL_MIN_STEP_MS = 1_600;
+/** The round-score podium after the last item. */
+export const RESULTS_SUMMARY_MS = 8_000;
+
+export interface RevealSchedule {
+  /** When each item (in reveal order) takes centre stage, from the results start. */
+  revealAtMs: number[];
+  /** When the last item has landed and the score summary takes over. */
+  revealEndMs: number;
+  /** How long the results phase lasts in total. */
+  displayMs: number;
+}
+
+/**
+ * The shared reveal clock. The server sends it with the results so the TV and
+ * every phone step through the same item at the same moment.
+ */
+export function buildRevealSchedule(ordered: readonly { tier: Tier | null }[]): RevealSchedule {
+  const steps = ordered.map((r) => REVEAL_STEP_MS[r.tier ?? "none"]);
+  const total = steps.reduce((a, b) => a + b, 0);
+  const scale = total > REVEAL_BUDGET_MS ? REVEAL_BUDGET_MS / total : 1;
+  const revealAtMs: number[] = [];
+  let t = REVEAL_INTRO_MS;
+  for (const step of steps) {
+    revealAtMs.push(t);
+    t += Math.max(REVEAL_MIN_STEP_MS, Math.round(step * scale));
+  }
+  return { revealAtMs, revealEndMs: t, displayMs: t + RESULTS_SUMMARY_MS };
+}
+
+export function getResultsDisplayMs(ordered: readonly { tier: Tier | null }[]): number {
+  return buildRevealSchedule(ordered).displayMs;
 }
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -265,18 +364,17 @@ export const CATEGORY_PICK_DURATION_SECS = 30;
 /** Duration for the entry-submission phase (seconds). */
 export const ENTRY_SUBMIT_DURATION_SECS = 30;
 
-/** Duration for the tier-ranking phase (seconds). */
+/** Default duration for the tier-ranking phase (seconds); the lobby's time limit overrides it. */
 export const TIER_RANK_DURATION_SECS = 90;
 
-/** Duration to display results before advancing (ms). */
-export const RESULTS_DISPLAY_MS = 10_000;
-
-/** Reveal cadence for the TV result board (ms). */
-export const RESULT_REVEAL_STEP_MS = 5_000;
-
-export function getResultsDisplayMs(itemCount: number): number {
-  return RESULTS_DISPLAY_MS + Math.max(0, itemCount - 1) * RESULT_REVEAL_STEP_MS;
+/** P10: the lobby's "Time limit" sets the ranking window (same 10–300 s bounds as the room). */
+export function rankingDurationSecs(timeLimitSecs: unknown): number {
+  if (typeof timeLimitSecs !== "number" || !Number.isFinite(timeLimitSecs)) return TIER_RANK_DURATION_SECS;
+  return Math.max(10, Math.min(300, Math.round(timeLimitSecs)));
 }
+
+/** Fewer unique entries than this and the round is skipped (nothing to compare). */
+export const MIN_ENTRIES = 2;
 
 /** Minimum number of connected players required to start a round. */
 export const MIN_PLAYERS = 2;

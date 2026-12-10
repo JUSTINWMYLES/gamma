@@ -4,7 +4,7 @@
     "default": [
       {
         "heading": "Wanted Ad",
-        "body": "First invent a ridiculous outlaw, then help the town turn them into legend.",
+        "body": "Invent a ridiculous outlaw, then let the town turn everyone's outlaws into legends, one wanted poster at a time.",
         "bgClass": "bg-gradient-to-br from-amber-900 via-orange-900 to-yellow-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
@@ -13,7 +13,7 @@
       },
       {
         "heading": "Create a Character",
-        "body": "Come up with a name, draw their portrait, and write a short description for your outlaw.",
+        "body": "In the first round, name your outlaw, draw their portrait and add a short description. Your outlaw stays in town for the whole game.",
         "bgClass": "bg-gradient-to-br from-red-900 via-orange-900 to-amber-900",
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
@@ -22,16 +22,16 @@
       },
       {
         "heading": "Swap the Outlaws",
-        "body": "All of those characters get mixed into a pool. You will write a wanted poster for somebody else's creation.",
+        "body": "Every round the outlaws are dealt out again. You always write the poster for somebody else's outlaw, and a different one each round when there are enough.",
         "bgClass": "bg-gradient-to-br from-stone-900 via-amber-950 to-yellow-950",
         "headingColor": "text-yellow-200",
         "bodyColor": "text-yellow-100",
         "fontClass": "font-bold",
-        "icon": "target"
+        "icon": "swap"
       },
       {
         "heading": "Fill In the Poster",
-        "body": "Write any wanted condition you like, any bounty text you want, and the reason the town is after them.",
+        "body": "Write the wanted condition, the bounty and the reason the town is after them. Every line is optional, but fill in at least one.",
         "bgClass": "bg-gradient-to-br from-emerald-900 via-teal-900 to-cyan-900",
         "headingColor": "text-emerald-300",
         "bodyColor": "text-emerald-100",
@@ -40,7 +40,7 @@
       },
       {
         "heading": "Vote for the Best",
-        "body": "When the posters go up on the wanted wall, vote for the one you like most.",
+        "body": "Each poster goes up on the wanted wall for 10 seconds with no names on it. Then vote for your favourite: its writer scores, and so does whoever invented the outlaw.",
         "bgClass": "bg-gradient-to-br from-fuchsia-900 via-purple-900 to-violet-900",
         "headingColor": "text-fuchsia-300",
         "bodyColor": "text-fuchsia-100",

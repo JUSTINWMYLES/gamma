@@ -4,7 +4,7 @@
     "default": [
       {
         "heading": "Camp Fire",
-        "body": "It's a race — each player builds their own fire through four stages. Fastest to finish wins!",
+        "body": "It's a race! Everyone lights, grows and then puts out their own fire in four stages. First fire out wins.",
         "bgClass": "bg-gradient-to-br from-orange-900 via-red-900 to-yellow-900",
         "headingColor": "text-orange-300",
         "bodyColor": "text-orange-100",
@@ -13,7 +13,7 @@
       },
       {
         "heading": "Strike the Match",
-        "body": "Tap rapidly on your phone to strike the match and light the fire!",
+        "body": "Swipe back and forth across the striker to light the match. Tapping it works too, just slower.",
         "bgClass": "bg-gradient-to-br from-red-950 via-red-900 to-orange-900",
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
@@ -22,7 +22,7 @@
       },
       {
         "heading": "Blow and Shake",
-        "body": "Blow into your mic to grow the flame, then shake your phone to fan it bigger!",
+        "body": "Blow at the bottom of your phone to grow the flame, then shake it to fan the fire to full blaze. No mic or motion? Tap fast instead (slower).",
         "bgClass": "bg-gradient-to-br from-amber-900 via-orange-900 to-yellow-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
@@ -30,8 +30,8 @@
         "icon": "wind"
       },
       {
-        "heading": "Extinguish!",
-        "body": "When it's time, tap rapidly to put out the fire before the timer runs out!",
+        "heading": "Put It Out!",
+        "body": "Tap fast to douse your fire. Once nearly everyone's done, the stragglers get a 10-second last call!",
         "bgClass": "bg-gradient-to-br from-blue-900 via-cyan-900 to-teal-900",
         "headingColor": "text-blue-300",
         "bodyColor": "text-blue-100",

@@ -16,6 +16,7 @@
    */
   import type { RoomState, BracketState, BracketRound, Heat } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import Icon from "../../components/Icon.svelte";
 
   export let state: RoomState;
 
@@ -80,7 +81,7 @@
             <div class="flex items-center gap-1 text-sm truncate {heat.advancingIds.includes(pid) ? 'text-yellow-300 font-semibold' : ''}">
               <PlayerIcon player={players.get(pid)} size={18} />
               <span class="truncate">{playerName(pid) || '—'}</span>
-              {#if heat.advancingIds.includes(pid)}<span class="ml-auto text-xs">✓</span>{/if}
+              {#if heat.advancingIds.includes(pid)}<span class="ml-auto inline-flex"><Icon name="check" size="0.95em" label="Through" /></span>{/if}
             </div>
           {/each}
         </div>
@@ -97,7 +98,7 @@
             <div class="flex items-center gap-1 text-sm truncate {heat.advancingIds.includes(pid) ? 'text-yellow-300 font-semibold' : ''}">
               <PlayerIcon player={players.get(pid)} size={20} />
               <span class="truncate">{playerName(pid) || '—'}</span>
-              {#if heat.advancingIds.includes(pid)}<span class="ml-auto text-xs">👑</span>{/if}
+              {#if heat.advancingIds.includes(pid)}<span class="ml-auto inline-flex"><Icon name="crown" size="1.05em" label="Champion" /></span>{/if}
             </div>
           {/each}
         </div>
@@ -114,7 +115,7 @@
             <div class="flex items-center gap-1 text-sm truncate {heat.advancingIds.includes(pid) ? 'text-yellow-300 font-semibold' : ''}">
               <PlayerIcon player={players.get(pid)} size={18} />
               <span class="truncate">{playerName(pid) || '—'}</span>
-              {#if heat.advancingIds.includes(pid)}<span class="ml-auto text-xs">✓</span>{/if}
+              {#if heat.advancingIds.includes(pid)}<span class="ml-auto inline-flex"><Icon name="check" size="0.95em" label="Through" /></span>{/if}
             </div>
           {/each}
         </div>

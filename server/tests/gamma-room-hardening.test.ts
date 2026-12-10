@@ -273,6 +273,34 @@ describe("SRV-17 / GX-04 / GX-09: game selection config", () => {
     expect(room.state.gameConfig.roundCount).toBe(2);
   });
 
+  it("uses a per-mode round range when the game defines one (Lowball Funny Messages 1–3)", async () => {
+    // Same shape as LowballMarketplaceGame.roundRangeForMode.
+    class PerModeGame extends FakeGame {
+      static override minRounds = 1;
+      static override maxRounds = 10;
+      static roundRangeForMode(mode: string) {
+        return mode === "funny_messages" ? { min: 1, max: 3, default: 2 } : { min: 3, max: 10, default: 5 };
+      }
+    }
+    loadGameMock.mockResolvedValue(PerModeGame);
+    const { room, handlers, join } = createRoom();
+    const host = join("host", "Host", KEY_A);
+    await handlers.get("select_game")!(host, { gameId: "registry-25-lowball-marketplace" });
+    expect(room.state.gameConfig.roundCount).toBe(5);
+    room.controlRateMap.clear();
+    handlers.get("update_config")!(host, { gameMode: "funny_messages" });
+    expect(room.state.gameConfig.roundCount).toBe(2);
+    room.controlRateMap.clear();
+    handlers.get("update_config")!(host, { roundCount: 9 });
+    expect(room.state.gameConfig.roundCount).toBe(3);
+    room.controlRateMap.clear();
+    handlers.get("update_config")!(host, { gameMode: "classic" });
+    expect(room.state.gameConfig.roundCount).toBe(5);
+    room.controlRateMap.clear();
+    handlers.get("update_config")!(host, { roundCount: 1 });
+    expect(room.state.gameConfig.roundCount).toBe(3);
+  });
+
   it("drops the bracket mode when the newly selected game can't run one", async () => {
     const { room, handlers, join } = createRoom();
     const host = join("host", "Host", KEY_A);

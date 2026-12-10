@@ -17,6 +17,13 @@ import {
   sniffAudioMimeType,
 } from "../src/games/registry-26-audio-overlay/audioOverlayLogic";
 import {
+  STOCK_CLIPS,
+  isStockClipId,
+  searchStockClips,
+  stockClipPool,
+} from "../src/games/registry-26-audio-overlay/stockClips";
+import { STOCK_CLIP_CATALOGUE } from "../../client/app/src/games/shared/stockClips/catalogue";
+import {
   deleteAudioOverlayClips,
   isAudioOverlayObjectStoreEnabled,
   storeAudioOverlayClip,
@@ -529,7 +536,7 @@ describe("G26-1: base64-mode recordings stay votable after playback", () => {
     expect(results.entries).toHaveLength(3);
     expect(results.scores).toEqual({ p1: 25 + 2 * 50 + 100, p2: 25 + 50, p3: 25 });
 
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(13_000);
     await roundPromise;
     game.scoreRound(1);
 
@@ -619,7 +626,7 @@ describe("GX-02: display round-state sync", () => {
     const [synced] = sentOf(tv, "playback_entry");
     expect(synced.audioBase64).toBe(WEBM_CLIP_BASE64);
     expect(synced.audioMimeType).toBe("audio/webm");
-    expect(synced.introDurationMs).toBe(3_000);
+    expect(synced.introDurationMs).toBe(viewScreen.introDurationMs - 2_000);
 
     // A phone gets the light payload.
     const phone = getClient(room, "p2");
@@ -861,7 +868,7 @@ describe("G26-2: players without a mic get explicit replies", () => {
     expect(game.gifSearch).not.toHaveBeenCalled();
   });
 
-  it("reports a failed API search as an error reply", async () => {
+  it("answers a failed API search with stock clips instead of an empty grid", async () => {
     const room = createRoomStub(["p1", "p2"]);
     const game = new AudioOverlayGame(room) as any;
     game.gifSearch = vi.fn(async () => {
@@ -871,7 +878,17 @@ describe("G26-2: players without a mic get explicit replies", () => {
     const p1 = getClient(room, "p1");
     game.handleInput(p1, { action: "search_gifs", query: "dogs" });
     await flushAsyncWork();
-    expect(sentOf(p1, "gif_search_results")).toEqual([{ gifs: [], query: "dogs", error: "search_failed" }]);
+    const [reply] = sentOf(p1, "gif_search_results");
+    expect(reply.query).toBe("dogs");
+    expect(reply.error).toBeUndefined();
+    expect(reply.fallback).toBe(true);
+    expect(reply.gifs.length).toBeGreaterThan(0);
+    // The category's own clips lead the fallback pool…
+    expect(reply.gifs[0].url).toMatch(/^stock:/);
+    expect(STOCK_CLIPS.find((c) => c.id === reply.gifs[0].url)?.category).toBe("animals");
+    // …and every one of them is now pickable.
+    game.handleInput(p1, { action: "select_gif", gifUrl: reply.gifs[0].url });
+    expect(game.session.selections.get("p1").gifUrl).toBe(reply.gifs[0].url);
   });
 });
 
@@ -1082,5 +1099,315 @@ describe("G26-4: recording MIME type is honoured", () => {
     await game._handleRecordingSubmission(p1, ["not", "a", "string"], 1);
     expect(sentOf(p1, "recording_rejected")).toEqual([{ reason: "empty_recording" }]);
     expect(game.session.assignments.get("p1").hasAudio).toBeFalsy();
+  });
+});
+
+// ── 2026-12 revamp: stock clips, TV-only dubs, numbered reel vote ───────────
+
+describe("Stock clips: playable with no GIF service", () => {
+  const STOCK_CATEGORIES = ["evil_laughs", "animals", "vehicles", "yells", "dance", "sports"];
+
+  it("requires a TV, since only the TV plays the dubs", () => {
+    expect((AudioOverlayGame as unknown as { requiresTV: boolean }).requiresTV).toBe(true);
+  });
+
+  it("has at least 3 clips per category, unique ids, all drawn by the client", () => {
+    const ids = STOCK_CLIPS.map((clip) => clip.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const category of STOCK_CATEGORIES) {
+      expect(STOCK_CLIPS.filter((clip) => clip.category === category).length).toBeGreaterThanOrEqual(3);
+    }
+    // Parity with client/app/src/games/shared/stockClips/catalogue.ts.
+    expect(new Set(Object.keys(STOCK_CLIP_CATALOGUE))).toEqual(new Set(ids));
+    for (const clip of STOCK_CLIPS) {
+      expect(STOCK_CLIP_CATALOGUE[clip.id].category).toBe(clip.category);
+      expect(STOCK_CLIP_CATALOGUE[clip.id].loopMs).toBeGreaterThan(0);
+    }
+  });
+
+  it("searches the catalogue by keyword and rejects unknown ids", () => {
+    expect(searchStockClips("rocket")[0].url).toBe("stock:rocket-launch");
+    expect(searchStockClips("cats").map((g) => g.url)).toEqual(
+      expect.arrayContaining(["stock:evil-cat", "stock:cucumber-cat"]),
+    );
+    expect(searchStockClips("zzzz")).toEqual([]);
+    expect(searchStockClips("the")).toEqual([]);
+    expect(isStockClipId("stock:rocket-launch")).toBe(true);
+    expect(isStockClipId("stock:nope")).toBe(false);
+    // A category's own clips lead its pool, then everything else.
+    const pool = stockClipPool("dance");
+    expect(pool).toHaveLength(STOCK_CLIPS.length);
+    expect(pool.slice(0, 3).every((g) => STOCK_CLIPS.find((c) => c.id === g.url)?.category === "dance")).toBe(true);
+  });
+
+  it("plays a whole round on stock clips when there is no Klipy key", async () => {
+    vi.useFakeTimers();
+    const savedKey = process.env.KLIPY_API_KEY;
+    delete process.env.KLIPY_API_KEY;
+    try {
+      const room = createRoomStub(["p1", "p2", "p3"]);
+      const tv = addTv(room);
+      const game = new AudioOverlayGame(room) as any;
+
+      const roundPromise = game.runRound(1);
+      const session = game.session;
+      game.handleInput(getClient(room, session.categoryChooserId), {
+        action: "select_category",
+        category: "vehicles",
+      });
+      await advanceUntil(() => session.stage === "gif_selection");
+
+      const start = game.roundSync.payload;
+      expect(start.searchMode).toBe("stock");
+      expect(start.searchTerm).toBe("");
+      expect(new Set(start.selectorIds)).toEqual(new Set(["p1", "p2", "p3"]));
+      expect(start.gifs.every((g: { url: string }) => g.url.startsWith("stock:"))).toBe(true);
+      expect(start.gifs.slice(0, 3).map((g: { url: string }) => STOCK_CLIPS.find((c) => c.id === g.url)?.category))
+        .toEqual(["vehicles", "vehicles", "vehicles"]);
+
+      // Two pick; p3 never does and is auto-assigned one of the category's clips.
+      game.handleInput(getClient(room, "p1"), { action: "select_gif", gifUrl: start.gifs[0].url });
+      game.handleInput(getClient(room, "p2"), { action: "select_gif", gifUrl: start.gifs[5].url });
+      await advanceUntil(() => session.stage === "recording");
+      const p3Pick = session.selections.get("p3");
+      expect(STOCK_CLIPS.find((c) => c.id === p3Pick.gifUrl)?.category).toBe("vehicles");
+      expect(p3Pick.gifLabel).toBe(STOCK_CLIPS.find((c) => c.id === p3Pick.gifUrl)?.label);
+
+      for (let turn = 0; turn < 3; turn++) {
+        await advanceUntil(
+          () =>
+            game.roundSync?.type === "recording_turn" &&
+            game.roundSync.payload.playerId === session.recordingOrder[turn],
+        );
+        const turnPayload = game.roundSync.payload;
+        expect(turnPayload.turnNumber).toBe(turn + 1);
+        expect(turnPayload.turnCount).toBe(3);
+        expect(turnPayload.durationMs).toBe(60_000); // the stub's 60 s time limit
+        expect(turnPayload.upNext).toHaveLength(2 - turn);
+        game.handleInput(getClient(room, session.recordingOrder[turn]), {
+          action: "submit_recording",
+          audioBase64: WEBM_CLIP_BASE64,
+          durationSecs: 2,
+          mimeType: "audio/webm",
+        });
+      }
+
+      await advanceUntil(() => session.stage === "voting");
+      const tvEntries = sentOf(tv, "playback_entry");
+      expect(tvEntries.map((e: { entryNumber: number }) => e.entryNumber)).toEqual([1, 2, 3]);
+      expect(tvEntries.every((e: { entryCount: number }) => e.entryCount === 3)).toBe(true);
+      // Every dub plays once, anonymously (no name until results).
+      expect(new Set(tvEntries.map((e: { playerId: string }) => e.playerId))).toEqual(new Set(session.recordingOrder));
+      expect(tvEntries.every((e: object) => !("playerName" in e))).toBe(true);
+      const phoneEntries = sentOf(getClient(room, "p1"), "playback_entry");
+      expect(phoneEntries[0]).not.toHaveProperty("audioBase64");
+      expect(phoneEntries[0]).not.toHaveProperty("playerName");
+      expect(phoneEntries[0].entryNumber).toBe(1);
+
+      const voting = game.roundSync.payload;
+      expect(voting.entries.map((e: { entryNumber: number }) => e.entryNumber)).toEqual([1, 2, 3]);
+      expect(voting.entries.every((e: object) => !("playerName" in e))).toBe(true);
+      // Vote numbers match the playback numbers.
+      expect(voting.entries.map((e: { playerId: string }) => e.playerId)).toEqual(
+        tvEntries.map((e: { playerId: string }) => e.playerId),
+      );
+      expect(voting.entries.every((e: { audioDurationMs: number }) => e.audioDurationMs === 2_000)).toBe(true);
+      expect(voting.reelStartDelayMs).toBeGreaterThan(0);
+      expect(voting.reelGapMs).toBeGreaterThan(0);
+      expect(voting.durationMs).toBe(30_000);
+
+      // Votes by number: dub #1 wins two votes to one.
+      const byNumber = (n: number) => voting.entries.find((e: { entryNumber: number }) => e.entryNumber === n).playerId;
+      const [a, b, c] = [byNumber(1), byNumber(2), byNumber(3)];
+      game.handleInput(getClient(room, a), { action: "vote", entryNumber: 2 });
+      game.handleInput(getClient(room, b), { action: "vote", entryNumber: 1 });
+      game.handleInput(getClient(room, c), { action: "vote", entryNumber: 1 });
+      expect(sentOf(getClient(room, b), "vote_confirmed")).toEqual([{ targetId: a, entryNumber: 1 }]);
+      await advanceUntil(() => game.roundSync?.type === "round_result");
+      const results = game.roundSync.payload;
+      expect(results.winner).toBe(a);
+      expect(results.entries.find((e: { playerId: string }) => e.playerId === a).entryNumber).toBe(1);
+      // Names come back at results.
+      expect(results.entries.every((e: { playerName: string }) => typeof e.playerName === "string")).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(13_000);
+      await roundPromise;
+    } finally {
+      if (savedKey === undefined) delete process.env.KLIPY_API_KEY;
+      else process.env.KLIPY_API_KEY = savedKey;
+    }
+  });
+
+  it("uses stock clips at once when the GIF service finds nothing", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.gifServiceConfigured = () => true;
+    game.gifSearch = vi.fn(async () => ({ ok: true, gifs: [] }));
+
+    void game.runRound(1);
+    const session = game.session;
+    game.handleInput(getClient(room, session.categoryChooserId), { action: "select_category", category: "dance" });
+    await advanceUntil(() => session.stage === "gif_selection");
+
+    expect(game.gifSearch).toHaveBeenCalledTimes(1);
+    const start = game.roundSync.payload;
+    expect(start.searchMode).toBe("klipy");
+    expect(start.searchTerm).toBe("dancing funny moves");
+    expect(start.gifs[0].url).toMatch(/^stock:/);
+    expect(game.roundSync.type).toBe("gif_selection_start");
+    game.teardown();
+  });
+
+  it("retries a failing GIF service, then falls back instead of skipping", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.gifServiceConfigured = () => true;
+    game.gifSearch = vi.fn(async () => ({ ok: false, gifs: [] }));
+
+    void game.runRound(1);
+    const session = game.session;
+    game.handleInput(getClient(room, session.categoryChooserId), { action: "select_category", category: "sports" });
+    await advanceUntil(() => session.stage === "gif_selection");
+
+    expect(game.gifSearch).toHaveBeenCalledTimes(3);
+    const start = game.roundSync.payload;
+    expect(start.gifs.length).toBe(STOCK_CLIPS.length);
+    expect(start.durationMs).toBe(120_000);
+    expect(room.broadcast).not.toHaveBeenCalledWith("round_skipped", expect.anything());
+    game.teardown();
+  });
+
+  it("answers a stock search by keyword, and flags a miss as a fallback", async () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.gifSearch = vi.fn(async () => ({ ok: false, gifs: [], unavailable: true }));
+    game.session = createSession({ stage: "gif_selection", chosenCategory: "yells" });
+    const p1 = getClient(room, "p1");
+
+    game.handleInput(p1, { action: "search_gifs", query: "rocket" });
+    await flushAsyncWork();
+    const [hit] = sentOf(p1, "gif_search_results");
+    expect(hit.gifs[0].url).toBe("stock:rocket-launch");
+    expect(hit.fallback).toBeUndefined();
+
+    await new Promise((resolve) => setTimeout(resolve, 1_050));
+    game.handleInput(p1, { action: "search_gifs", query: "submarine" });
+    await flushAsyncWork();
+    const miss = sentOf(p1, "gif_search_results")[1];
+    expect(miss.fallback).toBe(true);
+    expect(STOCK_CLIPS.find((c) => c.id === miss.gifs[0].url)?.category).toBe("yells");
+  });
+
+  it("only accepts stock ids that are in the catalogue", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({ stage: "gif_selection" });
+    game._registerAllowedGifs(game.session, [
+      { url: "stock:nope", label: "fake" },
+      { url: "stock:slam-dunk", label: "<b>client label</b>" },
+    ]);
+    expect([...game.session.allowedGifs.entries()]).toEqual([["stock:slam-dunk", "Slam dunk shakes the hoop"]]);
+    const p1 = getClient(room, "p1");
+    game.handleInput(p1, { action: "select_gif", gifUrl: "stock:nope" });
+    expect(sentOf(p1, "gif_selection_rejected")).toEqual([{ reason: "unknown_gif" }]);
+  });
+});
+
+describe("Pacing follows the room", () => {
+  it("the recording turn follows the lobby time limit, clamped to 20–90 s", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    expect((AudioOverlayGame as unknown as { defaultTimeLimitSecs: number }).defaultTimeLimitSecs).toBe(40);
+    room.state.gameConfig.timeLimitSecs = 60;
+    expect(game.recordingTurnMs()).toBe(60_000);
+    room.state.gameConfig.timeLimitSecs = 10;
+    expect(game.recordingTurnMs()).toBe(20_000);
+    room.state.gameConfig.timeLimitSecs = 300;
+    expect(game.recordingTurnMs()).toBe(90_000);
+    room.state.gameConfig.timeLimitSecs = Number.NaN;
+    expect(game.recordingTurnMs()).toBe(40_000);
+  });
+
+  it("the vote lasts the replay reel plus time to decide", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    const entries = (n: number, secs: number) =>
+      Array.from({ length: n }, (_, i) => createAssignment(`p${i}`, `P${i}`, { audioDurationSecs: secs, hasAudio: true }));
+    expect(game._votingDurationMs(entries(2, 1))).toBe(30_000);
+    expect(game._votingDurationMs(entries(6, 8))).toBe(1_500 + 6 * (8_000 + 1_500) + 10_000);
+    expect(game._votingDurationMs(entries(12, 10))).toBe(1_500 + 12 * (10_000 + 1_500) + 10_000);
+    expect(game._votingDurationMs(entries(20, 10))).toBe(150_000);
+  });
+
+  it("seeds the round from the game run and round, not the clock", () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    room.state.roomCode = "ABCD";
+    const game = new AudioOverlayGame(room) as any;
+    vi.setSystemTime(1_000);
+    const first = game._createSessionRng(1);
+    vi.setSystemTime(9_999_999);
+    const second = game._createSessionRng(1);
+    expect([first(), first(), first()]).toEqual([second(), second(), second()]);
+    expect(game._createSessionRng(2)()).not.toBe(game._createSessionRng(1)());
+  });
+
+  it("re-sent countdowns carry the server-measured elapsed time (CLI-17)", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(50_000);
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const tv = addTv(room);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({ stage: "voting", votingEligibleVoterIds: new Set(["p1", "p2"]) });
+    game._setRoundSync("voting_start", { entries: [], durationMs: 30_000, serverTimestamp: 50_000 });
+    vi.setSystemTime(57_500);
+    const p1 = getClient(room, "p1");
+    game.sendRoundStateSync(p1);
+    game.sendRoundStateSync(tv);
+    expect(sentOf(p1, "voting_start")[0].elapsedMs).toBe(7_500);
+    expect(sentOf(tv, "voting_start")[0].elapsedMs).toBe(7_500);
+    // The cached payload itself is untouched (fresh broadcasts have none).
+    expect(game.roundSync.payload).not.toHaveProperty("elapsedMs");
+  });
+
+  it("accepts a vote by entry number and refuses your own number", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      stage: "voting",
+      assignments: new Map([
+        ["p1", createAssignment("p1", "Alex", { entryNumber: 2, audioBase64: WEBM_CLIP_BASE64, hasAudio: true })],
+        ["p2", createAssignment("p2", "Blair", { entryNumber: 1, audioBase64: WEBM_CLIP_BASE64, hasAudio: true })],
+        ["p3", createAssignment("p3", "Casey", { entryNumber: 3, audioBase64: WEBM_CLIP_BASE64, hasAudio: true })],
+      ]),
+      votingEligibleVoterIds: new Set(["p1", "p2", "p3"]),
+    });
+    const p1 = getClient(room, "p1");
+    game.handleInput(p1, { action: "vote", entryNumber: 2 });
+    expect(sentOf(p1, "vote_rejected")).toEqual([{ reason: "invalid_target" }]);
+    game.handleInput(p1, { action: "vote", entryNumber: 99 });
+    expect(sentOf(p1, "vote_rejected")).toHaveLength(2);
+    game.handleInput(p1, { action: "vote", entryNumber: 3 });
+    expect(game.session.votes.get("p1")).toBe("p3");
+    expect(sentOf(p1, "vote_confirmed")).toEqual([{ targetId: "p3", entryNumber: 3 }]);
+  });
+
+  it("tells the TV who records next", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      assignments: new Map([
+        ["p1", createAssignment("p1", "Alex")],
+        ["p2", createAssignment("p2", "Blair")],
+        ["p3", createAssignment("p3", "Casey")],
+      ]),
+      recordingOrder: ["p2", "p3", "p1"],
+    });
+    expect(game._turnInfo(0)).toEqual({ turnNumber: 1, turnCount: 3, upNext: ["Casey", "Alex"] });
+    room.state.players.get("p3").isConnected = false;
+    room.state.players.get("p3").disconnectedAt = 1; // long gone
+    expect(game._turnInfo(0).upNext).not.toContain("Casey");
   });
 });

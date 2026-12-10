@@ -8,17 +8,22 @@
   $: game = state.selectedGame;
   $: roundLabel = getRoundLabel(state);
 
+  // Don't Get Caught: three catches = out for this round only (P9); in a
+  // bracket an elimination is a knockout. A player caught once or twice still
+  // got away, but not cleanly.
+  $: isDgc = game.includes("dont-get-caught");
+  $: dgcCatches = isDgc && me ? (state.dgcPlayers?.get(me.id)?.timesCaught ?? 0) : 0;
+  $: dgcBracket = isDgc && !!state.bracket && state.bracket.totalWaves > 0;
+
   /** Game-aware round end message for the player */
-  function getRoundMessage(g: string, eliminated: boolean): string {
+  function getRoundMessage(g: string, eliminated: boolean, catches = 0, inBracket = false): string {
     if (eliminated) {
-      if (g.includes("dont-get-caught")) return "You were caught!";
-      if (g.includes("odd-one-out")) return "You were voted out!";
+      if (g.includes("dont-get-caught")) return inBracket ? "Knocked out of the bracket" : "Caught three times!";
       return "Eliminated this round.";
     }
-    if (g.includes("dont-get-caught")) return "You evaded the guards!";
+    if (g.includes("dont-get-caught")) return catches > 0 ? `You got away — caught ${catches}×` : "Clean escape!";
     if (g.includes("shave-the-yak")) return "Nice shaving!";
-    if (g.includes("odd-one-out")) return "You survived the vote!";
-    if (g.includes("lowball")) return "Bids are in!";
+    if (g.includes("lowball")) return state.gameConfig.gameMode === "funny_messages" ? "Messages judged!" : "Deal closed!";
     return "Round complete!";
   }
 </script>
@@ -27,7 +32,7 @@
   <div class="text-center animate-rise-in">
     <p class="eyebrow">{roundLabel} complete</p>
     <h2 class="mt-1 text-3xl font-extrabold tracking-tight text-app-primary">
-      {me?.isEliminated ? getRoundMessage(game, true) : getRoundMessage(game, false)}
+      {me?.isEliminated ? getRoundMessage(game, true, dgcCatches, dgcBracket) : getRoundMessage(game, false, dgcCatches, dgcBracket)}
     </h2>
   </div>
 
@@ -35,7 +40,7 @@
     <p class="eyebrow">Your score</p>
     <p class="score wordmark">{me?.score ?? 0}</p>
     {#if me?.isEliminated}
-      <span class="chip mt-2 !border-red-500/40 !text-red-400">Out this round</span>
+      <span class="chip mt-2 !border-red-500/40 !text-red-400">{dgcBracket ? "Out of the bracket" : "Out this round"}</span>
     {/if}
   </div>
 

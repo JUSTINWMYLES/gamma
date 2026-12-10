@@ -5,32 +5,42 @@
  *
  * Mechanic
  * ───────
- * - Players are split into 2 teams.
+ * - Players are split into 2 teams (reshuffled every round).
  * - A word (5–10 letters) is selected and split into consecutive fragments,
- *   one per team member's phone.
- * - Players physically arrange their phones in the correct order to spell
- *   the word within 60 seconds.
- * - One random phone per team has a "Done" button to lock in completion time.
- * - After both teams lock in (or time expires), the correct word is revealed.
- * - The "Done" button holder on each team confirms if their team got it right.
- * - Fastest correct team wins the round.
+ *   one per team member's phone. Phones show their letters and the number of
+ *   pieces, never where their piece goes: working out the order IS the game.
+ * - Players physically arrange their phones to spell the word before the
+ *   build timer (the lobby "Time limit", 60 s by default) runs out.
+ * - One random phone per team holds the "Done" button; any teammate can
+ *   also press "We got it", so a quiet holder can't strand the team.
+ * - After both teams lock in (or time expires) the word is revealed and each
+ *   team that locked in is judged by the OTHER team ("Did Team A spell
+ *   it?"), so nobody certifies their own word. If the other team has nobody
+ *   connected, the team confirms itself and the TV shows that claim. A claim
+ *   nobody judges in time stands.
+ * - First correct team: 100 points, second correct team: 50.
  *
  * Server messages → clients:
- *   "wb_round_setup"   { teams, myTeamId, myFragment, myFragmentIndex, hasDoneButton, roundDurationMs, remainingMs? }
- *   "wb_round_go"      { serverTimestamp, roundDurationMs, teams, remainingMs? }
- *   "wb_team_done"     { teamId, timestamp, elapsedMs }
+ *   "wb_round_setup"   (phones) { serverTimestamp, practice, teams, myTeamId, myFragment,
+ *                                 teamSize, hasDoneButton, roundDurationMs, remainingMs }
+ *   "wb_round_go"      { serverTimestamp, practice, roundDurationMs, remainingMs, teams }
+ *                      (TVs; phones without an assignment treat it as "sit this one out")
+ *   "wb_teams_update"  { teams, teamId, droppedName, lettersMoved }   (after a drop)
+ *   "wb_team_done"     { teamId, timestamp, elapsedMs, byName }
  *   "wb_round_reveal"  { correctWord, validWords }
- *   "wb_confirm_start" { teamId, durationMs }      (only to holders of teams that pressed Done)
- *   "wb_confirm_received" { teamId, correct }
- *   "wb_round_result"  { teamResults, scores, correctWord, validWords }
+ *   "wb_judging"       { claims: Claim[], remainingMs, totalMs }
+ *   "wb_verdict"       Claim                                         (a claim was judged)
+ *   "wb_round_result"  { teamResults, winnerTeamId, scores, correctWord, validWords, practice }
  *   "round_skipped"    { reason }
+ *   where Claim = { teamId, judgeTeamId, selfJudge, elapsedMs, doneByName,
+ *                   judgeHolderName, verdict, source, byName }
  *
  * `sendRoundStateSync` replays the current stage (build / confirm / results)
  * as an idempotent sequence of the messages above, for phones and TVs alike.
  *
  * Client messages ← players:
- *   { action: "wb_done" }
- *   { action: "wb_confirm", correct: boolean }
+ *   { action: "wb_done" }                                  any member of the team
+ *   { action: "wb_confirm", correct: boolean, teamId? }    a member of the judging team
  */
 
 import { Client } from "@colyseus/core";
@@ -39,9 +49,13 @@ import { seededRng, stringSeed } from "../../utils/rng";
 import {
   selectWord,
   splitWordIntoFragments,
+  mergeDroppedFragment,
   assignTeams,
   scoreRoundResults,
+  teamPointsFor,
+  buildDurationSecs,
   ROUND_DURATION_SECS,
+  FIRST_CORRECT_POINTS,
   MIN_PLAYERS,
   MAX_PLAYERS,
   type TeamAssignment,
@@ -52,11 +66,11 @@ import {
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-/** Time for self-report confirmation phase (ms). */
-const CONFIRM_DURATION_MS = 15_000;
+/** Time the judging team has to give a verdict (ms). Fixed. */
+export const CONFIRM_DURATION_MS = 15_000;
 
-/** Time to display results before moving on (ms). */
-const RESULTS_DISPLAY_MS = 5_000;
+/** Time to display results before moving on (ms). Fixed. */
+export const RESULTS_DISPLAY_MS = 5_000;
 
 // ── Per-round tracking ────────────────────────────────────────────────────────
 
@@ -70,18 +84,36 @@ interface PlayerAssignment {
 /** build → (Done pressed by both teams / timer) → confirm → results. */
 type RoundStage = "build" | "confirm" | "results";
 
+/** How a claim's verdict was reached. */
+type VerdictSource = "judge" | "self" | "unchallenged";
+
+/** A team that pressed Done, waiting for (or holding) its verdict. */
+interface Claim {
+  teamId: string;
+  /** The team that judges it: the other team, or itself when nobody else is connected. */
+  judgeTeamId: string;
+  selfJudge: boolean;
+  verdict: boolean | null;
+  source: VerdictSource | null;
+  /** Name of the player who gave the verdict. */
+  byName: string | null;
+}
+
 interface RoundData {
   word: WordEntry;
   teams: TeamAssignment[];
   assignments: Map<string, PlayerAssignment>;
   roundStartMs: number;
   roundDurationMs: number;
+  practice: boolean;
 
   /** Team completion times (server clock). */
   teamDone: Map<string, number>;
+  /** Who pressed Done for each team (display name). */
+  teamDoneBy: Map<string, string>;
 
-  /** Self-report results (only teams that pressed Done may report). */
-  teamConfirm: Map<string, boolean>;
+  /** One claim per team that pressed Done, created when judging starts. */
+  claims: Map<string, Claim>;
 
   stage: RoundStage;
 
@@ -93,6 +125,8 @@ interface RoundData {
 
   /** Per-player points computed at results (migrated on reconnect). */
   scores: Map<string, number>;
+  /** Per-team points computed at results. */
+  teamPoints: Map<string, number>;
 }
 
 // ── Input types ───────────────────────────────────────────────────────────────
@@ -100,6 +134,7 @@ interface RoundData {
 interface WordBuildInput {
   action?: unknown;
   correct?: unknown;
+  teamId?: unknown;
 }
 
 // ── Game class ────────────────────────────────────────────────────────────────
@@ -112,6 +147,8 @@ export default class WordBuildGame extends BaseGame {
   static override maxRounds = 10;
   static override hasInstructionsPhase = true;
   static override instructionsDelivery = "broadcast" as const;
+  /** The lobby "Time limit" sets the build stage; judging and results are fixed. */
+  static override defaultTimeLimitSecs = ROUND_DURATION_SECS;
   // S17 + CRITICAL fix: mirror GameMeta's bounds but cap max at the lobby limit
   // (16). Previously the class declared no statics — so GammaRoom enforced
   // nothing, a 4-player lobby started a game that skipped every round, and the
@@ -198,21 +235,25 @@ export default class WordBuildGame extends BaseGame {
       }
     }
 
-    const now = Date.now();
-    const roundDurationMs = ROUND_DURATION_SECS * 1000;
+    // The host's lobby "Time limit" drives the build stage (default 60 s).
+    const buildSecs = buildDurationSecs(this.room.state.gameConfig.timeLimitSecs);
+    const roundDurationMs = buildSecs * 1000;
 
     const rd: RoundData = {
       word: wordEntry,
       teams,
       assignments,
-      roundStartMs: now,
+      roundStartMs: Date.now(),
       roundDurationMs,
+      practice: this.isPracticeRoundNow(),
       teamDone: new Map(),
-      teamConfirm: new Map(),
+      teamDoneBy: new Map(),
+      claims: new Map(),
       stage: "build",
       confirmEndsAt: 0,
       resolveStage: null,
       scores: new Map(),
+      teamPoints: new Map(),
     };
     this.round = rd;
 
@@ -221,16 +262,15 @@ export default class WordBuildGame extends BaseGame {
       this.send(sessionId, "wb_round_setup", this._setupPayload(rd, assignment));
     }
 
-    // Also broadcast to TV/viewer
+    // TVs (and phones without an assignment) get the shared view.
     this.broadcast("wb_round_go", this._goPayload(rd));
 
-    // Set round duration for client timers
-    this.room.state.roundDurationSecs = ROUND_DURATION_SECS;
+    this.room.state.roundDurationSecs = buildSecs;
 
     // ── 5. Wait for both teams done or timeout ────────────────────────────
     // G27-1: the timer belongs to THIS round only and is cleared as soon as
-    // the wait ends, so a fast round can't leave a live 60 s timer behind to
-    // end the next round early.
+    // the wait ends, so a fast round can't leave a live timer behind to end
+    // the next round early.
     await this._waitForStage(rd, roundDurationMs);
     if (this.isCancelled() || this.round !== rd) return;
 
@@ -238,7 +278,7 @@ export default class WordBuildGame extends BaseGame {
     rd.stage = "confirm";
     this.broadcast("wb_round_reveal", this._revealPayload(rd));
 
-    // ── 7. Confirmation phase ────────────────────────────────────────────
+    // ── 7. Judging phase ─────────────────────────────────────────────────
     await this._runConfirmPhase(rd);
     if (this.isCancelled() || this.round !== rd) return;
 
@@ -259,15 +299,15 @@ export default class WordBuildGame extends BaseGame {
   }
 
   override handleInput(client: Client, data: unknown): void {
+    if (!data || typeof data !== "object") return;
     const input = data as WordBuildInput;
-    if (!input || !input.action) return;
 
     switch (input.action) {
       case "wb_done":
         this._handleDone(client);
         break;
       case "wb_confirm":
-        this._handleConfirm(client, input.correct);
+        this._handleConfirm(client, input.correct, input.teamId);
         break;
     }
   }
@@ -312,9 +352,9 @@ export default class WordBuildGame extends BaseGame {
   /**
    * S52 / G27-2 / GX-02: replay the current stage as an idempotent sequence of
    * the live messages, so a refresh at ANY point of the round resumes:
-   *   build   → assignment (phones) / go signal (TVs) + who already locked in
-   *   confirm → … + the reveal, and the confirm prompt for a Done holder whose
-   *             team finished but hasn't confirmed yet (or its acknowledgement)
+   *   build   → assignment (phones) / shared view (TVs, unassigned phones)
+   *             + who already locked in
+   *   confirm → … + the reveal and the judging state (verdicts so far)
    *   results → … + the round result
    * `remainingMs` keeps countdowns honest instead of restarting them.
    */
@@ -327,12 +367,10 @@ export default class WordBuildGame extends BaseGame {
     if (!rd) return;
 
     const isDisplay = this.isViewScreenClient(client);
-    const assignment = rd.assignments.get(client.sessionId);
-    if (!isDisplay && !assignment) return;
+    const assignment = isDisplay ? undefined : rd.assignments.get(client.sessionId);
 
     if (assignment) client.send("wb_round_setup", this._setupPayload(rd, assignment));
-    // The phone ignores wb_round_go and the TV ignores wb_round_setup.
-    if (isDisplay) client.send("wb_round_go", this._goPayload(rd));
+    else client.send("wb_round_go", this._goPayload(rd));
 
     for (const teamId of rd.teamDone.keys()) {
       client.send("wb_team_done", this._teamDonePayload(rd, teamId));
@@ -342,17 +380,7 @@ export default class WordBuildGame extends BaseGame {
     client.send("wb_round_reveal", this._revealPayload(rd));
 
     if (rd.stage === "confirm") {
-      if (assignment?.hasDoneButton && rd.teamDone.has(assignment.teamId)) {
-        const confirmed = rd.teamConfirm.get(assignment.teamId);
-        if (confirmed !== undefined) {
-          client.send("wb_confirm_received", { teamId: assignment.teamId, correct: confirmed });
-        } else {
-          client.send("wb_confirm_start", {
-            teamId: assignment.teamId,
-            durationMs: Math.max(0, rd.confirmEndsAt - Date.now()),
-          });
-        }
-      }
+      if (rd.claims.size > 0) client.send("wb_judging", this._judgingPayload(rd));
       return;
     }
 
@@ -360,108 +388,174 @@ export default class WordBuildGame extends BaseGame {
   }
 
   /**
-   * A permanently-dropped player's assignment must be removed, and if they
-   * were the done-button holder the button is reassigned to a remaining
-   * teammate — otherwise that team can never lock in and always stalls to the
-   * full timeout.
+   * A permanently-dropped player leaves their team. During the build stage
+   * their letters are shared with the teammates either side of them in the
+   * word (so the word can still be spelled), and if they held the Done button
+   * it moves to a connected teammate. Everyone gets the new rosters; phones
+   * whose letters or button changed get a fresh assignment.
    */
   override onPlayerDropped(sessionId: string): void {
     const rd = this.round;
     if (!rd || rd.stage === "results") return;
 
-    const droppedAssignment = rd.assignments.get(sessionId);
-    rd.assignments.delete(sessionId);
-
     const team = rd.teams.find((t) => t.playerIds.includes(sessionId));
-    if (team) {
-      team.playerIds = team.playerIds.filter((id) => id !== sessionId);
+    if (!team) return;
+
+    const droppedName = this._playerName(sessionId);
+    const dropped = rd.assignments.get(sessionId);
+    rd.assignments.delete(sessionId);
+    team.playerIds = team.playerIds.filter((id) => id !== sessionId);
+
+    const changed = new Set<string>();
+    const mates = team.playerIds
+      .map((id) => rd.assignments.get(id))
+      .filter((a): a is PlayerAssignment => a !== undefined);
+
+    let lettersMoved = false;
+    if (rd.stage === "build" && dropped && mates.length > 0) {
+      const merged = mergeDroppedFragment(mates.map((m) => m.fragment), dropped.fragment);
+      mates.forEach((m, i) => {
+        if (merged[i].letters !== m.fragment.letters) {
+          m.fragment = merged[i];
+          changed.add(m.sessionId);
+          lettersMoved = true;
+        }
+      });
     }
 
-    if (droppedAssignment?.hasDoneButton && team && team.playerIds.length > 0) {
-      const newHolderId = team.playerIds[0];
-      const newHolder = rd.assignments.get(newHolderId);
-      if (newHolder) {
-        newHolder.hasDoneButton = true;
-        // Replays the stage too, so a holder handed the button during the
-        // confirm stage gets the confirm prompt.
-        const holderClient = this._findClient(newHolderId);
-        if (holderClient) this.sendRoundStateSync(holderClient);
+    if (dropped?.hasDoneButton && mates.length > 0) {
+      const next = mates.find((m) => this._isConnected(m.sessionId)) ?? mates[0];
+      next.hasDoneButton = true;
+      changed.add(next.sessionId);
+    }
+
+    this.broadcast("wb_teams_update", {
+      teams: this._teamsPayload(rd),
+      teamId: team.teamId,
+      droppedName,
+      lettersMoved,
+    });
+
+    if (rd.stage === "build") {
+      for (const id of changed) {
+        const a = rd.assignments.get(id);
+        if (a) this.send(id, "wb_round_setup", this._setupPayload(rd, a));
       }
+      // A team that just emptied no longer holds the round up.
+      this._maybeEndBuild(rd);
+    } else if (rd.claims.size > 0) {
+      // Judging: the judge team's lead may have changed.
+      this.broadcast("wb_judging", this._judgingPayload(rd));
     }
   }
 
   // ── Input handlers ────────────────────────────────────────────────────────
 
+  /** Any member of a team can lock it in ("We got it"). */
   private _handleDone(client: Client): void {
     const rd = this.round;
     if (!rd || rd.stage !== "build") return;
 
     const assignment = rd.assignments.get(client.sessionId);
-    if (!assignment || !assignment.hasDoneButton) return;
+    if (!assignment) return;
 
-    // Already done? Re-send the status so a refreshed holder's UI unsticks.
+    // Already done? Re-send the status so a refreshed phone's UI unsticks.
     if (rd.teamDone.has(assignment.teamId)) {
       this.send(client.sessionId, "wb_team_done", this._teamDonePayload(rd, assignment.teamId));
       return;
     }
 
-    const now = Date.now();
-    rd.teamDone.set(assignment.teamId, now);
+    rd.teamDone.set(assignment.teamId, Date.now());
+    rd.teamDoneBy.set(assignment.teamId, this._playerName(client.sessionId));
 
     this.broadcast("wb_team_done", this._teamDonePayload(rd, assignment.teamId));
-
-    // Both teams locked in → end the build stage now.
-    if (rd.teams.every((t) => rd.teamDone.has(t.teamId))) {
-      rd.resolveStage?.();
-    }
+    this._maybeEndBuild(rd);
   }
 
-  private _handleConfirm(client: Client, correct: unknown): void {
+  /**
+   * A member of the judging team rules on a claim. The first verdict on a
+   * claim stands; a repeat is re-acknowledged to the sender only.
+   */
+  private _handleConfirm(client: Client, correct: unknown, teamId: unknown): void {
     const rd = this.round;
     if (!rd || rd.stage !== "confirm") return;
+    if (typeof correct !== "boolean") return;
 
     const assignment = rd.assignments.get(client.sessionId);
-    if (!assignment || !assignment.hasDoneButton) return;
+    if (!assignment) return;
 
-    // G27-3: only a team that actually pressed Done can claim it was correct.
-    if (!rd.teamDone.has(assignment.teamId)) return;
+    let claim: Claim | undefined;
+    if (teamId !== undefined) {
+      if (typeof teamId !== "string") return;
+      claim = rd.claims.get(teamId);
+      if (!claim || claim.judgeTeamId !== assignment.teamId) return;
+    } else {
+      // No target given: the one claim this player judges (the open one first).
+      const mine = [...rd.claims.values()].filter((c) => c.judgeTeamId === assignment.teamId);
+      claim = mine.find((c) => c.verdict === null) ?? mine[0];
+    }
+    if (!claim) return;
 
-    // Already confirmed? Re-acknowledge (idempotent) instead of going silent.
-    if (!rd.teamConfirm.has(assignment.teamId)) {
-      rd.teamConfirm.set(assignment.teamId, correct === true);
+    if (claim.verdict === null) {
+      claim.verdict = correct;
+      claim.source = claim.selfJudge ? "self" : "judge";
+      claim.byName = this._playerName(client.sessionId);
+      this.broadcast("wb_verdict", this._claimPayload(rd, claim));
+    } else {
+      this.send(client.sessionId, "wb_verdict", this._claimPayload(rd, claim));
     }
 
-    this.send(client.sessionId, "wb_confirm_received", {
-      teamId: assignment.teamId,
-      correct: rd.teamConfirm.get(assignment.teamId) === true,
-    });
-
-    // Every team that finished has confirmed → end the confirm stage now.
-    if ([...rd.teamDone.keys()].every((teamId) => rd.teamConfirm.has(teamId))) {
+    // Every claim has a verdict → end the judging stage now.
+    if ([...rd.claims.values()].every((c) => c.verdict !== null)) {
       rd.resolveStage?.();
     }
   }
 
-  // ── Confirm phase ─────────────────────────────────────────────────────────
+  /** End the build stage once every team that still has players is done. */
+  private _maybeEndBuild(rd: RoundData): void {
+    if (rd.stage !== "build") return;
+    const live = rd.teams.filter((t) => t.playerIds.length > 0);
+    if (live.length > 0 && live.every((t) => rd.teamDone.has(t.teamId))) {
+      rd.resolveStage?.();
+    }
+  }
+
+  // ── Judging phase ─────────────────────────────────────────────────────────
 
   private async _runConfirmPhase(rd: RoundData): Promise<void> {
-    // G27-3: only teams that pressed Done have anything to confirm. If no team
+    // G27-3: only teams that pressed Done have anything to judge. If no team
     // finished there is nothing to wait for.
     if (rd.teamDone.size === 0) return;
 
-    rd.confirmEndsAt = Date.now() + CONFIRM_DURATION_MS;
-
-    for (const assignment of rd.assignments.values()) {
-      if (assignment.hasDoneButton && rd.teamDone.has(assignment.teamId)) {
-        this.send(assignment.sessionId, "wb_confirm_start", {
-          teamId: assignment.teamId,
-          durationMs: CONFIRM_DURATION_MS,
-        });
-      }
+    for (const teamId of rd.teamDone.keys()) {
+      // The other team walks over and judges. With nobody connected on the
+      // other side, the team confirms itself (the TV shows its claim).
+      const other = rd.teams.find((t) => t.teamId !== teamId);
+      const otherCanJudge = !!other && other.playerIds.some((id) => this._isConnected(id));
+      rd.claims.set(teamId, {
+        teamId,
+        judgeTeamId: otherCanJudge && other ? other.teamId : teamId,
+        selfJudge: !otherCanJudge,
+        verdict: null,
+        source: null,
+        byName: null,
+      });
     }
+
+    rd.confirmEndsAt = Date.now() + CONFIRM_DURATION_MS;
+    this.broadcast("wb_judging", this._judgingPayload(rd));
 
     await this._waitForStage(rd, CONFIRM_DURATION_MS);
     rd.confirmEndsAt = 0;
+
+    // Nobody objected in time: the claim stands, so a quiet judge can't
+    // cost the other team its points.
+    for (const claim of rd.claims.values()) {
+      if (claim.verdict === null) {
+        claim.verdict = true;
+        claim.source = "unchallenged";
+      }
+    }
   }
 
   /**
@@ -493,15 +587,14 @@ export default class WordBuildGame extends BaseGame {
     const teamResults: TeamResult[] = rd.teams.map((team) => ({
       teamId: team.teamId,
       completionTimeMs: rd.teamDone.get(team.teamId) ?? null,
-      selfReportCorrect: rd.teamDone.has(team.teamId)
-        ? rd.teamConfirm.get(team.teamId) ?? null
-        : null,
+      judgedCorrect: rd.claims.get(team.teamId)?.verdict ?? null,
     }));
 
+    rd.teamPoints = teamPointsFor(teamResults);
     rd.scores = scoreRoundResults(rd.teams, teamResults);
     rd.stage = "results";
 
-    // Store for scoreRound()
+    // Store for scoreRound() (BaseGame never calls it for the practice round).
     this.pendingScores.clear();
     for (const [id, pts] of rd.scores.entries()) {
       this.pendingScores.set(id, pts);
@@ -512,11 +605,19 @@ export default class WordBuildGame extends BaseGame {
 
   // ── Payload builders (shared by the live flow and the state sync) ────────
 
+  private _holderId(rd: RoundData, teamId: string): string | null {
+    for (const a of rd.assignments.values()) {
+      if (a.teamId === teamId && a.hasDoneButton) return a.sessionId;
+    }
+    return null;
+  }
+
   private _teamsPayload(rd: RoundData) {
     return rd.teams.map((t) => ({
       teamId: t.teamId,
       playerIds: [...t.playerIds],
       playerNames: t.playerIds.map((id) => this._playerName(id)),
+      doneHolderId: this._holderId(rd, t.teamId),
     }));
   }
 
@@ -525,12 +626,20 @@ export default class WordBuildGame extends BaseGame {
     return Math.max(0, rd.roundDurationMs - (Date.now() - rd.roundStartMs));
   }
 
+  /**
+   * A phone's assignment. Deliberately carries no fragment position: the
+   * team has to work out the order. `teamSize` gives the scale ("one of 4
+   * pieces") without saying where this piece goes.
+   */
   private _setupPayload(rd: RoundData, assignment: PlayerAssignment) {
+    const team = rd.teams.find((t) => t.teamId === assignment.teamId);
     return {
+      serverTimestamp: rd.roundStartMs,
+      practice: rd.practice,
       teams: this._teamsPayload(rd),
       myTeamId: assignment.teamId,
       myFragment: assignment.fragment.letters,
-      myFragmentIndex: assignment.fragment.index,
+      teamSize: team ? team.playerIds.length : 1,
       hasDoneButton: assignment.hasDoneButton,
       roundDurationMs: rd.roundDurationMs,
       remainingMs: this._remainingBuildMs(rd),
@@ -540,47 +649,85 @@ export default class WordBuildGame extends BaseGame {
   private _goPayload(rd: RoundData) {
     return {
       serverTimestamp: rd.roundStartMs,
+      practice: rd.practice,
       roundDurationMs: rd.roundDurationMs,
       remainingMs: this._remainingBuildMs(rd),
-      teams: rd.teams.map((t) => ({
-        teamId: t.teamId,
-        playerNames: t.playerIds.map((id) => this._playerName(id)),
-      })),
+      teams: this._teamsPayload(rd),
     };
   }
 
   private _teamDonePayload(rd: RoundData, teamId: string) {
     const timestamp = rd.teamDone.get(teamId) ?? 0;
-    return { teamId, timestamp, elapsedMs: Math.max(0, timestamp - rd.roundStartMs) };
+    return {
+      teamId,
+      timestamp,
+      elapsedMs: Math.max(0, timestamp - rd.roundStartMs),
+      byName: rd.teamDoneBy.get(teamId) ?? null,
+    };
   }
 
   private _revealPayload(rd: RoundData) {
     return { correctWord: rd.word.word, validWords: rd.word.validArrangements };
   }
 
+  private _claimPayload(rd: RoundData, claim: Claim) {
+    const doneAt = rd.teamDone.get(claim.teamId) ?? rd.roundStartMs;
+    const holderId = this._holderId(rd, claim.judgeTeamId);
+    return {
+      teamId: claim.teamId,
+      judgeTeamId: claim.judgeTeamId,
+      selfJudge: claim.selfJudge,
+      elapsedMs: Math.max(0, doneAt - rd.roundStartMs),
+      doneByName: rd.teamDoneBy.get(claim.teamId) ?? null,
+      judgeHolderName: holderId ? this._playerName(holderId) : null,
+      verdict: claim.verdict,
+      source: claim.source,
+      byName: claim.byName,
+    };
+  }
+
+  private _judgingPayload(rd: RoundData) {
+    return {
+      claims: [...rd.claims.values()].map((c) => this._claimPayload(rd, c)),
+      remainingMs: Math.max(0, rd.confirmEndsAt - Date.now()),
+      totalMs: CONFIRM_DURATION_MS,
+    };
+  }
+
   /**
-   * G27-3: `finished` says whether the team pressed Done; `selfReportCorrect`
-   * is only ever non-null for finished teams; `elapsedMs` is measured on the
-   * server clock (clients used to subtract their own clock from a server
-   * timestamp).
+   * G27-3: `finished` says whether the team pressed Done; `verdict` is only
+   * ever non-null for finished teams; `elapsedMs` is measured on the server
+   * clock (clients used to subtract their own clock from a server timestamp).
    */
   private _resultPayload(rd: RoundData) {
+    let winnerTeamId: string | null = null;
+    for (const [teamId, pts] of rd.teamPoints) {
+      if (pts === FIRST_CORRECT_POINTS) winnerTeamId = teamId;
+    }
     return {
       teamResults: rd.teams.map((team) => {
         const doneAt = rd.teamDone.get(team.teamId);
         const finished = doneAt !== undefined;
+        const claim = rd.claims.get(team.teamId);
         return {
           teamId: team.teamId,
           finished,
           completionTimeMs: finished ? doneAt : null,
           elapsedMs: finished ? Math.max(0, doneAt - rd.roundStartMs) : null,
-          selfReportCorrect: finished ? rd.teamConfirm.get(team.teamId) ?? null : null,
+          verdict: finished ? claim?.verdict ?? null : null,
+          verdictSource: finished ? claim?.source ?? null : null,
+          judgeTeamId: claim?.judgeTeamId ?? null,
+          judgedBy: claim?.byName ?? null,
+          points: rd.teamPoints.get(team.teamId) ?? 0,
+          playerIds: [...team.playerIds],
           playerNames: team.playerIds.map((id) => this._playerName(id)),
         };
       }),
+      winnerTeamId,
       scores: Object.fromEntries(rd.scores),
       correctWord: rd.word.word,
       validWords: rd.word.validArrangements,
+      practice: rd.practice,
     };
   }
 
@@ -597,11 +744,8 @@ export default class WordBuildGame extends BaseGame {
     if (this.round) this.round.resolveStage = null;
   }
 
-  private _findClient(sessionId: string): Client | undefined {
-    for (const c of this.room.clients as Iterable<Client>) {
-      if (c.sessionId === sessionId) return c;
-    }
-    return undefined;
+  private _isConnected(sessionId: string): boolean {
+    return this.room.state.players.get(sessionId)?.isConnected === true;
   }
 
   private _playerName(id: string): string {

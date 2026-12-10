@@ -29,6 +29,7 @@ const REGISTRY: Record<string, ViewerGameLoader> = {
   "registry-10-grid-tap-colors":       () => import("./GridTapColorsTV.svelte").then((m) => m.default),
   "registry-27-word-build":            () => import("./WordBuildTV.svelte").then((m) => m.default),
   "registry-11-tier-ranking":          () => import("./TierRankingTV.svelte").then((m) => m.default),
+  "registry-14-dont-get-caught":       () => import("./DontGetCaughtTV.svelte").then((m) => m.default),
   "registry-43-medical-story":         () => import("./MedicalStoryTV.svelte").then((m) => m.default),
   "registry-28-wanted-ad":             () => import("./WantedAdTV.svelte").then((m) => m.default),
   "registry-44-western-standoff":      () => import("./WesternStandoffTV.svelte").then((m) => m.default),

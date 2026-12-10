@@ -3,50 +3,61 @@
  *
  * "Hot Potato" — physical pass-the-phone party game.
  *
- * Redesigned Mechanic
- * ───────────────────
- * - One random phone is selected as "the potato" for the ENTIRE round.
- * - That phone's screen shows the name of the player to physically pass to.
- * - The physical receiver taps "Accept" on the potato phone.
- * - A new target name immediately appears on the same potato phone.
- * - A hidden countdown timer ticks down; when it expires the potato "explodes".
- * - All players then vote (from their OWN phones) on who should lose points:
- *   the person who was holding the potato, or the person it was being passed to.
- * - The most-voted player loses points; everyone else gains survival points.
+ * Mechanic
+ * ────────
+ * - One random phone is "the potato" for the ENTIRE round.
+ * - That phone's screen shows the name of the player to physically pass to;
+ *   the TV shows it too ("→ SAM!").
+ * - The physical receiver taps "I'm <name> — I have it!" on the potato phone,
+ *   and a new target appears on the same phone.
+ * - A hidden fuse burns down. Its length is never sent; the server only
+ *   broadcasts three coarse heat levels (at jittered fractions of the fuse) so
+ *   the room can feel it getting hotter.
+ * - When the fuse runs out the potato explodes. The BOOM stays on screen for
+ *   EXPLOSION_REVEAL_MS before the vote opens.
  *
- * Key: only ONE physical phone (the potato) is active during the pass phase.
- * All other players' phones show a waiting/spectating screen until the vote.
+ * Fair vote
+ * ─────────
+ * - The two accused — whoever held the potato and whoever it was heading to —
+ *   don't vote. Everyone else votes from their OWN phone.
+ * - The potato phone belongs to someone; at the boom it is usually in an
+ *   accused player's hand. It only votes once its owner has taken it back
+ *   (`potato_reclaim`, a hold-to-confirm "I'm <owner>" step on that phone).
+ * - A tie, no votes, or nobody left to judge (2 players, or every bystander
+ *   offline) means the holder takes the hit: they had the potato. So with 2
+ *   players there is no vote at all, and with 3 the one bystander decides.
  *
- * Sound Placeholder
- * ─────────────────
- * When the timer expires, the server sends a "potato_play_sound" message.
- * The potato phone client should play an explosion sound. The actual audio
- * file is a placeholder — search for SOUND_PLACEHOLDER in the client to
- * replace it with a real asset.
- *
- * Scoring
+ * Scoring (applied when the result is shown, so the TV standings match)
  * ───────
- * - Survived (not the voted loser):    +50
- * - Voted loser:                         0  (and −50 penalty)
- * - Most passes in the round (bonus):  +25
+ * - Voted loser:                         −50
+ * - Everyone else:                       +50
+ * - Fastest hands (lowest average hand-off time, see below):  +25
+ *   A hand-off is timed from the moment the potato phone shows a name until
+ *   that person accepts; it is credited to the player who passed it. A
+ *   disputed ("Not me") pass is removed.
+ * - Practice round: shown, never banked.
  *
  * Server messages → clients:
  *   "potato_round_start"  { potatoDeviceId, potatoDeviceName }
- *                         (the fuse length is never sent — it is hidden, G07-3)
- *   "potato_show_target"  { targetId, targetName, passNumber }
- *   "potato_accepted"     { acceptorId, acceptorName, passNumber, disputeMs }
- *   "potato_pass_disputed" { disputerName, holderName, passNumber }
- *   "potato_exploded"     { holderId, holderName, targetId, targetName, passCount }
- *   "potato_play_sound"   {}
- *   "potato_vote_start"   { holderId, holderName, targetId, targetName, durationMs, serverTimestamp }
+ *   "potato_target"       { holderId, holderName, targetId, targetName, passNumber }  (everyone)
+ *   "potato_show_target"  { targetId, targetName, passNumber }  (potato phone only)
+ *   "potato_heat"         { level: 1 | 2 | 3 }
+ *   "potato_accepted"     { acceptorId, acceptorName, giverId, passNumber, disputeMs, handoffMs }
+ *   "potato_pass_disputed" { disputerId, disputerName, holderId, holderName, passNumber }
+ *   "potato_play_sound"   {}  (potato phone only, at the boom)
+ *   "potato_exploded"     { holderId, holderName, targetId, targetName, passCount, juryExpected }
+ *   "potato_vote_start"   { holderId, holderName, targetId, targetName, potatoDeviceId,
+ *                           potatoDeviceName, voterIds, durationMs, serverTimestamp }
+ *   "potato_reclaimed"    {}  (potato phone only: its owner may vote now)
  *   "potato_vote_confirmed" {}
- *   "potato_vote_update"  { votesIn, totalVoters }
- *   "potato_result"       { loserId, loserName, loserPenalty, scores, passCount }
+ *   "potato_vote_update"  { votesIn, totalVoters, votedIds }
+ *   "potato_result"       PotatoResultPayload
  *   "round_skipped"       { reason }
  *
  * Client messages ← players:
  *   { action: "potato_accept", passNumber }   (passNumber = the pass shown)
  *   { action: "potato_not_me" }              (from the credited player's OWN phone)
+ *   { action: "potato_reclaim" }             (potato phone, during the vote)
  *   { action: "potato_vote", targetId }
  */
 
@@ -76,6 +87,18 @@ const FUSE_JITTER_MIN = 0.7;
 const FUSE_JITTER_MAX = 1.3;
 
 /**
+ * Heat levels 1–3: the fraction of the fuse at which each starts, and how far
+ * (±) that fraction is jittered per round. The ranges never overlap, and only
+ * the level is sent, so the room feels the fuse shortening without learning
+ * when it ends.
+ */
+const HEAT_STEPS: ReadonlyArray<readonly [at: number, jitter: number]> = [
+  [0.55, 0.05],
+  [0.78, 0.04],
+  [0.91, 0.03],
+];
+
+/**
  * G07-1: a pass can't be accepted sooner than this after its target was
  * shown. A real hand-off takes longer; a double-tap (or a holder instantly
  * tapping Accept themselves) does not.
@@ -98,8 +121,11 @@ const DISPUTE_WINDOW_MS = 8_000;
  */
 const POTATO_DEVICE_DISCONNECT_GRACE_MS = 5_000;
 
-/** How often to check hidden timer / disconnects (ms). */
+/** How often to check hidden timer / heat / disconnects (ms). */
 const TIMER_TICK_MS = 500;
+
+/** How long the explosion stays on screen before the vote opens (ms). */
+const EXPLOSION_REVEAL_MS = 3_000;
 
 /** Duration of the voting phase (ms). */
 const VOTING_DURATION_MS = 15_000;
@@ -113,10 +139,16 @@ const SURVIVAL_POINTS = 50;
 /** Points deducted from the voted loser. */
 const LOSER_PENALTY = 50;
 
-/** Bonus points for the player who passed the most. */
-const PASS_LEADER_BONUS = 25;
+/** Bonus for the player with the fastest average hand-off this round. */
+const FASTEST_HANDS_BONUS = 25;
 
 // ── Per-round tracking ────────────────────────────────────────────────────────
+
+/** One standing pass: who passed it and how long the hand-off took. */
+interface HandoffSample {
+  giverId: string;
+  ms: number;
+}
 
 interface RoundData {
   /** Session ID of the player whose phone IS the potato for this round. */
@@ -149,14 +181,29 @@ interface RoundData {
   /** When the last pass was accepted; 0 once it can no longer be disputed. */
   lastPassAt: number;
 
-  /** Per-player pass-received counts (for "most passes" bonus). */
+  /** Per-player count of passes received (round stats). */
   passCounts: Map<string, number>;
+
+  /** Hand-off time of every standing pass, in order (fastest-hands bonus). */
+  handoffs: HandoffSample[];
+
+  /** Epoch ms at which heat levels 1, 2, 3 start. */
+  heatAt: number[];
+
+  /** Current heat level (0 = cool, 3 = about to blow). */
+  heat: number;
 
   /** Votes: voterId → who they blame (holderId or targetId). */
   votes: Map<string, string>;
 
   /** Whether voting phase is active. */
   votingOpen: boolean;
+
+  /** Eligible voters when the vote opened (0: no vote was held). */
+  juryCount: number;
+
+  /** The potato phone's owner took it back and may vote from it. */
+  deviceReclaimed: boolean;
 
   /** Round number (used to seed per-round RNG picks). */
   roundNum: number;
@@ -165,17 +212,31 @@ interface RoundData {
   seedKey: string;
 }
 
+/**
+ * How the loser was decided: a majority, a tie, no votes cast, or nobody
+ * neutral left to judge. Every case but "vote" puts the hit on the holder.
+ */
+type PotatoVerdict = "vote" | "tie" | "no_votes" | "no_jury";
+
 interface PotatoResultPayload {
   loserId: string;
   loserName: string;
   loserPenalty: number;
+  survivalPoints: number;
   scores: Record<string, number>;
   passCount: number;
-  passLeaderId: string | null;
-  passLeaderName: string | null;
-  passLeaderCount: number;
+  holderId: string;
+  targetId: string;
   holderVotes: number;
   targetVotes: number;
+  verdict: PotatoVerdict;
+  fastestId: string | null;
+  fastestName: string | null;
+  fastestAvgMs: number;
+  fastestPasses: number;
+  fastestBonus: number;
+  /** Practice round: shown, never banked. */
+  practice: boolean;
 }
 
 // ── Game class ────────────────────────────────────────────────────────────────
@@ -199,7 +260,11 @@ export default class HotPotatoGame extends BaseGame {
   private timerInterval: ReturnType<typeof setInterval> | null = null;
   private roundResolve: (() => void) | null = null;
 
-  /** Accumulated scores for the current round, applied in scoreRound(). */
+  /**
+   * The round's score changes. Applied as the result is broadcast (scored
+   * rounds only), so `state.players[*].score` already matches the verdict on
+   * screen; `scoreRound` applies anything left over.
+   */
   private pendingScores: Map<string, number> = new Map();
 
   /** Extra timers tracked for cleanup. */
@@ -260,7 +325,7 @@ export default class HotPotatoGame extends BaseGame {
       this.isPracticeRoundNow() ? "practice" : "scored"
     }`;
 
-    // ── 1. Calculate the hidden fuse for this round (G07-3) ────────────────
+    // ── 1. Calculate the hidden fuse and its heat steps (G07-3) ────────────
     const timerMs = this._fuseMs(roundNum, seededRng(stringSeed(`${seedKey}:fuse`)));
 
     // ── 2. Pick the potato device (random player's phone) ──────────────────
@@ -281,20 +346,27 @@ export default class HotPotatoGame extends BaseGame {
       previousHolderId: "",
       lastPassAt: 0,
       passCounts: new Map(),
+      handoffs: [],
+      heatAt: this._heatTimes(now, timerMs, seededRng(stringSeed(`${seedKey}:heat`))),
+      heat: 0,
       votes: new Map(),
       votingOpen: false,
+      juryCount: 0,
+      deviceReclaimed: false,
       roundNum,
       seedKey,
     };
 
     // ── 3. Notify all clients about the round starting ─────────────────────
-    // Tell everyone which phone is the potato (never the fuse length).
+    // Tell everyone which phone is the potato and who it's heading to (never
+    // the fuse length).
     this.broadcast("potato_round_start", {
       potatoDeviceId: potatoPlayer.id,
       potatoDeviceName: potatoPlayer.name,
     });
+    this.broadcast("potato_target", this._targetPayload(this.round));
 
-    // Tell the potato device who to pass to
+    // Tell the potato device who to pass to (with the pass token it accepts)
     this.send(potatoPlayer.id, "potato_show_target", {
       targetId: firstTarget.id,
       targetName: firstTarget.name,
@@ -308,28 +380,25 @@ export default class HotPotatoGame extends BaseGame {
     await new Promise<void>((resolve) => {
       this.roundResolve = resolve;
     });
+    if (!this.round || this.isCancelled()) return;
 
-    // ── 6. Voting phase ────────────────────────────────────────────────────
-    if (this.round) {
-      await this._runVotingPhase();
-    }
+    // ── 6. Hold the BOOM on screen before anyone has to vote ───────────────
+    await this.delay(EXPLOSION_REVEAL_MS);
+    if (!this.round || this.isCancelled()) return;
 
-    // ── 7. Results ─────────────────────────────────────────────────────────
-    if (this.round) {
-      this._computeAndBroadcastResults();
-    }
+    // ── 7. Voting phase (skipped when nobody neutral can vote) ─────────────
+    await this._runVotingPhase();
+    if (!this.round || this.isCancelled()) return;
+
+    // ── 8. Results ─────────────────────────────────────────────────────────
+    this._computeAndBroadcastResults();
 
     await this.delay(RESULTS_DISPLAY_MS);
   }
 
   protected override scoreRound(_round: number): void {
-    for (const [playerId, points] of this.pendingScores.entries()) {
-      const player = this.room.state.players.get(playerId);
-      if (player) {
-        player.score += points;
-      }
-    }
-    this.pendingScores.clear();
+    // Normally already applied with the result (see `_computeAndBroadcastResults`).
+    this._applyPendingScores();
   }
 
   override handleInput(client: Client, data: unknown): void {
@@ -342,6 +411,9 @@ export default class HotPotatoGame extends BaseGame {
         break;
       case "potato_not_me":
         this._handleDispute(client);
+        break;
+      case "potato_reclaim":
+        this._handleReclaim(client);
         break;
       case "potato_vote":
         if (typeof input.targetId === "string") this._handleVote(client, input.targetId);
@@ -376,7 +448,9 @@ export default class HotPotatoGame extends BaseGame {
     const result = this.lastResultPayload;
     if (result) {
       if (result.loserId === oldId) result.loserId = newId;
-      if (result.passLeaderId === oldId) result.passLeaderId = newId;
+      if (result.fastestId === oldId) result.fastestId = newId;
+      if (result.holderId === oldId) result.holderId = newId;
+      if (result.targetId === oldId) result.targetId = newId;
       if (oldId in result.scores) {
         result.scores[newId] = result.scores[oldId];
         delete result.scores[oldId];
@@ -395,6 +469,9 @@ export default class HotPotatoGame extends BaseGame {
       const count = rd.passCounts.get(oldId) ?? 0;
       rd.passCounts.delete(oldId);
       rd.passCounts.set(newId, (rd.passCounts.get(newId) ?? 0) + count);
+    }
+    for (const sample of rd.handoffs ?? []) {
+      if (sample.giverId === oldId) sample.giverId = newId;
     }
 
     if (rd.votes.has(oldId)) {
@@ -439,8 +516,8 @@ export default class HotPotatoGame extends BaseGame {
   override sendRoundStateSync(client: Client): void {
     // Works for phones AND displays (GX-02): every payload below is the same
     // shared broadcast the TV listens for; the only private extras (the
-    // potato phone's target, a voter's confirmation) are keyed by sessionId
-    // and so never reach a display.
+    // potato phone's pass token, a voter's confirmation) are keyed by
+    // sessionId and so never reach a display.
     if (this.skipReason) {
       client.send("round_skipped", { reason: this.skipReason });
       return;
@@ -458,6 +535,8 @@ export default class HotPotatoGame extends BaseGame {
       if (rd.passCount > 0) {
         client.send("potato_accepted", this._acceptedPayload(rd));
       }
+      client.send("potato_target", this._targetPayload(rd));
+      if (rd.heat > 0) client.send("potato_heat", { level: rd.heat });
       if (client.sessionId === rd.potatoDeviceId) {
         const target = this.room.state.players.get(rd.targetId);
         client.send("potato_show_target", {
@@ -471,10 +550,8 @@ export default class HotPotatoGame extends BaseGame {
 
     if (rd.votingOpen) {
       client.send("potato_vote_start", this._voteStartPayload(Math.max(0, this.votingEndsAt - Date.now())));
-      client.send("potato_vote_update", {
-        votesIn: this._votesInCount(),
-        totalVoters: this._waitBlockingVoterIds().length,
-      });
+      client.send("potato_vote_update", this._voteUpdatePayload());
+      if (client.sessionId === rd.potatoDeviceId && rd.deviceReclaimed) client.send("potato_reclaimed", {});
       if (rd.votes.has(client.sessionId)) client.send("potato_vote_confirmed", {});
       return;
     }
@@ -485,7 +562,7 @@ export default class HotPotatoGame extends BaseGame {
       return;
     }
 
-    // Exploded, voting not open yet.
+    // Exploded, voting not open yet (the BOOM hold).
     client.send("potato_exploded", this._explodedPayload());
   }
 
@@ -512,7 +589,8 @@ export default class HotPotatoGame extends BaseGame {
     if (client.sessionId !== rd.potatoDeviceId) return;
 
     if (passNumber !== undefined && passNumber !== rd.passCount) return;
-    if (Date.now() - rd.targetShownAt < MIN_PASS_INTERVAL_MS) return;
+    const now = Date.now();
+    if (now - rd.targetShownAt < MIN_PASS_INTERVAL_MS) return;
 
     // Don't record a pass when fewer than 2 connected players remain —
     // previously the pass was recorded and the holder advanced *before* this
@@ -526,17 +604,17 @@ export default class HotPotatoGame extends BaseGame {
     const acceptor = this.room.state.players.get(rd.targetId);
     if (!acceptor || !this.isPlayerActive(acceptor)) return;
 
-    // Record the pass
+    // Record the pass, timed from when this name was shown, for the passer.
     rd.passCount++;
+    rd.handoffs.push({ giverId: rd.holderId, ms: now - rd.targetShownAt });
 
-    // Track pass count for the acceptor (target)
     const count = (rd.passCounts.get(rd.targetId) ?? 0) + 1;
     rd.passCounts.set(rd.targetId, count);
 
     // The previous target is now the holder
     const previousTarget = rd.targetId;
     rd.previousHolderId = rd.holderId;
-    rd.lastPassAt = Date.now();
+    rd.lastPassAt = now;
     rd.holderId = previousTarget;
     rd.lastAcceptorName = acceptor.name;
 
@@ -549,11 +627,24 @@ export default class HotPotatoGame extends BaseGame {
   }
 
   private _acceptedPayload(rd: RoundData) {
+    const last = rd.handoffs[rd.handoffs.length - 1];
     return {
       acceptorId: rd.holderId,
       acceptorName: rd.lastAcceptorName,
+      giverId: last?.giverId ?? "",
       passNumber: rd.passCount,
       disputeMs: rd.lastPassAt ? Math.max(0, rd.lastPassAt + DISPUTE_WINDOW_MS - Date.now()) : 0,
+      handoffMs: last?.ms ?? 0,
+    };
+  }
+
+  private _targetPayload(rd: RoundData) {
+    return {
+      holderId: rd.holderId,
+      holderName: this.room.state.players.get(rd.holderId)?.name ?? "Unknown",
+      targetId: rd.targetId,
+      targetName: this.room.state.players.get(rd.targetId)?.name ?? "Unknown",
+      passNumber: rd.passCount,
     };
   }
 
@@ -574,6 +665,7 @@ export default class HotPotatoGame extends BaseGame {
     if (!previous || !disputer) return;
 
     rd.passCount--;
+    rd.handoffs.pop(); // the undone pass doesn't count toward fastest hands
     const count = (rd.passCounts.get(disputer.id) ?? 0) - 1;
     if (count > 0) rd.passCounts.set(disputer.id, count);
     else rd.passCounts.delete(disputer.id);
@@ -585,10 +677,13 @@ export default class HotPotatoGame extends BaseGame {
     rd.targetShownAt = Date.now();
 
     this.broadcast("potato_pass_disputed", {
+      disputerId: disputer.id,
       disputerName: disputer.name,
+      holderId: previous.id,
       holderName: previous.name,
       passNumber: rd.passCount,
     });
+    this.broadcast("potato_target", this._targetPayload(rd));
     this.send(rd.potatoDeviceId, "potato_show_target", {
       targetId: disputer.id,
       targetName: disputer.name,
@@ -612,7 +707,9 @@ export default class HotPotatoGame extends BaseGame {
     rd.targetId = newTarget.id;
     rd.targetShownAt = Date.now();
 
-    // Show the new target on the potato device
+    // Show the new target on the TV and every phone…
+    this.broadcast("potato_target", this._targetPayload(rd));
+    // …and on the potato device, with the pass token its Accept sends back.
     this.send(rd.potatoDeviceId, "potato_show_target", {
       targetId: newTarget.id,
       targetName: newTarget.name,
@@ -621,7 +718,21 @@ export default class HotPotatoGame extends BaseGame {
   }
 
   /**
-   * During voting, a player votes from their OWN phone for who should
+   * The potato phone's owner has it back (a hold-to-confirm "I'm <owner>" on
+   * that phone). Until then the potato phone can't vote: at the boom it is in
+   * an accused player's hand.
+   */
+  private _handleReclaim(client: Client): void {
+    const rd = this.round;
+    if (!rd || !rd.votingOpen || rd.deviceReclaimed) return;
+    if (client.sessionId !== rd.potatoDeviceId) return;
+    if (client.sessionId === rd.holderId || client.sessionId === rd.targetId) return;
+    rd.deviceReclaimed = true;
+    this.send(client.sessionId, "potato_reclaimed", {});
+  }
+
+  /**
+   * During voting, a bystander votes from their OWN phone for who should
    * lose points: the holder or the intended receiver.
    */
   private _handleVote(client: Client, targetId: string): void {
@@ -636,15 +747,17 @@ export default class HotPotatoGame extends BaseGame {
     // Target must be either the holder or the target at time of explosion
     if (targetId !== rd.holderId && targetId !== rd.targetId) return;
 
+    // Fair vote: the accused don't judge themselves, the potato phone only
+    // votes once its owner has it back, and only players (not displays) vote.
+    if (voterId === rd.holderId || voterId === rd.targetId) return;
+    if (voterId === rd.potatoDeviceId && !rd.deviceReclaimed) return;
+    const voter = this.room.state.players.get(voterId);
+    if (!voter || !this.isPlayerActive(voter)) return;
+
     rd.votes.set(voterId, targetId);
 
     this.send(voterId, "potato_vote_confirmed", {});
-
-    const totalVoters = this._waitBlockingVoterIds().length;
-    this.broadcast("potato_vote_update", {
-      votesIn: this._votesInCount(),
-      totalVoters,
-    });
+    this.broadcast("potato_vote_update", this._voteUpdatePayload());
   }
 
   // ── Timer ─────────────────────────────────────────────────────────────────
@@ -653,7 +766,7 @@ export default class HotPotatoGame extends BaseGame {
     const rd = this.round;
     if (!rd || rd.exploded) return;
 
-    const timeRemaining = Math.max(0, rd.timerEndsAt - Date.now());
+    const now = Date.now();
 
     // Check for a disconnected potato device
     this._checkHolderDisconnect();
@@ -663,7 +776,13 @@ export default class HotPotatoGame extends BaseGame {
     const target = this.room.state.players.get(rd.targetId);
     if (!target || !this.isPlayerActive(target)) this._retarget([rd.targetId]);
 
-    if (timeRemaining <= 0) {
+    // Heat up a level at a time (never the fuse itself).
+    while (rd.heat < rd.heatAt.length && now >= rd.heatAt[rd.heat]) {
+      rd.heat++;
+      this.broadcast("potato_heat", { level: rd.heat });
+    }
+
+    if (rd.timerEndsAt - now <= 0) {
       this._explode();
     }
   }
@@ -702,12 +821,12 @@ export default class HotPotatoGame extends BaseGame {
     rd.exploded = true;
     this._clearTimerInterval();
 
-    // Tell the potato phone to play the explosion sound
+    // Tell the potato phone to play the explosion (sound + heavy haptics)
     this.send(rd.potatoDeviceId, "potato_play_sound", {});
 
     this.broadcast("potato_exploded", this._explodedPayload());
 
-    // Resolve to move to voting
+    // Resolve to move on to the BOOM hold and the vote
     if (this.roundResolve) {
       this.roundResolve();
       this.roundResolve = null;
@@ -720,15 +839,17 @@ export default class HotPotatoGame extends BaseGame {
     const rd = this.round;
     if (!rd) return;
 
+    // Nobody neutral to judge (2 players, or every bystander offline): no
+    // vote — the holder takes the hit (verdict "no_jury").
+    rd.juryCount = this._waitBlockingVoterIds().length;
+    if (rd.juryCount === 0) return;
+
     rd.votingOpen = true;
     this.votingEndsAt = Date.now() + VOTING_DURATION_MS;
 
     this.broadcast("potato_vote_start", this._voteStartPayload(VOTING_DURATION_MS));
     // Seed the "0 / N voted" progress so the TV shows it before the first vote.
-    this.broadcast("potato_vote_update", {
-      votesIn: this._votesInCount(),
-      totalVoters: this._waitBlockingVoterIds().length,
-    });
+    this.broadcast("potato_vote_update", this._voteUpdatePayload());
 
     await new Promise<void>((resolve) => {
       let timeout: ReturnType<typeof setTimeout> | null = null;
@@ -759,65 +880,43 @@ export default class HotPotatoGame extends BaseGame {
     const scores: Record<string, number> = {};
     const players = this._activePlayers();
 
-    // Tally votes to determine the loser
-    const voteTally = new Map<string, number>();
+    // Tally votes. Only the holder and the target can be blamed.
+    let holderVotes = 0;
+    let targetVotes = 0;
     for (const blameId of rd.votes.values()) {
-      voteTally.set(blameId, (voteTally.get(blameId) ?? 0) + 1);
+      if (blameId === rd.holderId) holderVotes++;
+      else if (blameId === rd.targetId) targetVotes++;
     }
 
-    // Determine who got more blame votes
-    let loserId = rd.holderId; // default to holder if no votes
-    let maxVotes = 0;
+    // A majority decides; a tie, no votes or no jury put it on the holder
+    // (they had the potato).
+    const loserId = targetVotes > holderVotes ? rd.targetId : rd.holderId;
+    const verdict: PotatoVerdict =
+      rd.juryCount === 0
+        ? "no_jury"
+        : holderVotes + targetVotes === 0
+          ? "no_votes"
+          : holderVotes === targetVotes
+            ? "tie"
+            : "vote";
 
-    for (const [playerId, count] of voteTally.entries()) {
-      if (count > maxVotes) {
-        maxVotes = count;
-        loserId = playerId;
-      }
-    }
-
-    // If it's a tie, the holder loses (they had the potato)
-    const holderVotes = voteTally.get(rd.holderId) ?? 0;
-    const targetVotes = voteTally.get(rd.targetId) ?? 0;
-    if (holderVotes === targetVotes) {
-      loserId = rd.holderId;
-    }
-
-    // Find the pass leader
-    let passLeaderId = "";
-    let maxPasses = 0;
-    for (const [playerId, count] of rd.passCounts.entries()) {
-      if (count > maxPasses) {
-        maxPasses = count;
-        passLeaderId = playerId;
-      }
-    }
+    const fastest = this._fastestHands(rd, players);
 
     // Score each player
     for (const player of players) {
-      let points = 0;
-
-      if (player.id === loserId) {
-        // Loser gets penalized
-        points = -LOSER_PENALTY;
-      } else {
-        // Survivors get points
-        points = SURVIVAL_POINTS;
-      }
-
-      // Pass leader bonus
-      if (passLeaderId && player.id === passLeaderId && maxPasses > 0) {
-        points += PASS_LEADER_BONUS;
-      }
-
+      let points = player.id === loserId ? -LOSER_PENALTY : SURVIVAL_POINTS;
+      if (fastest && player.id === fastest.id) points += FASTEST_HANDS_BONUS;
       scores[player.id] = points;
     }
 
-    // Store for scoreRound()
     this.pendingScores.clear();
     for (const [id, pts] of Object.entries(scores)) {
       this.pendingScores.set(id, pts);
     }
+    // Bank the round now (scored rounds only), so the standings everyone sees
+    // next to this verdict already include it.
+    const practice = this.isPracticeRoundNow();
+    if (!practice) this._applyPendingScores();
 
     const loser = this.room.state.players.get(loserId);
 
@@ -825,19 +924,61 @@ export default class HotPotatoGame extends BaseGame {
       loserId,
       loserName: loser?.name ?? "Unknown",
       loserPenalty: LOSER_PENALTY,
+      survivalPoints: SURVIVAL_POINTS,
       scores,
       passCount: rd.passCount,
-      passLeaderId: passLeaderId || null,
-      passLeaderName: passLeaderId
-        ? (this.room.state.players.get(passLeaderId)?.name ?? "Unknown")
-        : null,
-      passLeaderCount: maxPasses,
+      holderId: rd.holderId,
+      targetId: rd.targetId,
       holderVotes,
       targetVotes,
+      verdict,
+      fastestId: fastest?.id ?? null,
+      fastestName: fastest ? (this.room.state.players.get(fastest.id)?.name ?? "Unknown") : null,
+      fastestAvgMs: fastest ? Math.round(fastest.avgMs) : 0,
+      fastestPasses: fastest?.passes ?? 0,
+      fastestBonus: FASTEST_HANDS_BONUS,
+      practice,
     };
     // Cache so sendRoundStateSync can replay it to a mid-results reconnect.
     this.lastResultPayload = resultPayload;
     this.broadcast("potato_result", resultPayload);
+  }
+
+  /**
+   * The player whose passes this round had the lowest average hand-off time
+   * (ties: more passes, then whoever passed first). Null with no passes.
+   */
+  private _fastestHands(
+    rd: RoundData,
+    players: PlayerState[],
+  ): { id: string; avgMs: number; passes: number } | null {
+    const activeIds = new Set(players.map((p) => p.id));
+    const totals = new Map<string, { sum: number; n: number }>();
+    for (const { giverId, ms } of rd.handoffs) {
+      if (!activeIds.has(giverId)) continue;
+      const t = totals.get(giverId) ?? { sum: 0, n: 0 };
+      t.sum += ms;
+      t.n += 1;
+      totals.set(giverId, t);
+    }
+    let best: { id: string; avgMs: number; passes: number } | null = null;
+    for (const [id, { sum, n }] of totals) {
+      const avgMs = sum / n;
+      if (!best || avgMs < best.avgMs || (avgMs === best.avgMs && n > best.passes)) {
+        best = { id, avgMs, passes: n };
+      }
+    }
+    return best;
+  }
+
+  private _applyPendingScores(): void {
+    for (const [playerId, points] of this.pendingScores.entries()) {
+      const player = this.room.state.players.get(playerId);
+      if (player) {
+        player.score += points;
+      }
+    }
+    this.pendingScores.clear();
   }
 
   // ── Payloads ──────────────────────────────────────────────────────────────
@@ -850,6 +991,8 @@ export default class HotPotatoGame extends BaseGame {
       targetId: rd.targetId,
       targetName: this.room.state.players.get(rd.targetId)?.name ?? "Unknown",
       passCount: rd.passCount,
+      // Whether a vote will follow the BOOM hold (false with nobody neutral left to judge).
+      juryExpected: this._waitBlockingVoterIds().length > 0,
     };
   }
 
@@ -860,9 +1003,18 @@ export default class HotPotatoGame extends BaseGame {
       holderName: this.room.state.players.get(rd.holderId)?.name ?? "Unknown",
       targetId: rd.targetId,
       targetName: this.room.state.players.get(rd.targetId)?.name ?? "Unknown",
+      potatoDeviceId: rd.potatoDeviceId,
+      potatoDeviceName: this.room.state.players.get(rd.potatoDeviceId)?.name ?? "Unknown",
+      voterIds: this._waitBlockingVoterIds(),
       durationMs,
       serverTimestamp: Date.now(),
     };
+  }
+
+  private _voteUpdatePayload() {
+    const eligible = this._waitBlockingVoterIds();
+    const votedIds = eligible.filter((id) => this.round?.votes.has(id));
+    return { votesIn: votedIds.length, totalVoters: eligible.length, votedIds };
   }
 
   // ── Utilities ─────────────────────────────────────────────────────────────
@@ -872,6 +1024,11 @@ export default class HotPotatoGame extends BaseGame {
     const base = Math.max(MIN_TIMER_MS, BASE_TIMER_MS - (roundNum - 1) * TIMER_DECREMENT_MS);
     const factor = FUSE_JITTER_MIN + rng() * (FUSE_JITTER_MAX - FUSE_JITTER_MIN);
     return Math.max(MIN_TIMER_MS, Math.round(base * factor));
+  }
+
+  /** Epoch ms at which heat levels 1–3 start for a fuse lit at `start`. */
+  private _heatTimes(start: number, fuseMs: number, rng: () => number): number[] {
+    return HEAT_STEPS.map(([at, jitter]) => start + Math.round(fuseMs * (at + (rng() * 2 - 1) * jitter)));
   }
 
   private _activePlayers() {
@@ -910,13 +1067,21 @@ export default class HotPotatoGame extends BaseGame {
     this._extraTimers.push(timer);
   }
 
+  /**
+   * The jury: connected bystanders. The holder and the target are on trial
+   * and don't vote. M36: only CONNECTED players count — a disconnected
+   * player can never vote, so the "X/Y voted" tally used to stall.
+   */
   private _waitBlockingVoterIds(): string[] {
-    // M36: only CONNECTED players are eligible voters. `getWaitBlockingPlayers`
-    // includes disconnected-but-not-dropped players (within the reconnect
-    // grace window), which made the "X/Y voted" tally stall — a disconnected
-    // player can never vote, so Y never reached X.
+    const rd = this.round;
     return [...this.room.state.players.values()]
-      .filter((player) => this.isPlayerActive(player) && player.isConnected)
+      .filter(
+        (player) =>
+          this.isPlayerActive(player) &&
+          player.isConnected &&
+          player.id !== rd?.holderId &&
+          player.id !== rd?.targetId,
+      )
       .map((player) => player.id);
   }
 

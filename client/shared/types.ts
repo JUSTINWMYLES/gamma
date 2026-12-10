@@ -60,6 +60,10 @@ export interface DontGetCaughtPlayerFields {
   isDetected: boolean;
   detectionMeter: number;
   timesCaught: number;
+  /** Stable map colour (index into the DGC 12-colour palette), assigned by join order. */
+  colorIndex: number;
+  /** Coins picked up this round (+10 each). */
+  coins: number;
 }
 
 export interface PlayerState {
@@ -231,6 +235,8 @@ export interface GameMeta {
   tags: string[];
   /** Estimated play time per round/session in minutes. */
   estimatedMinutes: number;
+  /** The game's own round cap when it is below the lobby's 10 (mirrors the server's `static maxRounds`). */
+  maxRounds?: number;
   /** Viewer music track used by the shared viewer music system during game phases. Empty = no music override. */
   musicTrack: string;
 }
@@ -239,25 +245,25 @@ export const GAME_REGISTRY: GameMeta[] = [
   {
     id: "registry-03-tap-speed",
     label: "Tap Speed",
-    description: "Tap as fast as you can in a 1v1 bracket! Random timer between 5–20 seconds.",
-    detailDescription: "Players face off in a single-elimination bracket. Each match starts a random countdown (5–20 seconds) and both players tap their screen as fast as possible. Highest tap count wins the match and advances. The bracket continues until a champion is crowned. Great for quick warm-up rounds or tournament-style play.",
+    description: "Tap as fast as you can in a knockout bracket! Every heat races at once on a surprise 5–20 second timer.",
+    detailDescription: "Everyone is drawn into a knockout bracket. All the heats in a round play at the same time: most are 1v1, and a 3-player heat sends its top 2 through. When GO! flashes, tap as fast as you can until the surprise 5–20 second timer runs out. Most taps goes through. Knocked-out players cheer on the rest live on their phones until a champion is crowned. Points come from heat wins and tap speed.",
     activityLevel: "none",
     requiresSameRoom: false,
     requiresTV: false,
     minPlayers: 2,
     maxPlayers: 16,
     tags: ["competitive", "bracket", "speed"],
-    estimatedMinutes: 5,
+    estimatedMinutes: 3,
     musicTrack: "pinball_spring_160",
   },
   {
     id: "registry-04-escape-maze",
     label: "Escape Maze",
-    description: "Navigate a random maze solo or shake your phone in a team of four!",
-    detailDescription: "A procedurally generated maze appears on the TV. Tap the edges of your phone screen to move — up, down, left, or right — and race to the exit before time runs out. In team mode, four players each control a different direction by shaking their phone — coordination is key! Mazes get more complex each round.",
+    description: "Race through a maze on the TV solo, or shake your phone in a team of four!",
+    detailDescription: "A fresh maze appears on the TV, and it gets bigger every round. Your phone shows your runner's colour and a close-up map around you: tap or hold the edges to move, and race to the exit before time runs out. Still stuck at the buzzer? The closer you got, the more you score. In team mode, four players with motion on each push one direction by shaking their phone, so coordination is key!",
     activityLevel: "some",
     requiresSameRoom: false,
-    requiresTV: false,
+    requiresTV: true,
     minPlayers: 1,
     maxPlayers: 16,
     tags: ["puzzle", "maze", "team"],
@@ -268,7 +274,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     id: "registry-06-sound-replication",
     label: "Sound Replication",
     description: "Listen to a sound, then try to replicate it. Closest match wins!",
-    detailDescription: "A target sound plays for everyone to hear. Each player then records their best imitation using their phone's microphone. The system compares amplitude and waveform patterns to score accuracy. Players can see a visual comparison of their recording versus the target. Multiple rounds with increasingly tricky sounds.",
+    detailDescription: "Each round a new sound plays: a clap, a shout, a whoosh, a whip crack. Players with the mic on take turns copying it into their phone, watching a live level meter, and can listen back before submitting. Takes are scored on how their loudness rises and falls compared with the real sound; the TV plays every take back and reveals the scores, worst to best. The sounds get trickier each round.",
     activityLevel: "none",
     requiresSameRoom: true,
     requiresTV: false,
@@ -281,8 +287,8 @@ export const GAME_REGISTRY: GameMeta[] = [
   {
     id: "registry-07-hot-potato",
     label: "Hot Potato",
-    description: "Pass the phone before the timer runs out! Don't get caught holding the potato!",
-    detailDescription: "One phone becomes the 'hot potato' for the entire round. The screen shows who to physically pass the phone to next. The receiver presses a button to confirm they have it, then the next target appears. When the hidden timer expires, whoever is holding the potato loses points. A voting round determines if anyone was unfairly slow to accept.",
+    description: "Pass the phone before the hidden fuse blows! Don't get caught holding the potato!",
+    detailDescription: "One phone becomes the 'hot potato' for the round. It shows who to physically hand it to (so does the TV); the receiver taps to confirm and the next name appears. The fuse is hidden, but the potato heats up as it burns. When it blows, everyone except the two accused votes on their own phone: was it the holder's fault or the receiver's? Most votes loses 50 (a tie burns the holder), everyone else gets 50, and the fastest hands earn +25.",
     activityLevel: "some",
     requiresSameRoom: true,
     requiresTV: false,
@@ -295,22 +301,22 @@ export const GAME_REGISTRY: GameMeta[] = [
   {
     id: "registry-14-dont-get-caught",
     label: "Don't Get Caught",
-    description: "Avoid supernatural guards on a procedural map. Three strikes and you're out.",
-    detailDescription: "Players navigate a top-down procedurally generated map, avoiding AI guards with vision cones. Stay hidden behind walls and time your movements to survive until the timer runs out — there's no exit to reach. Guards wander the map, chase detected players, and adapt their speed round to round. Getting caught fills your detection meter — three strikes and you're out.",
+    description: "Sneak past torch-carrying guards on the TV map and grab coins. Three catches and you sit out the round.",
+    detailDescription: "A top-down night heist on the TV. Steer your coloured dot with a joystick or by tilting your phone while guards sweep the yard with torches. Stay in a beam too long and a guard gives chase — break line of sight to lose them. Coins (+10) sit where the guards walk. Points for every second you last and a bonus for a clean escape; three catches and you're out for the rest of the round.",
     activityLevel: "none",
     requiresSameRoom: false,
-    requiresTV: false,
+    requiresTV: true,
     minPlayers: 1,
     maxPlayers: 12,
     tags: ["stealth", "strategy"],
-    estimatedMinutes: 12,
+    estimatedMinutes: 5,
     musicTrack: "le_grand_chase",
   },
   {
     id: "registry-17-fire-match-blow-shake",
     label: "Camp Fire",
     description: "Strike a match, blow to grow the flame, shake to fan it, then tap to extinguish!",
-    detailDescription: "A multi-stage physical game using your phone's sensors. First, swipe to strike a match. Then blow into the microphone to grow the flame. Shake your phone to fan the campfire to full blaze. Finally, tap rapidly to extinguish it. Fastest overall time wins. Uses accelerometer and microphone for an immersive experience.",
+    detailDescription: "A race through four stages on your own fire. Swipe across the striker to light the match, blow on your phone's mic to grow the flame, shake your phone to fan it to full blaze, then tap fast to douse it. First fire out wins. No mic or motion? Every stage can also be played by tapping (slower).",
     activityLevel: "some",
     requiresSameRoom: false,
     requiresTV: false,
@@ -323,8 +329,8 @@ export const GAME_REGISTRY: GameMeta[] = [
   {
     id: "registry-19-shave-the-yak",
     label: "Shave The Yak",
-    description: "Swipe to shave a cartoon yak before time runs out. Miss and the yak moves!",
-    detailDescription: "A cartoon yak covered in shaggy fur appears on your screen. Swipe in the right direction to shave off patches of fur before the timer expires. But the yak fidgets! Miss a swipe and the yak shifts position, costing you precious time. Precision and speed matter — highest percentage shaved wins.",
+    description: "Swipe to shave a cartoon yak before time runs out. Slip off and the yak gets shoved!",
+    detailDescription: "A shaggy 3D yak appears on your phone. Swipe across its fur to shave it off, and drag the grass to turn it around. Slip off the yak mid-swipe and it gets shoved aside and your combo resets. The most fur shaved before the timer runs out wins — shave 90% for an S rank.",
     activityLevel: "none",
     requiresSameRoom: false,
     requiresTV: false,
@@ -337,8 +343,8 @@ export const GAME_REGISTRY: GameMeta[] = [
   {
     id: "registry-20-odd-one-out",
     label: "Odd One Out",
-    description: "One player has a secret action. Observe, deduce, and vote — who's the odd one?",
-    detailDescription: "Everyone receives the same secret instruction on their phone — except one player, who gets a different one. Players perform their actions in the same room, trying to blend in. After the performance phase, everyone discusses and votes on who they think had the odd instruction. The odd one scores if they avoid detection; others score if they identify them correctly.",
+    description: "Everyone gets a secret action — the odd one gets a slightly different one. Watch, deduce, and vote!",
+    detailDescription: "Every phone deals a secret card: most players share one action (\"Touch your nose\"), the odd one out gets a related one (\"Touch your ear\"). In three 10-second windows everyone does their action once while watching the room. Voting opens after the first window — spot the odd one first for a speed bonus. The odd one scores for every player they fool, so blend in!",
     activityLevel: "none",
     requiresSameRoom: true,
     requiresTV: false,
@@ -352,21 +358,21 @@ export const GAME_REGISTRY: GameMeta[] = [
     id: "registry-25-lowball-marketplace",
     label: "Lowball Marketplace",
     description: "Bid on ridiculous items in a fake marketplace. Go low... but not TOO low!",
-    detailDescription: "Browse absurd marketplace listings — from haunted toasters to slightly cursed bicycles. Each item has a hidden reserve price. Place the lowest bid you think the seller will still accept. Too high and you overpay, too low and the seller rejects your offer entirely. In 'funny messages' mode, write creative lowball responses instead of bidding. Results review shows every listing and response for maximum laughs.",
+    detailDescription: "Browse absurd marketplace listings — from haunted toasters to slightly cursed bicycles. Each item has a hidden minimum price: offer the lowest amount you think the seller will still accept. The three cheapest accepted offers earn bonuses; anything under the minimum is rejected. In Funny Messages mode, pick a listing and write the seller your funniest lowball message instead — messages are read out anonymously and everyone votes for the best.",
     activityLevel: "none",
     requiresSameRoom: false,
     requiresTV: false,
     minPlayers: 2,
     maxPlayers: 12,
     tags: ["bidding", "strategy", "funny"],
-    estimatedMinutes: 10,
+    estimatedMinutes: 7,
     musicTrack: "zazie",
   },
   {
     id: "registry-40-paint-match",
     label: "Paint Match",
     description: "Mix primary colors on your phone to match a mystery target color on the TV!",
-    detailDescription: "The server generates a random target color displayed on the TV. Each player's phone shows a color-mixing canvas with five virtual paint buckets: red, yellow, blue, white, and black. Adjust the amounts to blend a custom color in real time. Submit your mix when ready — the server computes perceptual color distance (CIE deltaE) to rank players from closest to farthest. Supports bracket matchmaking for tournament play.",
+    detailDescription: "A mystery color appears on the TV. Each phone has five paints — red, yellow, blue, white and black — that mix like real paint: yellow and blue make green, red and yellow make orange. Blend your color, lock it in before time runs out, and score your % match. The closest color wins the round and takes the crown on the TV.",
     activityLevel: "none",
     requiresSameRoom: false,
     requiresTV: true,
@@ -379,22 +385,22 @@ export const GAME_REGISTRY: GameMeta[] = [
   {
     id: "registry-10-grid-tap-colors",
     label: "Grid Tap Colors",
-    description: "Phones form a grid — race through a lit tap sequence, head-to-head in bigger rooms!",
-    detailDescription: "Lay phones out in a grid formation. Players race to tap a lit phone before the next one lights. With 8+ players, groups of two (or four in a full 16-player room) compete at the same time on their own phones. Scores are awarded for the fastest overall completion, fastest average press time, and fastest individual press.",
+    description: "Phones form a grid on the floor — race to tap each one as it lights up, head-to-head in bigger rooms!",
+    detailDescription: "Lay every phone face-up on the floor to form a grid. On your turn, one phone at a time lights up — tap it and the next one lights. 10 taps, as fast as you can. With 8+ players, two racers (four in a full 16-player room) go at once, each tapping only the phones glowing their colour. Finishing places score points, plus +50 bonuses for the fastest run, best average press and quickest single press.",
     activityLevel: "some",
     requiresSameRoom: true,
     requiresTV: true,
     minPlayers: 2,
     maxPlayers: 16,
-    tags: ["physical", "speed", "memory", "competitive"],
+    tags: ["physical", "speed", "competitive"],
     estimatedMinutes: 8,
     musicTrack: "ouroboros",
   },
   {
     id: "registry-27-word-build",
     label: "Word Build",
-    description: "Teams race to arrange phones showing letter fragments to spell a hidden word!",
-    detailDescription: "Players are split into two teams. Each phone displays 1–2 consecutive letters of a hidden word. Teams must physically arrange their phones in the correct order to spell the word within 60 seconds. One random phone per team has a 'Done' button to lock in the team's answer. The fastest correct team wins the round. Words are 5–10 letters long, and all valid arrangements are shown at the end.",
+    description: "Teams race to line up their phones — each shows a piece of a secret word — then judge each other's spelling!",
+    detailDescription: "Two teams, drawn fresh every round. Each phone shows 1–2 letters of a hidden 5–10 letter word, but not where they go — lay the phones side by side and swap places until the word reads left to right before the time limit runs out. One phone holds the Done button, but anyone on the team can lock it in. Then the word is revealed and each team walks over to judge the other's phones: the first team with a correct word scores 100, a correct second team 50.",
     activityLevel: "some",
     requiresSameRoom: true,
     requiresTV: false,
@@ -408,25 +414,27 @@ export const GAME_REGISTRY: GameMeta[] = [
   {
     id: "registry-28-wanted-ad",
     label: "Wanted Ad",
-    description: "Fill in a dusty western wanted poster for another player, then vote for the best one!",
-    detailDescription: "Each round, the lobby is shuffled and every player is secretly assigned another player as their outlaw target. Phones show an old-west poster template with missing fields for the wanted condition, bounty, and reason. Players fill in as many or as few fields as they like, using the target player's icon as the portrait. The completed posters are displayed one by one for ten seconds each, then everyone votes for their favourite creation.",
+    description: "Invent an outlaw, write a wanted poster for someone else's, then vote for the funniest bounty!",
+    detailDescription: "In the first round everyone invents an outlaw: a name, a hand-drawn portrait and a short description. Every round the outlaws are dealt out again, so you always write the wanted poster for somebody else's outlaw — the condition, the bounty and the reason the town is after them. The finished posters go up on the wanted wall one at a time for ten seconds each, with no names on them, and then everyone votes for their favourite. The winning poster's writer scores, and so does whoever invented the outlaw.",
     activityLevel: "none",
     requiresSameRoom: false,
     requiresTV: false,
     minPlayers: 2,
     maxPlayers: 12,
     tags: ["creative", "voting", "party", "western"],
-    estimatedMinutes: 8,
+    // Default 3 rounds: ~4 min for round 1 (outlaws + posters), ~3 min after.
+    estimatedMinutes: 12,
+    maxRounds: 6,
     musicTrack: "hyperfun",
   },
   {
     id: "registry-26-audio-overlay",
     label: "Audio Overlay",
-    description: "Pick a GIF, record audio over someone else's pick, then vote for the best combo!",
-    detailDescription: "A random player picks a sound category (animals, evil laughs, vehicles, yells, etc.). Everyone else selects a GIF that matches the category. GIFs get shuffled and reassigned — you record audio over someone else's GIF pick. All combinations are played back and everyone votes for the funniest pairing. Pure creative chaos.",
+    description: "Pick a clip, dub it in secret, then vote for the funniest dub on the big screen!",
+    detailDescription: "A random player picks a category (evil laughs, animals, vehicles, yells, dance, sports). Everyone picks a GIF or a built-in stock clip, and the picks get shuffled. One by one, each player steps away and holds to record a dub over their clip while everyone else covers their ears. The TV plays every dub in sync with its clip, replays them all, and everyone votes by number for the funniest. Needs a TV and phone microphones.",
     activityLevel: "none",
     requiresSameRoom: true,
-    requiresTV: false,
+    requiresTV: true,
     minPlayers: 2,
     maxPlayers: 12,
     tags: ["audio", "creative", "voting"],
@@ -436,22 +444,22 @@ export const GAME_REGISTRY: GameMeta[] = [
   {
     id: "registry-43-medical-story",
     label: "Medical Story",
-    description: "Assign hospital roles and invent the funniest complaint, diagnosis, procedure, and catchphrase!",
-    detailDescription: "A patient arrives by ambulance and everyone votes to assign roles: patient, doctor, and nurse. Then work through four creative rounds — describe the patient's complaint, invent a hilariously made-up diagnosis with optional ridiculous tests, devise an emergency procedure, and finish the doctor's open-ended brag. After each phase, vote for the funniest entry, with some roles getting double voting power in their specialty phase.",
+    description: "Cast a patient, doctor and nurse, then write their ER story one part at a time. Each part's winner becomes canon!",
+    detailDescription: "A patient arrives by ambulance and everyone votes on the cast: patient, doctor and nurse. Each role's vote counts double in one part. Then write the story together in four parts: what hurts and where, the diagnosis (with optional ridiculous tests), the emergency procedure and the doctor's brag. After each part, everyone votes blind for the best entry, and the winner becomes part of the story, so the next prompt builds on it. At the end, the whole story is read back from the patient's chart.",
     activityLevel: "none",
     requiresSameRoom: false,
     requiresTV: false,
     minPlayers: 3,
     maxPlayers: 12,
     tags: ["creative", "voting", "party", "funny"],
-    estimatedMinutes: 10,
+    estimatedMinutes: 15,
     musicTrack: "",
   },
   {
     id: "registry-44-western-standoff",
     label: "Western Standoff",
     description: "Back-to-back duelists turn, aim, and tap first in a western quick-draw bracket.",
-    detailDescription: "Two players at a time face off in a same-room western duel. After a short match preview, both players calibrate while standing back-to-back, take three paces apart, then wait for the draw signal. The server only accepts shots after the signal and only when the phone has fully turned and is held in a sideways aiming pose. First valid shot wins and advances through the single-elimination bracket.",
+    detailDescription: "Two players at a time face off in a same-room western duel. After a short match preview, both players lock their direction standing back-to-back with the phone held up in front of them, take three paces apart, then hold steady for a draw that comes at a random moment. On DRAW! they turn all the way around and fire; the server only accepts shots after the signal, with the phone raised and turned to face the rival. First valid shot wins and advances through the single-elimination bracket.",
     activityLevel: "some",
     requiresSameRoom: true,
     requiresTV: true,
@@ -465,7 +473,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     id: "registry-45-news-broadcast",
     label: "News Broadcast",
     description: "Write a headline, produce someone else's story, and air a ridiculous TV news segment.",
-    detailDescription: "Everyone writes one fake headline, then gets somebody else's headline to turn into a full absurd broadcast. On your phone, choose media, write a short caption script, and pick an anchor voice. The TV presents each finished segment visually in captions-only mode for now, then the room votes for the best newscast.",
+    detailDescription: "Everyone writes one fake headline, then gets somebody else's headline to turn into a full absurd broadcast. On your phone, write the anchor script, pick a visual (a GIF or one of the studio's stock clips) and draw your station logo. The TV airs each segment from the anchor desk with your sticker as the anchor, reading the headline and script aloud when the voice service is running or as live captions otherwise, then the room votes for the best newscast.",
     activityLevel: "none",
     requiresSameRoom: true,
     requiresTV: true,
@@ -479,7 +487,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     id: "registry-11-tier-ranking",
     label: "S-Tier Ranking",
     description: "One player picks a category, everyone submits an entry, then tier-rank them all!",
-    detailDescription: "A random player picks a category (or types their own). Everyone — including the chooser — submits one unique entry for that category. Then the full list is revealed and each player has 90 seconds to assign every entry to a tier: S, A, B, C, or D. The consensus tier for each entry is determined by majority vote. Players who predicted the group's verdict earn points — S-tier correct votes score the most!",
+    detailDescription: "Players take turns picking a category (or typing their own). Everyone — including the chooser — submits one unique entry for that category. Then each player tiers every entry S, A, B, C or D before the time limit runs out (90 s by default); anything you place counts even if time runs out. An entry lands in the tier most players picked (it needs 2+ votes, and ties count for every tied tier). Match the room to score — S matches score the most!",
     activityLevel: "none",
     requiresSameRoom: false,
     requiresTV: false,
@@ -525,6 +533,11 @@ export function getGameUnavailableReason(
   }
   if (playerCount > 0 && playerCount > game.maxPlayers) {
     return `Max ${game.maxPlayers} players`;
+  }
+  // Only phones with the microphone on get a turn (Sound Replication).
+  if (game.id === "registry-06-sound-replication" && playerCount > 0) {
+    const micOn = [...state.players.values()].filter((p) => p.isConnected && p.micPermission === "granted").length;
+    if (micOn === 0) return "Turn the mic on in the lobby to play";
   }
   return null;
 }

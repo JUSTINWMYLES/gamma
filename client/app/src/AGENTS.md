@@ -22,8 +22,8 @@ Session persistence: `App.svelte` saves the session (incl. the Colyseus reconnec
 | Sends | `room.send("game_input", {...})` | read-only display |
 
 ## GAME SCREEN ROUTING
-- `screens/player/GameScreen.svelte` — lazy-loads the game component from `games/player/registry.ts` based on `state.selectedGame`; also hosts Don't Get Caught's joystick/tilt input loop
-- `screens/viewer/GameScreen.svelte` — lazy-loads `games/viewer/*TV.svelte` from `games/viewer/registry.ts`; Don't Get Caught renders its canvas inline
+- `screens/player/GameScreen.svelte` — lazy-loads the game component from `games/player/registry.ts` based on `state.selectedGame`; a game with no component gets a neutral "Watch the TV" card
+- `screens/viewer/GameScreen.svelte` — lazy-loads `games/viewer/*TV.svelte` from `games/viewer/registry.ts`; a game with no TV component gets a neutral "Game on!" card
 - TV components never send messages: when a display joins mid-round the server pushes the round snapshot (`sendRoundStateSync`). Phones may call `requestRoundState(room)` from `games/roundStateSync.ts`.
 
 ## SENDING MESSAGES (pattern)

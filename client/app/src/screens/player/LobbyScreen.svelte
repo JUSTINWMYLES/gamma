@@ -241,6 +241,21 @@
   $: isLowballFunnyMessages =
     state.selectedGame === "registry-25-lowball-marketplace" &&
     state.gameConfig.gameMode === "funny_messages";
+  $: isOddOneOut = state.selectedGame === "registry-20-odd-one-out";
+  $: isGridTapColors = state.selectedGame === "registry-10-grid-tap-colors";
+  // Escape Maze P8: mirrors EscapeMazeGame.onLoad: teams need 4/8/12/16
+  // connected players, every one with motion granted; otherwise it plays solo.
+  $: mazeTeamIssue = (() => {
+    const active = [...state.players.values()].filter((p) => p.isConnected);
+    if (active.length < 4 || active.length % 4 !== 0) {
+      return `Teams need 4, 8, 12 or 16 players (now ${active.length}).`;
+    }
+    const noMotion = active.filter((p) => p.motionPermission !== "granted").length;
+    if (noMotion > 0) {
+      return `${noMotion} ${noMotion === 1 ? "player needs" : "players need"} motion turned on for teams.`;
+    }
+    return "";
+  })();
 
   const SETUP_STEP_LABELS: Record<number, string> = {
     1: "Host is choosing location…",
@@ -326,12 +341,19 @@
   const TIME_STEP_SECS = 10;
   const TIME_MIN_SECS = 10;
   const TIME_MAX_SECS = 300;
+  // Lowball: Funny Messages plays 1–3 rounds; classic's time limit is its
+  // bidding time, clamped to 10–60 s by the game (LowballMarketplaceGame).
+  $: isLowball = state.selectedGame === "registry-25-lowball-marketplace";
+  $: roundsUiMax = isLowballFunnyMessages
+    ? 3
+    : GAME_REGISTRY.find((g) => g.id === state.selectedGame)?.maxRounds ?? ROUNDS_UI_MAX;
+  $: timeUiMax = isLowball ? 60 : TIME_MAX_SECS;
   function stepRounds(delta: number) {
-    const next = Math.max(1, Math.min(ROUNDS_UI_MAX, state.gameConfig.roundCount + delta));
+    const next = Math.max(1, Math.min(roundsUiMax, state.gameConfig.roundCount + delta));
     if (next !== state.gameConfig.roundCount) updateConfig({ roundCount: next });
   }
   function stepTime(delta: number) {
-    const next = Math.max(TIME_MIN_SECS, Math.min(TIME_MAX_SECS, state.gameConfig.timeLimitSecs + delta));
+    const next = Math.max(TIME_MIN_SECS, Math.min(timeUiMax, state.gameConfig.timeLimitSecs + delta));
     if (next !== state.gameConfig.timeLimitSecs) updateConfig({ timeLimitSecs: next });
   }
 
@@ -734,21 +756,31 @@
             <span class="stepper" role="group" aria-labelledby="cfg-rounds">
               <button type="button" class="icon-btn icon-btn-sm" aria-label="Fewer rounds" on:click={() => stepRounds(-1)} disabled={state.gameConfig.roundCount <= 1}>−</button>
               <output class="stepper-value" aria-live="polite" data-testid="config-rounds">{state.gameConfig.roundCount}</output>
-              <button type="button" class="icon-btn icon-btn-sm" aria-label="More rounds" on:click={() => stepRounds(1)} disabled={state.gameConfig.roundCount >= ROUNDS_UI_MAX}>+</button>
+              <button type="button" class="icon-btn icon-btn-sm" aria-label="More rounds" on:click={() => stepRounds(1)} disabled={state.gameConfig.roundCount >= roundsUiMax}>+</button>
             </span>
           </div>
           {#if isLowballFunnyMessages}
             <div class="config-row">
               <span class="text-sm font-semibold text-app-secondary">Message time</span>
-              <span class="text-sm font-bold text-app-primary">Fixed 180 s</span>
+              <span class="text-sm font-bold text-app-primary">90 s (20 s once most are in)</span>
+            </div>
+          {:else if isOddOneOut}
+            <div class="config-row">
+              <span class="text-sm font-semibold text-app-secondary">Timing</span>
+              <span class="text-sm font-bold text-app-primary">3 × 10 s windows</span>
+            </div>
+          {:else if isGridTapColors}
+            <div class="config-row">
+              <span class="text-sm font-semibold text-app-secondary">Run length</span>
+              <span class="text-sm font-bold text-app-primary" data-testid="config-grid-taps">10 taps per run</span>
             </div>
           {:else}
             <div class="config-row">
-              <span class="text-sm font-semibold text-app-secondary" id="cfg-time">Time limit</span>
+              <span class="text-sm font-semibold text-app-secondary" id="cfg-time">{state.selectedGame === "registry-26-audio-overlay" ? "Recording turn" : state.selectedGame === "registry-11-tier-ranking" ? "Ranking time" : state.selectedGame === "registry-27-word-build" ? "Build time" : state.selectedGame === "registry-28-wanted-ad" ? "Poster time" : isLowball ? "Bidding time" : "Time limit"}</span>
               <span class="stepper" role="group" aria-labelledby="cfg-time">
                 <button type="button" class="icon-btn icon-btn-sm" aria-label="Less time" on:click={() => stepTime(-TIME_STEP_SECS)} disabled={state.gameConfig.timeLimitSecs <= TIME_MIN_SECS}>−</button>
                 <output class="stepper-value" aria-live="polite" data-testid="config-time">{state.gameConfig.timeLimitSecs}s</output>
-                <button type="button" class="icon-btn icon-btn-sm" aria-label="More time" on:click={() => stepTime(TIME_STEP_SECS)} disabled={state.gameConfig.timeLimitSecs >= TIME_MAX_SECS}>+</button>
+                <button type="button" class="icon-btn icon-btn-sm" aria-label="More time" on:click={() => stepTime(TIME_STEP_SECS)} disabled={state.gameConfig.timeLimitSecs >= timeUiMax}>+</button>
               </span>
             </div>
           {/if}
@@ -787,6 +819,9 @@
                 <option value="team">Teams of 4</option>
               </select>
             </label>
+            {#if state.gameConfig.gameMode === "team" && mazeTeamIssue}
+              <p class="-mt-1 pb-2 text-xs text-app-muted" data-testid="maze-team-hint">{mazeTeamIssue} Until then it plays solo.</p>
+            {/if}
           {/if}
         </section>
       {/if}

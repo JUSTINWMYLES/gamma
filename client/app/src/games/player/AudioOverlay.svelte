@@ -2,26 +2,42 @@
   /**
    * Phone game component for "Audio Overlay" (registry-26).
    *
- * Flow sub-phases:
- *   category_choosing | category_waiting → gif_browsing → gif_confirmed →
- *   recording_prepare → my_recording → recording_done → watching_others →
- *   playback → voting → results
+   * Flow sub-phases:
+   *   category_choosing | category_waiting → gif_browsing ⇄ gif_confirmed →
+   *   recording_prepare → my_recording (mine) | cover_ears (everyone else) →
+   *   playback → voting → results
+   *
+   * The dubber records in secret: their mic opens during the 5 s "up next"
+   * (pre-warm), they hold the button to record and let go to stop, and the
+   * clip restarts from its first frame the moment recording starts — the TV
+   * restarts it the same way when the dub plays, so the timing lands. Every
+   * other phone says "Cover your ears!". Dubs stay anonymous ("Dub #3") until
+   * results, and players vote by number.
    *
    * Server messages listened:
    *   category_selection_start, category_chosen,
    *   gif_selection_start, gif_selection_confirmed, gif_selection_rejected,
- *   gif_selection_update, gif_search_results,
- *   gif_assigned, recording_prepare, recording_turn, recording_submitted,
- *   recording_rejected, playback_entry, playback_done,
- *   voting_start, vote_confirmed, vote_rejected, vote_count_update,
- *   round_result, round_skipped
+   *   gif_selection_update, gif_search_results,
+   *   gif_assigned, recording_prepare, recording_turn, recording_submitted,
+   *   recording_rejected, playback_entry, playback_done,
+   *   voting_start, vote_confirmed, vote_rejected, vote_count_update,
+   *   round_result, round_skipped
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
   import type { PlayerState } from "../../../../shared/types";
   import { requestRoundState } from "../roundStateSync";
-  import { getCachedMicStream, cacheMicStream } from "../../lib/permissions";
+  import { getCachedMicStream, cacheMicStream, releaseMicStream } from "../../lib/permissions";
   import { createMediaRecorder, pickRecorderMimeType } from "../../lib/recorder";
+  import { vibrate } from "../../lib/haptics";
+  import Icon from "../../components/Icon.svelte";
+  import Confetti from "../../components/Confetti.svelte";
+  import ClipMedia from "../shared/audioOverlay/ClipMedia.svelte";
+  import CategoryBadge from "../shared/audioOverlay/CategoryBadge.svelte";
+  import LevelMeter from "../shared/audioOverlay/LevelMeter.svelte";
+  import CoverEars from "../shared/audioOverlay/CoverEars.svelte";
+  import { MicMeter } from "../shared/audioOverlay/micMeter";
+  import { localDeadline, localPhaseStart, reelSchedule, reelSlotAt, secondsLeft } from "../shared/audioOverlay/timing";
 
   export let room: Room;
   export let me: PlayerState | undefined;
@@ -30,8 +46,7 @@
     micPermission?: string;
   };
 
-  /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
-   * every room.onMessage handler (the player side leaked all 17). */
+  /** C9: per-handler unsubscribe fns so onDestroy deregisters every handler. */
   interface Unsubscribe {
     (): void;
   }
@@ -50,13 +65,21 @@
     | "gif_confirmed"
     | "recording_prepare"
     | "my_recording"
-    | "recording_done"
-    | "watching_others"
+    | "cover_ears"
     | "playback"
     | "voting"
     | "results";
 
   let subPhase: SubPhase = "waiting";
+
+  /** One clock for every countdown (CLI-17: deadlines are local). */
+  let now = Date.now();
+  let ticker: ReturnType<typeof setInterval> | null = null;
+
+  function fmt(secs: number): string {
+    const s = Math.ceil(secs);
+    return s >= 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : `${s}s`;
+  }
 
   // ── Category Selection ─────────────────────────────────────────
 
@@ -69,24 +92,12 @@
 
   let categories: CategoryInfo[] = [];
   let categoryChooserName = "";
-  let categoryTimeLeft = 0;
-  let categoryEndTime = 0;
-  let categoryTimer: ReturnType<typeof setInterval> | null = null;
+  let categoryDeadline = 0;
   let chosenCategory: CategoryInfo | null = null;
   let amCategoryChooser = false;
   let categoryRevealing = false;
 
-  const CATEGORY_ICONS: Record<string, string> = {
-    devil: "\uD83D\uDE08",
-    paw: "\uD83D\uDC3E",
-    car: "\uD83D\uDE97",
-    megaphone: "\uD83D\uDCE2",
-    music: "\uD83C\uDFB5",
-    trophy: "\uD83C\uDFC6",
-    shuffle: "\uD83C\uDFB2",
-  };
-
-  // ── GIF Selection ───────────────────────────────────────────────
+  // ── Clip (GIF / stock clip) selection ──────────────────────────
 
   interface GifEntry {
     url: string;
@@ -95,14 +106,15 @@
 
   let gifPool: GifEntry[] = [];
   let selectedGifUrl = "";
-  let gifSelectionTimeLeft = 0;
-  let gifSelectionEndTime = 0;
-  let gifSelectionTimer: ReturnType<typeof setInterval> | null = null;
+  let confirmedGifUrl = "";
+  let gifDeadline = 0;
   let selectionsSubmitted = 0;
   let selectionsTotal = 0;
   let gifCategoryInfo: CategoryInfo | null = null;
+  /** "stock": no GIF service — the pool and searches are the built-in clips. */
+  let searchMode: "klipy" | "stock" = "klipy";
 
-  // ── GIF Search ──────────────────────────────────────────────────
+  // ── Search ───────────────────────────────────────────────────────
 
   let searchQuery = "";
   let isSearching = false;
@@ -118,65 +130,91 @@
   const SEARCH_REPLY_TIMEOUT_MS = 12_000;
   const SEARCH_ERROR_MESSAGES: Record<string, string> = {
     invalid_query: "Type at least 2 characters to search.",
-    search_closed: "GIF picking is over for this round.",
-    mic_required: "Enable your microphone in the lobby to pick GIFs.",
+    search_closed: "Clip picking is over for this round.",
+    mic_required: "Enable your microphone in the lobby to pick clips.",
     rate_limited: "That's a lot of searching! Pick from these results.",
-    search_failed: "GIF search isn't responding. Try again in a moment.",
+    search_failed: "Search isn't responding. Pick from these for now.",
   };
   const SELECTION_ERROR_MESSAGES: Record<string, string> = {
-    unknown_gif: "That GIF isn't available any more. Pick another one.",
-    mic_required: "Enable your microphone in the lobby to pick GIFs.",
-    selection_closed: "GIF picking is over for this round.",
+    unknown_gif: "That clip isn't available any more. Pick another one.",
+    mic_required: "Enable your microphone in the lobby to pick clips.",
+    selection_closed: "Clip picking is over for this round.",
   };
 
   // ── Recording ───────────────────────────────────────────────────
+
+  /** Shorter than this is a slip of the finger, not a take. */
+  const MIN_TAKE_MS = 400;
 
   let assignedGifUrl = "";
   let assignedGifLabel = "";
   let assignedOriginalPicker = "";
   let assignedMode: "randomized" | "record_own" = "randomized";
-  let recordingTimeLeft = 0;
-  let recordingEndTime = 0;
-  let recordingTimer: ReturnType<typeof setInterval> | null = null;
   let maxClipDurationMs = 10_000;
-  let clipTimeLeft = 10;
-  let clipTimer: ReturnType<typeof setInterval> | null = null;
-  let recordingStopTimer: ReturnType<typeof setTimeout> | null = null;
+  let prepareDeadline = 0;
+  let turnDeadline = 0;
+  let turnNumber = 0;
+  let turnCount = 0;
 
+  let mediaStream: MediaStream | null = null;
+  let meter: MicMeter | null = null;
+  let micState: "idle" | "warming" | "ready" | "error" = "idle";
   let micError = "";
+
+  let mediaRecorder: MediaRecorder | null = null;
+  let audioChunks: Blob[] = [];
+  /** Finger (or key) is on the record button. */
+  let pressing = false;
   let isRecording = false;
-  let recordingDone = false;
+  let takeStartedAt = 0;
+  let takeWindowMs = 0;
+  let takeStopTimer: ReturnType<typeof setTimeout> | null = null;
+  let takeTooShort = false;
+  /** Bumped to restart the clip from frame one (take start, preview). */
+  let clipRestart = 0;
+
   let audioBase64 = "";
   /** G26-4: container the take was actually recorded in (iOS → audio/mp4). */
   let recordedMimeType = "";
   let audioPreviewUrl = "";
+  let recordedDurationSecs = 0;
   let recordingSubmitted = false;
   let recordingSubmitPending = false;
   let recordingError = "";
-  let recordedDurationSecs = 0;
-  let recordingStartedAt = 0;
+  let previewEl: HTMLAudioElement | null = null;
+  let previewPlaying = false;
 
-  let mediaRecorder: MediaRecorder | null = null;
-  let audioChunks: Blob[] = [];
-  let mediaStream: MediaStream | null = null;
-  let recordingProgress = 0;
-
-  // Who is currently recording (for "watching others" state)
+  let currentRecorderId = "";
   let currentRecorderName = "";
   let isMyTurn = false;
+  /** The cover-your-ears card's stage for the current recorder. */
+  let coverStage: "prepare" | "turn" | "done" = "prepare";
+  let lastBuzzKey = "";
 
   // ── Playback ────────────────────────────────────────────────────
 
-  let playbackPlayerName = "";
+  let playbackEntryNumber = 0;
+  let playbackEntryCount = 0;
   let playbackGifUrl = "";
+  let playbackGifLabel = "";
+  let playbackMine = false;
 
   // ── Voting ──────────────────────────────────────────────────────
 
-  let votableEntries: { playerId: string; playerName: string; gifUrl: string; gifLabel: string }[] = [];
-  let votingTimeLeft = 0;
-  let votingEndTime = 0;
-  let votingTimer: ReturnType<typeof setInterval> | null = null;
-  let myVote: string | null = null;
+  interface VoteEntry {
+    playerId: string;
+    entryNumber: number;
+    gifUrl: string;
+    gifLabel: string;
+    audioDurationMs: number;
+  }
+
+  let voteEntries: VoteEntry[] = [];
+  let votingStartLocal = 0;
+  let votingDeadline = 0;
+  let reelStartDelayMs = 1500;
+  let reelGapMs = 1500;
+  let myVoteNumber: number | null = null;
   let voteConfirmed = false;
   let votesIn = 0;
   let totalVoters = 0;
@@ -186,58 +224,116 @@
 
   // ── Results ─────────────────────────────────────────────────────
 
+  interface ResultEntry {
+    playerId: string;
+    playerName: string;
+    entryNumber?: number;
+    gifUrl: string;
+    gifLabel: string;
+    voteCount: number;
+  }
+
   let results: {
     winner: string | null;
     scores: Record<string, number>;
     category: string;
-    entries: { playerId: string; playerName: string; gifUrl: string; gifLabel: string; voteCount: number }[];
+    entries: ResultEntry[];
   } | null = null;
 
-  // Round skipped
   let roundSkipped = false;
   let skipReason = "";
+
+  // ── Derived clocks ──────────────────────────────────────────────
+
+  $: categoryLeft = secondsLeft(categoryDeadline, now);
+  $: gifLeft = secondsLeft(gifDeadline, now);
+  $: prepareLeft = secondsLeft(prepareDeadline, now);
+  $: turnLeft = secondsLeft(turnDeadline, now);
+  $: votingLeft = secondsLeft(votingDeadline, now);
+  /** Share of the take window left (the bar under the clip); `_tick` re-runs it. */
+  function takeFractionLeft(_tick: number, recording: boolean, startedAt: number, windowMs: number): number {
+    if (!recording || windowMs <= 0) return 1;
+    return Math.max(0, 1 - (performance.now() - startedAt) / windowMs);
+  }
+  $: takeFraction = takeFractionLeft(now, isRecording, takeStartedAt, takeWindowMs);
+  $: reelSlots = reelSchedule(voteEntries, reelStartDelayMs, reelGapMs);
+  $: nowOnTv = votingStartLocal ? (reelSlotAt(reelSlots, now - votingStartLocal)?.entryNumber ?? null) : null;
 
   // ── Mic helpers ─────────────────────────────────────────────────
 
   async function requestMic(): Promise<boolean> {
     if (!micGranted) {
-      micError = "Enable microphone in the lobby to join Audio Overlay recording.";
+      micError = "Enable your microphone in the lobby to record.";
       return false;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
-      micError = "Microphone is unavailable in this browser/context. Use Safari/Chrome on HTTPS.";
+      micError = "The microphone isn't available here. Use Safari or Chrome over HTTPS.";
       return false;
     }
-
     if (!window.isSecureContext) {
-      micError = "Microphone requires HTTPS (or localhost). Open the game over a secure connection.";
+      micError = "The microphone needs HTTPS (or localhost). Open the game over a secure connection.";
       return false;
     }
-
     try {
-      // Prefer the cached stream from the lobby consent flow to avoid
-      // triggering a second browser permission prompt mid-game.
+      // Reuse a cached stream so the browser doesn't prompt again.
       const cached = getCachedMicStream();
-      mediaStream = cached ?? await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (!cached && mediaStream) {
-        cacheMicStream(mediaStream);
-      }
+      mediaStream = cached ?? (await navigator.mediaDevices.getUserMedia({ audio: true }));
+      if (!cached && mediaStream) cacheMicStream(mediaStream);
       micError = "";
       return true;
     } catch (err) {
       const name = err instanceof DOMException ? err.name : "UnknownError";
       if (name === "NotAllowedError" || name === "SecurityError") {
-        micError = "Microphone permission denied. Allow mic access in browser settings and try again.";
+        micError = "Microphone permission denied. Allow mic access in your browser settings and try again.";
       } else if (name === "NotFoundError") {
         micError = "No microphone found on this device.";
       } else if (name === "NotReadableError") {
-        micError = "Microphone is busy in another app. Close other apps and try again.";
+        micError = "The microphone is busy in another app. Close it and try again.";
       } else {
-        micError = "Could not access microphone. Check browser permissions and HTTPS.";
+        micError = "Couldn't open the microphone. Check browser permissions and HTTPS.";
       }
       return false;
     }
   }
+
+  function streamIsLive(stream: MediaStream | null): boolean {
+    return !!stream && stream.getAudioTracks().some((t) => t.readyState === "live");
+  }
+
+  /** Open the mic ahead of the turn so the first press records at once. */
+  async function warmMic(): Promise<boolean> {
+    if (streamIsLive(mediaStream)) {
+      ensureMeter();
+      micState = "ready";
+      return true;
+    }
+    micState = "warming";
+    const ok = await requestMic();
+    micState = ok ? "ready" : "error";
+    if (ok) ensureMeter();
+    return ok;
+  }
+
+  function ensureMeter() {
+    if (!meter && mediaStream) meter = new MicMeter(mediaStream);
+  }
+
+  /** Close the mic (CLI-13: no lingering mic indicator after your turn). */
+  function releaseMic() {
+    if (isRecording) return;
+    meter?.close();
+    meter = null;
+    if (mediaStream) {
+      if (getCachedMicStream() === mediaStream) releaseMicStream();
+      else mediaStream.getTracks().forEach((track) => track.stop());
+      mediaStream = null;
+    }
+    micState = "idle";
+  }
+
+  const readMicLevels = (out: Float32Array): boolean => meter?.readLevels(out) ?? false;
+
+  // ── Takes ───────────────────────────────────────────────────────
 
   function revokeAudioPreview() {
     if (audioPreviewUrl) {
@@ -246,115 +342,183 @@
     }
   }
 
-  function stopMediaStream() {
-    if (!mediaStream) return;
-    // Keep the cached consent stream alive so the browser does not prompt again.
-    if (getCachedMicStream() === mediaStream) {
-      mediaStream = null;
-      return;
-    }
-    mediaStream.getTracks().forEach((track) => track.stop());
-    mediaStream = null;
+  function clearTakeTimer() {
+    if (takeStopTimer) { clearTimeout(takeStopTimer); takeStopTimer = null; }
   }
 
-  function clearClipTimers() {
-    if (clipTimer) { clearInterval(clipTimer); clipTimer = null; }
-    if (recordingStopTimer) { clearTimeout(recordingStopTimer); recordingStopTimer = null; }
+  function stopPreview() {
+    if (previewEl) {
+      previewEl.pause();
+      previewEl.removeAttribute("src");
+      previewEl = null;
+    }
+    previewPlaying = false;
+  }
+
+  function discardTake() {
+    stopPreview();
+    revokeAudioPreview();
+    audioBase64 = "";
+    recordedMimeType = "";
+    recordedDurationSecs = 0;
+    recordingError = "";
   }
 
   function resetTakeState() {
-    clearClipTimers();
-    if (mediaRecorder && mediaRecorder.state === "recording") {
-      mediaRecorder.stop();
-    }
+    clearTakeTimer();
+    if (mediaRecorder && mediaRecorder.state === "recording") mediaRecorder.stop();
+    mediaRecorder = null;
     isRecording = false;
-    recordingDone = false;
-    audioBase64 = "";
-    recordedMimeType = "";
-    recordingSubmitPending = false;
-    recordingError = "";
-    recordedDurationSecs = 0;
-    recordingStartedAt = 0;
-    recordingProgress = 0;
-    clipTimeLeft = maxClipDurationMs / 1000;
+    pressing = false;
+    takeTooShort = false;
     audioChunks = [];
-    revokeAudioPreview();
+    recordingSubmitPending = false;
+    discardTake();
   }
 
-  async function startHeldRecording() {
-    if (recordingSubmitted || recordingSubmitPending || isRecording) return;
-    if (recordingTimeLeft <= 0) return;
-
-    if (!mediaStream) {
-      const ok = await requestMic();
-      if (!ok) return;
+  async function pressRecord(event?: PointerEvent) {
+    if (pressing || isRecording || recordingSubmitted || recordingSubmitPending) return;
+    if (turnLeft <= 0) return;
+    if (typeof MediaRecorder === "undefined") {
+      micError = "This browser can't record audio. Update it, or try the latest Safari or Chrome.";
+      return;
     }
-
-    clearClipTimers();
-    audioChunks = [];
-    isRecording = true;
-    recordingDone = false;
-    recordingStartedAt = Date.now();
+    if (event?.currentTarget instanceof Element) {
+      try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* not capturable */ }
+    }
+    pressing = true;
+    takeTooShort = false;
     micError = "";
+    meter?.resume();
+    if (!streamIsLive(mediaStream)) {
+      const ok = await warmMic();
+      meter?.resume();
+      if (!ok) { pressing = false; return; }
+      // Let go while the mic was opening: don't record a take nobody holds.
+      if (!pressing) return;
+    }
+    startTake();
+  }
 
-    // §8.1: pick a mime type the current engine actually supports (iOS
-    // WKWebView only records audio/mp4; desktop records audio/webm).
-    const preferredMimeType = pickRecorderMimeType();
-    const recorder = createMediaRecorder(mediaStream!);
+  function releaseRecord() {
+    if (!pressing && !isRecording) return;
+    pressing = false;
+    if (mediaRecorder && mediaRecorder.state === "recording") mediaRecorder.stop();
+  }
+
+  function onRecordKey(e: KeyboardEvent) {
+    if ((e.key === " " || e.key === "Enter") && !e.repeat) {
+      e.preventDefault();
+      void pressRecord();
+    }
+  }
+
+  function onRecordKeyUp(e: KeyboardEvent) {
+    if (e.key === " " || e.key === "Enter") {
+      e.preventDefault();
+      releaseRecord();
+    }
+  }
+
+  function startTake() {
+    if (!mediaStream) { pressing = false; return; }
+    clearTakeTimer();
+    discardTake();
+    audioChunks = [];
+    const preferred = pickRecorderMimeType();
+    let recorder: MediaRecorder;
+    try {
+      recorder = createMediaRecorder(mediaStream);
+    } catch {
+      pressing = false;
+      micError = "Recording isn't supported in this browser.";
+      return;
+    }
     mediaRecorder = recorder;
-
-    mediaRecorder.ondataavailable = (e) => {
+    takeStartedAt = performance.now();
+    recorder.onstart = () => {
+      // The clip restarts the moment sound starts being captured; the TV
+      // restarts it the same way when the dub plays.
+      takeStartedAt = performance.now();
+      clipRestart += 1;
+    };
+    recorder.ondataavailable = (e) => {
       if (e.data.size > 0) audioChunks.push(e.data);
     };
-
-    mediaRecorder.onstop = async () => {
-      clearClipTimers();
-      isRecording = false;
-      recordingDone = true;
-      recordedDurationSecs = Math.min(maxClipDurationMs, Date.now() - recordingStartedAt) / 1000;
-      // G26-4: the recorder may have fallen back to the engine default, so
-      // trust what it reports over what we asked for.
-      const blobType = recorder.mimeType || preferredMimeType || "audio/webm";
-      recordedMimeType = blobType;
-      const blob = new Blob(audioChunks, { type: blobType });
-      revokeAudioPreview();
-      audioPreviewUrl = URL.createObjectURL(blob);
-      const encoded = await blobToBase64(blob);
-      audioBase64 = encoded;
-      stopMediaStream();
-    };
-
-    mediaRecorder.start(100);
-
-    const clipWindowMs = Math.min(maxClipDurationMs, Math.max(0, recordingEndTime - Date.now()));
-    clipTimeLeft = clipWindowMs / 1000;
-    clipTimer = setInterval(() => {
-      clipTimeLeft = Math.max(0, (recordingStartedAt + clipWindowMs - Date.now()) / 1000);
-    }, 100);
-
-    recordingStopTimer = setTimeout(() => {
-      if (mediaRecorder && mediaRecorder.state === "recording") {
-        mediaRecorder.stop();
-      }
-    }, clipWindowMs);
+    recorder.onstop = () => void finishTake(recorder, preferred);
+    try {
+      recorder.start(100);
+    } catch {
+      mediaRecorder = null;
+      pressing = false;
+      micError = "Couldn't start recording. Try again.";
+      return;
+    }
+    isRecording = true;
+    void vibrate(25);
+    takeWindowMs = Math.min(maxClipDurationMs, Math.max(0, turnDeadline - Date.now()));
+    takeStopTimer = setTimeout(() => {
+      if (recorder.state === "recording") recorder.stop();
+    }, takeWindowMs);
   }
 
-  function stopHeldRecording() {
-    if (mediaRecorder && mediaRecorder.state === "recording") {
-      mediaRecorder.stop();
+  async function finishTake(recorder: MediaRecorder, preferred: string | undefined) {
+    clearTakeTimer();
+    if (mediaRecorder === recorder) mediaRecorder = null;
+    isRecording = false;
+    pressing = false;
+    const tookMs = performance.now() - takeStartedAt;
+    const chunks = audioChunks;
+    audioChunks = [];
+    if (tookMs < MIN_TAKE_MS || chunks.length === 0) {
+      takeTooShort = true;
+      return;
     }
+    // G26-4: trust what the recorder reports over what we asked for.
+    const blobType = recorder.mimeType || preferred || "audio/webm";
+    const blob = new Blob(chunks, { type: blobType });
+    recordedMimeType = blobType;
+    recordedDurationSecs = Math.min(maxClipDurationMs, tookMs) / 1000;
+    revokeAudioPreview();
+    audioPreviewUrl = URL.createObjectURL(blob);
+    audioBase64 = await blobToBase64(blob);
   }
 
   function blobToBase64(blob: Blob): Promise<string> {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onloadend = () => {
-        const result = reader.result as string;
-        const base64 = result.split(",")[1] ?? "";
-        resolve(base64);
+        const result = typeof reader.result === "string" ? reader.result : "";
+        resolve(result.split(",")[1] ?? "");
       };
       reader.onerror = reject;
       reader.readAsDataURL(blob);
+    });
+  }
+
+  /** Hear the take over the clip, both from the top. */
+  function playPreview() {
+    if (!audioPreviewUrl || isRecording) return;
+    stopPreview();
+    const el = new Audio(audioPreviewUrl);
+    previewEl = el;
+    previewPlaying = true;
+    el.addEventListener("playing", () => { if (previewEl === el) clipRestart += 1; }, { once: true });
+    el.addEventListener("ended", () => { if (previewEl === el) previewPlaying = false; });
+    void el.play().catch(() => { if (previewEl === el) previewPlaying = false; });
+  }
+
+  function submitRecording() {
+    if (!audioBase64 || recordingSubmitted || recordingSubmitPending) return;
+    stopPreview();
+    recordingSubmitPending = true;
+    recordingError = "";
+    room.send("game_input", {
+      action: "submit_recording",
+      audioBase64,
+      durationSecs: recordedDurationSecs,
+      // §8.1 / G26-4: the container we recorded, so the TV plays it right.
+      mimeType: recordedMimeType || pickRecorderMimeType(),
     });
   }
 
@@ -382,6 +546,13 @@
     room.send("game_input", { action: "select_gif", gifUrl: selectedGifUrl });
   }
 
+  /** The server accepts a new pick until picking closes. */
+  function changePick() {
+    if (gifLeft <= 0) return;
+    selectedGifUrl = confirmedGifUrl;
+    subPhase = "gif_browsing";
+  }
+
   function clearSearchReplyTimer() {
     if (searchReplyTimer) { clearTimeout(searchReplyTimer); searchReplyTimer = null; }
   }
@@ -406,44 +577,33 @@
 
   function onSearchInput() {
     if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
-    const q = searchQuery.trim();
-    if (q.length < 2) {
-      return;
-    }
-    // Debounce 500ms so we don't spam the server on every keystroke
+    if (searchQuery.trim().length < 2) return;
+    // Debounce so we don't spam the server on every keystroke.
     searchDebounceTimer = setTimeout(() => searchGifs(), 500);
   }
 
-  function submitRecording() {
-    if (!audioBase64 || recordingSubmitted || recordingSubmitPending) return;
-    recordingSubmitPending = true;
-    room.send("game_input", {
-      action: "submit_recording",
-      audioBase64,
-      durationSecs: recordedDurationSecs,
-      // §8.1 / G26-4: tell the server which container we recorded so the
-      // TV plays it with the right type instead of assuming WebM.
-      mimeType: recordedMimeType || pickRecorderMimeType(),
-    });
-  }
-
-  function castVote(targetId: string) {
-    if (myVote || voteConfirmed || !canVote) return;
-    if (targetId === me?.id) return;
-    myVote = targetId;
+  function castVote(entry: VoteEntry) {
+    if (myVoteNumber !== null || voteConfirmed || !canVote) return;
+    if (entry.playerId === me?.id) return;
+    myVoteNumber = entry.entryNumber;
     voteNotice = "";
-    room.send("game_input", { action: "vote", targetId });
+    void vibrate(20);
+    room.send("game_input", { action: "vote", entryNumber: entry.entryNumber });
   }
 
-  // ── Timer helpers ───────────────────────────────────────────────
+  // ── Turn-end watchdog (runs on the shared clock) ─────────────────
 
-  function clearAllTimers() {
-    if (categoryTimer) { clearInterval(categoryTimer); categoryTimer = null; }
-    if (gifSelectionTimer) { clearInterval(gifSelectionTimer); gifSelectionTimer = null; }
-    if (recordingTimer) { clearInterval(recordingTimer); recordingTimer = null; }
-    if (votingTimer) { clearInterval(votingTimer); votingTimer = null; }
-    clearClipTimers();
-    clearSearchReplyTimer();
+  function onTick() {
+    now = Date.now();
+    if (subPhase === "my_recording" && isMyTurn && !recordingSubmitted && turnDeadline > 0 && now >= turnDeadline) {
+      if (isRecording) {
+        pressing = false;
+        mediaRecorder?.stop();
+      } else if (audioBase64 && !recordingSubmitPending) {
+        // A finished take is sent when the turn runs out.
+        submitRecording();
+      }
+    }
   }
 
   // ── Message handlers ────────────────────────────────────────────
@@ -453,72 +613,62 @@
     chooserName: string;
     categories: CategoryInfo[];
     durationMs: number;
-    serverTimestamp: number;
+    elapsedMs?: number;
   }) {
     categories = data.categories;
     categoryChooserName = data.chooserName;
     amCategoryChooser = data.chooserId === me?.id;
     chosenCategory = null;
     categoryRevealing = false;
-
     subPhase = amCategoryChooser ? "category_choosing" : "category_waiting";
-
-    categoryEndTime = data.serverTimestamp + data.durationMs;
-    categoryTimeLeft = Math.max(0, (categoryEndTime - Date.now()) / 1000);
-
-    if (categoryTimer) clearInterval(categoryTimer);
-    categoryTimer = setInterval(() => {
-      categoryTimeLeft = Math.max(0, (categoryEndTime - Date.now()) / 1000);
-    }, 200);
+    categoryDeadline = localDeadline(data.durationMs, data.elapsedMs);
   }
 
   function onCategoryChosen(data: { category: CategoryInfo; chooserName: string }) {
     chosenCategory = data.category;
     categoryRevealing = true;
     subPhase = "category_waiting";
-    if (categoryTimer) { clearInterval(categoryTimer); categoryTimer = null; }
-    // The server will send gif_selection_start after a brief delay
   }
 
   function onGifSelectionStart(data: {
     gifs: GifEntry[];
     category: CategoryInfo;
     searchTerm?: string;
+    searchMode?: "klipy" | "stock";
     durationMs: number;
-    serverTimestamp: number;
+    elapsedMs?: number;
     totalSelectors: number;
   }) {
     subPhase = "gif_browsing";
-    gifPool = data.gifs;
+    gifPool = Array.isArray(data.gifs) ? data.gifs : [];
     gifCategoryInfo = data.category;
+    searchMode = data.searchMode === "stock" ? "stock" : "klipy";
     selectedGifUrl = "";
-    // Pre-populate search with the category's search term
+    confirmedGifUrl = "";
     searchQuery = data.searchTerm ?? "";
     isSearching = false;
     lastSearchQuery = "";
     searchNotice = "";
     selectionNotice = "";
     clearSearchReplyTimer();
-    if (gifSelectionTimer) clearInterval(gifSelectionTimer);
-
-    gifSelectionEndTime = data.serverTimestamp + data.durationMs;
-    gifSelectionTimeLeft = Math.max(0, (gifSelectionEndTime - Date.now()) / 1000);
+    gifDeadline = localDeadline(data.durationMs, data.elapsedMs);
     selectionsSubmitted = 0;
     selectionsTotal = data.totalSelectors;
-
-    gifSelectionTimer = setInterval(() => {
-      gifSelectionTimeLeft = Math.max(0, (gifSelectionEndTime - Date.now()) / 1000);
-    }, 200);
   }
 
   function onGifSelectionConfirmed(data?: { gifUrl?: string }) {
     // After a refresh the server re-sends our pick so we land back here.
-    if (typeof data?.gifUrl === "string") selectedGifUrl = data.gifUrl;
+    if (typeof data?.gifUrl === "string") {
+      selectedGifUrl = data.gifUrl;
+      confirmedGifUrl = data.gifUrl;
+    } else {
+      confirmedGifUrl = selectedGifUrl;
+    }
     selectionNotice = "";
     subPhase = "gif_confirmed";
     isSearching = false;
     clearSearchReplyTimer();
-    if (gifSelectionTimer) { clearInterval(gifSelectionTimer); gifSelectionTimer = null; }
+    void vibrate(20);
   }
 
   function onGifSelectionRejected(data: { reason?: string }) {
@@ -531,9 +681,8 @@
     selectionsTotal = data.total;
   }
 
-  function onGifSearchResults(data: { gifs?: GifEntry[]; query?: string; error?: string }) {
-    // The server answers every query in order; a reply for a query we've
-    // since replaced is stale — keep waiting for the latest one.
+  function onGifSearchResults(data: { gifs?: GifEntry[]; query?: string; error?: string; fallback?: boolean }) {
+    // A reply for a query we've since replaced is stale — wait for the latest.
     if (typeof data?.query === "string" && lastSearchQuery && data.query !== lastSearchQuery) return;
     isSearching = false;
     clearSearchReplyTimer();
@@ -542,75 +691,11 @@
       searchNotice = SEARCH_ERROR_MESSAGES[data.error] ?? SEARCH_ERROR_MESSAGES.search_failed;
       return;
     }
-    searchNotice = "";
-    // Replace the displayed GIFs with the new search results
-    const gifs = data?.gifs;
-    gifPool = Array.isArray(gifs) ? gifs : [];
-  }
-
-  function onRecordingPrepare(data: {
-    playerId: string;
-    playerName: string;
-    durationMs: number;
-    serverTimestamp: number;
-  }) {
-    clearAllTimers();
-    currentRecorderName = data.playerName;
-    isMyTurn = data.playerId === me?.id;
-    recordingEndTime = data.serverTimestamp + data.durationMs;
-    recordingTimeLeft = Math.max(0, (recordingEndTime - Date.now()) / 1000);
-
-    if (isMyTurn) {
-      subPhase = "recording_prepare";
-    } else {
-      subPhase = "watching_others";
-    }
-
-    recordingTimer = setInterval(() => {
-      recordingTimeLeft = Math.max(0, (recordingEndTime - Date.now()) / 1000);
-    }, 100);
-  }
-
-  function onRecordingTurn(data: {
-    playerId: string;
-    playerName: string;
-    durationMs: number;
-    serverTimestamp: number;
-    maxClipDurationMs: number;
-    mode: "randomized" | "record_own";
-  }) {
-    clearAllTimers();
-    currentRecorderName = data.playerName;
-    isMyTurn = data.playerId === me?.id;
-    maxClipDurationMs = data.maxClipDurationMs;
-    assignedMode = data.mode;
-
-    if (isMyTurn) {
-      subPhase = "my_recording";
-      if (!audioBase64) {
-        recordingDone = false;
-        clipTimeLeft = data.maxClipDurationMs / 1000;
-        recordingProgress = 0;
-      }
-    } else {
-      subPhase = "watching_others";
-    }
-
-    recordingEndTime = data.serverTimestamp + data.durationMs;
-    recordingTimeLeft = Math.max(0, (recordingEndTime - Date.now()) / 1000);
-    const totalSecs = data.durationMs / 1000;
-    recordingTimer = setInterval(() => {
-      recordingTimeLeft = Math.max(0, (recordingEndTime - Date.now()) / 1000);
-      recordingProgress = 1 - recordingTimeLeft / totalSecs;
-
-      if (recordingTimeLeft <= 0) {
-        if (isRecording) {
-          stopHeldRecording();
-        } else if (isMyTurn && audioBase64 && !recordingSubmitted) {
-          submitRecording();
-        }
-      }
-    }, 100);
+    const gifs = Array.isArray(data?.gifs) ? data.gifs : [];
+    if (gifs.length > 0) gifPool = gifs;
+    searchNotice = data?.fallback
+      ? `Nothing for “${data.query ?? searchQuery}” — here are the stock clips instead.`
+      : "";
   }
 
   function onGifAssigned(data: {
@@ -627,89 +712,148 @@
     maxClipDurationMs = data.maxClipDurationMs;
     recordingSubmitted = false;
     recordingSubmitPending = false;
-    recordingError = "";
     resetTakeState();
   }
 
-  function onRecordingSubmitted(data: { playerId: string }) {
-    if (recordingTimer) {
-      clearInterval(recordingTimer);
-      recordingTimer = null;
-    }
-    recordingTimeLeft = 0;
-    recordingProgress = 1;
+  function buzzOnce(key: string, pattern: number | number[]) {
+    if (lastBuzzKey === key) return;
+    lastBuzzKey = key;
+    void vibrate(pattern);
+  }
 
-    if (data.playerId === me?.id) {
-      recordingSubmitted = true;
-      recordingSubmitPending = false;
+  function onRecordingPrepare(data: {
+    playerId: string;
+    playerName: string;
+    durationMs: number;
+    elapsedMs?: number;
+    turnNumber?: number;
+    turnCount?: number;
+  }) {
+    currentRecorderId = data.playerId;
+    currentRecorderName = data.playerName;
+    isMyTurn = data.playerId === me?.id;
+    turnNumber = data.turnNumber ?? 0;
+    turnCount = data.turnCount ?? 0;
+    prepareDeadline = localDeadline(data.durationMs, data.elapsedMs);
+    turnDeadline = 0;
+    if (isMyTurn) {
+      subPhase = "recording_prepare";
+      buzzOnce(`prep:${data.playerId}:${turnNumber}`, 40);
+      // Pre-warm: open the mic now so the first press records at once.
+      void warmMic();
     } else {
-      // Someone else finished — advance their wait UI
+      releaseMic();
+      coverStage = "prepare";
+      subPhase = "cover_ears";
     }
   }
 
-  /** M13: the server rejected our take (too large / un-decodable / empty).
-   * Clear the "Submitting..." state so the player can re-record instead of
-   * waiting forever on a stuck submit. */
+  function onRecordingTurn(data: {
+    playerId: string;
+    playerName: string;
+    durationMs: number;
+    elapsedMs?: number;
+    maxClipDurationMs: number;
+    mode: "randomized" | "record_own";
+    turnNumber?: number;
+    turnCount?: number;
+  }) {
+    currentRecorderId = data.playerId;
+    currentRecorderName = data.playerName;
+    isMyTurn = data.playerId === me?.id;
+    maxClipDurationMs = data.maxClipDurationMs;
+    assignedMode = data.mode;
+    turnNumber = data.turnNumber ?? turnNumber;
+    turnCount = data.turnCount ?? turnCount;
+    turnDeadline = localDeadline(data.durationMs, data.elapsedMs);
+    if (isMyTurn) {
+      subPhase = "my_recording";
+      if (!recordingSubmitted) {
+        buzzOnce(`turn:${data.playerId}:${turnNumber}`, [60, 40, 60]);
+        void warmMic();
+      }
+    } else {
+      releaseMic();
+      coverStage = "turn";
+      subPhase = "cover_ears";
+      buzzOnce(`turn:${data.playerId}:${turnNumber}`, 80);
+    }
+  }
+
+  function onRecordingSubmitted(data: { playerId: string }) {
+    if (data.playerId === me?.id) {
+      recordingSubmitted = true;
+      recordingSubmitPending = false;
+      stopPreview();
+      releaseMic();
+    } else if (data.playerId === currentRecorderId && subPhase === "cover_ears") {
+      coverStage = "done";
+    }
+  }
+
+  /** M13: the server refused the take — let the dubber record again. */
   function onRecordingRejected(data: { reason: string }) {
     recordingSubmitPending = false;
     recordingError =
       data.reason === "clip_too_large"
-        ? "That take is too long to submit. Try a shorter recording."
-        : "Your recording couldn't be submitted. Please try again.";
+        ? "That take is too big to send. Try a shorter one."
+        : data.reason === "recording_window_closed"
+          ? "Your turn is over."
+          : "Your dub couldn't be sent. Please try again.";
   }
 
   function onPlaybackEntry(data: {
     playerId: string;
-    playerName: string;
+    entryNumber?: number;
+    entryCount?: number;
     gifUrl: string;
     gifLabel: string;
-    audioDurationMs: number;
-    introDurationMs: number;
-    postDurationMs: number;
   }) {
+    releaseMic();
     subPhase = "playback";
-    playbackPlayerName = data.playerName;
+    playbackEntryNumber = data.entryNumber ?? 0;
+    playbackEntryCount = data.entryCount ?? 0;
     playbackGifUrl = data.gifUrl;
+    playbackGifLabel = data.gifLabel;
+    playbackMine = data.playerId === me?.id;
   }
 
   function onPlaybackDone() {
-    playbackPlayerName = "";
     playbackGifUrl = "";
   }
 
   function onVotingStart(data: {
     durationMs: number;
-    serverTimestamp: number;
+    elapsedMs?: number;
     totalVoters: number;
     voterIds?: string[];
-    entries: { playerId: string; playerName: string; gifUrl: string; gifLabel: string }[];
+    reelStartDelayMs?: number;
+    reelGapMs?: number;
+    entries: VoteEntry[];
   }) {
     subPhase = "voting";
-    clearAllTimers();
-
     canVote = !Array.isArray(data.voterIds) || data.voterIds.includes(me?.id ?? "");
     voteNotice = "";
-    votableEntries = data.entries.filter((e) => e.playerId !== me?.id);
-    votingEndTime = data.serverTimestamp + data.durationMs;
-    votingTimeLeft = Math.max(0, (votingEndTime - Date.now()) / 1000);
-    myVote = null;
+    voteEntries = [...data.entries].sort((a, b) => a.entryNumber - b.entryNumber);
+    votingStartLocal = localPhaseStart(data.elapsedMs);
+    votingDeadline = votingStartLocal + Math.max(0, data.durationMs);
+    reelStartDelayMs = data.reelStartDelayMs ?? reelStartDelayMs;
+    reelGapMs = data.reelGapMs ?? reelGapMs;
+    myVoteNumber = null;
     voteConfirmed = false;
     votesIn = 0;
     totalVoters = data.totalVoters;
-
-    votingTimer = setInterval(() => {
-      votingTimeLeft = Math.max(0, (votingEndTime - Date.now()) / 1000);
-    }, 200);
   }
 
-  function onVoteConfirmed(data?: { targetId?: string }) {
-    if (typeof data?.targetId === "string") myVote = data.targetId;
+  function onVoteConfirmed(data?: { targetId?: string; entryNumber?: number }) {
+    const fromTarget = voteEntries.find((e) => e.playerId === data?.targetId)?.entryNumber;
+    myVoteNumber = data?.entryNumber ?? fromTarget ?? myVoteNumber;
     voteConfirmed = true;
     voteNotice = "";
   }
 
   function onVoteRejected(data: { reason?: string }) {
-    myVote = null;
+    myVoteNumber = null;
     if (data?.reason === "not_eligible") {
       canVote = false;
     } else if (data?.reason === "voting_closed") {
@@ -727,21 +871,22 @@
   function onRoundResult(data: typeof results) {
     subPhase = "results";
     results = data;
-    clearAllTimers();
+    releaseMic();
+    if (data?.winner && data.winner === me?.id) void vibrate([40, 40, 40, 40, 120]);
   }
 
   function onRoundSkipped(data: { reason: string }) {
     roundSkipped = true;
     skipReason = data.reason;
+    releaseMic();
   }
 
   // ── Lifecycle ───────────────────────────────────────────────────
 
   onMount(() => {
-    // M21 (theme #1): if this phone remounted mid-round (page refresh), the
-    // one-shot phase broadcasts have already passed. Ask the server to re-send
-    // the current phase so we don't sit on a blank/waiting screen.
+    // M21: a remount mid-round (refresh) asks for the current phase again.
     requestRoundState(room);
+    ticker = setInterval(onTick, 100);
 
     unsubs = [
       room.onMessage("category_selection_start", onCategorySelectionStart),
@@ -765,535 +910,742 @@
       room.onMessage("round_result", onRoundResult),
       room.onMessage("round_skipped", onRoundSkipped),
     ];
-    window.addEventListener("pointerup", stopHeldRecording);
-    window.addEventListener("pointercancel", stopHeldRecording);
   });
 
   onDestroy(() => {
-    clearAllTimers();
+    if (ticker) clearInterval(ticker);
     if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+    clearSearchReplyTimer();
+    clearTakeTimer();
     if (mediaRecorder && mediaRecorder.state === "recording") {
+      mediaRecorder.onstop = null;
       mediaRecorder.stop();
     }
-    stopMediaStream();
-    window.removeEventListener("pointerup", stopHeldRecording);
-    window.removeEventListener("pointercancel", stopHeldRecording);
+    mediaRecorder = null;
+    isRecording = false;
+    stopPreview();
     revokeAudioPreview();
-    // C9: deregister every room.onMessage handler so stale closures don't run
-    // against destroyed state across playlist games / phase remounts.
+    releaseMic();
+    // C9: deregister every room.onMessage handler.
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
 
-  // ── Auto-submit when recording finishes ─────────────────────────
-  $: if (subPhase === "my_recording" && recordingDone && audioBase64 && !recordingSubmitted) {
-    subPhase = "recording_done";
-  }
-
   $: myScore = results?.scores[me?.id ?? ""] ?? 0;
   $: myEntry = results?.entries.find((e) => e.playerId === me?.id);
+  $: winnerEntry = results?.winner ? results.entries.find((e) => e.playerId === results?.winner) : undefined;
+  $: iWon = !!results?.winner && results.winner === me?.id;
+  $: hasTake = !!audioPreviewUrl && !isRecording;
+  $: myVoteEntryNumber = voteEntries.find((e) => e.playerId === me?.id)?.entryNumber ?? null;
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-6 p-6" style="--game-accent: #a855f7; --game-accent-strong: #9333ea;" data-testid="audio-overlay">
+<svelte:window on:pointerup={releaseRecord} on:pointercancel={releaseRecord} on:blur={releaseRecord} />
+
+<div class="ao flex-1 w-full flex flex-col items-center justify-center gap-5 px-5 py-6" style="--game-accent: #a855f7; --game-accent-strong: #9333ea;" data-testid="audio-overlay">
 
   {#if roundSkipped}
-    <div class="text-center space-y-3">
-      <h2 class="text-xl font-black text-yellow-400">Round Skipped</h2>
+    <div class="panel w-full max-w-sm p-5 text-center space-y-2" data-testid="audio-overlay-skipped">
+      <h2 class="display-title">Round <span class="pop">skipped</span></h2>
       <p class="text-app-secondary">{skipReason}</p>
     </div>
 
   {:else if subPhase === "waiting"}
-    <p class="text-app-muted text-center">Get ready...</p>
+    <div class="dots-loader" aria-hidden="true"><span></span><span></span><span></span></div>
+    <p class="text-app-muted text-center">Get ready…</p>
 
   {:else if subPhase === "category_choosing"}
     <!-- I'm the chosen player — pick a category -->
-    <div class="w-full max-w-sm space-y-4 overflow-y-auto max-h-[85vh]">
-      <div class="text-center sticky top-0 bg-app-surface pb-2 z-10">
-        <h2 class="text-2xl font-black text-purple-400">You Choose!</h2>
-        <p class="text-sm text-app-muted mt-1">Pick a GIF category for everyone</p>
-        <p class="text-lg font-mono text-app-primary mt-2">{Math.ceil(categoryTimeLeft)}s</p>
+    <div class="w-full max-w-sm flex flex-col gap-3 min-h-0" data-testid="audio-overlay-category-pick">
+      <div class="text-center">
+        <h2 class="display-title"><span class="pop">You</span> choose!</h2>
+        <p class="text-sm text-app-muted mt-1">Pick the theme everyone dubs</p>
+        <span class="chip mt-2 font-mono">{fmt(categoryLeft)}</span>
       </div>
-
-      <div class="space-y-2">
-        {#each categories as cat}
+      <div class="flex flex-col gap-2 overflow-y-auto max-h-[64vh] pb-1">
+        {#each categories as cat, i (cat.id)}
           <button
-            class="w-full min-h-[44px] text-left px-4 py-4 rounded-xl border-2 transition-all active:scale-[0.97]
-              border-app bg-app-surface-alt hover:border-game-accent active:border-game-accent
-              focus-visible:outline-none focus-visible:ring-2 ring-game-accent"
+            type="button"
+            class="cat-btn animate-rise-in"
+            style="animation-delay:{i * 40}ms"
             on:click={() => pickCategory(cat.id)}
+            data-testid="audio-overlay-category-{cat.id}"
           >
-            <div class="flex items-center gap-3">
-              <span class="text-3xl">{CATEGORY_ICONS[cat.icon] ?? '?'}</span>
-              <div class="flex-1 min-w-0">
-                <p class="font-bold text-app-primary text-lg">{cat.name}</p>
-                <p class="text-sm text-app-muted truncate">{cat.description}</p>
-              </div>
-            </div>
+            <CategoryBadge icon={cat.icon} size="2.75rem" />
+            <span class="min-w-0 flex-1 text-left">
+              <span class="block font-bold text-app-primary">{cat.name}</span>
+              <span class="block text-sm text-app-muted truncate">{cat.description}</span>
+            </span>
           </button>
         {/each}
       </div>
     </div>
 
   {:else if subPhase === "category_waiting"}
-    <!-- Someone else is choosing the category -->
-    <div class="text-center space-y-6">
+    <div class="w-full max-w-sm text-center flex flex-col items-center gap-4" data-testid="audio-overlay-category-wait">
       {#if categoryRevealing && chosenCategory}
-        <!-- Category reveal animation -->
-        <div class="animate-bounce">
-          <span class="text-6xl">{CATEGORY_ICONS[chosenCategory.icon] ?? '?'}</span>
+        <div class="animate-pop-in" data-testid="audio-overlay-category-reveal">
+          <CategoryBadge icon={chosenCategory.icon} size="6.5rem" />
         </div>
-        <h2 class="text-3xl font-black text-purple-400">{chosenCategory.name}</h2>
-        <p class="text-app-muted">Get ready to browse GIFs!</p>
+        <h2 class="display-title">{chosenCategory.name}</h2>
+        <p class="text-app-muted">{chosenCategory.description}</p>
+        <p class="text-sm text-app-faint">Get ready to pick a clip!</p>
       {:else}
-        <div class="space-y-4">
-          <h2 class="text-xl font-black text-purple-400">Choosing Category...</h2>
-          <p class="text-lg text-app-secondary">
-            <span class="font-bold text-app-primary">{categoryChooserName}</span> is picking the theme
-          </p>
-          <p class="text-3xl font-mono text-app-primary">{Math.ceil(categoryTimeLeft)}s</p>
-        </div>
-
-        <!-- Show available categories dimmed -->
-        <div class="w-full max-w-xs space-y-1.5 opacity-60">
-          {#each categories as cat}
-            <div class="flex items-center gap-2 px-3 py-2 bg-app-overlay rounded-lg">
-              <span class="text-xl">{CATEGORY_ICONS[cat.icon] ?? '?'}</span>
-              <span class="text-sm text-app-muted">{cat.name}</span>
-            </div>
+        <h2 class="display-title">Picking the <span class="pop">theme</span></h2>
+        <p class="text-app-secondary">
+          <span class="font-bold text-app-primary">{categoryChooserName}</span> is choosing
+        </p>
+        <span class="chip font-mono">{fmt(categoryLeft)}</span>
+        <div class="grid grid-cols-4 gap-3 opacity-70 mt-2" aria-hidden="true">
+          {#each categories as cat (cat.id)}
+            <CategoryBadge icon={cat.icon} size="3rem" />
           {/each}
         </div>
       {/if}
     </div>
 
   {:else if subPhase === "gif_browsing" && !micGranted}
-    <!-- G26-2: no mic → not in the recording rotation; say so instead of
-         showing a picker whose inputs the server would refuse. -->
-    <div class="w-full max-w-sm text-center space-y-4" data-testid="audio-overlay-no-mic">
-      <h2 class="text-xl font-black text-purple-400">You're watching this one</h2>
+    <!-- G26-2: no mic → not in the recording rotation. -->
+    <div class="panel w-full max-w-sm p-5 text-center space-y-3" data-testid="audio-overlay-no-mic">
+      <h2 class="text-xl font-black text-app-primary">You're watching this one</h2>
       {#if gifCategoryInfo}
-        <p class="text-sm text-purple-300">
-          {CATEGORY_ICONS[gifCategoryInfo.icon] ?? ''} {gifCategoryInfo.name}
+        <p class="flex items-center justify-center gap-2 text-app-secondary">
+          <CategoryBadge icon={gifCategoryInfo.icon} size="1.75rem" /> {gifCategoryInfo.name}
         </p>
       {/if}
-      <div class="bg-red-950/60 border border-red-700 rounded-xl p-4 space-y-2">
-        <p class="text-red-200 font-semibold">Microphone not enabled</p>
-        <p class="text-red-300 text-sm">
-          Audio Overlay needs your mic to pick, dub and vote. Enable it from the lobby before the next game to join in.
-        </p>
-      </div>
       <p class="text-sm text-app-muted">
-        {Math.ceil(gifSelectionTimeLeft)}s left while the others pick GIFs
-        {#if selectionsTotal > 0}
-          <span class="text-app-faint">({selectionsSubmitted}/{selectionsTotal} picked)</span>
-        {/if}
+        Audio Overlay needs your microphone to pick, dub and vote. Turn it on in the lobby before the next game to join in.
       </p>
-      <p class="text-xs text-app-faint">Watch the TV!</p>
+      <p class="text-sm text-app-faint">
+        {fmt(gifLeft)} left · {selectionsSubmitted}/{selectionsTotal} picked
+      </p>
     </div>
 
   {:else if subPhase === "gif_browsing"}
-    <!-- GIF Selection Phase — Search-based -->
-    <div class="w-full max-w-sm space-y-4 overflow-y-auto max-h-[85vh]">
-      <div class="text-center sticky top-0 bg-app-surface pb-2 z-10">
-        <h2 class="text-xl font-black text-purple-400">Pick a GIF!</h2>
-        {#if gifCategoryInfo}
-          <p class="text-xs text-purple-300 mt-0.5">
-            {CATEGORY_ICONS[gifCategoryInfo.icon] ?? ''} {gifCategoryInfo.name}
-          </p>
-        {/if}
-        <p class="text-sm text-app-muted mt-1">
-          {Math.ceil(gifSelectionTimeLeft)}s remaining
-          {#if selectionsTotal > 0}
-            <span class="ml-1 text-app-faint">({selectionsSubmitted}/{selectionsTotal} picked)</span>
+    <div class="w-full max-w-sm flex flex-col gap-3 min-h-0 self-stretch mx-auto" data-testid="audio-overlay-clip-pick">
+      <div class="text-center">
+        <h2 class="display-title">Pick a <span class="pop">clip</span></h2>
+        <div class="mt-2 flex items-center justify-center gap-2 flex-wrap">
+          {#if gifCategoryInfo}
+            <span class="chip"><CategoryBadge icon={gifCategoryInfo.icon} size="1.25rem" /> {gifCategoryInfo.name}</span>
           {/if}
-        </p>
-
-        <!-- Search input — always visible -->
-        <form class="mt-2 flex gap-2" on:submit|preventDefault={searchGifs}>
-          <input
-            type="search"
-            bind:value={searchQuery}
-            on:input={onSearchInput}
-            maxlength={MAX_SEARCH_QUERY_LENGTH}
-            placeholder="Search for GIFs..."
-            aria-label="Search for GIFs"
-            enterkeyhint="search"
-            class="field flex-1 min-w-0 text-base"
-          />
-          <button
-            type="submit"
-            class="btn bg-game-accent hover:bg-game-accent-strong px-4 shrink-0"
-            disabled={searchQuery.trim().length < 2 || isSearching}
-          >
-            {#if isSearching}
-              <span class="sr-only">Searching</span>
-              <span class="spinner !w-5 !h-5 !border-2" aria-hidden="true"></span>
-            {:else}
-              Go
-            {/if}
-          </button>
-        </form>
-        {#if searchNotice}
-          <p class="mt-2 text-xs text-yellow-400" role="status">{searchNotice}</p>
-        {/if}
+          <span class="chip font-mono" data-testid="audio-overlay-clip-timer">{fmt(gifLeft)}</span>
+          {#if selectionsTotal > 0}
+            <span class="chip">{selectionsSubmitted}/{selectionsTotal} picked</span>
+          {/if}
+        </div>
       </div>
 
-      <!-- GIF grid -->
-      {#if isSearching}
+      <form class="flex gap-2" on:submit|preventDefault={searchGifs}>
+        <input
+          type="search"
+          bind:value={searchQuery}
+          on:input={onSearchInput}
+          maxlength={MAX_SEARCH_QUERY_LENGTH}
+          placeholder={searchMode === "stock" ? "Search the clip library…" : "Search GIFs…"}
+          aria-label={searchMode === "stock" ? "Search the clip library" : "Search GIFs"}
+          enterkeyhint="search"
+          class="field flex-1 min-w-0 text-base"
+        />
+        <button
+          type="submit"
+          class="btn btn-secondary px-4 shrink-0"
+          disabled={searchQuery.trim().length < 2 || isSearching}
+          aria-label="Search"
+        >
+          {#if isSearching}
+            <span class="spinner !w-5 !h-5 !border-2" aria-hidden="true"></span>
+          {:else}
+            <Icon name="search" size="1.25rem" />
+          {/if}
+        </button>
+      </form>
+      {#if searchNotice}
+        <p class="text-sm text-app-secondary text-center" role="status" data-testid="audio-overlay-search-notice">{searchNotice}</p>
+      {/if}
+
+      {#if isSearching && gifPool.length === 0}
         <div class="flex flex-col items-center gap-3 py-8" role="status">
           <span class="spinner" aria-hidden="true"></span>
-          <p class="text-app-muted">Searching...</p>
+          <p class="text-app-muted">Searching…</p>
         </div>
       {:else if gifPool.length === 0}
-        <div class="text-center py-8 space-y-2">
-          <p class="text-app-muted">No GIFs found</p>
-          <p class="text-app-faint text-sm">Try searching for something else</p>
-        </div>
+        <p class="text-center text-app-muted py-8">Nothing here yet — try another search.</p>
       {:else}
-        <div class="grid grid-cols-2 gap-2">
+        <div class="grid grid-cols-2 gap-2 overflow-y-auto max-h-[50vh] pb-1" class:searching={isSearching}>
           {#each gifPool as gif}
             <button
-              class="rounded-lg overflow-hidden border-2 transition-all active:scale-95
-                focus-visible:outline-none focus-visible:ring-2 ring-game-accent
-                {selectedGifUrl === gif.url
-                  ? 'border-game-accent ring-2'
-                  : 'border-app active:border-game-accent'}"
+              type="button"
+              class="clip-tile"
+              class:picked={selectedGifUrl === gif.url}
               aria-pressed={selectedGifUrl === gif.url}
+              aria-label={gif.label}
               on:click={() => selectGif(gif.url)}
+              data-testid="audio-overlay-clip-option"
             >
-              <img
-                src={gif.url}
-                alt={gif.label}
-                class="w-full h-24 object-cover"
-                loading="lazy"
-              />
+              <span class="tile-media"><ClipMedia src={gif.url} label={gif.label} lazy /></span>
+              <span class="tile-label">{gif.label}</span>
+              {#if selectedGifUrl === gif.url}
+                <span class="tile-check animate-pop-in" aria-hidden="true"><Icon name="check" size="1.1rem" /></span>
+              {/if}
             </button>
           {/each}
         </div>
       {/if}
 
-      <!-- Confirm button -->
-      <div class="sticky bottom-0 bg-app-surface pt-2 space-y-2">
+      <div class="space-y-2">
         {#if selectionNotice}
           <p class="form-error" role="alert">{selectionNotice}</p>
         {/if}
         <button
+          type="button"
           class="btn btn-lg btn-block bg-game-accent hover:bg-game-accent-strong"
           disabled={!selectedGifUrl}
           on:click={confirmGifSelection}
-        >Confirm Selection</button>
+          data-testid="audio-overlay-confirm-clip"
+        >Use this clip</button>
       </div>
     </div>
 
   {:else if subPhase === "gif_confirmed"}
-    <!-- Confirmed — waiting for others + mic permission prompt -->
-    <div class="text-center space-y-4">
-      <div class="bg-green-900 border border-green-600 rounded-xl p-4">
-        <p class="text-green-200 font-bold text-lg">GIF Selected!</p>
-        <p class="text-green-400 text-sm mt-1">Waiting for other players...</p>
+    <div class="w-full max-w-sm text-center flex flex-col items-center gap-4" data-testid="audio-overlay-clip-locked">
+      <span class="done-badge animate-pop-in" aria-hidden="true"><Icon name="check" size="2rem" /></span>
+      <h2 class="display-title">Locked <span class="pop">in!</span></h2>
+      {#if confirmedGifUrl}
+        <div class="clip-frame w-full max-w-xs"><ClipMedia src={confirmedGifUrl} label="Your pick" /></div>
+      {/if}
+      <p class="text-sm text-app-muted">Waiting for everyone to pick…</p>
+      <div class="flex items-center gap-2">
+        <span class="chip">{selectionsSubmitted}/{selectionsTotal} picked</span>
+        <span class="chip font-mono">{fmt(gifLeft)}</span>
       </div>
-      {#if selectedGifUrl}
-        <img
-          src={selectedGifUrl}
-          alt="Your pick"
-          class="w-48 h-32 object-cover rounded-lg mx-auto border-2 border-purple-500"
-        />
-      {/if}
-      {#if selectionsTotal > 0}
-        <p class="text-sm text-app-muted">{selectionsSubmitted}/{selectionsTotal} have picked</p>
-      {/if}
-
-      {#if micGranted}
-        <div class="flex items-center gap-2 justify-center text-green-400 text-sm">
-          <span>Microphone enabled in lobby</span>
-        </div>
-      {:else}
-        <div class="bg-red-950/60 border border-red-700 rounded-xl p-4 space-y-2">
-          <p class="text-red-200 font-semibold">Microphone not enabled</p>
-          <p class="text-red-300/90 text-sm">Use the lobby permission button before the next round if you want to record.</p>
-        </div>
-      {/if}
+      <button type="button" class="btn btn-ghost" on:click={changePick} disabled={gifLeft <= 0} data-testid="audio-overlay-change-clip">
+        <Icon name="refresh" size="1.1rem" /> Change pick
+      </button>
     </div>
 
-  {:else if subPhase === "watching_others"}
-    <!-- Watching another player record -->
-    <div class="text-center space-y-4">
-      <h2 class="text-xl font-black text-purple-400">Recording in Progress</h2>
-      <p class="text-lg text-app-secondary">
-        <span class="font-bold text-app-primary">{currentRecorderName}</span> is dubbing a GIF...
-      </p>
-      <p class="text-sm text-app-faint">{Math.ceil(recordingTimeLeft)}s remaining</p>
-      <p class="text-xs text-app-dim">Watch the TV!</p>
-
-      {#if !micGranted}
-        <div class="bg-red-950/60 border border-red-700 rounded-xl p-4 space-y-2 mt-4">
-          <p class="text-red-200 font-semibold text-sm">Recording requires lobby mic access</p>
-          <p class="text-red-300/90 text-sm">Players without microphone permission stay out of the recording rotation.</p>
-        </div>
+  {:else if subPhase === "cover_ears"}
+    <!-- Someone else is recording in secret. -->
+    <div class="cover-card w-full max-w-sm animate-pop-in" data-testid="audio-overlay-cover-ears" data-stage={coverStage}>
+      <CoverEars size="9rem" />
+      {#if coverStage === "prepare"}
+        <h2 class="cover-title">Get ready to cover your ears</h2>
+        <p class="cover-sub"><b>{currentRecorderName}</b> records next · {Math.ceil(prepareLeft)}</p>
+      {:else if coverStage === "done"}
+        <h2 class="cover-title">Phew! You can listen again</h2>
+        <p class="cover-sub"><b>{currentRecorderName}</b> is done. Next up soon…</p>
+      {:else}
+        <h2 class="cover-title">Cover your ears!</h2>
+        <p class="cover-sub"><b>{currentRecorderName}</b> is recording in secret</p>
+        <span class="cover-chip font-mono">{fmt(turnLeft)}</span>
+      {/if}
+      {#if turnCount > 0}
+        <p class="cover-foot">Dubber {turnNumber} of {turnCount}</p>
+      {/if}
+      {#if recordingSubmitted}
+        <p class="cover-foot">Your dub is in. No hints!</p>
+      {:else if !micGranted}
+        <p class="cover-foot">You're watching this game (no microphone).</p>
       {/if}
     </div>
 
   {:else if subPhase === "recording_prepare"}
-    <div class="w-full max-w-sm text-center space-y-4">
-      <p class="text-xs uppercase tracking-[0.3em] text-yellow-400">Up Next</p>
-      <h2 class="text-3xl font-black text-app-primary">Your turn starts soon</h2>
-      <p class="text-app-secondary">You have 60 seconds for as many attempts as you want. Each take must stay under 10 seconds.</p>
-
+    <div class="w-full max-w-sm text-center flex flex-col items-center gap-3" data-testid="audio-overlay-prepare">
+      {#if turnCount > 0}<span class="chip chip-accent">Dubber {turnNumber} of {turnCount}</span>{/if}
+      <h2 class="display-title">You're <span class="pop">up next</span></h2>
+      <p class="secret-note"><Icon name="eye" size="1.25rem" /> Step away and record in secret: nobody should hear it before the show.</p>
       {#if assignedGifUrl}
-        <img
-          src={assignedGifUrl}
-          alt={assignedGifLabel}
-          class="w-full max-w-xs h-48 object-cover rounded-xl mx-auto border-2 border-yellow-500"
-        />
+        <div class="clip-frame w-full max-w-xs"><ClipMedia src={assignedGifUrl} label={assignedGifLabel} /></div>
       {/if}
-
-      <div class="rounded-xl bg-app-surface-alt px-4 py-3">
-        <p class="text-4xl font-mono font-black text-app-primary">{Math.ceil(recordingTimeLeft)}</p>
-        <p class="text-sm text-app-muted mt-1">
-          {assignedMode === 'record_own'
-            ? 'You are dubbing your own GIF.'
-            : `You are dubbing ${assignedOriginalPicker}'s GIF.`}
-        </p>
-      </div>
+      <p class="text-sm text-app-muted">
+        {assignedMode === "record_own" ? "Your own pick." : `Picked by ${assignedOriginalPicker}.`}
+        Practise while you wait!
+      </p>
+      <p class="big-count font-mono" aria-live="polite">{Math.ceil(prepareLeft)}</p>
+      <span class="chip" class:chip-success={micState === "ready"} data-testid="audio-overlay-mic-state">
+        <Icon name="mic" size="1rem" />
+        {micState === "ready" ? "Mic ready" : micState === "warming" ? "Opening mic…" : micState === "error" ? "Mic problem" : "Mic off"}
+      </span>
+      {#if micError}<p class="form-error" role="alert">{micError}</p>{/if}
     </div>
 
   {:else if subPhase === "my_recording"}
-    <!-- My turn to record -->
-    <div class="w-full max-w-sm text-center space-y-4">
-      <h2 class="text-2xl font-black text-red-400">Your Turn!</h2>
-      <p class="text-sm text-app-muted">
-        Dub this GIF with your audio
-        <span class="text-app-faint">
-          ({assignedMode === 'record_own' ? 'your pick' : `picked by ${assignedOriginalPicker}`})
-        </span>
-      </p>
+    <div class="w-full max-w-sm flex flex-col items-center gap-3 text-center" data-testid="audio-overlay-booth">
+      <div class="flex items-center justify-between w-full">
+        <h2 class="display-title booth-title animate-pop-in">Your <span class="pop">turn!</span></h2>
+        <span class="chip font-mono" class:urgent={turnLeft <= 10} data-testid="audio-overlay-turn-timer">{fmt(turnLeft)}</span>
+      </div>
 
-      <!-- The GIF to dub -->
       {#if assignedGifUrl}
-        <img
-          src={assignedGifUrl}
-          alt={assignedGifLabel}
-          class="w-full max-w-xs h-48 object-cover rounded-xl mx-auto border-2 border-red-500"
-        />
+        <div class="clip-frame w-full" class:rec={isRecording}>
+          <ClipMedia src={assignedGifUrl} label={assignedGifLabel} restartKey={clipRestart} />
+          {#if isRecording}
+            <span class="rec-badge" aria-hidden="true"><span class="rec-dot"></span>REC</span>
+          {/if}
+          <span class="take-bar" aria-hidden="true">
+            <span class="take-fill" style="transform:scaleX({takeFraction.toFixed(3)})"></span>
+          </span>
+        </div>
       {/if}
 
       {#if recordingSubmitted}
-        <!-- e.g. after a refresh: the server already has this take -->
-        <div class="bg-green-900 border border-green-600 rounded-xl p-4">
-          <p class="text-green-200 font-bold">Take submitted!</p>
-          <p class="text-green-400 text-sm mt-1">Waiting for the next player...</p>
-        </div>
-      {:else if micError}
-        <div class="bg-red-900 border border-red-600 rounded-xl p-4">
-          <p class="text-red-200 text-sm">{micError}</p>
+        <div class="panel w-full p-4 space-y-1" data-testid="audio-overlay-submitted">
+          <p class="font-bold text-app-primary">Dub sent!</p>
+          <p class="text-sm text-app-muted">Keep it secret until the show.</p>
         </div>
       {:else}
-        <div class="grid grid-cols-2 gap-3 text-center">
-          <div class="rounded-xl bg-app-surface-alt px-4 py-3">
-            <p class="text-xs uppercase tracking-widest text-app-faint">Turn</p>
-            <p class="text-3xl font-mono font-black text-app-primary">{Math.ceil(recordingTimeLeft)}</p>
-          </div>
-          <div class="rounded-xl bg-app-surface-alt px-4 py-3">
-            <p class="text-xs uppercase tracking-widest text-app-faint">Take Max</p>
-            <p class="text-3xl font-mono font-black text-red-300">{clipTimeLeft.toFixed(1)}</p>
-          </div>
-        </div>
+        <LevelMeter read={readMicLevels} bars={14} label="Microphone level" testid="audio-overlay-mic-meter" class="w-full mic-meter" />
 
-        <p class="text-sm text-app-muted">Press and hold to record. Let go to stop. Re-record as many times as you want before the turn ends.</p>
+        {#if micError}
+          <p class="form-error w-full" role="alert">{micError}</p>
+        {/if}
 
-        <!-- Recording indicator -->
-        <div class="flex flex-col items-center gap-3">
-          <div class="relative">
-            <div
-              class="w-20 h-20 rounded-full flex items-center justify-center transition-all
-                {isRecording ? 'bg-red-600 animate-pulse' : 'bg-app-surface-dim'}"
-            >
-              <span class="text-4xl">🎤</span>
-            </div>
-            {#if isRecording}
-              <div class="absolute inset-0 rounded-full border-4 border-red-400 animate-ping opacity-30"></div>
-            {/if}
-          </div>
-
-          <!-- Progress bar -->
-          <div class="w-full h-2 bg-app-surface-dim rounded-full overflow-hidden">
-            <div
-              class="h-full bg-red-500 rounded-full transition-all"
-              style="width:{recordingProgress * 100}%"
-            ></div>
-          </div>
-
+        <div class="rec-wrap">
+          <span class="rec-ring" class:on={isRecording} aria-hidden="true"></span>
           <button
-            class="btn btn-lg btn-block btn-danger font-black select-none touch-none
-              {isRecording ? '!bg-red-700 scale-[0.98]' : ''}"
-            on:pointerdown|preventDefault={startHeldRecording}
-            on:pointerup|preventDefault={stopHeldRecording}
-            on:pointerleave={stopHeldRecording}
-            disabled={recordingSubmitted || recordingSubmitPending || recordingTimeLeft <= 0}
+            type="button"
+            class="btn btn-danger rec-btn"
+            class:held={pressing || isRecording}
+            aria-pressed={isRecording}
+            aria-label={isRecording ? "Recording, let go to stop" : "Hold to record"}
+            disabled={recordingSubmitPending || turnLeft <= 0}
+            on:pointerdown|preventDefault={pressRecord}
+            on:contextmenu={(e) => e.preventDefault()}
+            on:keydown={onRecordKey}
+            on:keyup={onRecordKeyUp}
+            data-testid="audio-overlay-record"
           >
-            {isRecording ? 'Recording... release to stop' : 'Press and Hold to Record'}
-          </button>
-
-          {#if audioPreviewUrl && !isRecording}
-            <audio controls src={audioPreviewUrl} class="w-full"></audio>
-            <div class="grid grid-cols-2 gap-3 w-full">
-              <button
-                class="btn btn-secondary"
-                on:click={resetTakeState}
-              >Re-record</button>
-              <button
-                class="btn btn-success"
-                on:click={submitRecording}
-                disabled={recordingSubmitted || recordingSubmitPending}
-              >{recordingSubmitPending ? 'Submitting...' : 'Submit Take'}</button>
-            </div>
-            {#if recordingError}
-              <p class="form-error w-full" role="alert">{recordingError}</p>
+            {#if pressing && !isRecording}
+              <span class="spinner !w-8 !h-8 !border-[3px]" aria-hidden="true"></span>
+            {:else}
+              <Icon name="mic" mono size="3rem" />
             {/if}
+          </button>
+        </div>
+        <p class="text-sm font-semibold text-app-primary" aria-live="polite">
+          {#if isRecording}
+            Recording — let go to stop
+          {:else if pressing}
+            Opening mic…
+          {:else if takeTooShort}
+            Too quick! Hold the button the whole time you talk.
+          {:else if hasTake}
+            Try again, or send this one
+          {:else}
+            Hold to record · up to {Math.round(maxClipDurationMs / 1000)}s
           {/if}
-         </div>
-      {/if}
-    </div>
+        </p>
 
-  {:else if subPhase === "recording_done"}
-    <!-- Recording finished, ready to submit -->
-    <div class="w-full max-w-sm text-center space-y-4">
-      <h2 class="text-xl font-black text-green-400">Recording Complete!</h2>
-
-      {#if assignedGifUrl}
-        <img
-          src={assignedGifUrl}
-          alt={assignedGifLabel}
-          class="w-48 h-32 object-cover rounded-xl mx-auto border border-green-500"
-        />
-      {/if}
-
-      {#if audioPreviewUrl}
-        <audio controls src={audioPreviewUrl} class="w-full"></audio>
-      {/if}
-
-      <p class="text-sm text-app-muted">You can still re-record until the turn timer reaches zero.</p>
-
-      <button
-        class="btn btn-lg btn-block btn-secondary"
-        on:click={() => {
-          resetTakeState();
-          subPhase = 'my_recording';
-        }}
-        disabled={recordingTimeLeft <= 0 || recordingSubmitted || recordingSubmitPending}
-      >Record Again</button>
-
-      <button
-        class="btn btn-lg btn-block btn-success"
-        on:click={submitRecording}
-        disabled={recordingSubmitted || recordingSubmitPending}
-      >
-        {recordingSubmitted ? "Submitted!" : recordingSubmitPending ? "Submitting..." : "Submit Recording"}
-      </button>
-
-      {#if recordingSubmitted}
-        <p class="text-sm text-green-400">Waiting for next player...</p>
-      {:else if recordingError}
-        <p class="text-sm text-red-400">{recordingError}</p>
-      {:else if recordingSubmitPending}
-        <p class="text-sm text-yellow-400">Submitting your take...</p>
+        {#if hasTake}
+          <div class="w-full grid grid-cols-2 gap-2 animate-rise-in" data-testid="audio-overlay-take">
+            <button type="button" class="btn btn-secondary" on:click={previewPlaying ? stopPreview : playPreview} data-testid="audio-overlay-preview">
+              <Icon name={previewPlaying ? "close" : "speaker"} size="1.2rem" /> {previewPlaying ? "Stop" : "Play it back"}
+            </button>
+            <button
+              type="button"
+              class="btn btn-success"
+              on:click={submitRecording}
+              disabled={recordingSubmitPending || !audioBase64}
+              data-testid="audio-overlay-submit"
+            >{recordingSubmitPending ? "Sending…" : "Send dub"}</button>
+          </div>
+          {#if recordingError}
+            <p class="form-error w-full" role="alert">{recordingError}</p>
+          {/if}
+        {:else}
+          <p class="text-xs text-app-faint">The clip restarts the moment you press, just like it will on the TV.</p>
+        {/if}
       {/if}
     </div>
 
   {:else if subPhase === "playback"}
-    <!-- Watching playback on TV -->
-    <div class="text-center space-y-4">
-      <h2 class="text-xl font-black text-purple-400">Playback Time!</h2>
-      {#if playbackPlayerName}
-        <p class="text-lg text-app-secondary">Now playing: <span class="font-bold text-app-primary">{playbackPlayerName}</span></p>
-      {/if}
+    <div class="w-full max-w-sm text-center flex flex-col items-center gap-3" data-testid="audio-overlay-playback">
+      <span class="chip"><Icon name="tv" size="1.1rem" /> Eyes on the TV</span>
+      <h2 class="display-title">Dub <span class="pop">#{playbackEntryNumber}</span></h2>
+      {#if playbackEntryCount > 0}<p class="text-app-muted -mt-2">of {playbackEntryCount}</p>{/if}
       {#if playbackGifUrl}
-        <img
-          src={playbackGifUrl}
-          alt="Playing"
-          class="w-48 h-32 object-cover rounded-lg mx-auto border border-app"
-        />
+        <div class="clip-frame w-full max-w-xs"><ClipMedia src={playbackGifUrl} label={playbackGifLabel} /></div>
       {/if}
-      <p class="text-app-faint text-sm">Watch the TV!</p>
+      {#if playbackMine}
+        <p class="chip chip-accent" data-testid="audio-overlay-playback-mine">This one's yours. Keep a straight face!</p>
+      {/if}
     </div>
 
   {:else if subPhase === "voting"}
-    <!-- Vote UI -->
-    <div class="w-full max-w-sm space-y-4">
+    <div class="w-full max-w-sm flex flex-col gap-3 min-h-0 self-stretch mx-auto" data-testid="audio-overlay-vote">
       <div class="text-center">
-        <h2 class="text-xl font-black text-purple-400">Vote for the Best!</h2>
-        <p class="text-sm text-app-muted mt-1">
-          {Math.ceil(votingTimeLeft)}s remaining
-          {#if votesIn > 0}
-            <span class="ml-2 text-app-faint">({votesIn}/{totalVoters} voted)</span>
-          {/if}
-        </p>
+        <h2 class="display-title">Best <span class="pop">dub?</span></h2>
+        <div class="mt-2 flex items-center justify-center gap-2">
+          <span class="chip font-mono" class:urgent={votingLeft <= 5}>{fmt(votingLeft)}</span>
+          <span class="chip">{votesIn}/{totalVoters} voted</span>
+        </div>
       </div>
 
       {#if !canVote}
-        <!-- G26-2: not on the voting roster (no mic) — spectate instead. -->
-        <div class="bg-app-surface-alt border border-app rounded-xl p-4 text-center space-y-1">
-          <p class="font-bold text-app-primary">You're spectating this vote</p>
-          <p class="text-sm text-app-muted">Only players who recorded with a mic can vote. Watch the TV!</p>
+        <div class="panel p-4 text-center space-y-1" data-testid="audio-overlay-vote-spectator">
+          <p class="font-bold text-app-primary">You're watching this vote</p>
+          <p class="text-sm text-app-muted">Only players who dubbed can vote. Enjoy the replays on the TV!</p>
         </div>
       {:else if voteConfirmed}
-        <div class="bg-green-900 border border-green-600 rounded-xl p-4 text-center">
-          <p class="text-green-200 font-bold">Vote submitted!</p>
-          <p class="text-green-400 text-sm mt-1">Waiting for others...</p>
+        <div class="panel p-4 text-center flex items-center justify-center gap-3" data-testid="audio-overlay-voted">
+          <span class="done-badge small animate-pop-in" aria-hidden="true"><Icon name="check" size="1.25rem" /></span>
+          <p class="font-bold text-app-primary">You voted for Dub #{myVoteNumber}</p>
         </div>
       {:else}
-        {#if voteNotice}
-          <p class="form-error" role="alert">{voteNotice}</p>
-        {/if}
-        <div class="space-y-2">
-          {#each votableEntries as entry (entry.playerId)}
-            <button
-              class="w-full min-h-[44px] text-left px-4 py-3 rounded-lg border-2 transition-colors active:scale-[0.98]
-                focus-visible:outline-none focus-visible:ring-2 ring-game-accent
-                {myVote === entry.playerId
-                  ? 'border-game-accent bg-purple-900 text-app-primary'
-                  : 'border-app bg-app-surface-alt text-app-secondary active:border-game-accent'}"
-              aria-pressed={myVote === entry.playerId}
-              on:click={() => castVote(entry.playerId)}
-              disabled={!!myVote}
-            >
-              <div class="flex gap-3 items-center">
-                <img src={entry.gifUrl} alt={entry.gifLabel} class="w-20 h-14 rounded-lg object-cover border border-app" />
-                <div class="min-w-0">
-                  <p class="font-semibold">{entry.playerName}</p>
-                  <p class="text-xs text-app-muted truncate">{entry.gifLabel}</p>
-                </div>
-              </div>
-            </button>
-          {/each}
-        </div>
+        <p class="text-sm text-app-muted text-center">The TV replays every dub. Tap the funniest!</p>
+        {#if voteNotice}<p class="form-error" role="alert">{voteNotice}</p>{/if}
+      {/if}
+
+      <div class="grid grid-cols-2 gap-2 overflow-y-auto max-h-[58vh] pb-1">
+        {#each voteEntries as entry (entry.entryNumber)}
+          {@const mine = entry.playerId === me?.id}
+          {@const chosen = myVoteNumber === entry.entryNumber}
+          <button
+            type="button"
+            class="vote-card"
+            class:on-tv={nowOnTv === entry.entryNumber}
+            class:chosen
+            class:mine
+            aria-pressed={chosen}
+            aria-label={mine ? `Dub ${entry.entryNumber}, yours` : `Vote for dub ${entry.entryNumber}`}
+            disabled={mine || !canVote || voteConfirmed || myVoteNumber !== null}
+            on:click={() => castVote(entry)}
+            data-testid="audio-overlay-vote-{entry.entryNumber}"
+          >
+            <span class="tile-media"><ClipMedia src={entry.gifUrl} label={entry.gifLabel} lazy /></span>
+            <span class="vote-num">#{entry.entryNumber}</span>
+            {#if nowOnTv === entry.entryNumber}
+              <span class="on-tv-badge"><span class="live-dot"></span>On TV</span>
+            {/if}
+            {#if mine}
+              <span class="mine-label">Yours</span>
+            {/if}
+            {#if chosen}
+              <span class="tile-check animate-pop-in" aria-hidden="true"><Icon name="check" size="1.1rem" /></span>
+            {/if}
+          </button>
+        {/each}
+      </div>
+      {#if myVoteEntryNumber !== null && canVote && !voteConfirmed}
+        <p class="text-xs text-app-faint text-center">You can't vote for your own dub (#{myVoteEntryNumber}).</p>
       {/if}
     </div>
 
   {:else if subPhase === "results"}
-    <!-- Round results -->
-    <div class="w-full max-w-sm space-y-4 text-center">
-      <h2 class="text-xl font-black text-purple-400">Results</h2>
-
+    {#if iWon}<Confetti />{/if}
+    <div class="w-full max-w-sm text-center flex flex-col items-center gap-4" data-testid="audio-overlay-results">
+      <h2 class="display-title">The <span class="pop">winner</span></h2>
       {#if results}
-        {#if results.winner}
-          {@const winnerEntry = results.entries.find((e) => e.playerId === results?.winner)}
-          <div class="bg-yellow-900/60 border border-yellow-500 rounded-xl p-4">
-            <p class="text-xs text-yellow-400 uppercase tracking-widest mb-1">Best Audio Overlay</p>
-            <p class="text-2xl font-black text-yellow-200">{winnerEntry?.playerName ?? "???"}</p>
-            <p class="text-sm text-yellow-400 mt-1">{winnerEntry?.voteCount ?? 0} votes</p>
+        {#if winnerEntry}
+          <div class="winner-card w-full animate-pop-in" data-testid="audio-overlay-winner">
+            <span class="crown-drop" aria-hidden="true"><Icon name="crown" size="2.25rem" /></span>
+            <p class="text-xs uppercase tracking-widest text-app-muted">Best dub{winnerEntry.entryNumber ? ` · #${winnerEntry.entryNumber}` : ""}</p>
+            <p class="text-2xl font-black text-app-primary truncate">{iWon ? "You!" : winnerEntry.playerName}</p>
+            <p class="text-sm text-app-secondary">{winnerEntry.voteCount} vote{winnerEntry.voteCount === 1 ? "" : "s"}</p>
           </div>
+        {:else}
+          <p class="text-app-muted">No winner this time.</p>
         {/if}
-
-        <div class="bg-app-surface-alt rounded-xl p-4">
-          <p class="text-xs text-app-muted uppercase tracking-widest mb-1">Your Score</p>
-          <p class="text-3xl font-black {myScore > 0 ? 'text-green-400' : 'text-app-faint'}">
-            +{myScore}
-          </p>
+        <div class="panel w-full p-4" data-testid="audio-overlay-my-score">
+          <p class="text-xs text-app-muted uppercase tracking-widest mb-1">Your score</p>
+          <p class="text-3xl font-black {myScore > 0 ? 'text-game-accent' : 'text-app-faint'}">+{myScore}</p>
           {#if myEntry}
-            <p class="text-xs text-app-faint mt-1">{myEntry.voteCount} vote{myEntry.voteCount !== 1 ? 's' : ''} received</p>
+            <p class="text-xs text-app-muted mt-1">
+              {myEntry.entryNumber ? `Your dub was #${myEntry.entryNumber} · ` : ""}{myEntry.voteCount} vote{myEntry.voteCount !== 1 ? "s" : ""}
+            </p>
           {/if}
         </div>
+        <p class="text-sm text-app-faint">Watch the TV for the full results.</p>
       {/if}
     </div>
   {/if}
 </div>
+
+<style>
+  .ao { min-height: 0; }
+  .big-count {
+    font-size: 3.5rem;
+    font-weight: 900;
+    line-height: 1;
+    color: var(--text-primary);
+  }
+  .chip.urgent { color: #ffffff; background-color: #dc2626; border-color: #dc2626; }
+
+  /* Category buttons */
+  .cat-btn {
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+    width: 100%;
+    min-height: 3.75rem;
+    padding: 0.6rem 0.85rem;
+    border-radius: 1rem;
+    background: var(--bg-surface-alt);
+    border: 1px solid var(--border-default);
+    transition: transform 90ms ease, border-color 150ms ease;
+  }
+  .cat-btn:active { transform: scale(0.97); border-color: var(--game-accent); }
+  .cat-btn:focus-visible { outline: 2px solid var(--game-accent); outline-offset: 2px; }
+
+  /* Clip frames and tiles */
+  .clip-frame {
+    position: relative;
+    aspect-ratio: 16 / 10;
+    border-radius: 1rem;
+    overflow: hidden;
+    border: 2px solid var(--border-default);
+    background: #1c1530;
+  }
+  .clip-frame.rec { border-color: #ef4444; }
+  .clip-tile,
+  .vote-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    border-radius: 0.9rem;
+    overflow: hidden;
+    background: var(--bg-surface-alt);
+    border: 2px solid var(--border-default);
+    text-align: left;
+    transition: transform 90ms ease, border-color 150ms ease, opacity 200ms ease;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 8.5rem;
+  }
+  .clip-tile:active:not(:disabled),
+  .vote-card:active:not(:disabled) { transform: scale(0.96); }
+  .clip-tile:focus-visible,
+  .vote-card:focus-visible { outline: 2px solid var(--game-accent); outline-offset: 2px; }
+  .clip-tile.picked,
+  .vote-card.chosen { border-color: var(--game-accent); box-shadow: 0 0 0 2px var(--game-accent); }
+  .tile-media {
+    display: block;
+    position: relative;
+    aspect-ratio: 16 / 10;
+    width: 100%;
+    overflow: hidden;
+  }
+  .tile-label {
+    display: block;
+    padding: 0.3rem 0.5rem 0.4rem;
+    font-size: 0.75rem;
+    line-height: 1.2;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .searching { opacity: 0.55; }
+  .tile-check {
+    position: absolute;
+    top: 0.35rem;
+    right: 0.35rem;
+    display: grid;
+    place-items: center;
+    width: 1.9rem;
+    height: 1.9rem;
+    border-radius: 9999px;
+    background: #ffffff;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  }
+  .done-badge {
+    display: grid;
+    place-items: center;
+    width: 3.5rem;
+    height: 3.5rem;
+    border-radius: 9999px;
+    background: color-mix(in srgb, #22c55e 22%, var(--bg-surface));
+    box-shadow: inset 0 0 0 2px #22c55e;
+  }
+  .done-badge.small { width: 2.25rem; height: 2.25rem; }
+
+  /* Vote cards */
+  .vote-card { min-height: 44px; }
+  .vote-card:disabled { cursor: default; }
+  .vote-card.mine { opacity: 0.55; }
+  .vote-card.on-tv { border-color: var(--pop-pink); }
+  .vote-num {
+    position: absolute;
+    left: 0.35rem;
+    bottom: 0.35rem;
+    padding: 0.1rem 0.55rem;
+    border-radius: 0.6rem;
+    font-family: var(--font-display);
+    font-size: 1.6rem;
+    line-height: 1.1;
+    color: #ffffff;
+    background: rgba(20, 12, 40, 0.78);
+  }
+  .on-tv-badge,
+  .mine-label {
+    position: absolute;
+    top: 0.35rem;
+    left: 0.35rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.15rem 0.5rem;
+    border-radius: 9999px;
+    font-size: 0.7rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: #ffffff;
+    background: rgba(20, 12, 40, 0.78);
+  }
+  .live-dot {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 9999px;
+    background: var(--pop-pink);
+    animation: live 1s ease-in-out infinite;
+  }
+  @keyframes live { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+
+  /* Cover your ears */
+  .cover-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 1.75rem 1.25rem;
+    border-radius: var(--radius-lg, 26px);
+    text-align: center;
+    color: #ffffff;
+    background-image: radial-gradient(120% 90% at 0% 0%, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0) 55%), var(--tile-pop-gradient);
+    box-shadow: 0 24px 50px -26px rgba(60, 20, 120, 0.8);
+  }
+  .cover-title {
+    font-family: var(--font-display);
+    font-size: clamp(2.2rem, 10vw, 3rem);
+    line-height: 0.95;
+    letter-spacing: 0.03em;
+  }
+  .cover-sub { font-size: 1.05rem; }
+  .cover-chip {
+    padding: 0.25rem 0.85rem;
+    border-radius: 9999px;
+    font-weight: 800;
+    background: rgba(255, 255, 255, 0.2);
+  }
+  .cover-foot { font-size: 0.85rem; opacity: 0.9; }
+
+  .secret-note {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.6rem 0.85rem;
+    border-radius: 0.9rem;
+    font-size: 0.9rem;
+    text-align: left;
+    color: var(--text-primary);
+    background: color-mix(in srgb, var(--game-accent) 14%, var(--bg-surface-alt));
+    border: 1px solid color-mix(in srgb, var(--game-accent) 40%, transparent);
+  }
+
+  /* Recording booth */
+  .booth-title { font-size: clamp(2rem, 9vw, 2.6rem); }
+  .rec-badge {
+    position: absolute;
+    top: 0.45rem;
+    left: 0.45rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.15rem 0.55rem;
+    border-radius: 9999px;
+    font-size: 0.75rem;
+    font-weight: 900;
+    letter-spacing: 0.08em;
+    color: #ffffff;
+    background: #dc2626;
+  }
+  .rec-dot {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 9999px;
+    background: #ffffff;
+    animation: live 0.9s ease-in-out infinite;
+  }
+  .take-bar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 0.3rem;
+    background: rgba(0, 0, 0, 0.35);
+  }
+  .take-fill {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: #ef4444;
+    transform-origin: left center;
+    transition: transform 100ms linear;
+  }
+  :global(.mic-meter) { --meter-height: 2.5rem; --meter-color: #ef4444; }
+
+  .rec-wrap {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 8rem;
+    height: 8rem;
+    margin-top: 0.25rem;
+  }
+  .rec-btn {
+    position: relative;
+    width: 8rem;
+    height: 8rem;
+    padding: 0;
+    border-radius: 9999px;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    transition: transform 120ms ease;
+  }
+  .rec-btn.held { transform: scale(0.94); }
+  .rec-ring {
+    position: absolute;
+    inset: 0;
+    border-radius: 9999px;
+    border: 4px solid #ef4444;
+    opacity: 0;
+    transform: scale(1);
+    transition: transform 400ms ease-out, opacity 300ms ease;
+    pointer-events: none;
+  }
+  .rec-ring.on {
+    opacity: 0.6;
+    transform: scale(1.25);
+    animation: ring 1.2s ease-out infinite;
+  }
+  @keyframes ring {
+    0% { transform: scale(1.05); opacity: 0.7; }
+    100% { transform: scale(1.3); opacity: 0; }
+  }
+
+  /* Results */
+  .winner-card {
+    position: relative;
+    padding: 1.6rem 1rem 1rem;
+    border-radius: 1.25rem;
+    background: color-mix(in srgb, var(--pop-yellow) 18%, var(--bg-surface));
+    border: 2px solid var(--pop-yellow);
+  }
+  .crown-drop {
+    position: absolute;
+    top: -1.3rem;
+    left: 50%;
+    margin-left: -1.125rem;
+    animation: crown-drop 500ms 200ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+  }
+  @keyframes crown-drop {
+    from { opacity: 0; transform: translateY(-20px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rec-ring.on { animation: none; opacity: 0; }
+    .crown-drop { animation: none; }
+  }
+</style>

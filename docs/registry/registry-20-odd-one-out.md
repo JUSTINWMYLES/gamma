@@ -8,23 +8,35 @@ registry-20-odd-one-out
 
 ## One-line Summary
 
-Subtle odd-one-out social deduction: one or more players receive hidden, hard-to-observe micro-actions; everyone votes to identify them.
+Subtle odd-one-out social deduction: everyone gets a secret micro-action, the odd one(s) get a slightly different one; watch each other and vote on who is different.
 
 ## Long Description
 
-The game starts and all players have to look at their phone, they will each have a message. One or multiple players will have a message that says `odd one out`, the other players will have one that says `normal`. Each user will have to approve once they are ready to start the game. 
+The game starts and every player looks at their phone. Each phone shows the same face-down card; holding it flips it over to show the player's role (`Normal` or `Odd one out`) and their secret action. Every player then taps `Got it!` (the round moves on after 15 s regardless).
 
-Once all players have approved, all players will have a message that says one of the following:
+Everyone gets an action from the same family. The normal players all share one action and the odd player(s) get a related but different one, so the deduction is "who did something slightly different". Example pairs (the server picks one per round, never repeating until all are used — see `PROMPT_PAIRS` in `server/src/games/registry-20-odd-one-out/index.ts`):
 
-- Try not to blink
-- Breath only through your nose
-- stand up and stay standing up
-- sit down and stay sitting down
-- You must wink once every 10 second window
-- Touch or rub the inside of your left wrist once during the next 10 second window
-- Clear your throat once every 10 second window (loud)
+- Touch your nose / Touch your ear
+- Tap your knee twice / Tap your knee 3 times
+- Give someone a thumbs-up / Give someone a peace sign
+- Cough softly / Clear your throat
+- Touch your nose, right hand / Touch your nose, left hand
 
-On each player's screen, they will have a list of all the players in the lobby and will have the ability to vote. Players who vote correctly and who vote first get more points. Players who vote wrong get no points. Once all have submitted their votes the score for that round will show on the TV. A visible per-round timer helps players track 10-second windows.
+Prompts are chosen to be visible or audible across a room and safe seated (no standing, no touching anyone else). Both texts of a pair are kept about the same length because every phone uses the same card.
+
+The round runs three 10-second observation windows with a 2 s pause between them. In each window every player does their action once and taps `I did it` (self-report). Every phone looks the same throughout — same card (hold to peek), same `I did it` button, same vote list — so glancing at a neighbour's phone gives nothing away.
+
+Voting opens when window 1 ends (so nobody can bank a blind guess) and stays open until a final 20 s "last chance" window. Everyone votes, including the odd player(s), whose vote is a decoy so a phone that never votes isn't a tell. The live vote count on the TV and phones is anonymous and counts every player. Once every player has voted the round skips to the reveal at the next window boundary.
+
+The TV reveal shows everyone's accusation count, unmasks the odd one(s), draws who-accused-whom arcs (correct, wrong, and decoy votes), each player's round points and their accuracy so far this game, and both actions.
+
+Scoring (both roles top out at 180 points with three windows):
+
+- Everyone: +10 for each window they confirm doing their action.
+- Normal player who votes for an odd one: +100, plus a speed bonus by rank among the correct voters: +50 / +30 / +15.
+- Odd player: up to +150 for surviving, scaled by the share of normal players who did not accuse them and by the share of windows they confirmed doing their odd action (an odd player who does nothing earns nothing).
+
+Rounds need at least 3 active players; with fewer the round is skipped (with 2, the only voter would always win).
 
 ## Target Platforms
 
@@ -33,17 +45,17 @@ On each player's screen, they will have a list of all the players in the lobby a
 
 ## Core Mechanics
 
-- Hidden-role assignment (one or more `odd` players)
-- Subtle micro-action prompts sent privately to each player
-- Repeated observation windows (e.g., 10s) where prompts must occur at least once
-- In-person visual observation + phone-based voting
-- Scoring: correct votes + speed bonuses; multiple rounds
+- Hidden-role assignment (1 odd player for 3–5 players, 2 for 6–8, 3 for 9–12), seeded RNG
+- Paired micro-action prompts sent privately to every player (normal vs odd, same family)
+- Three 10 s observation windows; each player self-reports doing their action once per window
+- In-person visual observation + phone-based voting (opens after window 1; odd players vote as a decoy)
+- Scoring: correct votes + rank speed bonus; odd survival scaled by players fooled and windows done; +10 per window done; multiple rounds
 
 ## Player Interactions
 
-- Controls: `Ready` button, `Vote` UI (select player), optional `Pass` or `Skip` (penalized)
-- Feedback: countdown timer per observation window, per-player vote indicators (private), round results on TV
-- Optional: on-phone hint or seamless replays of last window timeline for user reference (no video capture)
+- Controls: hold-to-peek secret card, `Got it!`, `I did it` (per window), vote list + `Lock in`
+- Feedback: per-window timer with a draining bar and window pips (phone and TV), a short buzz on every phone at each window start, anonymous live vote count, personal outcome card on the phone (caught / fooled / survived / busted) with a points breakdown
+- Not implemented: `Pass`/`Skip`, replays of the last window
 
 ## Required Inputs / Sensors
 
@@ -51,35 +63,42 @@ On each player's screen, they will have a list of all the players in the lobby a
 
 ## Outputs / Network
 
-- Messages (Colyseus):
-	- `join`: {playerId, name}
-	- `ready`: {playerId}
-	- `assign_prompt`: {playerId, promptId, windowMs}
-	- `vote`: {voterId, suspectId, timestamp}
-	- `round_result`: {roundId, correctIds, scoresDelta}
-	- `state_snapshot`: periodic authoritative snapshot for TV view
+- Messages (Colyseus, server → client):
+	- `round_setup` (broadcast): `{ players: {id,name}[], totalWindows, windowDurationMs, votingOpensAfterWindow }`
+	- `assign_prompt` (private): `{ role: "odd"|"normal", prompt, windowCount, windowDurationMs, acknowledged }`
+	- `phase_info`: `{ subPhase: "prompt_acknowledge" }`
+	- `window_start`: `{ windowNumber, totalWindows, durationMs, totalMs, serverTimestamp, votingOpen }`
+	- `window_pause`: `{ nextWindowIn, totalMs, serverTimestamp, windowNumber }`
+	- `voting_open`: `{ serverTimestamp, playerIds, voterCount }` (when window 1 ends)
+	- `voting_final`: `{ durationMs, totalMs, serverTimestamp, playerIds }`
+	- `vote_confirmed` / `action_confirmed` (private): `{ suspectId }` / `{ window, done: number[] }`
+	- `vote_count_update`: `{ votesIn, totalVoters }` (every player counts)
+	- `round_result`: `{ oddPlayerIds, votes, scores, promptPair, players, outcomes, windowsPlayed, normalVoterCount, accuracy }`
+	- `round_skipped`: `{ reason }`
+- Messages (client → server, `game_input`): `acknowledge_prompt`, `did_action {window}`, `vote {suspectId}`
+- Refreshed phones and late TVs are resynced with `sendRoundStateSync` (role, sub-phase, true remaining time, own vote and confirmed windows)
 
 ## UI Flow
 
-1. Lobby: players join and set display names
-2. Ready: players press `Ready` to accept prompts and privacy notices
-3. Round Start: server assigns roles and prompts, shows countdown
-4. Observation Windows: repeated 10s windows where players perform subtle actions; timer displayed
-5. Voting: after N windows or at end of the round, players vote via phone UI
-6. Results: TV displays who was `odd`, scores, and per-player accuracy; next round option
+1. Lobby: players join and set display names (same-room play, 3–12 players)
+2. Instructions: rules slides, `Got it`
+3. Round start: everyone holds their secret card to peek, then taps `Got it!`
+4. Observation windows: three 10 s windows — do the action once, tap `I did it`, watch everyone; voting opens after window 1
+5. Last chance: a 20 s vote if anyone hasn't voted
+6. Results (8 s): TV unmasks the odd one(s), shows accusation arcs, points and accuracy; phones show a personal outcome card
 
 ## State Machine
 
-- `idle` -> `lobby` -> `ready` -> `round_start` -> `window_active` (repeat) -> `voting` -> `round_result` -> `lobby` or `game_over`
+- Room phases: `instructions` -> `countdown` -> `in_round` -> `round_end` (repeat per round) -> `scoreboard` -> `game_over`
+- `in_round` sub-phases (server `subPhase`): `prompt` -> `observing` (window 1, voting locked) -> `paused` -> `observing` (windows 2–3, voting open) -> `voting_final` (only if votes are missing) -> `results`; or `skipped` with fewer than 3 players
 
-Transitions: hostStart, allReady, windowExpired, allVotesIn, nextRound
+Transitions: allAcknowledged or 15 s, windowExpired, allVotesIn (checked at window boundaries and during the final vote), 20 s final-vote timeout
 
 ## Data Structures
 
-- Player: { id: string, name: string, score: number, isOdd: boolean, lastActionWindow: number }
-- Prompt: { id: string, text: string, verification: "visual"|"motion"|"audio"|"self-report", windowMs: number }
-- Round: { id: string, oddIds: string[], promptMap: Map<playerId,promptId>, startTime: number, windows: number }
-- Vote: { voterId: string, suspectId: string, timestamp: number }
+- RoundData (server, not in schema): `oddPlayerIds: Set`, `votes: Map<voter, suspect>`, `voteTimestamps`, `actionsDone: Map<player, Set<window>>`, `votingOpen`, `promptPairIndex`, `voteTargets: {id,name}[]`, `windowsPlayed`, `departed: Set`, `votingClosed`, `results` (frozen at the reveal)
+- PlayerOutcome (in `round_result`): `{ role, votedFor, correct, windowsDone, actionPoints, votePoints, speedPoints, speedRank, spottedBy, survivePoints, total }`
+- Per-game accuracy: `{ correct, rounds }` per player for rounds played as a normal player (practice rounds don't count)
 
 ## Assets
 
@@ -93,9 +112,9 @@ Transitions: hostStart, allReady, windowExpired, allVotesIn, nextRound
 
 ## Failure Modes & Recovery
 
-- Late/missing votes: allow short grace period then auto-skip or mark abstain
-- Player disconnects mid-round: mark as disconnected and reveal as non-voter; if disconnected player was `odd`, optionally substitute with server-chosen human or cancel round
-- Misreports or intentional cheating (players claiming actions they didn't do): mitigate via careful prompt design and optional sensor verification; apply conservative scoring when uncertain
+- Late/missing votes: a 20 s last-chance window; a normal player who never votes scores no vote points and counts as fooled for the odd player's survival
+- Player disconnects mid-round: they stop blocking waits after the wait tolerance; if their slot is removed their own vote goes, but their role and the votes against them stand (a correct accusation of an odd player who left still scores)
+- Misreports (claiming actions not done): `I did it` is self-report; careful prompt design (visible/audible actions) lets the room call it out. Survival points scale with confirmed windows, so an odd player who skips their action earns nothing
 
 ## AI Integration Guide
 
@@ -119,11 +138,12 @@ Transitions: hostStart, allReady, windowExpired, allVotesIn, nextRound
 
 ## Test Cases / Acceptance Criteria
 
-- Role assignment: one or more `odd` players assigned per round as configured
-- Prompt delivery: each player receives a private prompt within 500ms of round start
-- Timer behavior: 10s windows count down accurately and repeat as configured
-- Voting: votes recorded and aggregated; first-correct voters receive speed bonus
-- Resilience: system tolerates one mid-round disconnect without corrupting other players' state
+- Role assignment: 1–3 odd players by room size, seeded per game and round (practice and Play Again differ)
+- Prompt delivery: every player gets a non-empty action; normals share one, odd players get the pair's other one
+- Voting: locked during window 1; odd players' decoy votes are accepted; the count covers every player; no self-votes or double votes; late votes after the reveal are ignored
+- Scoring: rank speed bonus; odd survival scaled by fooled share and windows done; equal 180-point ceilings
+- Resilience: a refresh keeps role, vote and confirmed windows; a player who leaves stops counting as a voter, their own vote goes and votes against them stand; rounds with fewer than 3 players are skipped
+- Tests: `server/tests/odd-one-out.test.ts`, `client/app/src/games/shared/oddOneOut.test.ts`
 
 ## Implementation Tasks
 

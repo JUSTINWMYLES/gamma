@@ -141,6 +141,7 @@
   let musicAudio: HTMLAudioElement | null = null;
   const gamesWithViewerMusicOverrides = new Set([
     "registry-26-audio-overlay",
+    "registry-44-western-standoff",
     "registry-45-news-broadcast",
   ]);
   const handleMusicInteraction = () => music.onUserInteraction();
@@ -757,15 +758,20 @@
   $: setZoomLock(role === "player" && inRoom && (phase === "countdown" || phase === "in_round"));
 
   // On a TV the floating chrome (room badge, theme, disconnect) sat on top of
-  // the game — over the map corner and the timer. Nobody is at a TV's
-  // controls mid-round, so fade the chrome out after a few idle seconds
-  // during a round and bring it back on any mouse/remote/keyboard input.
+  // the game — over the map corner, the timer and every game's top-left
+  // title. Nobody is at a TV's controls mid-round, so the chrome fades out as
+  // a round starts and only comes back, for a few idle seconds, on mouse/
+  // remote/keyboard input.
   const TV_CHROME_IDLE_MS = 3000;
   let tvChromeIdle = false;
   let tvChromeTimer: ReturnType<typeof setTimeout> | undefined;
   $: tvChromeAutoHide = inViewerRoom && phase === "in_round";
-  $: if (tvChromeAutoHide) wakeTvChrome();
+  $: if (tvChromeAutoHide) hideTvChrome();
   else resetTvChrome();
+  function hideTvChrome() {
+    clearTimeout(tvChromeTimer);
+    tvChromeIdle = true;
+  }
   function wakeTvChrome() {
     tvChromeIdle = false;
     clearTimeout(tvChromeTimer);

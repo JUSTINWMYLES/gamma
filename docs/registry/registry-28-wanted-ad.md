@@ -12,15 +12,17 @@ Wanted Ad
 
 ## One-line Summary
 
-Players fill in a western-style wanted poster for another player's icon, then everyone votes for the poster they liked most.
+Players invent outlaws, write western wanted posters for each other's outlaws, then vote for the poster they liked most.
 
 ## Long Description
 
-At the start of each round, the lobby is shuffled and each active player is secretly assigned another player as their outlaw target. Every phone receives an old-west wanted poster template with the target player's icon already placed where the portrait goes. The poster intentionally has missing fields so the author can decide how to complete it.
+In the first round every active player invents an outlaw: a name, a hand-drawn portrait and a short description. The outlaws form the town's pool for the whole game.
 
-Players may fill in three optional sections: the wanted condition, the bounty price, and the reason the outlaw is wanted. They can complete all three, leave some blank, or use funny custom wording for the condition line. Once the timer expires, the completed posters are pinned to a shared wanted wall and revealed one at a time for 10 seconds each.
+Each round the pool is dealt out with a seeded shuffle so every player writes a wanted poster for somebody else's outlaw (never their own, and a different one each round while fresh ones remain; when players outnumber outlaws, outlaws are shared as evenly as possible). Rounds 2+ skip creation and open straight on poster writing. A player who did not turn in an outlaw sits out round 1's poster phase, then writes in later rounds.
 
-After the reveal, all players vote for the poster they liked most. Authors cannot vote for their own poster. Posters earn participation points, extra points per vote received, and a winner bonus for the top-voted poster. The result screen shows the final wanted wall, vote totals, and updated scores.
+The poster keeps the outlaw's portrait, name and description. The author fills in three lines: the wanted condition, the bounty and the reason the town wants them. Every line is optional, but a poster needs at least one. The finished posters are pinned to a shared wanted wall in a shuffled order and revealed one at a time for 10 seconds each, numbered (#1, #2, …) and with no names attached.
+
+Everyone then votes for the poster they liked most, by number. Authors cannot vote for their own poster. Posters earn participation points, extra points per vote and a winner bonus; the outlaw's inventor also earns points for every vote their outlaw's poster gets. The results reveal who wrote each poster and who invented each outlaw.
 
 ## Target Platforms
 
@@ -29,17 +31,35 @@ After the reveal, all players vote for the poster they liked most. Authors canno
 
 ## Core Mechanics
 
-- Secret round assignment from each player to another player in the lobby
-- Poster authoring with optional condition, bounty, and reason fields
-- Automatic use of the assigned target player's icon as the poster portrait
-- Sequential poster reveal with a fixed 10-second display per poster
-- Group vote for favourite poster with self-voting disabled
-- Vote-based scoring plus winner bonus
+- Outlaw creation once per game (round 1): name, drawn portrait (required, must not be blank), optional description
+- Seeded per-round deal of the outlaw pool: no own outlaw, avoid repeats, share evenly when needed
+- Poster authoring: condition, bounty (free-form text), reason; at least one line
+- Anonymous, numbered reveal at 10 s per poster, in a seeded wall order
+- Group vote by poster number with self-voting disabled
+- Scoring: author participation + per-vote + winner bonus; inventor per-vote bonus
+
+## Timing
+
+| Step | Length |
+|---|---|
+| Outlaw creation (round 1 only) | host time limit × 4⁄3, clamped 45–240 s (default 120 s); ends early when everyone has turned in |
+| Poster writing | host time limit, clamped 30–180 s (default 90 s, `defaultTimeLimitSecs`); ends early when every author has turned in |
+| Reveal | 10 s per poster |
+| Vote | clamp(20 s, 4 s × posters, 45 s); ends early when everyone has voted |
+| Results | 15 s |
+
+## Scoring
+
+| Who | Points |
+|---|---|
+| Poster author | 25 participation + 50 per vote received; +100 for the top poster (ties all get it) |
+| Outlaw inventor | +25 per vote the poster about their outlaw received |
+| Practice round | nothing is banked; phones and TV hide the round points |
 
 ## Player Interactions
 
-- Controls: touch only — type text, tap suggestion chips, submit poster, tap a poster to vote
-- Feedback: live poster preview, submission progress count, reveal countdown, voting progress, winner/result highlights
+- Controls: touch only. Type, draw on the portrait canvas, submit; tap a numbered poster tile to read it, then vote from the sheet.
+- Feedback: stamps ("FILED", "POSTED", "VOTED", "CAPTURED") thump onto the card with a haptic; progress counts; reveal countdown bar; a confetti burst for the winning poster's writer and its outlaw's inventor.
 
 ## Required Inputs / Sensors
 
@@ -47,115 +67,113 @@ After the reveal, all players vote for the poster they liked most. Authors canno
 
 ## Outputs / Network
 
-- Local display: private poster editor, live wanted poster preview, reveal view, voting grid, round results
-- Shared display: western wanted wall, submission progress, sequential poster showcase, voting gallery, scoreboard
-- Network messages:
-  - `wa_submission_start` — opens the authoring phase for all clients: `{totalPlayers, durationMs, serverTimestamp, conditionSuggestions}`
-  - `wa_assignment` — privately assigns a target player: `{targetPlayerId, targetPlayerName, durationMs, serverTimestamp, conditionSuggestions}`
-  - `wa_submit_ack` — acknowledges a poster submission: `{accepted, poster?, reason?}`
-  - `wa_submission_progress` — updates the submission count: `{submittedCount, totalPlayers}`
-  - `wa_reveal_start` — announces the reveal sequence: `{totalPosters, displayMs}`
-  - `wa_reveal_poster` — shows one poster for the current 10-second reveal window: `{poster, index, totalPosters, displayMs, serverTimestamp}`
-  - `wa_voting_start` — opens the voting phase: `{posters, durationMs, serverTimestamp, totalVoters}`
-  - `wa_vote_ack` — acknowledges a vote: `{accepted, targetAuthorId?, reason?}`
-  - `wa_vote_update` — updates the vote count: `{votesIn, totalVoters}`
-  - `wa_round_result` — broadcasts vote totals and round scores: `{posters, winnerAuthorIds, scores, totalVotes}`
-  - `round_skipped` — round skipped due to low participation or no posters: `{reason}`
+- Local display: outlaw editor (drawing first), poster editor with preview sheet, reveal view, two-column vote tiles, round results with a points breakdown
+- Shared display: who has turned in (or is sitting out), the wanted wall (each poster pinned on with a thumbtack), a numbered grid of mini posters during the vote with a highlight that visits every poster, and results (winning poster large with a "CAPTURED" stamp, the rest as rows ending in "+N more", a scoreboard)
+- Network messages (server → clients):
+  - `wa_character_creation_start` — `{totalPlayers, expectedIds, durationMs, serverTimestamp}` (round 1, or whenever the pool has fewer than two outlaws)
+  - `wa_character_ack` — `{accepted, character?, reason?, alreadySubmitted?}`
+  - `wa_character_progress` — `{submittedCount, submittedIds, totalPlayers, expectedIds}`
+  - `wa_submission_start` — `{totalPlayers, expectedIds, redeal, durationMs, serverTimestamp, maxBountyLength}`
+  - `wa_assignment` — privately: `{character: {creatorId, name, description, portraitDesign}, durationMs, serverTimestamp, maxBountyLength}`
+  - `wa_no_assignment` — `{reason}` (no outlaw turned in during the creation round)
+  - `wa_submit_ack` — `{accepted, poster?, reason?, alreadySubmitted?}`
+  - `wa_submission_progress` — `{submittedCount, submittedIds, totalPlayers, expectedIds}`
+  - `wa_reveal_start` — `{totalPosters, displayMs}`
+  - `wa_reveal_poster` — `{poster, index, totalPosters, displayMs, serverTimestamp}`; `poster.number` is its wall number
+  - `wa_voting_start` — `{posters, durationMs, serverTimestamp, totalVoters}` (posters in wall order)
+  - `wa_vote_ack` — `{accepted, targetAuthorId?, reason?, alreadyVoted?}`
+  - `wa_vote_update` — `{votesIn, totalVoters}`
+  - `wa_round_result` — `{posters, winnerAuthorIds, scores, outlawPoints, creatorVotePoints, totalVotes}`
+  - `round_skipped` — `{reason}`
+- Inputs (`game_input`): `wa_submit_character {characterName, characterDescription, portraitDesign}`, `wa_submit_poster {condition, bounty, reason}`, `wa_vote {targetAuthorId}`
+- Timers are clock-skew safe: clients trust `serverTimestamp` only while it agrees with their own clock (`lib/countdown.ts`).
 
 ## TV Requirement
 
 - `requiresTV`: false
-- A TV or shared display is optional but highly recommended because it turns the reveal sequence into a communal show-and-vote moment. The game remains playable on phones if no display is connected.
+- A TV is optional but recommended: it turns the reveal into a shared show. Phones show every poster too.
 
 ## Round Configuration
 
 - `defaultRoundCount`: 3
 - `minRounds`: 1
 - `maxRounds`: 6
+- `defaultTimeLimitSecs`: 90
 - `supportsBracket`: false
+- Players: 2–12
 
 ## Instructions Phase
 
 - `hasInstructionsPhase`: true
 - `instructionsDelivery`: `broadcast`
-- Instructions explain that each player gets another player as their target, fills in the poster however they like, watches the finished posters reveal, and votes for their favourite.
+- Five slides: invent an outlaw once, outlaws are re-dealt each round, fill in the poster (at least one line), anonymous 10 s reveal then vote, and both writer and inventor score.
 
 ## UI Flow
 
-1. **Lobby / Join** — Players join and customize their icons.
-2. **Instructions** — Everyone learns how wanted poster authoring and voting works.
-3. **Countdown (3-2-1)** — Round begins.
-4. **Assignment / Poster Authoring** — Each player privately receives another player's icon/name and fills in the optional poster fields.
-5. **Reveal Wall** — Completed posters are shown one by one for 10 seconds each.
-6. **Voting** — Players vote for the poster they liked most.
-7. **Round Results** — Vote totals, winning poster, and score gains are displayed.
-8. **Scoreboard / Final Results** — Cumulative scores appear between rounds and at game end.
+1. **Lobby / Join**
+2. **Instructions**
+3. **Countdown (3-2-1)**
+4. **Outlaw creation** (round 1 only) — name, drawing, description
+5. **Poster writing** — each player gets another player's outlaw
+6. **Reveal wall** — numbered posters, 10 s each, no names
+7. **Voting** — tap a numbered tile, vote from the sheet
+8. **Round results** — winner, credits ("Outlaw by A · Poster by B"), points
+9. **Scoreboard / Final results**
 
 ## State Machine
 
-- **States:** `idle`, `lobby`, `instructions`, `countdown`, `in_round` (sub-phases: `authoring` → `reveal` → `voting` → `results`), `round_end`, `scoreboard`, `game_over`
+- **States:** `idle`, `lobby`, `instructions`, `countdown`, `in_round` (sub-phases: `character` (round 1) → `poster` → `reveal` → `voting` → `result`), `round_end`, `scoreboard`, `game_over`
 - **Transitions:**
-  - `idle` → `lobby` — room created
-  - `lobby` → `instructions` — host starts the game
-  - `instructions` → `countdown` — all players ready
-  - `countdown` → `in_round/authoring` — countdown finishes
-  - `in_round/authoring` → `in_round/reveal` — all players submit or authoring timer expires
-  - `in_round/reveal` → `in_round/voting` — every poster has completed its 10-second reveal
-  - `in_round/voting` → `in_round/results` — all eligible voters vote or timer expires
-  - `in_round/results` → `round_end` — results display completes
-  - `round_end` → `countdown` — next round begins
-  - `round_end` → `scoreboard` — final round complete
-  - `scoreboard` → `game_over` — scoreboard timer finishes
+  - `countdown` → `in_round/character` — first round, or the pool has fewer than two outlaws
+  - `countdown` → `in_round/poster` — later rounds (re-deal)
+  - `in_round/character` → `in_round/poster` — everyone turned in or the window ends (fewer than two outlaws → round skipped)
+  - `in_round/poster` → `in_round/reveal` — every author turned in or the window ends (no posters → round skipped)
+  - `in_round/reveal` → `in_round/voting` — every poster has had its 10 s (a single poster wins without a vote)
+  - `in_round/voting` → `in_round/result` — everyone voted or the window ends
+  - `in_round/result` → `round_end` — after 15 s
 
 ## Data Structures
 
 ```json
 {
-  "Player": { "id": "string", "name": "string", "deviceId": "string", "score": "number", "state": "string" },
-  "RoundAssignment": { "authorId": "string", "targetPlayerId": "string" },
+  "Character": { "creatorId": "string", "name": "string", "description": "string", "portraitDesign": "string (icon design JSON)", "submittedAt": "number" },
   "Poster": {
     "authorId": "string",
-    "targetPlayerId": "string",
+    "characterCreatorId": "string",
+    "characterName": "string",
+    "characterDescription": "string",
+    "portraitDesign": "string",
     "condition": "string",
-    "bounty": "number|null",
+    "bounty": "string (free-form)",
     "reason": "string",
-    "submittedAt": "number"
+    "submittedAt": "number",
+    "number": "number (wall order)"
   },
-  "PosterResult": {
-    "authorId": "string",
-    "targetPlayerId": "string",
-    "condition": "string",
-    "bounty": "number|null",
-    "reason": "string",
-    "voteCount": "number",
-    "isWinner": "boolean"
-  }
+  "PosterResult": "Poster + { voteCount: number, isWinner: boolean }"
 }
 ```
 
 ## Assets
 
-- Old western paper poster frame and typography treatment
-- Dynamic HTML wanted poster card component
-- Player icon portrait slot embedded in the poster
-- Wanted wall / sheriff office background for the shared display
-- Audio placeholder badge/slot reserved on the card for future game sound cues
+- Old-west parchment poster card (`components/WantedPosterCard.svelte`) and mini poster tile (`games/shared/WantedMiniPoster.svelte`)
+- Rubber stamps (`games/shared/WantedStamp.svelte`)
+- Wanted-wall backdrop on the TV (CSS)
 
 ## Performance & Constraints
 
-- Poster card must stay legible on small phones and large TVs
-- Shared display should smoothly cycle each poster on a fixed 10-second timer
-- Voting view should comfortably handle up to 12 posters without layout breakage
-- Message payloads remain small because poster data is lightweight text plus existing player icon state
+- Poster card stays legible on small phones; on the TV it is scaled to fit the stage (`WantedPosterFit`)
+- The TV never scrolls: the vote grid sizes 2–12 mini posters to the screen; results cap the other posters with "+N more"
+- Payloads are small: text plus the portrait drawing JSON (≤ 20 000 chars)
 
 ## Failure Modes & Recovery
 
-- **Not enough active players** — round is skipped with a clear reason
-- **No posters submitted** — round is skipped instead of entering reveal/vote phases
-- **Only one poster submitted** — reveal still happens and the sole author is treated as the automatic winner
-- **Player disconnect during authoring** — their poster is simply absent if not submitted in time
-- **Player disconnect during voting** — voting can still finish when the timer expires; existing votes remain valid
-- **Reconnect during the round** — assignment, poster ownership, and any stored votes move to the reconnecting player's new session ID
+- **Fewer than 2 active players** — round skipped
+- **Fewer than 2 outlaws turned in** — round skipped; the next round runs creation again
+- **No posters turned in** — round skipped
+- **Only one poster** — it is revealed and wins without a vote
+- **Blank portrait / blank poster** — the phone refuses a blank drawing; the server refuses a poster with no lines
+- **Disconnect** — submissions, votes, the outlaw pool and the deal history follow the player's new session id; a permanent drop removes their outlaw from later rounds and stops the round waiting for them
+- **Refresh mid-round** — the server replays the current sub-phase with the time left and the player's own status
 
 ## AI Integration Guide
 
@@ -193,21 +211,18 @@ Return: {"conditionSuggestions":["..."],"reasonSuggestions":["...","..."]}
 
 ## Test Cases / Acceptance Criteria
 
-- Every active player is assigned exactly one different target player each round.
-- Poster submissions normalize condition, bounty, and reason input safely.
-- Reveal phase shows each submitted poster for exactly 10 seconds.
-- Target player's icon is used as the portrait in both player and shared-display poster views.
+- Outlaws are created once; later rounds re-deal the pool and open on poster writing.
+- Nobody writes up their own outlaw; repeats are avoided while fresh outlaws remain.
+- Poster submissions normalise condition, bounty and reason; an all-blank poster is rejected.
+- Each poster is revealed for exactly 10 s, numbered in wall order; the ballot uses the same numbers.
+- The vote lasts clamp(20 s, 4 s × posters, 45 s).
 - Players cannot vote for their own poster.
-- Vote tally handles ties and awards winner bonuses correctly.
-- Round skips cleanly if fewer than 2 players are active.
-- Round skips cleanly if no posters are submitted.
-- Results screen shows vote counts and score gains for the round.
+- Vote tally handles ties; winner bonus and inventor points are correct.
+- Round skips cleanly with fewer than 2 players, fewer than 2 outlaws, or no posters.
+- Tests: `server/tests/wanted-ad.test.ts`, `client/app/src/games/shared/wantedAd.test.ts`.
 
-## Implementation Tasks
+## Implementation Notes
 
-1. Build assignment logic that produces a no-self target for every active player.
-2. Create the dynamic HTML wanted poster card used on phone and TV screens.
-3. Implement authoring, reveal, voting, and results message flow on the server.
-4. Build player and viewer screens for poster authoring, showcase, and voting.
-5. Add scoreboard scoring based on participation, votes received, and winner bonus.
-6. Add tests for assignment, normalization, vote tallying, and scoring.
+- Server: `server/src/games/registry-28-wanted-ad/` (`index.ts`, `wantedAdLogic.ts`)
+- Phone: `client/app/src/games/player/WantedAd.svelte`; TV: `client/app/src/games/viewer/WantedAdTV.svelte`
+- Client helpers: `client/app/src/games/shared/wantedAd.ts`

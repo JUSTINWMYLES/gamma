@@ -45,7 +45,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Gamma connects to game servers hosted on your local network when you enter one in Server settings.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Gamma records a short audio clip (only during Sound Replication / Audio Overlay rounds) and sends it to the game server so the other players can imitate it. Recordings are not stored.</string>
+	<string>Gamma uses the microphone in a few games. Sound Replication and Audio Overlay record a short clip and send it to the game server so the other players can imitate it (recordings are not stored). Camp Fire listens for you blowing on your phone; that sound stays on the phone and is never recorded or sent.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>Gamma uses motion sensors for tilt and shake controls in some games.</string>
 	<key>UIApplicationSceneManifest</key>

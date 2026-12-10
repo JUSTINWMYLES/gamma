@@ -1,46 +1,51 @@
 /**
  * server/src/games/registry-26-audio-overlay/index.ts
  *
- * "Audio Overlay" — A random player picks a CATEGORY, everyone searches
- * for GIFs using the Klipy API, picks one, gets assigned someone else's pick,
- * records audio over it, then everyone votes for the best.
+ * "Audio Overlay" — A random player picks a CATEGORY, everyone picks a clip
+ * (a Klipy GIF, or one of the built-in stock clips), gets assigned someone
+ * else's pick, records a dub over it in secret, then the TV plays every dub
+ * and everyone votes for the best.
  *
  * Game flow (single round = full session):
  * ─────────────────────────────────────────
- *   0. CATEGORY_SELECTION (30s) — Random player picks a GIF category.
- *   1. GIF_SELECTION  (120s) — All players search for GIFs via Klipy API and pick one.
- *      The chosen category's search term is used for the initial auto-search.
- *      Players can also search for any term they want.
+ *   0. CATEGORY_SELECTION (30s) — Random player picks a category.
+ *   1. GIF_SELECTION  (120s) — Everyone picks a clip. The pool starts with the
+ *      category's search on Klipy; with no Klipy key, or when a search comes
+ *      back empty or fails, it is the built-in stock clips (`stockClips.ts`).
  *   2. REDISTRIBUTION        — Server shuffles selections and assigns each
- *                              player a *different* player's GIF.
- *   3. RECORDING     (60s/player) — One player at a time records audio over
- *                              their assigned GIF. TV shows recording live.
- *   4. PLAYBACK               — Each GIF+audio combo is played on TV sequentially.
- *   5. VOTING        (30s)    — All players vote for the funniest (can't vote self).
- *   6. RESULTS                — Scores shown.
+ *                              player a *different* player's clip.
+ *   3. RECORDING  (timeLimitSecs, 20–90 s, per player) — One player at a time
+ *      records in secret while every other phone says "Cover your ears!".
+ *   4. PLAYBACK               — The TV plays each dub: "3-2-1 DUB!", then the
+ *      clip restarts from its first frame together with the audio.
+ *   5. VOTING  (≥30s)        — The TV replays every dub as a numbered reel;
+ *      players vote by number (can't vote for themselves).
+ *   6. RESULTS                — Names revealed, scores shown.
  *
- * GIF sourcing
- * ────────────
- * All GIFs come from the Klipy GIF Search API (requires KLIPY_API_KEY).
- * There are no hardcoded fallback pools.
+ * Clip sourcing
+ * ─────────────
+ * Klipy GIF Search API when `KLIPY_API_KEY` is set; the stock clips otherwise
+ * and as the fallback for any empty or failed search. A stock clip's id
+ * (`stock:<slug>`) is used wherever a GIF URL would be. The round never skips
+ * for lack of GIFs.
  *
  * Server messages → clients:
  *   "category_selection_start" { chooserId, chooserName, categories, durationMs, serverTimestamp }
  *   "category_chosen"          { category, chooserName }
- *   "gif_selection_start"      { gifs, category, searchTerm, durationMs, serverTimestamp, totalSelectors }
+ *   "gif_selection_start"      { gifs, category, searchTerm, durationMs, serverTimestamp, totalSelectors, selectorIds, searchMode }
  *   "gif_selection_update"     { submitted, total }
  *   "gif_selection_confirmed"  { gifUrl }                                  (to the picker)
  *   "gif_selection_rejected"   { reason }                                  (to the picker)
- *   "gif_search_results"       { gifs, query, error? }                     (to the searcher)
+ *   "gif_search_results"       { gifs, query, error?, fallback? }          (to the searcher)
  *   "gif_assigned"             { gifUrl, gifLabel, originalPicker, maxClipDurationMs, mode }
- *   "recording_prepare"        { playerId, playerName, durationMs, serverTimestamp }
- *   "recording_turn"           { playerId, playerName, durationMs, serverTimestamp, maxClipDurationMs, mode }
+ *   "recording_prepare"        { playerId, playerName, durationMs, serverTimestamp, turnNumber, turnCount, upNext }
+ *   "recording_turn"           { playerId, playerName, durationMs, serverTimestamp, maxClipDurationMs, mode, turnNumber, turnCount, upNext }
  *   "recording_submitted"      { playerId }
  *   "recording_rejected"       { reason }                                  (to the recorder)
- *   "playback_entry"           { playerId, playerName, gifUrl, gifLabel, audioBase64?, audioClipPath?, audioMimeType?, audioDurationMs, introDurationMs, postDurationMs }
+ *   "playback_entry"           { playerId, entryNumber, entryCount, gifUrl, gifLabel, audioBase64?, audioClipPath?, audioMimeType?, audioDurationMs, introDurationMs, postDurationMs }
  *   "playback_done"            {}
- *   "voting_start"             { durationMs, entries, serverTimestamp, totalVoters, voterIds }
- *   "vote_confirmed"           { targetId }                                (to the voter)
+ *   "voting_start"             { durationMs, entries[{playerId, entryNumber, gifUrl, gifLabel, audioDurationMs}], serverTimestamp, totalVoters, voterIds, reelStartDelayMs, reelGapMs }
+ *   "vote_confirmed"           { targetId, entryNumber? }                  (to the voter)
  *   "vote_rejected"            { reason }                                  (to the voter)
  *   "vote_count_update"        { votesIn, totalVoters }
  *   "round_result"             { winner, scores, entries, category }
@@ -51,12 +56,17 @@
  *   { action: "select_gif", gifUrl }            (label is taken from the server's own search results)
  *   { action: "search_gifs", query }
  *   { action: "submit_recording", audioBase64, durationSecs, mimeType? }
- *   { action: "vote", targetId }
+ *   { action: "vote", entryNumber } or { action: "vote", targetId }
+ *
+ * Dubs are anonymous until results: playback and voting carry an entry
+ * number ("Dub #3", a seeded shuffle, not recording order) and no name.
+ * Re-sent (sync) timed payloads add `elapsedMs`, measured on the server's
+ * clock; clients count down from `Date.now() + durationMs - elapsedMs`.
  */
 
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
-import { seededRng } from "../../utils/rng";
+import { seededRng, stringSeed } from "../../utils/rng";
 import { topTied } from "../../utils/ranking";
 import {
   buildAudioOverlayClipProxyPath,
@@ -72,6 +82,13 @@ import {
   resolveRecordingMimeType,
   sanitizeGifLabel,
 } from "./audioOverlayLogic";
+import {
+  getStockClip,
+  isStockClipId,
+  searchStockClips,
+  stockClipPool,
+  stockClipsForCategory,
+} from "./stockClips";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -81,27 +98,41 @@ const CATEGORY_SELECTION_DURATION_MS = 30_000;
 const CATEGORY_REVEAL_DELAY_MS = 3_000;
 /** Time for all players to browse and select a GIF (ms). */
 const GIF_SELECTION_DURATION_MS = 120_000;
-/** M12: attempts + backoff for the initial GIF search. */
+/** M12: attempts + backoff for the initial GIF search (Klipy only). */
 const GIF_INITIAL_SEARCH_RETRIES = 3;
 const GIF_INITIAL_SEARCH_RETRY_DELAY_MS = 1_000;
-/** M12: short selection grace when the initial pool is empty (API down). */
-const GIF_SELECTION_EMPTY_POOL_GRACE_MS = 5_000;
-/** Time each player has to record their audio (ms). */
-const RECORDING_DURATION_MS = 60_000;
-/** Warning before a player's recording turn starts (ms). */
+/**
+ * Recording turn per player (ms) when the host left the time limit alone.
+ * The lobby's "Time limit" sets it, clamped to [MIN, MAX]: a take is at most
+ * 10 s, so 40 s leaves room for a few retries without a 12-player room
+ * waiting 15 minutes.
+ */
+const DEFAULT_RECORDING_TURN_SECS = 40;
+const MIN_RECORDING_TURN_SECS = 20;
+const MAX_RECORDING_TURN_SECS = 90;
+/** Warning before a player's recording turn starts: the mic warms up and
+ *  everyone else is told to cover their ears (ms). */
 const RECORDING_PREPARE_MS = 5_000;
 /** Small breather between recording turns (ms). */
 const RECORDING_TURN_BREAK_MS = 2_500;
 /** Max length of a single submitted audio clip (ms). */
 const MAX_RECORDING_CLIP_MS = 10_000;
-/** Silent GIF intro before the audio starts (ms). */
-const PLAYBACK_INTRO_MS = 5_000;
+/**
+ * Before each dub: the TV shows "Dub #n", then counts "3 · 2 · 1" and the clip
+ * restarts with the audio on "DUB!" (ms).
+ */
+const PLAYBACK_INTRO_MS = 4_500;
 /** Pause after each playback entry finishes (ms). */
-const PLAYBACK_POST_ENTRY_MS = 5_000;
-/** Voting duration (ms). */
-const VOTING_DURATION_MS = 30_000;
-/** Results display (ms). */
-const RESULTS_DISPLAY_MS = 8_000;
+const PLAYBACK_POST_ENTRY_MS = 3_500;
+/** Minimum / maximum voting time (ms). The vote lasts the replay reel + 10 s. */
+const MIN_VOTING_DURATION_MS = 30_000;
+const MAX_VOTING_DURATION_MS = 150_000;
+/** Replay reel during the vote: lead-in and gap between dubs (ms). */
+const VOTING_REEL_START_DELAY_MS = 1_500;
+const VOTING_REEL_GAP_MS = 1_500;
+const VOTING_AFTER_REEL_MS = 10_000;
+/** Results display (ms) — long enough for the TV to replay the winning dub. */
+const RESULTS_DISPLAY_MS = 12_000;
 
 /** G26-3: min spacing between one player's GIF API searches (ms). Requests
  *  arriving sooner are coalesced — only the latest query runs. */
@@ -139,7 +170,8 @@ export type GifCategory =
   | "sports"
   | "any";
 
-/** Display info for each category. */
+/** Display info for each category. `icon` is an icon name from the
+ *  client's `lib/icons.ts` (the client falls back when it doesn't have it). */
 export interface CategoryInfo {
   id: GifCategory;
   name: string;
@@ -150,13 +182,13 @@ export interface CategoryInfo {
 type AudioOverlayMode = "randomized" | "record_own";
 
 const CATEGORIES: CategoryInfo[] = [
-  { id: "evil_laughs", name: "Evil Laughs", icon: "devil", description: "Villains, evil schemes, and maniacal laughter" },
-  { id: "animals", name: "Animals", icon: "paw", description: "Cats, dogs, birds, and wild creatures" },
-  { id: "vehicles", name: "Vehicles", icon: "car", description: "Cars, planes, boats, and things that go vroom" },
+  { id: "evil_laughs", name: "Evil Laughs", icon: "villain", description: "Villains, evil schemes, and maniacal laughter" },
+  { id: "animals", name: "Animals", icon: "paw", description: "Cats, goats, pandas, and wild creatures" },
+  { id: "vehicles", name: "Vehicles", icon: "car", description: "Cars, rockets, and things that go vroom" },
   { id: "yells", name: "Yells & Screams", icon: "megaphone", description: "Shouting, screaming, and dramatic reactions" },
   { id: "dance", name: "Dance & Music", icon: "music", description: "Dancing, grooving, and musical moments" },
   { id: "sports", name: "Sports", icon: "trophy", description: "Athletic feats, celebrations, and epic fails" },
-  { id: "any", name: "Anything Goes", icon: "shuffle", description: "A wild mix from every category" },
+  { id: "any", name: "Anything Goes", icon: "dice", description: "A wild mix from every category" },
 ];
 
 /** Search terms mapped to each category for the Klipy GIF API. */
@@ -210,6 +242,16 @@ interface KlipySearchResponse {
 export interface GifSearchResult {
   ok: boolean;
   gifs: GifEntry[];
+  /** No GIF service is configured at all (no key): don't retry, use stock clips. */
+  unavailable?: boolean;
+}
+
+/** Warn once per process, not on every search, when there's no Klipy key. */
+let warnedNoKlipyKey = false;
+
+/** True when the server can search real GIFs (Klipy). */
+export function isKlipyConfigured(): boolean {
+  return typeof process.env.KLIPY_API_KEY === "string" && process.env.KLIPY_API_KEY.length > 0;
 }
 
 /**
@@ -220,8 +262,11 @@ export interface GifSearchResult {
 export async function searchKlipyGifs(query: string): Promise<GifSearchResult> {
   const apiKey = process.env.KLIPY_API_KEY;
   if (!apiKey) {
-    console.warn(`[AudioOverlay] KLIPY_API_KEY is not set — cannot search GIFs`);
-    return { ok: false, gifs: [] };
+    if (!warnedNoKlipyKey) {
+      warnedNoKlipyKey = true;
+      console.info("[AudioOverlay] KLIPY_API_KEY is not set — using the built-in stock clips");
+    }
+    return { ok: false, gifs: [], unavailable: true };
   }
 
   try {
@@ -319,6 +364,8 @@ interface GifAssignment {
   hasAudio?: boolean;
   /** G26-4: container of the recorded clip (allowlisted), for playback. */
   audioMimeType?: string;
+  /** "Dub #n": numbered in playback order so phones and TV vote by number. */
+  entryNumber?: number;
 }
 
 /** Where the round currently is — gates which inputs are accepted. */
@@ -337,6 +384,7 @@ interface RoundResults {
   entries: {
     playerId: string;
     playerName: string;
+    entryNumber: number;
     gifUrl: string;
     gifLabel: string;
     voteCount: number;
@@ -354,8 +402,10 @@ interface GifSearchState {
 
 /** Phone variant of `playback_entry` (no audio bytes). */
 interface PlaybackPlayerPayload {
+  /** Lets the dubber's own phone say "this one's yours"; no name until results. */
   playerId: string;
-  playerName: string;
+  entryNumber: number;
+  entryCount: number;
   gifUrl: string;
   gifLabel: string;
   audioDurationMs: number;
@@ -424,18 +474,25 @@ interface SessionData {
   votingEligibleVoterIds: Set<string>;
   /** Session-scoped RNG for all random choices. */
   rng: () => number;
+  /** Where clips come from this round: Klipy GIFs, or stock clips only. */
+  searchMode?: "klipy" | "stock";
+  /** How many dubs were numbered for playback ("Dub #n of N"). */
+  entryCount?: number;
 }
 
 // ── Game class ────────────────────────────────────────────────────────────────
 
 export default class AudioOverlayGame extends BaseGame {
-  static override requiresTV = false;
+  // Only the TV plays the dubs: without one nobody hears anything.
+  static override requiresTV = true;
   static override supportsBracket = false;
   static override defaultRoundCount = 1;
   static override minRounds = 1;
   static override maxRounds = 1;
   static override hasInstructionsPhase = true;
   static override instructionsDelivery = "broadcast" as const;
+  // The lobby's "Time limit" is the recording turn per player.
+  static override defaultTimeLimitSecs = DEFAULT_RECORDING_TURN_SECS;
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = true;
@@ -462,6 +519,8 @@ export default class AudioOverlayGame extends BaseGame {
   private idAliases = new Map<string, string>();
   /** GIF search backend (a field so tests can stub the network). */
   private gifSearch: (query: string) => Promise<GifSearchResult> = searchKlipyGifs;
+  /** Whether a GIF service is configured (a field so tests can flip it). */
+  private gifServiceConfigured: () => boolean = isKlipyConfigured;
   // S16: wait-loop poll intervals + fallback timeouts are not self-guarded against
   // teardown. Once `session` is nulled the interval conditions stay falsy (never
   // resolve) but keep firing every 200-300ms against `_recordingEligiblePlayers()`
@@ -472,6 +531,13 @@ export default class AudioOverlayGame extends BaseGame {
 
   private currentMode(): AudioOverlayMode {
     return this.room.state.gameConfig.gameMode === "record_own" ? "record_own" : "randomized";
+  }
+
+  /** One player's recording turn: the lobby time limit, clamped (ms). */
+  private recordingTurnMs(): number {
+    const raw = Number(this.room.state.gameConfig.timeLimitSecs);
+    const secs = Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_RECORDING_TURN_SECS;
+    return Math.round(Math.min(MAX_RECORDING_TURN_SECS, Math.max(MIN_RECORDING_TURN_SECS, secs)) * 1000);
   }
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
@@ -501,7 +567,7 @@ export default class AudioOverlayGame extends BaseGame {
       return;
     }
 
-    const rng = this._createSessionRng(round, players.map((player) => player.id));
+    const rng = this._createSessionRng(round);
 
     // Pick a random player to choose the category
     const chooser = players[this._randomIndex(players.length, rng)];
@@ -523,6 +589,7 @@ export default class AudioOverlayGame extends BaseGame {
       nextRecordingTurnToken: 0,
       votingEligibleVoterIds: new Set(),
       rng,
+      searchMode: this.gifServiceConfigured() ? "klipy" : "stock",
     };
     const session = this.session;
     const isLive = () => this.session === session && !this.isCancelled();
@@ -563,10 +630,10 @@ export default class AudioOverlayGame extends BaseGame {
     if (!isLive()) return; // Room disposed during delay
 
     // ── Phase 1: GIF Selection ──────────────────────────────────────────
-    // Auto-search with the category's search term to give players initial results.
-    // M12: retry the initial search so a transient Klipy failure doesn't hand
-    // players an empty grid, and short-circuit the wait when nothing loads so
-    // the round doesn't dead-wait the full 120s selection window.
+    // Auto-search with the category's search term to give players initial
+    // results. M12: retry a transient Klipy failure. With no GIF service (no
+    // key) or nothing found, the pool is the built-in stock clips, so the
+    // round always has something to dub.
     const searchTerm = CATEGORY_SEARCH_TERMS[session.chosenCategory] ?? CATEGORY_SEARCH_TERMS["any"];
     let initialGifs: GifEntry[] = [];
     for (let attempt = 0; attempt < GIF_INITIAL_SEARCH_RETRIES && initialGifs.length === 0; attempt++) {
@@ -574,17 +641,20 @@ export default class AudioOverlayGame extends BaseGame {
       if (!isLive()) return; // Room disposed during API call
       initialGifs = this._registerAllowedGifs(session, result.gifs);
       if (result.ok) this._cacheGifSearch(session, searchTerm, initialGifs);
+      // No service at all, or the service answered "nothing": don't retry.
+      if (result.unavailable || result.ok) break;
       if (initialGifs.length === 0 && attempt < GIF_INITIAL_SEARCH_RETRIES - 1) {
         await this.delay(GIF_INITIAL_SEARCH_RETRY_DELAY_MS);
         if (!isLive()) return;
       }
     }
-
-    // When the initial pool is empty, keep the selection phase short so a
-    // down GIF API can't stall the round — players still have a few seconds
-    // for their own searches before we auto-assign / skip.
-    const selectionTimeoutMs =
-      initialGifs.length === 0 ? GIF_SELECTION_EMPTY_POOL_GRACE_MS : GIF_SELECTION_DURATION_MS;
+    const initialIsStock = initialGifs.length === 0;
+    if (initialIsStock) {
+      initialGifs = this._registerAllowedGifs(
+        session,
+        stockClipPool(session.chosenCategory, session.rng),
+      );
+    }
 
     // Reset ready flags for selection tracking
     for (const p of players) {
@@ -595,13 +665,16 @@ export default class AudioOverlayGame extends BaseGame {
     this._broadcastPhase("gif_selection_start", {
       gifs: initialGifs,
       category: chosenCategoryInfo,
-      searchTerm,
-      durationMs: selectionTimeoutMs,
+      // Pre-fills the phone's search box — only meaningful for Klipy.
+      searchTerm: session.searchMode === "klipy" ? searchTerm : "",
+      durationMs: GIF_SELECTION_DURATION_MS,
       serverTimestamp: Date.now(),
       totalSelectors: players.length,
+      selectorIds: players.map((p) => p.id),
+      searchMode: session.searchMode,
     });
 
-    await this._waitForAllSelectionsOrTimeout(selectionTimeoutMs);
+    await this._waitForAllSelectionsOrTimeout(GIF_SELECTION_DURATION_MS);
     if (!isLive()) return; // Room disposed during wait
 
     // G26-3: searching / picking is over — stop answering (and paying for)
@@ -609,20 +682,15 @@ export default class AudioOverlayGame extends BaseGame {
     session.stage = "recording";
     this._clearGifSearchStates();
 
-    // Auto-assign a random GIF to anyone who didn't pick
-    // Use all allowed GIF URLs (initial results + any search results)
-    const allAllowed = [...session.allowedGifs.keys()];
-
-    // M12: with zero GIFs loaded there is nothing to play — skip the round
-    // with a clear reason instead of grinding through a GIF-less round.
-    if (allAllowed.length === 0) {
-      this._skipRound("Couldn't load any GIFs — check the Klipy API key.");
-      return;
-    }
+    // Auto-assign a clip to anyone who didn't pick: one of the category's
+    // stock clips, or one of the top results of the category's GIF search.
+    const autoPool = initialIsStock
+      ? stockClipsForCategory(session.chosenCategory).map((clip) => clip.id)
+      : initialGifs.slice(0, 8).map((gif) => gif.url);
 
     for (const p of players) {
       if (!session.selections.has(p.id) && this.isPlayerActive(p)) {
-        const randomUrl = allAllowed[this._randomIndex(allAllowed.length, session.rng)];
+        const randomUrl = autoPool[this._randomIndex(autoPool.length, session.rng)];
         session.selections.set(p.id, {
           playerId: p.id,
           playerName: p.name,
@@ -638,6 +706,7 @@ export default class AudioOverlayGame extends BaseGame {
 
     // ── Phase 3: Sequential Recording ───────────────────────────────────
     // Re-read the order each turn: a reconnect re-keys it in place (GX-08).
+    const recordingTurnMs = this.recordingTurnMs();
     for (let i = 0; i < session.recordingOrder.length; i++) {
       if (!isLive()) return; // Room disposed between recordings
       session.currentRecorderIndex = i;
@@ -651,11 +720,13 @@ export default class AudioOverlayGame extends BaseGame {
 
       this.send(playerId, "gif_assigned", this._gifAssignedPayload(assignment, mode));
 
+      const turnInfo = this._turnInfo(i);
       this._broadcastPhase("recording_prepare", {
         playerId: assignment.playerId,
         playerName: assignment.playerName,
         durationMs: RECORDING_PREPARE_MS,
         serverTimestamp: Date.now(),
+        ...turnInfo,
       });
 
       await this.delay(RECORDING_PREPARE_MS);
@@ -664,15 +735,16 @@ export default class AudioOverlayGame extends BaseGame {
       this._broadcastPhase("recording_turn", {
         playerId: assignment.playerId,
         playerName: assignment.playerName,
-        durationMs: RECORDING_DURATION_MS,
+        durationMs: recordingTurnMs,
         serverTimestamp: Date.now(),
         maxClipDurationMs: MAX_RECORDING_CLIP_MS,
         mode,
+        ...turnInfo,
       });
 
       // Wait for recording submission or timeout. Read the id from the
       // assignment: a reconnect during the prepare window re-keys it.
-      await this._waitForRecordingOrTimeout(assignment.playerId, RECORDING_DURATION_MS);
+      await this._waitForRecordingOrTimeout(assignment.playerId, recordingTurnMs);
       if (!isLive()) return;
 
       await this.delay(RECORDING_TURN_BREAK_MS);
@@ -682,14 +754,11 @@ export default class AudioOverlayGame extends BaseGame {
 
     // ── Phase 4: TV Playback ────────────────────────────────────────────
     session.stage = "playback";
-    const assignments = this._playableAssignments();
+    const assignments = this._numberEntries();
 
     for (const entry of assignments) {
       if (!isLive()) return;
-      const audioDurationMs = Math.min(
-        MAX_RECORDING_CLIP_MS,
-        Math.max(250, Math.round((entry.audioDurationSecs || MAX_RECORDING_CLIP_MS / 1000) * 1000)),
-      );
+      const audioDurationMs = this._entryAudioDurationMs(entry);
 
       // 1.5: only the TV plays the audio, but every phone shows the GIF
       // thumbnail. Sending the full base64 clip (up to ~2.8 MB per entry) to
@@ -707,36 +776,48 @@ export default class AudioOverlayGame extends BaseGame {
 
     // M28: once playback is over the clips aren't needed — drop the in-memory
     // base64 so ~45–90 MB/room isn't held for the rest of the round. (When the
-    // object store is on, the store copies are cleaned up at teardown.)
+    // object store is on, the store copies are cleaned up at teardown.) The
+    // TV keeps its own copies for the replay reel and the winner's encore.
     // G26-1: `hasAudio` keeps these entries votable and scoreable.
     for (const assignment of session.assignments.values()) {
       assignment.audioBase64 = "";
     }
 
     // ── Phase 5: Voting ─────────────────────────────────────────────────
-    const eligibleVoters = this._eligibleVotersForEntries(assignments);
+    // A drop during playback removes that entry; re-read what's left.
+    const votable = this._playableAssignments().sort(
+      (a, b) => (a.entryNumber ?? 0) - (b.entryNumber ?? 0),
+    );
+    const eligibleVoters = this._eligibleVotersForEntries(votable);
     session.votingEligibleVoterIds = new Set(
       eligibleVoters.map((player) => player.id),
     );
 
-    if (assignments.length >= 2 && eligibleVoters.length > 0) {
+    if (votable.length >= 2 && eligibleVoters.length > 0) {
       session.stage = "voting";
+      const votingDurationMs = this._votingDurationMs(votable);
       this._broadcastPhase("voting_start", {
-        durationMs: VOTING_DURATION_MS,
+        durationMs: votingDurationMs,
         serverTimestamp: Date.now(),
         totalVoters: eligibleVoters.length,
         // G26-2: phones not in this list show a spectator view instead of
         // vote buttons that would be rejected.
         voterIds: eligibleVoters.map((player) => player.id),
-        entries: assignments.map((a) => ({
+        // The TV replays the dubs back to back, in entry order, starting
+        // `reelStartDelayMs` after the vote opens; phones follow along.
+        reelStartDelayMs: VOTING_REEL_START_DELAY_MS,
+        reelGapMs: VOTING_REEL_GAP_MS,
+        // Anonymous until results: a number, not the dubber's name.
+        entries: votable.map((a) => ({
           playerId: a.playerId,
-          playerName: a.playerName,
+          entryNumber: a.entryNumber ?? 0,
           gifUrl: a.gifUrl,
           gifLabel: a.gifLabel,
+          audioDurationMs: this._entryAudioDurationMs(a),
         })),
       });
 
-      await this._waitForAllVotesOrTimeout(VOTING_DURATION_MS);
+      await this._waitForAllVotesOrTimeout(votingDurationMs);
     }
 
     if (!isLive()) return;
@@ -787,7 +868,7 @@ export default class AudioOverlayGame extends BaseGame {
         });
         break;
       case "vote":
-        this._handleVote(client, input.targetId);
+        this._handleVote(client, input.targetId ?? this._playerIdForEntry(input.entryNumber));
         break;
     }
   }
@@ -941,7 +1022,10 @@ export default class AudioOverlayGame extends BaseGame {
       }
     }
 
-    client.send(snapshot.type, isDisplay ? this._displaySyncPayload(snapshot) : snapshot.payload);
+    client.send(
+      snapshot.type,
+      isDisplay ? this._displaySyncPayload(snapshot) : this._withElapsed(snapshot.payload, snapshot.sentAt),
+    );
 
     if (!session) return;
     switch (snapshot.type) {
@@ -967,7 +1051,7 @@ export default class AudioOverlayGame extends BaseGame {
           totalVoters: session.votingEligibleVoterIds.size,
         });
         const vote = isDisplay ? undefined : session.votes.get(sessionId);
-        if (vote) client.send("vote_confirmed", { targetId: vote });
+        if (vote) client.send("vote_confirmed", this._voteConfirmedPayload(vote));
         break;
       }
     }
@@ -1068,8 +1152,19 @@ export default class AudioOverlayGame extends BaseGame {
    * what is left; once the clip has started we show the GIF without
    * restarting the audio out of sync.
    */
+  /**
+   * CLI-17: a re-sent timed payload says how long ago (on the server's own
+   * clock) its phase started, so a client counts down from
+   * `Date.now() + durationMs - elapsedMs` and never mixes its clock with the
+   * server's. Fresh broadcasts have no `elapsedMs` (0).
+   */
+  private _withElapsed(payload: unknown, sentAt: number): unknown {
+    if (!payload || typeof payload !== "object" || !("durationMs" in payload)) return payload;
+    return { ...(payload as Record<string, unknown>), elapsedMs: Math.max(0, Date.now() - sentAt) };
+  }
+
   private _displaySyncPayload(snapshot: RoundSyncSnapshot): unknown {
-    if (snapshot.viewPayload === undefined) return snapshot.payload;
+    if (snapshot.viewPayload === undefined) return this._withElapsed(snapshot.payload, snapshot.sentAt);
     if (snapshot.type !== "playback_entry") return snapshot.viewPayload;
     const view = snapshot.viewPayload as PlaybackViewPayload;
     const elapsedMs = Math.max(0, Date.now() - snapshot.sentAt);
@@ -1174,7 +1269,7 @@ export default class AudioOverlayGame extends BaseGame {
     const cached = session.gifSearchCache.get(q.toLowerCase());
     if (cached) {
       state.pending = null; // this is now the latest query — answered
-      reply({ gifs: cached, query: q });
+      this._replySearch(session, sessionId, q, cached);
       return;
     }
 
@@ -1241,11 +1336,28 @@ export default class AudioOverlayGame extends BaseGame {
       this.send(sessionId, "gif_search_results", { gifs: [], query, error: "search_closed" });
       return;
     }
-    this.send(
-      sessionId,
-      "gif_search_results",
-      result.ok ? { gifs, query } : { gifs: [], query, error: "search_failed" },
-    );
+    this._replySearch(session, sessionId, query, gifs);
+  }
+
+  /**
+   * Answer a search. GIFs when there are any; otherwise the stock clips that
+   * match the query; otherwise the category's stock clips flagged
+   * `fallback` ("nothing for that — here are some stock clips"). A failed
+   * or unconfigured GIF service lands here too, so a search never leaves the
+   * player with an empty grid.
+   */
+  private _replySearch(session: SessionData, sessionId: string, query: string, gifs: GifEntry[]): void {
+    if (gifs.length > 0) {
+      this.send(sessionId, "gif_search_results", { gifs, query });
+      return;
+    }
+    const matches = this._registerAllowedGifs(session, searchStockClips(query));
+    if (matches.length > 0) {
+      this.send(sessionId, "gif_search_results", { gifs: matches, query });
+      return;
+    }
+    const pool = this._registerAllowedGifs(session, stockClipPool(session.chosenCategory));
+    this.send(sessionId, "gif_search_results", { gifs: pool, query, fallback: true });
   }
 
   /** Run the GIF backend without ever throwing. */
@@ -1267,8 +1379,11 @@ export default class AudioOverlayGame extends BaseGame {
   private _registerAllowedGifs(session: SessionData, gifs: GifEntry[]): GifEntry[] {
     const safe: GifEntry[] = [];
     for (const gif of gifs) {
-      if (!gif || !isSafeGifUrl(gif.url)) continue;
-      const label = session.allowedGifs.get(gif.url) ?? sanitizeGifLabel(gif.label);
+      if (!gif) continue;
+      // A stock clip's label always comes from the catalogue.
+      const stock = isStockClipId(gif.url) ? getStockClip(gif.url) : undefined;
+      if (!stock && !isSafeGifUrl(gif.url)) continue;
+      const label = stock?.label ?? session.allowedGifs.get(gif.url) ?? sanitizeGifLabel(gif.label);
       session.allowedGifs.set(gif.url, label);
       safe.push({ url: gif.url, label });
     }
@@ -1400,7 +1515,7 @@ export default class AudioOverlayGame extends BaseGame {
     // A repeat (e.g. after a refresh) re-confirms the recorded vote.
     const existingVote = session.votes.get(sessionId);
     if (existingVote !== undefined) {
-      this.send(sessionId, "vote_confirmed", { targetId: existingVote });
+      this.send(sessionId, "vote_confirmed", this._voteConfirmedPayload(existingVote));
       return;
     }
     if (session.stage !== "voting") {
@@ -1426,7 +1541,7 @@ export default class AudioOverlayGame extends BaseGame {
     }
 
     session.votes.set(sessionId, targetId);
-    this.send(sessionId, "vote_confirmed", { targetId });
+    this.send(sessionId, "vote_confirmed", this._voteConfirmedPayload(targetId));
 
     this.broadcast("vote_count_update", {
       votesIn: this._votesInCount(),
@@ -1683,6 +1798,7 @@ export default class AudioOverlayGame extends BaseGame {
         return {
           playerId: a.playerId,
           playerName: a.playerName,
+          entryNumber: a.entryNumber ?? 0,
           gifUrl: a.gifUrl,
           gifLabel: a.gifLabel,
           voteCount: vc,
@@ -1746,7 +1862,8 @@ export default class AudioOverlayGame extends BaseGame {
   ): { viewScreen: PlaybackViewPayload; player: PlaybackPlayerPayload } {
     const common = {
       playerId: entry.playerId,
-      playerName: entry.playerName,
+      entryNumber: entry.entryNumber ?? 0,
+      entryCount: this._entryCount(),
       gifUrl: entry.gifUrl,
       gifLabel: entry.gifLabel,
       audioDurationMs,
@@ -1764,6 +1881,76 @@ export default class AudioOverlayGame extends BaseGame {
       viewScreen.audioMimeType = entry.audioMimeType ?? DEFAULT_AUDIO_MIME_TYPE;
     }
     return { viewScreen, player: common };
+  }
+
+  /** Turn position + the next few recorders' names (TV "up next" list). */
+  private _turnInfo(index: number): { turnNumber: number; turnCount: number; upNext: string[] } {
+    const session = this.session;
+    if (!session) return { turnNumber: index + 1, turnCount: 0, upNext: [] };
+    const upcoming = session.recordingOrder
+      .slice(index + 1)
+      .map((id) => session.assignments.get(id))
+      .filter((a): a is GifAssignment => !!a && this.isPlayerActive(this.room.state.players.get(a.playerId)))
+      .map((a) => a.playerName);
+    return {
+      turnNumber: index + 1,
+      turnCount: session.recordingOrder.length,
+      upNext: upcoming.slice(0, 3),
+    };
+  }
+
+  /**
+   * Number the playable entries 1…N in a seeded shuffle ("Dub #3"): phones
+   * and TV show the same numbers, and players vote by number, not by name.
+   */
+  private _numberEntries(): GifAssignment[] {
+    const session = this.session;
+    if (!session) return [];
+    const order = new Map(session.recordingOrder.map((id, i) => [id, i]));
+    const playable = this._playableAssignments().sort(
+      (a, b) => (order.get(a.playerId) ?? 0) - (order.get(b.playerId) ?? 0),
+    );
+    // Not in recording order: the room watched who recorded when, so "Dub #1"
+    // would give the first recorder away.
+    this._shuffleInPlace(playable, session.rng);
+    playable.forEach((assignment, i) => {
+      assignment.entryNumber = i + 1;
+    });
+    session.entryCount = playable.length;
+    return playable;
+  }
+
+  /** The player behind "Dub #n" (votes may name the number). */
+  private _playerIdForEntry(entryNumber: unknown): string | undefined {
+    if (typeof entryNumber !== "number" || !Number.isInteger(entryNumber) || entryNumber < 1) return undefined;
+    return this._playableAssignments().find((a) => a.entryNumber === entryNumber)?.playerId;
+  }
+
+  private _voteConfirmedPayload(targetId: string): { targetId: string; entryNumber?: number } {
+    const entryNumber = this.session?.assignments.get(targetId)?.entryNumber;
+    return entryNumber ? { targetId, entryNumber } : { targetId };
+  }
+
+  private _entryCount(): number {
+    return this.session?.entryCount ?? 0;
+  }
+
+  private _entryAudioDurationMs(entry: GifAssignment): number {
+    return Math.min(
+      MAX_RECORDING_CLIP_MS,
+      Math.max(250, Math.round((entry.audioDurationSecs || MAX_RECORDING_CLIP_MS / 1000) * 1000)),
+    );
+  }
+
+  /** Long enough for the TV's replay reel plus time to decide. */
+  private _votingDurationMs(entries: GifAssignment[]): number {
+    const reelMs =
+      VOTING_REEL_START_DELAY_MS +
+      entries.reduce((sum, entry) => sum + this._entryAudioDurationMs(entry) + VOTING_REEL_GAP_MS, 0);
+    return Math.min(
+      MAX_VOTING_DURATION_MS,
+      Math.max(MIN_VOTING_DURATION_MS, reelMs + VOTING_AFTER_REEL_MS),
+    );
   }
 
   private _eligibleVotersForEntries(entries: GifAssignment[]) {
@@ -1834,14 +2021,10 @@ export default class AudioOverlayGame extends BaseGame {
     }
   }
 
-  private _createSessionRng(round: number, playerIds: string[]): () => number {
-    const seedSource = `${this.room.roomId}:${round}:${Date.now()}:${playerIds.sort().join(",")}`;
-    let seed = 2166136261;
-    for (let i = 0; i < seedSource.length; i++) {
-      seed ^= seedSource.charCodeAt(i);
-      seed = Math.imul(seed, 16777619);
-    }
-    return seededRng(seed >>> 0);
+  /** Seeded per game run and round (AGENTS.md): reproducible, and Play
+   *  Again / the practice round don't repeat the same chooser and swap. */
+  private _createSessionRng(round: number): () => number {
+    return seededRng(stringSeed(`${this.seedPrefix}:${this.roundSeedKey(round)}:audio-overlay`));
   }
 
   private _randomIndex(length: number, rng: () => number): number {

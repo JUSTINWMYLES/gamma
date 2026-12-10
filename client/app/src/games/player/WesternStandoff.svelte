@@ -2,10 +2,23 @@
   import { onDestroy, onMount } from "svelte";
   import type { Room } from "colyseus.js";
   import type { PlayerState, RoomState } from "../../../../shared/types";
-  import { isMotionPermissionGrantedThisSession } from "../../lib/permissions";
-  import { vibrate } from "../../lib/haptics";
+  import { markMotionPermissionGranted } from "../../lib/permissions";
+  import { errorHaptic, impactHaptic, successHaptic, vibrate } from "../../lib/haptics";
   import { requestRoundState } from "../roundStateSync";
   import RevolverModel from "../../components/RevolverModel.svelte";
+  import Icon from "../../components/Icon.svelte";
+  import IconTile from "../../components/IconTile.svelte";
+  import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import Confetti from "../../components/Confetti.svelte";
+  import WesternStandoffGrip from "../shared/WesternStandoffGrip.svelte";
+  import {
+    MIN_TURN_DELTA_DEG,
+    facingHeadingDeg,
+    isCalibrationPose,
+    isPhoneRaised,
+    validateShotPose,
+  } from "../shared/westernStandoffPose";
+  import type { OrientationSnapshot } from "../shared/westernStandoffPose";
 
   export let room: Room;
   export let state: RoomState;
@@ -25,20 +38,17 @@
     | "tournament_over"
     | "skipped";
 
-  interface OrientationSnapshot {
-    alpha: number;
-    beta: number;
-    gamma: number;
-  }
+  type Unsubscribe = () => void;
 
-  interface Unsubscribe {
-    (): void;
-  }
-
-  const DRAW_TURN_THRESHOLD_DEG = 120;
-  const DRAW_GAMMA_TARGET = 90;
-  const DRAW_GAMMA_TOLERANCE = 30;
-  const DRAW_BETA_MAX = 70;
+  /** No valid orientation event this long after listening → offer the no-motion lock-in. */
+  const SENSOR_GRACE_MS = 1_500;
+  /** The server's full draw window; a resync with less than this is a late join. */
+  const LIVE_DUEL_MS = 12_000;
+  const REASON_LABEL: Record<string, string> = {
+    shot: "Clean shot",
+    timeout: "Out of time",
+    disconnect: "Rival left",
+  };
 
   let subPhase: SubPhase = "intro";
   let bracketRound = 0;
@@ -46,32 +56,43 @@
   let totalBracketRounds = 0;
   let isPractice = false;
   let isInMatch = false;
+  let opponentId = "";
   let opponentName = "";
+  let duelNames = "";
   let calibrationReady = false;
   let readyCount = 0;
   let totalReady = 2;
   let countdownValue = 0;
+  let steady = false;
   let timeRemaining = 0;
   let reactionMs = 0;
   let resultText = "";
   let resultReason = "";
+  let wonLastDuel = false;
   let invalidMessage = "";
+  let invalidReason = "";
+  /** Bumped on every rejection so the shake animation restarts. */
+  let invalidKey = 0;
   let championName = "";
   let runnerUpName = "";
-  let permissionProblem = "";
-  let latestOrientation: OrientationSnapshot = { alpha: 0, beta: 0, gamma: 0 };
-  let orientationSeen = false;
-  let turnedAround = false;
-  let sidewaysAimReady = false;
-  let drawReady = false;
-  let eliminatedLocally = false;
   let runnerUpId = "";
+  let championBonus = 0;
+  let runnerUpBonus = 0;
+  let latestOrientation: OrientationSnapshot = { alpha: 0, beta: 0, gamma: 0 };
+  let pendingOrientation: OrientationSnapshot | null = null;
+  let orientationFrame = 0;
+  let orientationSeen = false;
+  let sensorMissing = false;
+  let sensorWatchdog: ReturnType<typeof setTimeout> | null = null;
+  let motionDenied = false;
+  let eliminatedLocally = false;
   let showCalibrationDebug = false;
   let motionListenerAttached = false;
   let countdownInterval: ReturnType<typeof setInterval> | null = null;
   let timerInterval: ReturnType<typeof setInterval> | null = null;
   let previewTimer: ReturnType<typeof setInterval> | null = null;
   let drawAudio: HTMLAudioElement | null = null;
+  let audioPrimed = false;
   let calibrationBaseline: OrientationSnapshot | null = null;
   /** G44-1: locked in without a motion sensor — FIRE unlocks after a handicap. */
   let noMotionMode = false;
@@ -79,31 +100,67 @@
   let drawStartedAt = 0;
   let handicapRemainingMs = 0;
   let handicapInterval: ReturnType<typeof setInterval> | null = null;
+  /** Bumped on each fresh draw: restarts the red flash and FIRE's pop-in. */
+  let drawKey = 0;
+  /** Bumped on each FIRE tap: the button's muzzle flash. */
+  let shotKey = 0;
+  let reducedMotion = false;
   let unsubs: Unsubscribe[] = [];
 
   $: myId = me?.id ?? "";
-  $: playerCount = state.players.size;
-  $: turnedAround = !!calibrationBaseline && orientationSeen && hasTurnedAround(calibrationBaseline, latestOrientation);
-  $: sidewaysAimReady = orientationSeen && isLandscapeDrawPose(latestOrientation);
-  $: drawReady = !!calibrationBaseline && turnedAround && sidewaysAimReady;
+  $: livePose = !noMotionMode && calibrationBaseline && orientationSeen
+    ? validateShotPose(calibrationBaseline, latestOrientation)
+    : null;
+  $: liveTurnDeg = livePose?.turnDeg ?? null;
+  $: turnedAround = livePose?.turnedAround ?? false;
+  $: phoneRaised = orientationSeen && isPhoneRaised(latestOrientation);
+  $: drawReady = livePose?.valid ?? false;
+  $: canCalibrateWithMotion = orientationSeen && isCalibrationPose(latestOrientation);
+  $: turnPercent = liveTurnDeg === null ? 0 : Math.min(100, (liveTurnDeg / 180) * 100);
+  $: targetPercent = (MIN_TURN_DELTA_DEG / 180) * 100;
+  /** Turned toward the rival before the draw — a nudge, not a rule the server enforces. */
+  $: turnedEarly = subPhase === "countdown" && isInMatch && turnedAround;
+  $: showRevolver = subPhase === "intro" || subPhase === "waiting" || subPhase === "preview" || subPhase === "between_duels";
+  $: inDuelControls = isInMatch && (subPhase === "calibrating" || subPhase === "countdown" || subPhase === "draw");
+  $: canPromptMotion = motionPermissionRequesters().length > 0;
+  $: opponent = opponentId ? state.players.get(opponentId) : undefined;
 
-  function normalizeDegrees(angle: number): number {
-    const normalized = angle % 360;
-    return normalized < 0 ? normalized + 360 : normalized;
+  /** My bye in the bracket's current round (the server already banked its points). */
+  function hasByeThisRound(roomState: RoomState, playerId: string): boolean {
+    const bracket = roomState.bracket;
+    const round = bracket?.rounds?.[bracket.currentRound];
+    if (!round || !playerId) return false;
+    for (const heat of round.heats) {
+      if (heat.playerIds.length === 1 && heat.playerIds[0] === playerId) return true;
+    }
+    return false;
   }
+  $: myBye = hasByeThisRound(state, myId);
 
-  function shortestAngleDelta(a: number, b: number): number {
-    const diff = Math.abs(normalizeDegrees(a) - normalizeDegrees(b));
-    return diff > 180 ? 360 - diff : diff;
-  }
+  $: roundLabel = isPractice
+    ? "Practice duel"
+    : bracketRound > 0
+      ? totalBracketRounds > 0 && bracketRound >= totalBracketRounds
+        ? "The final"
+        : `Round ${bracketRound}${totalBracketRounds > 0 ? ` of ${totalBracketRounds}` : ""}`
+      : "Tournament";
 
-  function hasTurnedAround(baseline: OrientationSnapshot, current: OrientationSnapshot): boolean {
-    return shortestAngleDelta(baseline.alpha, current.alpha) >= DRAW_TURN_THRESHOLD_DEG;
-  }
+  type PermissionRequester = { requestPermission?: () => Promise<string> };
 
-  function isLandscapeDrawPose(orientation: OrientationSnapshot): boolean {
-    const gammaDistance = Math.abs(Math.abs(orientation.gamma) - DRAW_GAMMA_TARGET);
-    return gammaDistance <= DRAW_GAMMA_TOLERANCE && Math.abs(orientation.beta) <= DRAW_BETA_MAX;
+  /** iOS Safari gates motion behind `requestPermission()` (called from a tap). */
+  function motionPermissionRequesters(): Array<() => Promise<string>> {
+    const requesters: Array<() => Promise<string>> = [];
+    if (typeof window === "undefined") return requesters;
+    const owners: unknown[] = [
+      typeof DeviceMotionEvent !== "undefined" ? DeviceMotionEvent : null,
+      typeof DeviceOrientationEvent !== "undefined" ? DeviceOrientationEvent : null,
+    ];
+    for (const owner of owners) {
+      const requester = owner as PermissionRequester | null;
+      const request = requester?.requestPermission;
+      if (requester && typeof request === "function") requesters.push(() => request.call(requester));
+    }
+    return requesters;
   }
 
   function clearCountdown() {
@@ -123,12 +180,10 @@
   function clearTimers() {
     clearCountdown();
     clearHandicapTimer();
-
     if (timerInterval) {
       clearInterval(timerInterval);
       timerInterval = null;
     }
-
     if (previewTimer) {
       clearInterval(previewTimer);
       previewTimer = null;
@@ -139,6 +194,31 @@
     if (drawAudio) {
       drawAudio.pause();
       drawAudio.currentTime = 0;
+    }
+  }
+
+  /**
+   * iOS only lets audio play after a user gesture: play the whip-crack muted
+   * once inside a tap so the draw can play it later from a socket message.
+   */
+  function primeDrawAudio() {
+    const audio = drawAudio;
+    if (!audio || audioPrimed) return;
+    audioPrimed = true;
+    audio.muted = true;
+    const started = audio.play();
+    const restore = () => {
+      audio.pause();
+      audio.currentTime = 0;
+      audio.muted = false;
+    };
+    if (started && typeof started.then === "function") {
+      started.then(restore).catch(() => {
+        audio.muted = false;
+        audioPrimed = false;
+      });
+    } else {
+      restore();
     }
   }
 
@@ -154,11 +234,8 @@
     resultReason = "";
     resultText = "";
     invalidMessage = "";
-    permissionProblem = "";
-    orientationSeen = false;
-    turnedAround = false;
-    sidewaysAimReady = false;
-    drawReady = false;
+    invalidReason = "";
+    steady = false;
     detachMotionListener();
     stopAudio();
   }
@@ -170,8 +247,8 @@
     previewTimer = setInterval(() => {
       const remaining = Math.max(0, endsAt - Date.now());
       timeRemaining = remaining / 1000;
-      if (remaining <= 0) {
-        clearInterval(previewTimer!);
+      if (remaining <= 0 && previewTimer) {
+        clearInterval(previewTimer);
         previewTimer = null;
       }
     }, 100);
@@ -184,55 +261,111 @@
     timerInterval = setInterval(() => {
       const remaining = Math.max(0, endsAt - Date.now());
       timeRemaining = remaining / 1000;
-      if (remaining <= 0) {
-        clearInterval(timerInterval!);
+      if (remaining <= 0 && timerInterval) {
+        clearInterval(timerInterval);
         timerInterval = null;
       }
-    }, 50);
+    }, 100);
   }
 
-  function maybePlay(audio: HTMLAudioElement | null, reset = false) {
+  function maybePlay(audio: HTMLAudioElement | null) {
     if (!audio) return;
-    if (reset) audio.currentTime = 0;
+    audio.currentTime = 0;
     audio.play().catch(() => {});
   }
 
+  // ── Motion sensor ─────────────────────────────────────────────────────────
+  // Listen from the duel preview on, so the sensor is awake (and a missing
+  // one is detected) before the calibrate step. Events with null axes
+  // (desktop, accelerometer-only phones) don't count as a reading.
+
+  function armSensorWatchdog() {
+    if (sensorWatchdog) clearTimeout(sensorWatchdog);
+    sensorMissing = false;
+    sensorWatchdog = setTimeout(() => {
+      sensorWatchdog = null;
+      if (!orientationSeen) sensorMissing = true;
+    }, SENSOR_GRACE_MS);
+  }
+
   function attachMotionListener() {
-    if (motionListenerAttached || !isInMatch) return;
-
-    if (me?.motionPermission !== "granted") {
-      permissionProblem = "Motion permission is required. Re-enable it from the lobby on this phone.";
-      return;
-    }
-
-    if (!isMotionPermissionGrantedThisSession()) {
-      permissionProblem = "Motion permission expired for this browser session. Return to the lobby and re-enable it.";
-      return;
-    }
-
+    if (motionListenerAttached || !isInMatch || typeof window === "undefined") return;
     window.addEventListener("deviceorientation", onDeviceOrientation);
     motionListenerAttached = true;
-    permissionProblem = "";
+    if (!orientationSeen) armSensorWatchdog();
   }
 
   function detachMotionListener() {
+    if (sensorWatchdog) {
+      clearTimeout(sensorWatchdog);
+      sensorWatchdog = null;
+    }
+    if (orientationFrame) {
+      cancelAnimationFrame(orientationFrame);
+      orientationFrame = 0;
+    }
+    pendingOrientation = null;
+    orientationSeen = false;
+    sensorMissing = false;
     if (!motionListenerAttached) return;
     window.removeEventListener("deviceorientation", onDeviceOrientation);
     motionListenerAttached = false;
   }
 
-  function onDeviceOrientation(event: DeviceOrientationEvent) {
-    latestOrientation = {
-      alpha: event.alpha ?? 0,
-      beta: event.beta ?? 0,
-      gamma: event.gamma ?? 0,
-    };
-    orientationSeen = true;
-
-    if (permissionProblem.includes("Move your phone")) {
-      permissionProblem = "";
-    }
+  function commitOrientation() {
+    orientationFrame = 0;
+    if (!pendingOrientation) return;
+    latestOrientation = pendingOrientation;
+    pendingOrientation = null;
   }
+
+  function onDeviceOrientation(event: DeviceOrientationEvent) {
+    if (event.alpha === null || event.beta === null || event.gamma === null) return;
+    // Keep the freshest reading for a shot; repaint at most once a frame.
+    pendingOrientation = { alpha: event.alpha, beta: event.beta, gamma: event.gamma };
+    if (!orientationSeen) {
+      orientationSeen = true;
+      sensorMissing = false;
+      commitOrientation();
+      return;
+    }
+    if (!orientationFrame) orientationFrame = requestAnimationFrame(commitOrientation);
+  }
+
+  /** The newest reading, even if the screen hasn't repainted with it yet. */
+  function currentOrientation(): OrientationSnapshot {
+    return pendingOrientation ?? latestOrientation;
+  }
+
+  /** iPhone: ask for motion access from this tap, then listen again. */
+  async function enableMotion() {
+    primeDrawAudio();
+    const requesters = motionPermissionRequesters();
+    // Ask even if this session was marked granted: Safari resolves at once
+    // when it still holds the grant, and re-prompts when a reload dropped it.
+    if (requesters.length > 0) {
+      // Start every request inside the tap before awaiting (Safari drops the
+      // gesture after the first await).
+      const pending = requesters.map((request) => {
+        try {
+          return request();
+        } catch {
+          return Promise.resolve("denied");
+        }
+      });
+      const results = await Promise.all(pending.map((p) => p.catch(() => "denied")));
+      if (results.some((result) => result !== "granted")) {
+        motionDenied = true;
+        return;
+      }
+      markMotionPermissionGranted();
+    }
+    motionDenied = false;
+    detachMotionListener();
+    attachMotionListener();
+  }
+
+  // ── Server messages ───────────────────────────────────────────────────────
 
   function setWaitingState(message = "") {
     subPhase = "waiting";
@@ -270,20 +403,25 @@
     championName = "";
     runnerUpId = "";
     runnerUpName = "";
+    duelNames = `${data.player1Name} vs ${data.player2Name}`;
 
     if (myId === data.player1Id) {
       isInMatch = true;
+      opponentId = data.player2Id;
       opponentName = data.player2Name;
     } else if (myId === data.player2Id) {
       isInMatch = true;
+      opponentId = data.player1Id;
       opponentName = data.player1Name;
     } else {
       isInMatch = false;
-      opponentName = `${data.player1Name} vs ${data.player2Name}`;
+      opponentId = "";
+      opponentName = "";
     }
 
     subPhase = "preview";
     startPreviewTimer(data.previewMs);
+    if (isInMatch) attachMotionListener();
   }
 
   function handleCalibrateStart() {
@@ -292,13 +430,7 @@
     totalReady = 2;
     invalidMessage = "";
     subPhase = "calibrating";
-
-    if (isInMatch) {
-      attachMotionListener();
-      if (!orientationSeen && !permissionProblem) {
-        permissionProblem = "Move your phone slightly so the sensor wakes up, then lock your direction.";
-      }
-    }
+    if (isInMatch) attachMotionListener();
   }
 
   function handleReady(data: { readyCount: number; totalCount: number }) {
@@ -311,43 +443,52 @@
     noMotion?: boolean;
     handicapMs?: number;
   } = {}) {
+    const wasReady = calibrationReady;
     calibrationReady = true;
     // The server's copy wins: after a refresh this restores the baseline the
-    // aim indicator compares against.
+    // aim feedback compares against.
     if (data.baseline) calibrationBaseline = { ...data.baseline };
     noMotionMode = data.noMotion === true;
     handicapMs = noMotionMode ? data.handicapMs ?? 0 : 0;
     invalidMessage = "";
-    permissionProblem = noMotionMode
-      ? "Locked in without a motion sensor. When the draw sounds, FIRE unlocks after a short handicap."
-      : "Direction locked. Keep your phone pointed away until the draw.";
+    if (!wasReady) successHaptic();
   }
 
   function handleCountdown(data: { seconds: number }) {
     clearTimers();
     countdownValue = data.seconds;
+    steady = false;
     subPhase = "countdown";
     countdownInterval = setInterval(() => {
       countdownValue = Math.max(0, countdownValue - 1);
       if (countdownValue <= 0) {
+        // Never show "DRAW" from the local clock — only the server calls it.
+        steady = true;
         clearCountdown();
       }
     }, 1000);
   }
 
+  function handleSteady() {
+    clearCountdown();
+    countdownValue = 0;
+    steady = true;
+    if (subPhase !== "countdown") subPhase = "countdown";
+  }
+
   function handleDraw(data: { timeoutMs: number; serverTimestamp?: number }) {
     clearTimers();
     invalidMessage = "";
+    invalidReason = "";
+    const fresh = data.timeoutMs >= LIVE_DUEL_MS - 1_000;
     if (isInMatch && !noMotionMode) {
       // A phone that refreshed mid-duel never saw calibrate_start.
       attachMotionListener();
     }
-    permissionProblem = !isInMatch
-      ? "Spectating live duel."
-      : noMotionMode
-        ? "No motion sensor: hold steady, then tap FIRE as soon as it unlocks."
-        : "Turn, aim sideways, and tap FIRE the moment your aim indicator turns ready.";
     subPhase = "draw";
+    steady = false;
+    // A late resync doesn't flash or crack — the draw happened a while ago.
+    if (fresh) drawKey += 1;
     startDrawTimer(data.timeoutMs);
     if (isInMatch && noMotionMode && handicapMs > 0) {
       // Count the handicap from the server's draw time when we have it.
@@ -362,11 +503,17 @@
         }, 50);
       }
     }
-    if (isInMatch) maybePlay(drawAudio, true);
+    if (isInMatch && fresh) {
+      maybePlay(drawAudio);
+      void vibrate([200]);
+    }
   }
 
   function handleInvalidShot(data: { message: string; reason?: string }) {
     invalidMessage = data.message;
+    invalidReason = data.reason ?? "";
+    invalidKey += 1;
+    errorHaptic();
   }
 
   function handleResult(data: {
@@ -384,36 +531,34 @@
     isInMatch = false;
     reactionMs = data.reactionMs;
     resultReason = data.reason;
-    permissionProblem = "";
     invalidMessage = "";
+    wonLastDuel = data.winnerId === myId;
 
     if (data.winnerId === myId) {
       eliminatedLocally = false;
-      resultText = data.isPractice ? "Practice duel win!" : "You won the duel!";
+      resultText = data.isPractice ? "Practice duel won!" : "You won the duel!";
       subPhase = "resolved";
+      successHaptic();
     } else if (data.loserId === myId) {
       if (data.isPractice) {
-        if (data.reason === "disconnect") {
-          resultText = "Practice duel ended on disconnect.";
-        } else if (data.reason === "timeout") {
-          resultText = "Practice time expired before a legal shot landed.";
-        } else {
-          resultText = "Practice duel complete.";
-        }
+        resultText = data.reason === "disconnect"
+          ? "Practice duel ended on a disconnect."
+          : data.reason === "timeout"
+            ? "Nobody landed a clean shot in time."
+            : `${data.winnerName ?? "Your rival"} drew first. It's only practice!`;
         subPhase = "resolved";
       } else {
         eliminatedLocally = true;
-        if (data.reason === "disconnect") {
-          resultText = "You were eliminated after disconnecting.";
-        } else if (data.reason === "timeout") {
-          resultText = "Time ran out before your shot landed.";
-        } else {
-          resultText = "You lost the draw.";
-        }
+        resultText = data.reason === "disconnect"
+          ? "You were out of the duel too long."
+          : data.reason === "timeout"
+            ? "Time ran out before a clean shot — the tiebreak went their way."
+            : `${data.winnerName ?? "Your rival"} drew first.`;
         subPhase = "eliminated";
+        impactHaptic("heavy");
       }
     } else {
-      resultText = `${data.winnerName ?? "Winner"} defeated ${data.loserName ?? "their rival"}.`;
+      resultText = `${data.winnerName ?? "Winner"} beat ${data.loserName ?? "their rival"}.`;
       subPhase = "between_duels";
     }
   }
@@ -424,17 +569,11 @@
     detachMotionListener();
     isInMatch = false;
     bracketRound = data.newRound;
-    resultText = `Round ${data.newRound} is forming. ${data.remainingPlayers} duelists remain.`;
+    resultText = `Round ${data.newRound} is forming — ${data.remainingPlayers} duelists left.`;
     invalidMessage = "";
-    permissionProblem = "";
     resultReason = "";
     reactionMs = 0;
-
-    if (eliminatedLocally || me?.isEliminated) {
-      subPhase = "eliminated";
-    } else {
-      subPhase = "between_duels";
-    }
+    subPhase = eliminatedLocally || me?.isEliminated ? "eliminated" : "between_duels";
   }
 
   function handleRoundSkipped(data: { reason: string }) {
@@ -443,7 +582,6 @@
     detachMotionListener();
     isInMatch = false;
     resultText = data.reason;
-    permissionProblem = "";
     invalidMessage = "";
     resultReason = "";
     reactionMs = 0;
@@ -455,6 +593,8 @@
     championName: string;
     runnerUpId?: string;
     runnerUpName: string;
+    championBonus?: number;
+    runnerUpBonus?: number;
   }) {
     clearTimers();
     stopAudio();
@@ -463,71 +603,59 @@
     championName = data.championName;
     runnerUpId = data.runnerUpId ?? "";
     runnerUpName = data.runnerUpName;
-    permissionProblem = "";
+    championBonus = data.championBonus ?? 0;
+    runnerUpBonus = data.runnerUpBonus ?? 0;
     invalidMessage = "";
     resultReason = "";
     reactionMs = 0;
 
     if (data.championId === myId) {
       eliminatedLocally = false;
-      resultText = "You won the tournament.";
       subPhase = "champion";
-    } else if ((data.runnerUpId ?? "") === myId) {
-      resultText = `${data.championName} took the final duel. You finished runner-up.`;
+      successHaptic();
+    } else if (runnerUpId === myId) {
+      resultText = `${data.championName} took the final. You finished runner-up.`;
       subPhase = "tournament_over";
-    } else if (eliminatedLocally || me?.isEliminated) {
-      resultText = `${data.championName} wins the tournament.`;
-      subPhase = "eliminated";
     } else {
       resultText = `${data.championName} wins the tournament.`;
       subPhase = "tournament_over";
     }
   }
 
+  // ── Player actions ────────────────────────────────────────────────────────
+
   function calibrateNow() {
-    if (!isInMatch) return;
+    if (!isInMatch || calibrationReady) return;
+    primeDrawAudio();
 
-    // M20: without a motion sensor the duelist used to be silently auto-lost
-    // (they could never calibrate). Fall back to a neutral forward-facing pose
-    // so they can still lock in and FIRE on the signal — a handicap for the
-    // missing sensor, not an automatic loss.
-    const canUseMotionFallback = !orientationSeen && (permissionProblem || me?.motionPermission !== "granted");
-    if (!orientationSeen && !canUseMotionFallback) {
-      permissionProblem = "Move your phone slightly so the motion sensor starts reporting orientation.";
-      return;
-    }
-
-    if (canUseMotionFallback) {
-      // G44-1: tell the server explicitly — it skips the pose check for this
-      // duelist and applies a short draw handicap instead of rejecting every
-      // shot as "not turned" (which used to be an automatic loss).
-      calibrationBaseline = { alpha: 0, beta: 0, gamma: 90 };
+    if (orientationSeen) {
+      const pose = currentOrientation();
+      if (!isCalibrationPose(pose)) {
+        handleInvalidShot({ message: "Hold your phone up in front of you, screen facing you, then lock again.", reason: "bad_calibration" });
+        return;
+      }
+      calibrationBaseline = { ...pose };
+      noMotionMode = false;
+      room.send("game_input", { action: "standoff_calibrate_done", ...pose });
+    } else if (sensorMissing) {
+      // G44-1: no sensor → the server skips the pose check and applies a
+      // short handicap after the draw instead of an automatic loss.
+      calibrationBaseline = null;
       noMotionMode = true;
-      room.send("game_input", {
-        action: "standoff_calibrate_done",
-        noMotion: true,
-      });
-    } else {
-      calibrationBaseline = { ...latestOrientation };
-      room.send("game_input", {
-        action: "standoff_calibrate_done",
-        ...latestOrientation,
-      });
+      room.send("game_input", { action: "standoff_calibrate_done", noMotion: true });
     }
     invalidMessage = "";
   }
 
-  function retryMotion() {
-    attachMotionListener();
-  }
-
   function shoot() {
-    if (!isInMatch) return;
-    // §12.6: subtle double-tap haptic for the gunshot (native + web vibrate).
-    void vibrate([60, 40, 60]);
+    if (!isInMatch || subPhase !== "draw") return;
+    if (noMotionMode && handicapRemainingMs > 0) return;
+    shotKey += 1;
+    void vibrate([40]);
+    const pose = currentOrientation();
     room.send("game_input", {
       action: "standoff_shoot",
-      ...latestOrientation,
+      ...pose,
       ...(noMotionMode ? { noMotion: true } : {}),
     });
   }
@@ -550,16 +678,17 @@
     drawAudio.preload = "auto";
 
     try {
+      reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    } catch {
+      reducedMotion = false;
+    }
+
+    try {
       const searchParams = new URLSearchParams(window.location.search);
       showCalibrationDebug = searchParams.get("standoffDebug") === "1" || window.localStorage.getItem("gamma:standoff:debug") === "1";
     } catch {
       showCalibrationDebug = false;
     }
-
-    // M21 (theme #1): a refresh mid-duel missed the one-shot duel broadcasts
-    // and previously meant an automatic duel loss. Ask the server to re-send
-    // the current duel stage.
-    requestRoundState(room);
 
     unsubs = [
       room.onMessage("standoff_bracket_init", handleBracketInit),
@@ -568,6 +697,7 @@
       room.onMessage("standoff_ready", handleReady),
       room.onMessage("standoff_calibration_saved", handleCalibrationSaved),
       room.onMessage("standoff_paces_countdown", handleCountdown),
+      room.onMessage("standoff_steady", handleSteady),
       room.onMessage("standoff_draw", handleDraw),
       room.onMessage("standoff_invalid_shot", handleInvalidShot),
       room.onMessage("standoff_match_result", handleResult),
@@ -575,6 +705,11 @@
       room.onMessage("standoff_tournament_complete", handleTournamentComplete),
       room.onMessage("round_skipped", handleRoundSkipped),
     ];
+
+    // M21 (theme #1): a refresh mid-duel missed the one-shot duel broadcasts
+    // and previously meant an automatic duel loss. Ask the server to re-send
+    // the current duel stage (after the handlers above are registered).
+    requestRoundState(room);
   });
 
   onDestroy(() => {
@@ -587,240 +722,566 @@
   });
 </script>
 
-<div class="western-standoff-theme flex flex-1 flex-col bg-gradient-to-b from-stone-950 via-orange-950 to-zinc-950 p-4 text-white" style="--game-accent: #f59e0b; --game-accent-strong: #d97706;" data-testid="western-standoff-player">
-  <div class="mb-4 flex items-center justify-between rounded-2xl border border-amber-400/30 bg-black/45 px-4 py-3 shadow-lg">
-    <div>
-      <p class="text-xs uppercase tracking-[0.3em] text-amber-200">Western Standoff</p>
-      <p class="text-sm font-semibold text-white">{isPractice ? "Practice Duel" : bracketRound > 0 ? `Bracket Round ${bracketRound}` : "Tournament"}</p>
-      <p class="text-xs text-amber-100">{totalPlayers || playerCount} players • {totalBracketRounds || Math.max(1, state.players.size - 1)} rounds</p>
+<div class="ws-phone theme-dark western-standoff-theme flex flex-1 flex-col" style="--game-accent: #f59e0b; --game-accent-strong: #d97706;" data-testid="western-standoff-player" data-subphase={subPhase}>
+  {#if subPhase === "draw" && isInMatch && drawKey > 0 && !reducedMotion}
+    {#key drawKey}
+      <div class="ws-red-flash" aria-hidden="true" data-testid="standoff-draw-flash"></div>
+    {/key}
+  {/if}
+
+  <header class="ws-header">
+    <div class="min-w-0">
+      <p class="ws-eyebrow">Western Standoff</p>
+      <p class="ws-header-title truncate">{roundLabel}</p>
     </div>
-    <div class="text-right">
-      <p class="text-xs uppercase tracking-widest text-amber-200">Score</p>
-      <p class="text-2xl font-black text-white">{me?.score ?? 0}</p>
+    <div class="ws-score" aria-label="Your score">
+      <span>Score</span>
+      <strong>{me?.score ?? 0}</strong>
     </div>
+  </header>
+
+  <div class="ws-revolver" class:ws-revolver-hidden={!showRevolver} aria-hidden={!showRevolver}>
+    <RevolverModel compact spinning={showRevolver} />
   </div>
 
-  <div class="mb-4">
-    <RevolverModel compact={subPhase !== "draw"} spinning={subPhase !== "draw"} />
-  </div>
-
-  {#if subPhase === "intro" || subPhase === "waiting"}
-    <div class="flex flex-1 flex-col items-center justify-center gap-4 rounded-3xl border border-amber-500/20 bg-black/25 px-5 py-6 text-center">
-      <h2 class="text-3xl font-black text-amber-200">Holster Up</h2>
-      <p class="max-w-sm text-base text-white">
-        {#if totalPlayers > 0}
-          The bracket is live. Watch the TV and wait for your duel to be called.
-        {:else}
-          Loading the showdown. The TV will announce the next duel shortly.
-        {/if}
-      </p>
-      {#if resultText}
-        <p class="text-sm text-amber-100">{resultText}</p>
-      {/if}
-    </div>
-
-  {:else if subPhase === "preview"}
-    <div class="flex flex-1 flex-col items-center justify-center gap-4 rounded-3xl border border-amber-500/25 bg-black/25 px-5 py-6 text-center">
-      {#if isInMatch}
-        <p class="text-xs uppercase tracking-[0.3em] text-amber-200">You're Up Next</p>
-        <h2 class="text-4xl font-black text-white">{me?.name ?? "You"} vs {opponentName}</h2>
-        <p class="text-lg text-amber-100">Stand back-to-back and get ready to calibrate.</p>
-        <p class="text-sm font-semibold text-amber-200">Duel starts in {timeRemaining.toFixed(1)}s</p>
-      {:else}
-        <p class="text-xs uppercase tracking-[0.3em] text-amber-200">Spectating</p>
-        <h2 class="text-3xl font-black text-white">{opponentName}</h2>
-        <p class="text-base text-amber-100">Watch the TV while the next duelists get in place.</p>
-      {/if}
-    </div>
-
-  {:else if subPhase === "calibrating"}
-    <div class="flex flex-1 flex-col gap-4 rounded-3xl border border-amber-500/25 bg-black/25 p-5 text-center">
-      <h2 class="text-3xl font-black text-amber-200">Lock Your Direction</h2>
-
-      {#if isInMatch}
-        <p class="text-base text-white">Face away from {opponentName}, hold still, then tap the button below.</p>
-
-        <div class="rounded-2xl border border-amber-300/30 bg-stone-950/85 p-4 text-left text-sm text-amber-50 shadow-inner">
-          <p class="font-semibold text-amber-100">Calibration tip</p>
-          <p class="mt-2 leading-relaxed">Hold your phone naturally in front of you, point straight ahead, and lock your facing direction once you are steady.</p>
-        </div>
-
-        {#if showCalibrationDebug}
-          <div class="rounded-2xl border border-amber-300/25 bg-black/55 p-4 text-left text-xs text-amber-100 shadow-inner">
-            <p class="font-semibold uppercase tracking-[0.2em] text-amber-200">Orientation debug</p>
-            <p class="mt-2">α {latestOrientation.alpha.toFixed(1)}°</p>
-            <p>β {latestOrientation.beta.toFixed(1)}°</p>
-            <p>γ {latestOrientation.gamma.toFixed(1)}°</p>
-          </div>
-        {/if}
-
-        <button
-          class="rounded-2xl bg-amber-400 px-5 py-4 text-lg font-black text-stone-950 shadow-lg transition active:scale-95 disabled:cursor-not-allowed disabled:bg-amber-700 disabled:text-white"
-          on:click={calibrateNow}
-          disabled={(!orientationSeen && !permissionProblem) || calibrationReady}
-        >
-          {#if calibrationReady}
-            Direction Locked
-          {:else if !orientationSeen && permissionProblem}
-            Lock In Without Motion Sensor
-          {:else if !orientationSeen}
-            Waiting for motion sensor…
+  <main class="ws-body">
+    {#if subPhase === "intro" || subPhase === "waiting"}
+      <section class="ws-card ws-center animate-rise-in" data-testid="standoff-waiting">
+        <h2 class="ws-title">Holster up</h2>
+        <p class="ws-text">
+          {#if totalPlayers > 0}
+            The bracket is live. Watch the TV — it calls the next duel.
           {:else}
-            Lock Facing Direction
+            Loading the showdown…
           {/if}
-        </button>
-
-        <p class="text-sm font-semibold text-amber-100">Ready duelists: {readyCount}/{totalReady}</p>
-
-        {#if !motionListenerAttached || permissionProblem}
-          <button class="min-h-[44px] self-center rounded-xl border border-amber-300/40 px-4 py-2 text-sm font-semibold text-amber-100 transition hover:bg-amber-300/10" on:click={retryMotion}>
-            Retry motion sensor
-          </button>
+        </p>
+        {#if myBye}
+          <span class="ws-chip ws-chip-gold" data-testid="standoff-bye"><Icon name="pass" size={18} /> Free pass this round · +50</span>
         {/if}
-      {:else}
-        <p class="text-base text-white">The duelists are locking in their back-to-back stance.</p>
-        <p class="text-sm font-semibold text-amber-100">Ready duelists: {readyCount}/{totalReady}</p>
-      {/if}
-    </div>
+        {#if resultText}<p class="ws-muted">{resultText}</p>{/if}
+      </section>
 
-  {:else if subPhase === "countdown"}
-    <div class="flex flex-1 flex-col items-center justify-center gap-4 rounded-3xl border border-amber-500/25 bg-black/25 px-5 py-6 text-center">
-      <p class="text-xs uppercase tracking-[0.3em] text-amber-200">Take Three Paces</p>
-      <p class="text-8xl font-black text-white">{countdownValue > 0 ? countdownValue : "DRAW"}</p>
-      <p class="text-base text-amber-100">Step apart, then turn on the signal.</p>
-    </div>
-
-  {:else if subPhase === "draw"}
-    <div class="flex flex-1 flex-col gap-4 rounded-3xl border border-red-400/25 bg-black/25 p-5 text-center">
-      <p class="text-xs uppercase tracking-[0.3em] text-red-300">Draw!</p>
-      <p class="text-6xl font-black {timeRemaining < 2 ? 'text-red-300' : 'text-white'}">{Math.ceil(timeRemaining)}</p>
-
-      {#if isInMatch}
-        {#if noMotionMode}
-          <div class="rounded-3xl border px-4 py-4 shadow-inner {handicapRemainingMs <= 0 ? 'border-green-400 bg-green-500/20' : 'border-amber-400/30 bg-stone-950/70'}">
-            <p class="text-sm uppercase tracking-widest {handicapRemainingMs <= 0 ? 'text-green-100' : 'text-amber-200'}">No motion sensor</p>
-            <p class="mt-2 text-2xl font-black text-white">{handicapRemainingMs <= 0 ? "Ready to fire" : "Hold steady…"}</p>
-            {#if handicapRemainingMs > 0}
-              <p class="mt-2 text-sm font-semibold text-amber-100" aria-live="polite">FIRE unlocks in {(handicapRemainingMs / 1000).toFixed(1)}s</p>
-            {/if}
-          </div>
-        {:else}
-          <div class="rounded-3xl border px-4 py-4 shadow-inner {drawReady ? 'border-green-400 bg-green-500/20' : 'border-amber-400/30 bg-stone-950/70'}">
-            <p class="text-sm uppercase tracking-widest {drawReady ? 'text-green-100' : 'text-amber-200'}">Aim status</p>
-            <p class="mt-2 text-2xl font-black text-white">{drawReady ? "Ready to fire" : "Turn around and aim sideways"}</p>
-            <div class="mt-3 grid grid-cols-2 gap-2 text-xs font-semibold uppercase tracking-[0.2em]">
-              <div class="rounded-2xl border px-3 py-2 {turnedAround ? 'border-green-400/50 bg-green-500/15 text-green-50' : 'border-amber-400/30 bg-black/20 text-amber-100'}">
-                {turnedAround ? "Turn complete" : "Keep turning"}
-              </div>
-              <div class="rounded-2xl border px-3 py-2 {sidewaysAimReady ? 'border-green-400/50 bg-green-500/15 text-green-50' : 'border-amber-400/30 bg-black/20 text-amber-100'}">
-                {sidewaysAimReady ? "Aim sideways" : "Level the phone"}
-              </div>
+    {:else if subPhase === "preview"}
+      <section class="ws-card ws-center animate-rise-in" data-testid="standoff-preview">
+        {#if isInMatch}
+          <p class="ws-eyebrow">You're up next</p>
+          <div class="ws-versus">
+            <div class="ws-versus-side">
+              <PlayerIcon player={me} size={56} />
+              <span class="truncate">{me?.name ?? "You"}</span>
+            </div>
+            <span class="ws-vs">VS</span>
+            <div class="ws-versus-side">
+              <PlayerIcon player={opponent} size={56} />
+              <span class="truncate">{opponentName}</span>
             </div>
           </div>
+          <p class="ws-text">Find {opponentName} and stand back-to-back.</p>
+          <p class="ws-chip"><Icon name="timer" size={18} /> Calibration in {Math.ceil(timeRemaining)}s</p>
+        {:else}
+          <p class="ws-eyebrow">Up next</p>
+          <h2 class="ws-title">{duelNames}</h2>
+          <p class="ws-text">Watch the TV while the duelists get in place.</p>
         {/if}
+      </section>
 
-        <button
-          class="mt-2 touch-manipulation rounded-[2rem] border-4 border-amber-100 bg-gradient-to-b from-amber-300 to-orange-500 px-8 py-8 text-3xl font-black text-stone-950 shadow-2xl transition active:scale-95 disabled:opacity-60"
-          disabled={noMotionMode && handicapRemainingMs > 0}
-          on:pointerdown={onFirePointerDown}
-          on:click={onFireClick}
-        >
-          FIRE
-        </button>
+    {:else if subPhase === "calibrating"}
+      {#if isInMatch}
+        <section class="ws-stack" data-testid="standoff-calibrate">
+          <div class="ws-row">
+            <Icon name="compass" size={30} />
+            <div class="min-w-0">
+              <h2 class="ws-title ws-title-sm">Lock your direction</h2>
+              <p class="ws-muted">Back-to-back with {opponentName}, facing away.</p>
+            </div>
+          </div>
+          <WesternStandoffGrip />
+          {#if showCalibrationDebug}
+            <div class="ws-debug" data-testid="standoff-debug">
+              <p>α {latestOrientation.alpha.toFixed(1)}° β {latestOrientation.beta.toFixed(1)}° γ {latestOrientation.gamma.toFixed(1)}°</p>
+              <p>facing {facingHeadingDeg(latestOrientation)?.toFixed(0) ?? "—"}° · raised {phoneRaised ? "yes" : "no"} · sensor {orientationSeen ? "live" : sensorMissing ? "missing" : "waiting"}</p>
+            </div>
+          {/if}
+        </section>
       {:else}
-        <p class="text-base text-amber-50">Watch the live duel on the TV.</p>
+        <section class="ws-card ws-center animate-rise-in">
+          <p class="ws-eyebrow">Calibrating</p>
+          <h2 class="ws-title">{duelNames}</h2>
+          <p class="ws-text">The duelists are locking in, back-to-back.</p>
+          <p class="ws-chip"><Icon name="check" size={18} /> Ready {readyCount}/{totalReady}</p>
+        </section>
       {/if}
-    </div>
 
-  {:else if subPhase === "between_duels"}
-    <div class="flex flex-1 flex-col items-center justify-center gap-4 rounded-3xl border border-amber-500/25 bg-black/25 px-5 py-6 text-center">
-      <h2 class="text-3xl font-black text-amber-200">Next Duel Loading</h2>
-      <p class="max-w-md text-base text-white">{resultText || "Watch the TV while the next pair of cowboys steps into the arena."}</p>
-    </div>
+    {:else if subPhase === "countdown"}
+      {#if isInMatch}
+        <section class="ws-stack ws-center" data-testid="standoff-countdown">
+          <p class="ws-eyebrow">{steady ? "Hold it…" : "Take three paces"}</p>
+          {#if steady}
+            <p class="ws-steady" data-testid="standoff-steady">Steady…</p>
+          {:else}
+            {#key countdownValue}
+              <p class="ws-pace">{countdownValue}</p>
+            {/key}
+          {/if}
+          {#if turnedEarly}
+            <p class="ws-warn animate-shake" role="alert">Not yet! Face away until the draw.</p>
+          {:else}
+            <p class="ws-text">{noMotionMode ? "Listen for the draw." : "Keep facing away. Turn on the DRAW."}</p>
+          {/if}
+          {#if !noMotionMode}<WesternStandoffGrip compact />{/if}
+        </section>
+      {:else}
+        <section class="ws-card ws-center">
+          <p class="ws-eyebrow">{steady ? "Steady…" : "Three paces"}</p>
+          <h2 class="ws-title">{duelNames}</h2>
+          <p class="ws-text">Watch the TV for the draw.</p>
+        </section>
+      {/if}
 
-  {:else if subPhase === "resolved"}
-    <div class="flex flex-1 flex-col items-center justify-center gap-4 rounded-3xl border border-green-400/25 bg-black/25 px-5 py-6 text-center">
-      <h2 class="text-4xl font-black text-green-200">{resultText || "Duel Complete"}</h2>
-      {#if resultReason === "shot" && reactionMs > 0}
-        <p class="text-xl text-white">Reaction: {(reactionMs / 1000).toFixed(2)}s</p>
-      {/if}
-      {#if resultReason}
-        <p class="text-sm font-semibold uppercase tracking-widest text-amber-200">{resultReason}</p>
-      {/if}
-      {#if championName}
-        <p class="text-lg text-white">Champion: {championName}</p>
-      {/if}
-    </div>
+    {:else if subPhase === "draw"}
+      {#if isInMatch}
+        <section class="ws-stack" data-testid="standoff-draw">
+          <div class="ws-draw-head">
+            <p class="ws-draw-word">Draw!</p>
+            <p class="ws-chip" class:ws-chip-red={timeRemaining < 3}><Icon name="timer" size={18} /> {Math.ceil(timeRemaining)}s</p>
+          </div>
 
-  {:else if subPhase === "eliminated"}
-    <div class="flex flex-1 flex-col items-center justify-center gap-4 rounded-3xl border border-red-400/25 bg-black/25 px-5 py-6 text-center">
-      <h2 class="text-4xl font-black text-red-200">Out of the Bracket</h2>
-      <p class="max-w-sm text-base text-white">{resultText || "Your duel is over. Watch the remaining showdowns on the TV."}</p>
-      {#if championName}
-        <p class="text-lg text-white">Champion: {championName}</p>
+          {#key invalidKey}
+            <div class="ws-aim" class:ws-aim-ready={noMotionMode ? handicapRemainingMs <= 0 : drawReady} class:animate-shake={invalidKey > 0 && !!invalidMessage} data-testid="standoff-feedback">
+              {#if noMotionMode}
+                <p class="ws-aim-title">{handicapRemainingMs <= 0 ? "Fire!" : "Hold steady…"}</p>
+                <p class="ws-muted" aria-live="polite">
+                  {handicapRemainingMs > 0 ? `No motion sensor — FIRE unlocks in ${(handicapRemainingMs / 1000).toFixed(1)}s` : "No motion sensor — your handicap is over."}
+                </p>
+              {:else}
+                <p class="ws-aim-title">{drawReady ? "Fire!" : !turnedAround ? "Turn around!" : "Raise your phone!"}</p>
+                <div class="ws-meter" aria-hidden="true">
+                  <div class="ws-meter-fill" style="transform: scaleX({turnPercent / 100})"></div>
+                  <div class="ws-meter-target" style="left: {targetPercent}%"></div>
+                </div>
+                <div class="ws-checks">
+                  <span class="ws-check" class:ws-check-on={turnedAround} class:ws-check-nag={invalidReason === "not_turned" && !turnedAround}>
+                    <Icon name={turnedAround ? "check" : "swap"} size={18} /> Turned {liveTurnDeg === null ? "" : `${Math.round(liveTurnDeg)}°`}
+                  </span>
+                  <span class="ws-check" class:ws-check-on={phoneRaised} class:ws-check-nag={invalidReason === "not_aimed" && !phoneRaised}>
+                    <Icon name={phoneRaised ? "check" : "phone"} size={18} /> Phone up
+                  </span>
+                </div>
+              {/if}
+            </div>
+          {/key}
+        </section>
+      {:else}
+        <section class="ws-card ws-center">
+          <p class="ws-draw-word">Draw!</p>
+          <h2 class="ws-title">{duelNames}</h2>
+          <p class="ws-text">Watch the TV!</p>
+        </section>
       {/if}
-      {#if runnerUpName}
-        <p class="text-sm text-amber-100">Runner-up: {runnerUpName}{#if runnerUpId === myId} (you){/if}</p>
+
+    {:else if subPhase === "between_duels"}
+      <section class="ws-card ws-center animate-rise-in" data-testid="standoff-between">
+        <h2 class="ws-title">Next duel loading</h2>
+        <p class="ws-text">{resultText || "Watch the TV while the next pair steps up."}</p>
+        {#if myBye}
+          <span class="ws-chip ws-chip-gold" data-testid="standoff-bye"><Icon name="pass" size={18} /> Free pass this round · +50</span>
+        {/if}
+      </section>
+
+    {:else if subPhase === "resolved"}
+      {#if wonLastDuel && !reducedMotion}<Confetti count={40} duration={2.4} />{/if}
+      <section class="ws-card ws-center animate-pop-in" class:ws-card-win={wonLastDuel} data-testid="standoff-result" data-outcome={wonLastDuel ? "win" : "practice"}>
+        <IconTile name={wonLastDuel ? "bolt" : "flag"} size="4rem" />
+        <h2 class="ws-title">{resultText || "Duel complete"}</h2>
+        {#if resultReason === "shot" && reactionMs > 0}
+          <p class="ws-big-number">{(reactionMs / 1000).toFixed(2)}s</p>
+        {/if}
+        {#if resultReason}<span class="ws-chip">{REASON_LABEL[resultReason] ?? resultReason}</span>{/if}
+        {#if wonLastDuel && !isPractice}<p class="ws-muted">+100 points — you advance.</p>{/if}
+      </section>
+
+    {:else if subPhase === "eliminated"}
+      <section class="ws-card ws-card-lose ws-center animate-rise-in" data-testid="standoff-result" data-outcome="out">
+        <IconTile name="strike" size="4rem" />
+        <h2 class="ws-title">Out of the bracket</h2>
+        <p class="ws-text">{resultText || "Your duel is over. Watch the rest on the TV."}</p>
+        {#if resultReason}<span class="ws-chip">{REASON_LABEL[resultReason] ?? resultReason}</span>{/if}
+      </section>
+
+    {:else if subPhase === "champion"}
+      {#if !reducedMotion}<Confetti />{/if}
+      <section class="ws-card ws-card-gold ws-center animate-pop-in" data-testid="standoff-champion">
+        <IconTile name="trophy" size="5rem" />
+        <p class="ws-eyebrow">Champion</p>
+        <h2 class="ws-title ws-title-xl">{championName}</h2>
+        <p class="ws-text">Fastest draw in the territory.</p>
+        {#if championBonus > 0}<span class="ws-chip ws-chip-gold">+{championBonus} champion bonus</span>{/if}
+        {#if runnerUpName}<p class="ws-muted">Final duel versus {runnerUpName}</p>{/if}
+      </section>
+
+    {:else if subPhase === "tournament_over"}
+      <section class="ws-card ws-center animate-rise-in" data-testid="standoff-tournament-over">
+        <IconTile name={runnerUpId === myId ? "medal-2" : "crown"} size="4rem" />
+        <p class="ws-eyebrow">Tournament complete</p>
+        <h2 class="ws-title ws-title-xl">{championName}</h2>
+        <p class="ws-text">{resultText}</p>
+        {#if runnerUpId === myId && runnerUpBonus > 0}<span class="ws-chip ws-chip-gold">+{runnerUpBonus} runner-up bonus</span>{/if}
+        {#if runnerUpName && runnerUpId !== myId}<p class="ws-muted">Runner-up: {runnerUpName}</p>{/if}
+      </section>
+
+    {:else if subPhase === "skipped"}
+      <section class="ws-card ws-center">
+        <h2 class="ws-title">Round skipped</h2>
+        <p class="ws-text">{resultText}</p>
+      </section>
+    {/if}
+  </main>
+
+  {#if inDuelControls}
+    <!-- Thumb zone: one fixed-height bar from calibrate to draw, so nothing jumps. -->
+    <footer class="ws-dock">
+      {#if invalidMessage && (subPhase === "draw" || subPhase === "calibrating")}
+        {#key invalidKey}
+          <p class="ws-reject animate-shake" role="alert" data-testid="standoff-invalid">{invalidMessage}</p>
+        {/key}
+      {:else if subPhase === "calibrating" && calibrationReady}
+        <p class="ws-note" aria-live="polite">
+          {noMotionMode
+            ? `Locked in without motion: FIRE unlocks ${Math.round(handicapMs / 1000)} s after the draw. Ready ${readyCount}/${totalReady}`
+            : `Locked in — keep facing away until the draw. Ready ${readyCount}/${totalReady}`}
+        </p>
+      {:else if subPhase === "calibrating" && motionDenied}
+        <p class="ws-note">Motion access was blocked. Allow Motion &amp; Orientation for this site in Settings, or lock in without it.</p>
+      {:else if subPhase === "calibrating" && sensorMissing}
+        <p class="ws-note">No motion sensor reading. {canPromptMotion ? "Tap Enable motion, or lock" : "You can lock"} in without it — FIRE then unlocks 2 s after the draw.</p>
+      {:else if subPhase === "calibrating"}
+        <p class="ws-note">Ready {readyCount}/{totalReady}</p>
       {/if}
-    </div>
 
-  {:else if subPhase === "champion"}
-    <div class="flex flex-1 flex-col items-center justify-center gap-4 rounded-3xl border border-yellow-300/30 bg-black/25 px-5 py-6 text-center">
-      <p class="text-xs uppercase tracking-[0.4em] text-yellow-200">Champion</p>
-      <h2 class="text-5xl font-black text-yellow-100">{championName}</h2>
-      <p class="text-2xl text-white">Fastest draw in the territory.</p>
-      {#if runnerUpName}
-        <p class="text-sm text-amber-100">Final duel versus {runnerUpName}</p>
+      {#if subPhase === "calibrating"}
+        {#if sensorMissing && canPromptMotion && !calibrationReady}
+          <button type="button" class="btn btn-secondary btn-block" on:click={enableMotion} data-testid="standoff-enable-motion">
+            <Icon name="motion" size={20} /> Enable motion
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="btn btn-lg btn-block ws-dock-btn {calibrationReady ? 'btn-success' : sensorMissing && !orientationSeen ? 'btn-secondary' : 'btn-warning'}"
+          on:click={calibrateNow}
+          disabled={calibrationReady || (!orientationSeen && !sensorMissing) || (orientationSeen && !canCalibrateWithMotion)}
+          data-testid="standoff-lock"
+          data-mode={orientationSeen ? "motion" : sensorMissing ? "no-motion" : "waiting"}
+        >
+          {#if calibrationReady}
+            <Icon name="check" size={24} /> Locked in
+          {:else if orientationSeen && !canCalibrateWithMotion}
+            Hold your phone up
+          {:else if orientationSeen}
+            <Icon name="compass" size={24} mono /> Lock direction
+          {:else if sensorMissing}
+            Lock in without motion
+          {:else}
+            Waiting for motion sensor…
+          {/if}
+        </button>
+      {:else if subPhase === "countdown"}
+        <button type="button" class="btn btn-lg btn-block btn-secondary ws-dock-btn ws-fire-idle" disabled aria-disabled="true">
+          Wait for the draw…
+        </button>
+      {:else if subPhase === "draw"}
+        {#key drawKey}
+          <button
+            type="button"
+            class="btn btn-danger btn-lg btn-block ws-dock-btn ws-fire touch-manipulation animate-pop-in"
+            disabled={noMotionMode && handicapRemainingMs > 0}
+            on:pointerdown={onFirePointerDown}
+            on:click={onFireClick}
+            data-testid="standoff-fire"
+          >
+            {#key shotKey}
+              {#if shotKey > 0 && !reducedMotion}<span class="ws-bang" aria-hidden="true"></span>{/if}
+            {/key}
+            <span class="ws-fire-label">Fire</span>
+          </button>
+        {/key}
       {/if}
-    </div>
-
-  {:else if subPhase === "tournament_over"}
-    <div class="flex flex-1 flex-col items-center justify-center gap-4 rounded-3xl border border-amber-300/30 bg-black/30 px-5 py-6 text-center">
-      <p class="text-xs uppercase tracking-[0.4em] text-amber-200">Tournament Complete</p>
-      <h2 class="text-5xl font-black text-yellow-100">{championName}</h2>
-      <p class="text-xl text-white">Fastest draw in the territory.</p>
-      {#if resultText}
-        <p class="max-w-md rounded-2xl border border-amber-300/25 bg-stone-950/80 px-4 py-3 text-base text-amber-50">{resultText}</p>
-      {/if}
-      {#if runnerUpName}
-        <p class="text-sm text-amber-100">Runner-up: {runnerUpName}</p>
-      {/if}
-    </div>
-
-  {:else if subPhase === "skipped"}
-    <div class="flex flex-1 flex-col items-center justify-center gap-4 rounded-3xl border border-amber-400/30 bg-black/25 px-5 py-6 text-center">
-      <h2 class="text-3xl font-black text-amber-200">Round Skipped</h2>
-      <p class="max-w-sm text-base text-white">{resultText}</p>
-    </div>
-  {/if}
-
-  {#if permissionProblem}
-    <div class="mt-4 rounded-2xl border border-sky-300/45 bg-sky-950/80 px-4 py-3 text-sm font-medium text-sky-50 shadow-sm">{permissionProblem}</div>
-  {/if}
-
-  {#if invalidMessage}
-    <div class="mt-4 rounded-2xl border border-amber-300/45 bg-amber-950/85 px-4 py-3 text-sm font-medium text-amber-50 shadow-sm">{invalidMessage}</div>
+    </footer>
   {/if}
 </div>
 
 <style>
-  /* Light-mode contrast: global `.light .text-<colour>-<50..300>` rules
-     (!important) darken these tints for light surfaces, but this game keeps
-     its dark western palette in light mode, so they ended up dark-on-dark.
-     Restore the light tints inside the game root (higher specificity wins). */
-  :global(.light) .western-standoff-theme :global(.text-amber-50) { color: #fffbeb !important; }
-  :global(.light) .western-standoff-theme :global(.text-amber-100) { color: #fef3c7 !important; }
-  :global(.light) .western-standoff-theme :global(.text-amber-200) { color: #fde68a !important; }
-  :global(.light) .western-standoff-theme :global(.text-amber-300) { color: #fcd34d !important; }
-  :global(.light) .western-standoff-theme :global(.text-yellow-100) { color: #fef9c3 !important; }
-  :global(.light) .western-standoff-theme :global(.text-yellow-200) { color: #fef08a !important; }
-  :global(.light) .western-standoff-theme :global(.text-yellow-300) { color: #fde047 !important; }
-  :global(.light) .western-standoff-theme :global(.text-green-100) { color: #dcfce7 !important; }
-  :global(.light) .western-standoff-theme :global(.text-green-200) { color: #bbf7d0 !important; }
-  :global(.light) .western-standoff-theme :global(.text-green-300) { color: #86efac !important; }
-  :global(.light) .western-standoff-theme :global(.text-red-200) { color: #fecaca !important; }
-  :global(.light) .western-standoff-theme :global(.text-red-300) { color: #fca5a5 !important; }
-  :global(.light) .western-standoff-theme :global(.text-red-400) { color: #f87171 !important; }
-  :global(.light) .western-standoff-theme :global(.text-orange-200) { color: #fed7aa !important; }
-  :global(.light) .western-standoff-theme :global(.text-cyan-200) { color: #a5f3fc !important; }
+  .ws-phone {
+    position: relative;
+    min-height: 100%;
+    padding: 0.75rem 1rem 0;
+    color: #fff;
+    background:
+      radial-gradient(circle at 50% -10%, rgba(251, 146, 60, 0.28), transparent 55%),
+      linear-gradient(180deg, #1c0f07 0%, #2b1206 45%, #0c0a09 100%);
+  }
+
+  .ws-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.55rem 0.85rem;
+    border-radius: 1rem;
+    border: 1px solid rgba(251, 191, 36, 0.28);
+    background: rgba(0, 0, 0, 0.4);
+  }
+  .ws-eyebrow {
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: #fcd34d;
+  }
+  .ws-header-title { font-weight: 800; font-size: 0.98rem; color: #fff; }
+  .ws-score { display: flex; flex-direction: column; align-items: flex-end; line-height: 1; }
+  .ws-score span { font-size: 0.68rem; letter-spacing: 0.18em; text-transform: uppercase; color: #fde68a; }
+  .ws-score strong { font-family: var(--font-display); font-size: 1.9rem; font-weight: 400; color: #fff; }
+
+  .ws-revolver { margin-top: 0.75rem; }
+  .ws-revolver-hidden { display: none; }
+
+  .ws-body {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    padding: 0.75rem 0 1rem;
+    min-height: 0;
+  }
+
+  .ws-card {
+    flex: 1 1 auto;
+    gap: 0.85rem;
+    padding: 1.25rem 1.1rem;
+    border-radius: 1.5rem;
+    border: 1px solid rgba(251, 191, 36, 0.22);
+    background: rgba(0, 0, 0, 0.32);
+  }
+  .ws-card-win { border-color: rgba(134, 239, 172, 0.45); box-shadow: 0 0 40px -12px rgba(74, 222, 128, 0.55); }
+  .ws-card-lose { border-color: rgba(252, 165, 165, 0.35); }
+  .ws-card-gold { border-color: rgba(255, 216, 77, 0.6); box-shadow: 0 0 50px -10px rgba(255, 216, 77, 0.55); }
+  .ws-center { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  .ws-stack { display: flex; flex-direction: column; gap: 0.75rem; flex: 1 1 auto; }
+  .ws-row { display: flex; align-items: center; gap: 0.75rem; }
+
+  .ws-title {
+    font-family: var(--font-display);
+    font-weight: 400;
+    font-size: clamp(2rem, 9vw, 2.6rem);
+    line-height: 0.95;
+    letter-spacing: 0.03em;
+    color: #fde68a;
+  }
+  .ws-title-sm { font-size: 1.9rem; }
+  .ws-title-xl { font-size: clamp(2.6rem, 13vw, 3.6rem); color: #ffd84d; }
+  .ws-text { font-size: 1rem; line-height: 1.4; color: #fff; max-width: 22rem; }
+  .ws-muted { font-size: 0.88rem; line-height: 1.35; color: #fde68acc; }
+  .ws-big-number { font-family: var(--font-display); font-size: 3.4rem; line-height: 1; color: #fff; }
+
+  .ws-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.35rem 0.75rem;
+    border-radius: 999px;
+    border: 1px solid rgba(253, 230, 138, 0.35);
+    background: rgba(0, 0, 0, 0.35);
+    font-size: 0.85rem;
+    font-weight: 800;
+    color: #fef3c7;
+    white-space: nowrap;
+  }
+  .ws-chip-gold { border-color: rgba(255, 216, 77, 0.65); background: rgba(255, 216, 77, 0.14); color: #ffe9a3; }
+  .ws-chip-red { border-color: rgba(252, 165, 165, 0.7); color: #fecaca; }
+
+  .ws-versus { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 0.5rem; width: 100%; }
+  .ws-versus-side { display: flex; flex-direction: column; align-items: center; gap: 0.35rem; min-width: 0; font-weight: 800; }
+  .ws-vs { font-family: var(--font-display); font-size: 2.4rem; color: #ffd84d; }
+
+  .ws-debug {
+    border-radius: 0.9rem;
+    padding: 0.5rem 0.75rem;
+    background: rgba(0, 0, 0, 0.55);
+    font: 600 0.75rem/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #fde68a;
+  }
+
+  .ws-pace {
+    font-family: var(--font-display);
+    font-size: 7.5rem;
+    line-height: 1;
+    color: #fff;
+    animation: ws-pace 600ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+  }
+  @keyframes ws-pace {
+    from { opacity: 0; transform: scale(1.5); }
+    to { opacity: 1; transform: scale(1); }
+  }
+  .ws-steady {
+    font-family: var(--font-display);
+    font-size: 4.5rem;
+    line-height: 1;
+    color: #fde68a;
+    animation: ws-breathe 1.6s ease-in-out infinite;
+  }
+  @keyframes ws-breathe {
+    0%, 100% { transform: scale(1); opacity: 0.85; }
+    50% { transform: scale(1.04); opacity: 1; }
+  }
+  .ws-warn {
+    padding: 0.5rem 0.9rem;
+    border-radius: 0.9rem;
+    background: rgba(220, 38, 38, 0.25);
+    border: 1px solid rgba(252, 165, 165, 0.6);
+    font-weight: 800;
+    color: #fff;
+  }
+
+  .ws-draw-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+  .ws-draw-word {
+    font-family: var(--font-display);
+    font-size: 3.4rem;
+    line-height: 1;
+    letter-spacing: 0.04em;
+    color: #fff4e0;
+    -webkit-text-stroke: 2px #b91c1c;
+    paint-order: stroke fill;
+  }
+
+  .ws-aim {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    padding: 0.9rem 1rem;
+    border-radius: 1.25rem;
+    border: 2px solid rgba(251, 191, 36, 0.35);
+    background: rgba(12, 6, 2, 0.7);
+    transition: border-color 160ms ease, box-shadow 160ms ease;
+  }
+  .ws-aim-ready { border-color: #4ade80; box-shadow: 0 0 30px -8px rgba(74, 222, 128, 0.7); }
+  .ws-aim-title { font-family: var(--font-display); font-size: 2.2rem; line-height: 1; color: #fff; }
+  .ws-meter {
+    position: relative;
+    height: 0.7rem;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    overflow: hidden;
+  }
+  .ws-meter-fill {
+    position: absolute;
+    inset: 0;
+    transform-origin: left center;
+    background: linear-gradient(90deg, #f59e0b, #ffd84d 70%, #4ade80);
+    transition: transform 90ms linear;
+  }
+  .ws-meter-target { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; opacity: 0.85; }
+  .ws-checks { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+  .ws-check {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    min-height: 2.5rem;
+    padding: 0.35rem 0.5rem;
+    border-radius: 0.8rem;
+    border: 1px solid rgba(251, 191, 36, 0.3);
+    background: rgba(0, 0, 0, 0.3);
+    font-size: 0.85rem;
+    font-weight: 800;
+    color: #fef3c7;
+    transition: border-color 160ms ease, background-color 160ms ease;
+  }
+  .ws-check-on { border-color: rgba(74, 222, 128, 0.65); background: rgba(34, 197, 94, 0.18); color: #fff; }
+  .ws-check-nag { animation: ws-nag 0.7s ease-in-out 3; }
+  @keyframes ws-nag {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+  }
+
+  /* Thumb zone */
+  .ws-dock {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    margin: auto -1rem 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    padding: 0.7rem 1rem calc(0.9rem + env(safe-area-inset-bottom));
+    background: linear-gradient(180deg, rgba(12, 10, 9, 0) 0%, rgba(12, 10, 9, 0.92) 28%);
+  }
+  .ws-dock-btn { min-height: 6.5rem; font-size: 1.35rem; border-radius: 1.5rem; gap: 0.5rem; }
+  .ws-fire { position: relative; overflow: hidden; min-height: 7.5rem; }
+  .ws-fire-label {
+    position: relative;
+    font-family: var(--font-display);
+    font-weight: 400;
+    font-size: 3.4rem;
+    line-height: 1;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  /* Same height as FIRE, so the draw swaps it in place. */
+  .ws-fire-idle { min-height: 7.5rem; font-weight: 800; }
+  .ws-bang {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 11rem;
+    height: 11rem;
+    margin: -5.5rem 0 0 -5.5rem;
+    border-radius: 999px;
+    background: radial-gradient(circle, rgba(255, 244, 168, 0.95) 0%, rgba(255, 176, 46, 0.6) 35%, rgba(255, 176, 46, 0) 70%);
+    pointer-events: none;
+    animation: ws-bang 260ms ease-out forwards;
+  }
+  @keyframes ws-bang {
+    from { opacity: 1; transform: scale(0.3); }
+    to { opacity: 0; transform: scale(1.3); }
+  }
+  .ws-reject {
+    padding: 0.65rem 0.85rem;
+    border-radius: 0.9rem;
+    border: 1px solid rgba(252, 165, 165, 0.6);
+    background: rgba(127, 29, 29, 0.85);
+    font-size: 0.95rem;
+    font-weight: 700;
+    line-height: 1.3;
+    color: #fff;
+  }
+  .ws-note {
+    padding: 0.55rem 0.8rem;
+    border-radius: 0.9rem;
+    background: rgba(0, 0, 0, 0.45);
+    font-size: 0.88rem;
+    font-weight: 600;
+    line-height: 1.3;
+    color: #fef3c7;
+    text-align: center;
+  }
+
+  /* The draw: a red flash over the whole phone. */
+  .ws-red-flash {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    pointer-events: none;
+    background: #dc2626;
+    opacity: 0;
+    animation: ws-red-flash 240ms ease-out forwards;
+  }
+  @keyframes ws-red-flash {
+    0% { opacity: 0; }
+    30% { opacity: 0.85; }
+    100% { opacity: 0; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ws-red-flash, .ws-bang { display: none; }
+    .ws-steady, .ws-check-nag { animation: none; }
+  }
 </style>

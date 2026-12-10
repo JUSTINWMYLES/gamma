@@ -467,3 +467,50 @@ describe("NewsBroadcastGame teardown during in-flight TTS job creation (G45-1)",
   });
 });
 
+
+// ── The visual stage no longer waits on TTS job creation ────────────────────
+
+describe("NewsBroadcastGame script deadline with a slow TTS API", () => {
+  beforeEach(() => {
+    vi.mocked(mockIsTTSEnabled).mockReturnValue(true);
+    vi.mocked(mockCreateTTSJob).mockReset();
+    vi.mocked(mockGetTTSJob).mockReset();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("starts the visual stage at once; buffering picks the job ids up later", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new NewsBroadcastGame(room) as any;
+    const resolvers: Array<(value: unknown) => void> = [];
+    vi.mocked(mockCreateTTSJob).mockImplementation(
+      () => new Promise((resolve) => { resolvers.push(resolve); }) as any,
+    );
+    vi.mocked(mockGetTTSJob).mockResolvedValue({ id: "j", status: "ready", durationMs: 5_000 } as any);
+
+    void game.runRound(1);
+    room.clients.forEach((c: any, i: number) => game.handleInput(c, { action: "nb_submit_headline", text: `Raccoon number ${i} elected mayor` }));
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(game.session.stage).toBe("script_voice_submission");
+
+    // Nobody submits: at the deadline both drafts are filed and their TTS
+    // jobs are requested, but the API never answers yet.
+    await vi.advanceTimersByTimeAsync(90_500);
+    expect(game.session.stage).toBe("gif_selection");
+    expect(game.session.pendingJobCreations.size).toBe(2);
+    expect(broadcastPayloads(room, "gif_selection_start")).toHaveLength(1);
+
+    // The spoken text starts with the headline.
+    const spoken = vi.mocked(mockCreateTTSJob).mock.calls.map((call: any[]) => call[0].text as string);
+    for (const text of spoken) expect(text).toMatch(/^Raccoon number \d elected mayor\. /);
+
+    resolvers.forEach((resolve, i) => resolve({ id: `job-${i}`, status: "queued" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(game.session.pendingJobCreations.size).toBe(0);
+    expect([...game.session.broadcastSubmissions.values()].every((s: any) => s.ttsJobId)).toBe(true);
+    game.teardown();
+  });
+});

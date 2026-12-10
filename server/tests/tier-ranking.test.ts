@@ -11,14 +11,24 @@ import {
   haveAllExpectedPlayersResponded,
   aggregateVotes,
   getResultsDisplayMs,
+  buildRevealSchedule,
   orderResultsForReveal,
-  RESULT_REVEAL_STEP_MS,
   scoreRound,
-  othersConsensusTiers,
+  consensusTiers,
+  pointsForPick,
+  nextCategoryChooser,
+  roundSuggestions,
+  normalizeCategory,
+  rankingDurationSecs,
   CATEGORY_PICK_DURATION_SECS,
   ENTRY_SUBMIT_DURATION_SECS,
   TIER_RANK_DURATION_SECS,
-  RESULTS_DISPLAY_MS,
+  REVEAL_INTRO_MS,
+  REVEAL_STEP_MS,
+  REVEAL_BUDGET_MS,
+  RESULTS_SUMMARY_MS,
+  SUGGESTIONS_SHOWN,
+  MIN_CONSENSUS_VOTES,
   MIN_PLAYERS,
   MAX_PLAYERS,
   type Tier,
@@ -46,12 +56,13 @@ describe("TIERS", () => {
 describe("selectCategoryChooser", () => {
   it("returns one of the provided player IDs", () => {
     const playerIds = ["p1", "p2", "p3", "p4"];
-    const chooser = selectCategoryChooser(playerIds);
-    expect(playerIds).toContain(chooser);
+    for (const r of [0, 0.3, 0.6, 0.999]) {
+      expect(playerIds).toContain(selectCategoryChooser(playerIds, () => r));
+    }
   });
 
   it("returns the only player when there is one player", () => {
-    expect(selectCategoryChooser(["solo"])).toBe("solo");
+    expect(selectCategoryChooser(["solo"], () => 0.7)).toBe("solo");
   });
 
   it("is deterministic with a fixed rng", () => {
@@ -73,8 +84,9 @@ describe("selectCategoryChooser", () => {
 
 describe("pickRandomSuggestion", () => {
   it("returns a string from CATEGORY_SUGGESTIONS", () => {
-    const suggestion = pickRandomSuggestion();
-    expect(CATEGORY_SUGGESTIONS).toContain(suggestion);
+    for (const r of [0, 0.5, 0.999]) {
+      expect(CATEGORY_SUGGESTIONS).toContain(pickRandomSuggestion(() => r));
+    }
   });
 
   it("is deterministic with a fixed rng", () => {
@@ -154,6 +166,34 @@ describe("haveAllExpectedPlayersResponded", () => {
   });
 });
 
+// ── consensusTiers (P4: one function for display and scoring) ────────────────
+
+const counts = (c: Partial<Record<Tier, number>>) => ({ S: 0, A: 0, B: 0, C: 0, D: 0, ...c });
+
+describe("consensusTiers", () => {
+  it("is the single most-voted tier", () => {
+    expect(consensusTiers(counts({ S: 3, A: 1 }))).toEqual(["S"]);
+  });
+
+  it("lists every tied top tier, highest first (an honest 'S/A tie')", () => {
+    expect(consensusTiers(counts({ A: 2, S: 2, D: 1 }))).toEqual(["S", "A"]);
+  });
+
+  it(`needs at least ${MIN_CONSENSUS_VOTES} votes: a 1–1 split is no agreement`, () => {
+    expect(MIN_CONSENSUS_VOTES).toBe(2);
+    expect(consensusTiers(counts({ S: 1, D: 1 }))).toEqual([]);
+    expect(consensusTiers(counts({ S: 1 }))).toEqual([]);
+    expect(consensusTiers(counts({}))).toEqual([]);
+  });
+
+  it("pointsForPick pays the pick's tier only when it is in the consensus", () => {
+    expect(pointsForPick(["S", "A"], "A")).toBe(TIER_POINTS.A);
+    expect(pointsForPick(["S", "A"], "B")).toBe(0);
+    expect(pointsForPick([], "S")).toBe(0);
+    expect(pointsForPick(["C"], undefined)).toBe(0);
+  });
+});
+
 // ── aggregateVotes ──────────────────────────────────────────────────────────
 
 describe("aggregateVotes", () => {
@@ -169,44 +209,44 @@ describe("aggregateVotes", () => {
     expect(results.find((r) => r.item === "Lucky Charms")?.tier).toBe("S");
   });
 
-  it("breaks ties in favour of the higher tier (S > A > B > C > D)", () => {
-    // 1 vote for B, 1 vote for C — B should win (higher tier)
+  it("a tie keeps every tied tier; the board row is the higher one", () => {
+    const votes = new Map<string, Map<string, Tier>>([
+      ["p1", new Map([["x", "S"]])],
+      ["p2", new Map([["x", "S"]])],
+      ["p3", new Map([["x", "A"]])],
+      ["p4", new Map([["x", "A"]])],
+    ]);
+    const [r] = aggregateVotes(votes, ["x"]);
+    expect(r.tiers).toEqual(["S", "A"]);
+    expect(r.tier).toBe("S");
+  });
+
+  it("a 1–1 split is no agreement (no tier, no row)", () => {
     const votes = new Map<string, Map<string, Tier>>([
       ["p1", new Map([["item1", "B"]])],
       ["p2", new Map([["item1", "C"]])],
     ]);
-    const results = aggregateVotes(votes, ["item1"]);
-    expect(results[0].tier).toBe("B");
+    const [r] = aggregateVotes(votes, ["item1"]);
+    expect(r.tiers).toEqual([]);
+    expect(r.tier).toBeNull();
   });
 
-  it("breaks ties S vs A — S wins", () => {
-    const votes = new Map<string, Map<string, Tier>>([
-      ["p1", new Map([["x", "S"]])],
-      ["p2", new Map([["x", "A"]])],
-    ]);
-    const results = aggregateVotes(votes, ["x"]);
-    expect(results[0].tier).toBe("S");
+  it("an item nobody ranked has no consensus", () => {
+    const [r] = aggregateVotes(new Map(), ["Mystery Item"]);
+    expect(r.tier).toBeNull();
+    expect(r.picks).toEqual({});
   });
 
-  it("defaults to C tier when no votes are cast", () => {
-    const votes = new Map<string, Map<string, Tier>>();
-    const results = aggregateVotes(votes, ["Mystery Item"]);
-    expect(results[0].tier).toBe("C");
-  });
-
-  it("returns correct vote counts", () => {
+  it("returns vote counts and each player's pick", () => {
     const votes = new Map<string, Map<string, Tier>>([
       ["p1", new Map([["Cereal", "S"]])],
       ["p2", new Map([["Cereal", "S"]])],
       ["p3", new Map([["Cereal", "A"]])],
+      ["p4", new Map()],
     ]);
-    const results = aggregateVotes(votes, ["Cereal"]);
-    const vcs = results[0].voteCounts;
-    expect(vcs.S).toBe(2);
-    expect(vcs.A).toBe(1);
-    expect(vcs.B).toBe(0);
-    expect(vcs.C).toBe(0);
-    expect(vcs.D).toBe(0);
+    const [r] = aggregateVotes(votes, ["Cereal"]);
+    expect(r.voteCounts).toEqual({ S: 2, A: 1, B: 0, C: 0, D: 0 });
+    expect(r.picks).toEqual({ p1: "S", p2: "S", p3: "A" });
   });
 
   it("ignores votes for unknown items", () => {
@@ -214,8 +254,8 @@ describe("aggregateVotes", () => {
       ["p1", new Map([["unknown", "S"]])],
     ]);
     const results = aggregateVotes(votes, ["knownItem"]);
-    // knownItem has no votes, so defaults to C
-    expect(results[0].tier).toBe("C");
+    expect(results[0].voteCounts.S).toBe(0);
+    expect(results[0].tier).toBeNull();
   });
 
   it("preserves item order from the items array", () => {
@@ -226,15 +266,17 @@ describe("aggregateVotes", () => {
 });
 
 describe("orderResultsForReveal", () => {
-  it("orders reveal items from D up to S", () => {
+  it("orders reveal items: no agreement first, then D up to S", () => {
     const ordered = orderResultsForReveal([
-      { item: "Top Pick", tier: "S", voteCounts: { S: 3, A: 0, B: 0, C: 0, D: 0 } },
-      { item: "Mid Pick", tier: "B", voteCounts: { S: 0, A: 0, B: 3, C: 0, D: 0 } },
-      { item: "Low Pick", tier: "D", voteCounts: { S: 0, A: 0, B: 0, C: 0, D: 3 } },
-      { item: "Almost Top", tier: "A", voteCounts: { S: 0, A: 3, B: 0, C: 0, D: 0 } },
+      { item: "Top Pick", tier: "S" as Tier | null },
+      { item: "Mid Pick", tier: "B" as Tier | null },
+      { item: "Split", tier: null },
+      { item: "Low Pick", tier: "D" as Tier | null },
+      { item: "Almost Top", tier: "A" as Tier | null },
     ]);
 
-    expect(ordered.map((entry) => `${entry.tier}:${entry.item}`)).toEqual([
+    expect(ordered.map((entry) => `${entry.tier ?? "-"}:${entry.item}`)).toEqual([
+      "-:Split",
       "D:Low Pick",
       "B:Mid Pick",
       "A:Almost Top",
@@ -244,9 +286,9 @@ describe("orderResultsForReveal", () => {
 
   it("preserves original order within the same tier", () => {
     const ordered = orderResultsForReveal([
-      { item: "First B", tier: "B", voteCounts: { S: 0, A: 0, B: 2, C: 0, D: 0 } },
-      { item: "Second B", tier: "B", voteCounts: { S: 0, A: 0, B: 2, C: 0, D: 0 } },
-      { item: "Only C", tier: "C", voteCounts: { S: 0, A: 0, B: 0, C: 2, D: 0 } },
+      { item: "First B", tier: "B" as Tier | null },
+      { item: "Second B", tier: "B" as Tier | null },
+      { item: "Only C", tier: "C" as Tier | null },
     ]);
 
     expect(ordered.map((entry) => entry.item)).toEqual(["Only C", "First B", "Second B"]);
@@ -255,83 +297,128 @@ describe("orderResultsForReveal", () => {
 
 // ── scoreRound ──────────────────────────────────────────────────────────────
 
+function score(votes: Record<string, Record<string, Tier>>, items: string[]) {
+  const map = new Map(Object.entries(votes).map(([id, v]) => [id, new Map(Object.entries(v))] as [string, Map<string, Tier>]));
+  return scoreRound(map, aggregateVotes(map, items));
+}
+
 describe("scoreRound", () => {
-  it("awards TIER_POINTS[tier] for each correctly predicted item", () => {
-    const results: ItemResult[] = [
-      { item: "Frosted Flakes", tier: "B", voteCounts: { S: 0, A: 0, B: 3, C: 0, D: 0 } },
-      { item: "Lucky Charms", tier: "S", voteCounts: { S: 2, A: 1, B: 0, C: 0, D: 0 } },
-    ];
-
-    const playerVotes = new Map<string, Map<string, Tier>>([
-      [
-        "p1",
-        new Map([
-          ["Frosted Flakes", "B"], // correct → 3 pts
-          ["Lucky Charms", "S"],   // correct → 5 pts
-        ]),
-      ],
-    ]);
-
-    const scores = scoreRound(playerVotes, results);
-    expect(scores.get("p1")).toBe(8); // 3 + 5
+  it("awards TIER_POINTS[tier] for each item where you picked the consensus", () => {
+    const s = score(
+      {
+        p1: { "Frosted Flakes": "B", "Lucky Charms": "S" },
+        p2: { "Frosted Flakes": "B", "Lucky Charms": "S" },
+        p3: { "Frosted Flakes": "B", "Lucky Charms": "A" },
+      },
+      ["Frosted Flakes", "Lucky Charms"],
+    );
+    expect(s.get("p1")).toBe(8); // 3 + 5
+    expect(s.get("p3")).toBe(3); // B only
   });
 
-  it("awards 0 for an incorrectly predicted item", () => {
-    const results: ItemResult[] = [
-      { item: "Cereal", tier: "A", voteCounts: { S: 0, A: 3, B: 0, C: 0, D: 0 } },
-    ];
-    const playerVotes = new Map<string, Map<string, Tier>>([
-      ["p1", new Map([["Cereal", "D"]])], // wrong
-    ]);
-    const scores = scoreRound(playerVotes, results);
-    expect(scores.get("p1")).toBe(0);
+  it("awards 0 for a pick outside the consensus", () => {
+    const s = score({ p1: { Cereal: "D" }, p2: { Cereal: "A" }, p3: { Cereal: "A" } }, ["Cereal"]);
+    expect(s.get("p1")).toBe(0);
+    expect(s.get("p2")).toBe(TIER_POINTS.A);
   });
 
-  it("totals points across multiple items", () => {
-    // Counts include p1's own vote plus one other player agreeing on each.
-    const results: ItemResult[] = [
-      { item: "item1", tier: "S", voteCounts: { S: 2, A: 0, B: 0, C: 0, D: 0 } },
-      { item: "item2", tier: "A", voteCounts: { S: 0, A: 2, B: 0, C: 0, D: 0 } },
-      { item: "item3", tier: "D", voteCounts: { S: 0, A: 0, B: 0, C: 0, D: 2 } },
-    ];
-    const playerVotes = new Map<string, Map<string, Tier>>([
-      [
-        "p1",
-        new Map([
-          ["item1", "S"], // correct → 5
-          ["item2", "A"], // correct → 4
-          ["item3", "D"], // correct → 1
-        ]),
-      ],
-    ]);
-    const scores = scoreRound(playerVotes, results);
-    expect(scores.get("p1")).toBe(10); // 5 + 4 + 1
+  it("items a player left unranked score 0", () => {
+    const s = score({ p1: {}, p2: { x: "S" }, p3: { x: "S" } }, ["x"]);
+    expect(s.get("p1")).toBe(0);
+    expect(s.get("p2")).toBe(5);
   });
 
-  it("handles players who did not vote for some items (score 0 for those items)", () => {
-    const results: ItemResult[] = [
-      { item: "item1", tier: "S", voteCounts: { S: 1, A: 0, B: 0, C: 0, D: 0 } },
-    ];
-    const playerVotes = new Map<string, Map<string, Tier>>([
-      ["p1", new Map()], // no votes
-    ]);
-    const scores = scoreRound(playerVotes, results);
-    expect(scores.get("p1")).toBe(0);
+  it("a tie pays both sides of the split (what the board shows is what scored)", () => {
+    const s = score({ a: { x: "S" }, b: { x: "S" }, c: { x: "A" }, d: { x: "A" }, e: { x: "D" } }, ["x"]);
+    expect(s.get("a")).toBe(5);
+    expect(s.get("c")).toBe(4);
+    expect(s.get("e")).toBe(0);
+  });
+});
+
+describe("scoreRound — voting S on everything is not dominant (G11-3 kept by the 2-vote rule)", () => {
+  it("2 players who disagree both score 0 (no agreement), agreeing both score", () => {
+    const s = score({ spammer: { x: "S", y: "S" }, honest: { x: "B", y: "S" } }, ["x", "y"]);
+    // x: S vs B → no agreement; y: both S → both match (5).
+    expect(s.get("spammer")).toBe(5);
+    expect(s.get("honest")).toBe(5);
   });
 
-  it("scores multiple players independently", () => {
-    const results: ItemResult[] = [
-      { item: "item1", tier: "A", voteCounts: { S: 0, A: 2, B: 1, C: 0, D: 0 } },
-    ];
-    const playerVotes = new Map<string, Map<string, Tier>>([
-      ["p1", new Map([["item1", "A"]])], // correct → 4
-      ["p2", new Map([["item1", "B"]])], // wrong  → 0
-      ["p3", new Map([["item1", "A"]])], // correct → 4
+  it("matching the other players beats voting S on everything", () => {
+    const s = score({ spammer: { x: "S" }, a: { x: "C" }, b: { x: "C" } }, ["x"]);
+    expect(s.get("spammer")).toBe(0);
+    expect(s.get("a")).toBe(TIER_POINTS.C);
+    expect(s.get("b")).toBe(TIER_POINTS.C);
+  });
+
+  it("a lone vote never counts as agreeing with yourself", () => {
+    const s = score({ solo: { x: "S" }, idle: {} }, ["x"]);
+    expect(s.get("solo")).toBe(0);
+  });
+});
+
+// ── Reveal timeline (P9) ────────────────────────────────────────────────────
+
+describe("buildRevealSchedule", () => {
+  it("paces low tiers fast and gives S a longer hold", () => {
+    const tiers: (Tier | null)[] = ["D", "B", "S"];
+    const s = buildRevealSchedule(tiers.map((tier) => ({ tier })));
+    expect(s.revealAtMs).toEqual([
+      REVEAL_INTRO_MS,
+      REVEAL_INTRO_MS + REVEAL_STEP_MS.D,
+      REVEAL_INTRO_MS + REVEAL_STEP_MS.D + REVEAL_STEP_MS.B,
     ]);
-    const scores = scoreRound(playerVotes, results);
-    expect(scores.get("p1")).toBe(4);
-    expect(scores.get("p2")).toBe(0);
-    expect(scores.get("p3")).toBe(4);
+    expect(s.revealEndMs).toBe(REVEAL_INTRO_MS + REVEAL_STEP_MS.D + REVEAL_STEP_MS.B + REVEAL_STEP_MS.S);
+    expect(s.displayMs).toBe(s.revealEndMs + RESULTS_SUMMARY_MS);
+    expect(getResultsDisplayMs(tiers.map((tier) => ({ tier })))).toBe(s.displayMs);
+  });
+
+  it("caps a 16-item reveal to the budget (it used to take 85 s)", () => {
+    const s = buildRevealSchedule(Array.from({ length: 16 }, () => ({ tier: "S" as Tier })));
+    expect(s.revealEndMs - REVEAL_INTRO_MS).toBeLessThanOrEqual(REVEAL_BUDGET_MS + 16);
+    expect(s.revealAtMs).toHaveLength(16);
+    for (let i = 1; i < 16; i++) expect(s.revealAtMs[i]).toBeGreaterThan(s.revealAtMs[i - 1]);
+  });
+});
+
+// ── Chooser + suggestions (P7) ──────────────────────────────────────────────
+
+describe("nextCategoryChooser", () => {
+  it("deals every player once before anyone repeats", () => {
+    const ids = ["p1", "p2", "p3", "p4"];
+    const chose = new Set<string>();
+    const picked: string[] = [];
+    for (let round = 0; round < 4; round++) {
+      const { chooserId, newCycle } = nextCategoryChooser(ids, chose, () => 0.99);
+      expect(newCycle).toBe(false);
+      chose.add(chooserId);
+      picked.push(chooserId);
+    }
+    expect(new Set(picked).size).toBe(4);
+    const fifth = nextCategoryChooser(ids, chose, () => 0);
+    expect(fifth.newCycle).toBe(true);
+    expect(ids).toContain(fifth.chooserId);
+  });
+});
+
+describe("roundSuggestions", () => {
+  it(`offers ${SUGGESTIONS_SHOWN} shuffled suggestions and leaves out used categories`, () => {
+    const used = ["Pizza toppings", " best   CEREALS "];
+    const s = roundSuggestions(used, () => 0.42);
+    expect(s).toHaveLength(SUGGESTIONS_SHOWN);
+    expect(new Set(s).size).toBe(SUGGESTIONS_SHOWN);
+    const norm = s.map(normalizeCategory);
+    expect(norm).not.toContain("pizza toppings");
+    expect(norm).not.toContain("best cereals");
+  });
+
+  it("is a different order with a different seed", () => {
+    expect(roundSuggestions([], () => 0.1)).not.toEqual(roundSuggestions([], () => 0.9));
+  });
+
+  it("pickRandomSuggestion draws from the shown pool", () => {
+    const pool = ["One", "Two"];
+    expect(pool).toContain(pickRandomSuggestion(() => 0.7, pool));
   });
 });
 
@@ -346,18 +433,13 @@ describe("constants", () => {
     expect(ENTRY_SUBMIT_DURATION_SECS).toBe(30);
   });
 
-  it("TIER_RANK_DURATION_SECS is 90", () => {
+  it("TIER_RANK_DURATION_SECS is 90 and the lobby time limit overrides it (10–300 s)", () => {
     expect(TIER_RANK_DURATION_SECS).toBe(90);
-  });
-
-  it("RESULTS_DISPLAY_MS is 10000", () => {
-    expect(RESULTS_DISPLAY_MS).toBe(10_000);
-  });
-
-  it("uses a 5 second reveal cadence and extends result time for extra items", () => {
-    expect(RESULT_REVEAL_STEP_MS).toBe(5_000);
-    expect(getResultsDisplayMs(1)).toBe(10_000);
-    expect(getResultsDisplayMs(4)).toBe(25_000);
+    expect(rankingDurationSecs(undefined)).toBe(90);
+    expect(rankingDurationSecs(120)).toBe(120);
+    expect(rankingDurationSecs(2)).toBe(10);
+    expect(rankingDurationSecs(1e6)).toBe(300);
+    expect(TierRankingGame.defaultTimeLimitSecs).toBe(90);
   });
 
   it("MIN_PLAYERS is 2", () => {
@@ -368,8 +450,9 @@ describe("constants", () => {
     expect(MAX_PLAYERS).toBe(16);
   });
 
-  it("CATEGORY_SUGGESTIONS has at least 10 entries", () => {
-    expect(CATEGORY_SUGGESTIONS.length).toBeGreaterThanOrEqual(10);
+  it("CATEGORY_SUGGESTIONS has enough entries for 10 rounds of 8 fresh suggestions", () => {
+    expect(CATEGORY_SUGGESTIONS.length).toBeGreaterThanOrEqual(10 + SUGGESTIONS_SHOWN);
+    expect(new Set(CATEGORY_SUGGESTIONS.map(normalizeCategory)).size).toBe(CATEGORY_SUGGESTIONS.length);
   });
 
   it("all CATEGORY_SUGGESTIONS are non-empty strings", () => {
@@ -398,109 +481,25 @@ describe("integration: full round flow", () => {
 
     // 3. Simulate player votes
     const votes = new Map<string, Map<string, Tier>>([
-      [
-        "p1",
-        new Map<string, Tier>([
-          ["Frosted Flakes", "S"],
-          ["Lucky Charms", "A"],
-          ["Cheerios", "C"],
-          ["Cap'n Crunch", "B"],
-        ]),
-      ],
-      [
-        "p2",
-        new Map<string, Tier>([
-          ["Frosted Flakes", "S"],
-          ["Lucky Charms", "B"],
-          ["Cheerios", "C"],
-          ["Cap'n Crunch", "B"],
-        ]),
-      ],
-      [
-        "p3",
-        new Map<string, Tier>([
-          ["Frosted Flakes", "A"],
-          ["Lucky Charms", "A"],
-          ["Cheerios", "D"],
-          ["Cap'n Crunch", "A"],
-        ]),
-      ],
-      [
-        "p4",
-        new Map<string, Tier>([
-          ["Frosted Flakes", "S"],
-          ["Lucky Charms", "A"],
-          ["Cheerios", "C"],
-          ["Cap'n Crunch", "B"],
-        ]),
-      ],
+      ["p1", new Map<string, Tier>([["Frosted Flakes", "S"], ["Lucky Charms", "A"], ["Cheerios", "C"], ["Cap'n Crunch", "B"]])],
+      ["p2", new Map<string, Tier>([["Frosted Flakes", "S"], ["Lucky Charms", "B"], ["Cheerios", "C"], ["Cap'n Crunch", "B"]])],
+      ["p3", new Map<string, Tier>([["Frosted Flakes", "A"], ["Lucky Charms", "A"], ["Cheerios", "D"], ["Cap'n Crunch", "A"]])],
+      ["p4", new Map<string, Tier>([["Frosted Flakes", "S"], ["Lucky Charms", "A"], ["Cheerios", "C"], ["Cap'n Crunch", "B"]])],
     ]);
 
     // 4. Aggregate
     const results = aggregateVotes(votes, entries);
-
-    // Frosted Flakes: S=3, A=1 → consensus S
     expect(results.find((r) => r.item === "Frosted Flakes")?.tier).toBe("S");
-    // Lucky Charms: A=3, B=1 → consensus A
     expect(results.find((r) => r.item === "Lucky Charms")?.tier).toBe("A");
-    // Cheerios: C=3, D=1 → consensus C
     expect(results.find((r) => r.item === "Cheerios")?.tier).toBe("C");
-    // Cap'n Crunch: B=3, A=1 → consensus B
     expect(results.find((r) => r.item === "Cap'n Crunch")?.tier).toBe("B");
 
     // 5. Score
     const scores = scoreRound(votes, results);
-
-    // p1: S(5) + A(4) + C(2) + B(3) = 14
-    expect(scores.get("p1")).toBe(14);
-    // p2: S(5) + 0 + C(2) + B(3) = 10
-    expect(scores.get("p2")).toBe(10);
-    // p3: 0 + A(4) + 0 + 0 = 4
-    expect(scores.get("p3")).toBe(4);
-    // p4: S(5) + A(4) + C(2) + B(3) = 14
+    expect(scores.get("p1")).toBe(14); // S5 + A4 + C2 + B3
+    expect(scores.get("p2")).toBe(10); // S5 + 0 + C2 + B3
+    expect(scores.get("p3")).toBe(4); //  0 + A4 + 0 + 0
     expect(scores.get("p4")).toBe(14);
-  });
-});
-
-// ── G11-3: own vote excluded, no upward tie-break ───────────────────────────
-
-describe("othersConsensusTiers (G11-3)", () => {
-  it("excludes the player's own vote from the consensus", () => {
-    // 2-player room: me S, other B → the other player's pick is the consensus.
-    expect(othersConsensusTiers({ S: 1, A: 0, B: 1, C: 0, D: 0 }, "S")).toEqual(["B"]);
-  });
-
-  it("returns every tied top tier instead of breaking ties upward", () => {
-    expect(othersConsensusTiers({ S: 1, A: 0, B: 2, C: 0, D: 0 }, "B")).toEqual(["S", "B"]);
-  });
-
-  it("returns nothing when no one else voted", () => {
-    expect(othersConsensusTiers({ S: 1, A: 0, B: 0, C: 0, D: 0 }, "S")).toEqual([]);
-  });
-});
-
-describe("scoreRound — S-everything is no longer dominant (G11-3)", () => {
-  it("2 players who disagree both score 0 (S no longer wins the 1–1 tie)", () => {
-    const votes = new Map<string, Map<string, Tier>>([
-      ["spammer", new Map<string, Tier>([["x", "S"], ["y", "S"]])],
-      ["honest", new Map<string, Tier>([["x", "B"], ["y", "S"]])],
-    ]);
-    const scores = scoreRound(votes, aggregateVotes(votes, ["x", "y"]));
-    // x: S vs B → nobody matches the other; y: both S → both match (5).
-    expect(scores.get("spammer")).toBe(5);
-    expect(scores.get("honest")).toBe(5);
-  });
-
-  it("matching the other players beats voting S on everything", () => {
-    const votes = new Map<string, Map<string, Tier>>([
-      ["spammer", new Map<string, Tier>([["x", "S"]])],
-      ["a", new Map<string, Tier>([["x", "C"]])],
-      ["b", new Map<string, Tier>([["x", "C"]])],
-    ]);
-    const scores = scoreRound(votes, aggregateVotes(votes, ["x"]));
-    expect(scores.get("spammer")).toBe(0);
-    expect(scores.get("a")).toBe(TIER_POINTS.C);
-    expect(scores.get("b")).toBe(TIER_POINTS.C);
   });
 });
 
@@ -624,7 +623,12 @@ describe("TierRankingGame", () => {
     expect(entryPhase).toMatchObject({ currentEntryCount: 0, expectedCount: 3 });
 
     game.handleInput(clientOf(room, "p2"), { action: "tr_submit_entry", entry: "Chips", roundToken: entryPhase.roundToken });
-    expect(lastBroadcast(room, "tr_entry_progress")).toEqual({ currentEntryCount: 1, expectedCount: 3 });
+    expect(lastBroadcast(room, "tr_entry_progress")).toEqual({
+      currentEntryCount: 1,
+      expectedCount: 3,
+      submittedIds: ["p2"],
+      expectedIds: ["p1", "p2", "p3"],
+    });
     game.teardown();
   });
 
@@ -642,7 +646,7 @@ describe("TierRankingGame", () => {
         rankings: [{ item: "Chips", tier: "A" }, { item: "Pretzels", tier: "B" }],
       });
     }
-    await vi.advanceTimersByTimeAsync(15_000); // results display (2 items)
+    await vi.advanceTimersByTimeAsync(30_000); // results display (2 items + summary)
     await r1.roundPromise;
 
     // Round 2 starts immediately; round 1's 30 s entry / 90 s ranking
@@ -845,8 +849,220 @@ describe("TierRankingGame", () => {
     room.state.players.get("p2").isConnected = false;
     game.onPlayerDropped("p2");
     const progress = lastBroadcast(room, "tr_entry_progress");
-    expect(progress).toEqual({ currentEntryCount: 1, expectedCount: 2 });
+    expect(progress).toMatchObject({ currentEntryCount: 1, expectedCount: 2, submittedIds: ["p1"] });
     expect(game.round.entries).toContain("Nuts"); // still in the pool to rank
+    game.teardown();
+  });
+  // ── P2: drafts count when the clock runs out ─────────────────────────────
+
+  it("P2: a player who runs out of time keeps every item they placed (latest draft)", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2", "p3"]);
+    const game = new TierRankingGame(room) as any;
+    const { roundPromise, roundToken } = await driveToRanking(game, room, { p1: "Chips", p2: "Nuts", p3: "Fruit" });
+
+    // p1 and p2 submit; p3 places two of three items and never presses Submit.
+    const full = [{ item: "Chips", tier: "S" }, { item: "Nuts", tier: "B" }, { item: "Fruit", tier: "D" }];
+    game.handleInput(clientOf(room, "p1"), { action: "tr_submit_rankings", roundToken, rankings: full });
+    game.handleInput(clientOf(room, "p2"), { action: "tr_submit_rankings", roundToken, rankings: full });
+    game.handleInput(clientOf(room, "p3"), { action: "tr_ranking_draft", roundToken, rankings: [{ item: "Chips", tier: "A" }] });
+    game.handleInput(clientOf(room, "p3"), {
+      action: "tr_ranking_draft",
+      roundToken,
+      rankings: [{ item: "Chips", tier: "S" }, { item: "Nuts", tier: "B" }],
+    });
+    expect(game.phase).toBe("ranking"); // a draft is not a submission
+
+    await vi.advanceTimersByTimeAsync(60_000); // the ranking clock (lobby time limit 60 s)
+    const result = lastBroadcast(room, "tr_round_result");
+    expect(result.endedEarly).toBe(false);
+    expect(result.ranked).toEqual({ p1: 3, p2: 3, p3: 2 });
+    expect(result.finishedIds.sort()).toEqual(["p1", "p2"]);
+    const chips = result.finalTiers.find((r: any) => r.item === "Chips");
+    expect(chips.voteCounts.S).toBe(3);
+    expect(chips.picks).toEqual({ p1: "S", p2: "S", p3: "S" });
+    const fruit = result.finalTiers.find((r: any) => r.item === "Fruit");
+    expect(fruit.picks.p3).toBeUndefined(); // unplaced → not counted
+    expect(result.scores).toEqual({ p1: 5 + 3 + 1, p2: 5 + 3 + 1, p3: 5 + 3 });
+
+    await vi.advanceTimersByTimeAsync(result.displayMs);
+    await roundPromise;
+    game.teardown();
+  });
+
+  it("P2: a draft after Submit is ignored, and drafts restore on a resync", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2"]);
+    const game = new TierRankingGame(room) as any;
+    const { roundToken } = await driveToRanking(game, room, { p1: "Chips", p2: "Nuts" });
+
+    game.handleInput(clientOf(room, "p2"), { action: "tr_ranking_draft", roundToken, rankings: [{ item: "Nuts", tier: "C" }] });
+    clientOf(room, "p2").send.mockClear();
+    game.sendRoundStateSync(clientOf(room, "p2"));
+    expect(sentTo(room, "p2", "tr_ranking_phase")[0].draft).toEqual([{ item: "Nuts", tier: "C" }]);
+
+    game.handleInput(clientOf(room, "p1"), {
+      action: "tr_submit_rankings",
+      roundToken,
+      rankings: [{ item: "Chips", tier: "A" }, { item: "Nuts", tier: "A" }],
+    });
+    game.handleInput(clientOf(room, "p1"), { action: "tr_ranking_draft", roundToken, rankings: [{ item: "Chips", tier: "D" }] });
+    expect(game.round.playerVotes.get("p1").get("Chips")).toBe("A");
+    expect(game.round.drafts.has("p1")).toBe(false);
+    game.teardown();
+  });
+
+  // ── P5: ranking progress + early end ─────────────────────────────────────
+
+  it("P5: every submission broadcasts ranking progress, and an all-in round ends early", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2"]);
+    const game = new TierRankingGame(room) as any;
+    const { roundToken } = await driveToRanking(game, room, { p1: "Chips", p2: "Nuts" });
+    expect(lastBroadcast(room, "tr_ranking_progress")).toEqual({ submittedIds: [], expectedIds: ["p1", "p2"] });
+
+    const rankings = [{ item: "Chips", tier: "A" }, { item: "Nuts", tier: "A" }];
+    game.handleInput(clientOf(room, "p1"), { action: "tr_submit_rankings", roundToken, rankings });
+    expect(lastBroadcast(room, "tr_ranking_progress")).toEqual({ submittedIds: ["p1"], expectedIds: ["p1", "p2"] });
+    game.handleInput(clientOf(room, "p2"), { action: "tr_submit_rankings", roundToken, rankings });
+    await vi.advanceTimersByTimeAsync(0);
+    const result = lastBroadcast(room, "tr_round_result");
+    expect(result.endedEarly).toBe(true);
+    expect(result.revealAtMs).toHaveLength(2);
+    expect(result.displayMs).toBe(result.revealEndMs + RESULTS_SUMMARY_MS);
+    game.teardown();
+  });
+
+  // ── P6: fewer than 2 entries skips ───────────────────────────────────────
+
+  it("P6: a round with one entry is skipped instead of ranking a single item", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2"]);
+    const game = new TierRankingGame(room) as any;
+    room.broadcast.mockClear();
+    const roundPromise = game.runRound(1);
+    await vi.advanceTimersByTimeAsync(0);
+    const cat = lastBroadcast(room, "tr_category_phase");
+    game.handleInput(clientOf(room, cat.chooserId), { action: "tr_set_category", category: "Snacks" });
+    await vi.advanceTimersByTimeAsync(0);
+    const { roundToken } = lastBroadcast(room, "tr_entry_phase");
+    game.handleInput(clientOf(room, "p1"), { action: "tr_submit_entry", entry: "Chips", roundToken });
+    await vi.advanceTimersByTimeAsync(ENTRY_SUBMIT_DURATION_SECS * 1000);
+    await roundPromise;
+    expect(lastBroadcast(room, "round_skipped").reason).toMatch(/at least 2/);
+    expect(lastBroadcast(room, "tr_ranking_phase")).toBeUndefined();
+    game.teardown();
+  });
+
+  // ── P7: choosers dealt without repeats, categories never replayed ───────
+
+  async function playQuickRound(game: any, room: any, roundNum: number, category?: string) {
+    room.broadcast.mockClear();
+    const roundPromise = game.runRound(roundNum);
+    await vi.advanceTimersByTimeAsync(0);
+    const cat = lastBroadcast(room, "tr_category_phase");
+    if (category) game.handleInput(clientOf(room, cat.chooserId), { action: "tr_set_category", category });
+    await vi.advanceTimersByTimeAsync(category ? 0 : CATEGORY_PICK_DURATION_SECS * 1000);
+    const chosen = lastBroadcast(room, "tr_category_chosen");
+    // Nobody enters → the round skips right after the entry window.
+    await vi.advanceTimersByTimeAsync(ENTRY_SUBMIT_DURATION_SECS * 1000);
+    await roundPromise;
+    return { cat, chosen };
+  }
+
+  it("P7: every player chooses once before anyone chooses twice", async () => {
+    vi.useFakeTimers();
+    for (const code of ["AAAA", "BBBB", "CCCC"]) {
+      const room = createTrRoom(["p1", "p2", "p3", "p4"]);
+      room.state.roomCode = code;
+      const game = new TierRankingGame(room) as any;
+      const choosers: string[] = [];
+      for (let r = 1; r <= 4; r++) choosers.push((await playQuickRound(game, room, r, `Cat ${r}`)).cat.chooserId);
+      expect(new Set(choosers).size).toBe(4);
+      game.teardown();
+    }
+  });
+
+  it("P7: 8 shuffled suggestions, used categories excluded, auto-pick from the shown ones", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2"]);
+    const game = new TierRankingGame(room) as any;
+    const r1 = await playQuickRound(game, room, 1); // auto-pick
+    expect(r1.cat.suggestions).toHaveLength(SUGGESTIONS_SHOWN);
+    expect(r1.cat.suggestions).toContain(r1.chosen.category);
+    expect(r1.chosen.auto).toBe(true);
+
+    const r2 = await playQuickRound(game, room, 2, "Pizza Toppings");
+    expect(r2.cat.suggestions.map(normalizeCategory)).not.toContain(normalizeCategory(r1.chosen.category));
+    expect(r2.chosen.auto).toBe(false);
+
+    // Round 3: suggesting or typing an already-played category is refused.
+    room.broadcast.mockClear();
+    void game.runRound(3);
+    await vi.advanceTimersByTimeAsync(0);
+    const cat3 = lastBroadcast(room, "tr_category_phase");
+    const norm3 = cat3.suggestions.map(normalizeCategory);
+    expect(norm3).not.toContain("pizza toppings");
+    expect(norm3).not.toContain(normalizeCategory(r1.chosen.category));
+    game.handleInput(clientOf(room, cat3.chooserId), { action: "tr_set_category", category: "  pizza   TOPPINGS " });
+    expect(sentTo(room, cat3.chooserId, "tr_category_rejected").pop().reason).toMatch(/already ranked/);
+    expect(game.phase).toBe("category");
+    game.handleInput(clientOf(room, cat3.chooserId), { action: "tr_set_category", category: "x".repeat(61) });
+    expect(sentTo(room, cat3.chooserId, "tr_category_rejected").pop().reason).toMatch(/too long/);
+    game.teardown();
+  });
+
+  // ── P10 + payload ────────────────────────────────────────────────────────
+
+  it("P10: the lobby time limit sets the ranking window", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2"]);
+    room.state.gameConfig.timeLimitSecs = 120;
+    const game = new TierRankingGame(room) as any;
+    await driveToRanking(game, room, { p1: "Chips", p2: "Nuts" });
+    expect(lastBroadcast(room, "tr_ranking_phase").durationMs).toBe(120_000);
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(game.phase).toBe("ranking");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(game.phase).toBe("results");
+    game.teardown();
+  });
+
+  it("results mark the practice round and replay the reveal clock on resync", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2"], ["tv"]);
+    room.state.isPracticeRound = true;
+    const game = new TierRankingGame(room) as any;
+    const { roundToken } = await driveToRanking(game, room, { p1: "Chips", p2: "Nuts" });
+    const rankings = [{ item: "Chips", tier: "D" }, { item: "Nuts", tier: "S" }];
+    for (const id of ["p1", "p2"]) game.handleInput(clientOf(room, id), { action: "tr_submit_rankings", roundToken, rankings });
+    await vi.advanceTimersByTimeAsync(3_000);
+    const result = lastBroadcast(room, "tr_round_result");
+    expect(result.practice).toBe(true);
+    expect(result.finalTiers.map((r: any) => r.item)).toEqual(["Chips", "Nuts"]); // D before S
+    expect(result.finalTiers[1]).toMatchObject({ tier: "S", tiers: ["S"] });
+
+    game.sendRoundStateSync(clientOf(room, "tv"));
+    const synced = sentTo(room, "tv", "tr_round_result")[0];
+    expect(synced.elapsedMs).toBeGreaterThanOrEqual(3_000);
+    expect(synced.revealAtMs).toEqual(result.revealAtMs);
+    game.teardown();
+  });
+
+  it("reconnect during results remaps the player's picks for a resync", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2"]);
+    const game = new TierRankingGame(room) as any;
+    const { roundToken } = await driveToRanking(game, room, { p1: "Chips", p2: "Nuts" });
+    const rankings = [{ item: "Chips", tier: "B" }, { item: "Nuts", tier: "B" }];
+    for (const id of ["p1", "p2"]) game.handleInput(clientOf(room, id), { action: "tr_submit_rankings", roundToken, rankings });
+    await vi.advanceTimersByTimeAsync(0);
+    game.onPlayerReconnected("p1", "p1b");
+    room.clients.push({ sessionId: "p1b", send: vi.fn() });
+    game.sendRoundStateSync(clientOf(room, "p1b"));
+    const synced = sentTo(room, "p1b", "tr_round_result")[0];
+    expect(synced.finalTiers[0].picks).toEqual({ p1b: "B", p2: "B" });
+    expect(synced.scores.p1b).toBe(6);
     game.teardown();
   });
 });

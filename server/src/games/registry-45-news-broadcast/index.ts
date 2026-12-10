@@ -1,9 +1,17 @@
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
-import { fetchKlipyMedia } from "./klipyMedia";
+import { fetchKlipyMedia, isKlipyConfigured } from "./klipyMedia";
 import {
   BUFFERING_MAX_WAIT_MS,
   buildFallbackScript,
+  buildSpokenText,
+  captionsOnlyDurationMs,
+  countHeadlineWords,
+  LAST_CALL_MIN_PLAYERS,
+  LAST_CALL_MS,
+  searchStockMedia,
+  stockMediaCatalogue,
+  type SegmentPart,
   computeRoundPoints,
   createHeadlineAssignments,
   createPresentationOrder,
@@ -24,7 +32,6 @@ import {
   normalizeHeadline,
   normalizeMediaEntry,
   normalizeScript,
-  normalizeSpokenText,
   PARTICIPATION_POINTS,
   PRESENTATION_END_HOLD_MS,
   PRESENTATION_EXTRA_WAIT_MS,
@@ -198,6 +205,14 @@ export default class NewsBroadcastGame extends BaseGame {
     }
   }
 
+  /**
+   * The whole creative flow takes ~8 minutes; a practice run would play it
+   * twice. The lobby's practice toggle is ignored for this game.
+   */
+  protected override hasPracticeRound(): boolean {
+    return false;
+  }
+
   protected override async runRound(round: number): Promise<void> {
     // GX-03/GX-05: reset every per-round field synchronously, before the
     // first await, so practice data and the previous round never leak.
@@ -251,16 +266,18 @@ export default class NewsBroadcastGame extends BaseGame {
     };
     this.session = session;
 
+    const ttsEnabled = isTTSEnabled();
+    const headlineResponded = () => new Set(session.headlineSubmissions.keys());
     this._startStage(session, "headline_submission", "headline_submission_start", HEADLINE_SUBMISSION_DURATION_MS, {
       totalPlayers: playerIds.length,
     });
-    await this._waitForResponses(session, () => this._allResponded(new Set(session.headlineSubmissions.keys()), session), HEADLINE_SUBMISSION_DURATION_MS);
+    await this._waitForResponses(session, () => this._allResponded(headlineResponded(), session), HEADLINE_SUBMISSION_DURATION_MS, headlineResponded);
     if (!this._live(session)) return;
 
     this._finalizeHeadlineSubmissions(session);
 
     this._assignHeadlines(session);
-    this._startStage(session, "assignment_reveal", "headline_assignment_reveal", ASSIGNMENT_REVEAL_DURATION_MS, {});
+    this._startStage(session, "assignment_reveal", "headline_assignment_reveal", ASSIGNMENT_REVEAL_DURATION_MS, { ttsEnabled });
     await this._sleep(ASSIGNMENT_REVEAL_DURATION_MS);
     if (!this._live(session)) return;
 
@@ -269,36 +286,44 @@ export default class NewsBroadcastGame extends BaseGame {
 
     this._startStage(session, "script_voice_submission", "script_voice_submission_start", SCRIPT_VOICE_DURATION_MS, {
       voices: session.voices,
+      ttsEnabled,
       totalPlayers: session.expectedPlayerIds.length,
     });
-    await this._waitForResponses(session, () => this._allResponded(session.scriptVoiceSubmitted, session), SCRIPT_VOICE_DURATION_MS);
+    await this._waitForResponses(session, () => this._allResponded(session.scriptVoiceSubmitted, session), SCRIPT_VOICE_DURATION_MS, () => session.scriptVoiceSubmitted);
     if (!this._live(session)) return;
 
-    await this._finalizeScriptVoiceSubmissions(session);
-    if (!this._live(session)) return;
+    // Job creation keeps running in the background: the visual stage starts
+    // now instead of after every TTS request settles (up to ~26 s on a slow
+    // API). Buffering awaits whatever is still in flight.
+    this._finalizeScriptVoiceSubmissions(session);
 
     this._startStage(session, "gif_selection", "gif_selection_start", GIF_SELECTION_DURATION_MS, {
       totalPlayers: session.expectedPlayerIds.length,
+      ...this._mediaStagePayload(),
     });
-    await this._waitForResponses(session, () => this._allResponded(session.gifSelectedPlayers, session), GIF_SELECTION_DURATION_MS);
+    await this._waitForResponses(session, () => this._allResponded(session.gifSelectedPlayers, session), GIF_SELECTION_DURATION_MS, () => session.gifSelectedPlayers);
     if (!this._live(session)) return;
+    this._finalizeGifSelections(session);
 
     this._startStage(session, "logo_creation", "logo_creation_start", LOGO_CREATION_DURATION_MS, {
       totalPlayers: session.expectedPlayerIds.length,
     });
-    await this._waitForResponses(session, () => this._allResponded(session.logoSubmittedPlayers, session), LOGO_CREATION_DURATION_MS);
+    await this._waitForResponses(session, () => this._allResponded(session.logoSubmittedPlayers, session), LOGO_CREATION_DURATION_MS, () => session.logoSubmittedPlayers);
     if (!this._live(session)) return;
 
     this._finalizeBroadcastSubmissions(session);
 
+    const bufferingDeadline = Date.now() + BUFFERING_MAX_WAIT_MS;
     this._startStage(session, "buffering", "broadcast_buffering_start", BUFFERING_MAX_WAIT_MS, {
       targetReadyCount: Math.min(2, this._submittedEntryCountWithJobs(session)),
     });
+    await this._awaitPendingJobCreations(session, bufferingDeadline);
+    if (!this._live(session)) return;
     await this._refreshTTSStatusWindow(session, 0);
     if (!this._live(session)) return;
     await this._promoteUpcomingJobs(session, 0);
     if (!this._live(session)) return;
-    await this._waitForInitialReady(session);
+    await this._waitForInitialReady(session, bufferingDeadline);
     if (!this._live(session)) return;
 
     session.stage = "presentation";
@@ -323,6 +348,7 @@ export default class NewsBroadcastGame extends BaseGame {
           playerId: entry.playerId,
           playerName: entry.playerName,
           assignedHeadline: entry.assignedHeadline,
+          logoDesign: entry.logoDesign,
         },
       });
       await this._sleep(PRESENTATION_PREPARE_MS);
@@ -334,9 +360,11 @@ export default class NewsBroadcastGame extends BaseGame {
       if (!this._live(session)) return;
 
       const artifactReady = entry.ttsStatus === "ready" && !!entry.ttsJobId;
+      // With audio the segment lasts as long as the read-out; captions-only,
+      // the TV types the headline + script out at a reading pace.
       const presentationDurationMs = artifactReady
         ? Math.min(MAX_SPOKEN_DURATION_MS, Math.max(5_000, entry.audioDurationMs ?? entry.estimatedSpeechMs))
-        : Math.min(8_000, Math.max(4_000, entry.estimatedSpeechMs));
+        : captionsOnlyDurationMs(entry.estimatedSpeechMs);
 
       this._startStage(session, "presentation", "presentation_start", presentationDurationMs, {
         index,
@@ -346,6 +374,8 @@ export default class NewsBroadcastGame extends BaseGame {
           playerName: entry.playerName,
           assignedHeadline: entry.assignedHeadline,
           script: entry.script,
+          spokenText: entry.spokenText,
+          headlineWordCount: entry.headlineWordCount ?? 0,
           voicePresetId: entry.voicePresetId,
           voiceLabel: entry.voiceLabel,
           selectedMedia: entry.selectedMedia,
@@ -357,6 +387,7 @@ export default class NewsBroadcastGame extends BaseGame {
           artifactJobId: artifactReady ? entry.ttsJobId : null,
           artifactReady,
           captionsOnly: !artifactReady,
+          ...this._creditsFor(session, entry),
         },
       });
       await this._sleep(presentationDurationMs + PRESENTATION_END_HOLD_MS);
@@ -374,6 +405,7 @@ export default class NewsBroadcastGame extends BaseGame {
         playerName: entry.playerName,
         assignedHeadline: entry.assignedHeadline,
         selectedMedia: entry.selectedMedia,
+        logoDesign: entry.logoDesign,
       }));
 
     this._startStage(session, "voting", "voting_start", VOTING_DURATION_MS, {
@@ -402,7 +434,7 @@ export default class NewsBroadcastGame extends BaseGame {
       winner,
       winners,
       scores: Object.fromEntries(points),
-      entries: results,
+      entries: results.map((entry) => ({ ...entry, ...this._creditsFor(session, entry) })),
       presentationOrder: session.presentationOrder,
       totalVotes: session.votes.size,
       participationPoints: PARTICIPATION_POINTS,
@@ -670,12 +702,77 @@ export default class NewsBroadcastGame extends BaseGame {
     return voices.length > 0 ? voices : FALLBACK_VOICE_OPTIONS;
   }
 
-  private async _waitForResponses(session: SessionData, isComplete: () => boolean, timeoutMs: number): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
+  /**
+   * Wait until `isComplete()` or the stage times out. With `respondedIds`
+   * (the creative stages), a room of 3+ where everyone but one producer has
+   * turned in gets a "last call": the time left is cut to `LAST_CALL_MS`.
+   */
+  private async _waitForResponses(
+    session: SessionData,
+    isComplete: () => boolean,
+    timeoutMs: number,
+    respondedIds?: () => ReadonlySet<string>,
+  ): Promise<void> {
+    let deadline = Date.now() + timeoutMs;
+    let lastCalled = false;
     while (this._live(session) && Date.now() < deadline) {
       if (isComplete()) return;
+      if (respondedIds && !lastCalled && deadline - Date.now() > LAST_CALL_MS) {
+        const waitIds = this._waitIds(session);
+        const responded = respondedIds();
+        const missing = waitIds.filter((id) => !responded.has(id)).length;
+        if (waitIds.length >= LAST_CALL_MIN_PLAYERS && missing === 1) {
+          lastCalled = true;
+          deadline = Date.now() + LAST_CALL_MS;
+          this._announceLastCall(session, LAST_CALL_MS);
+        }
+      }
       await this._sleep(250);
     }
+  }
+
+  /**
+   * Cut the current stage's clock. A separate message (not a re-sent stage
+   * start, which would wipe what phones have typed); the cached stage
+   * snapshot is re-timed so a refresh shows the cut clock too.
+   */
+  private _announceLastCall(session: SessionData, durationMs: number): void {
+    const now = Date.now();
+    session.stageEndsAt = now + durationMs;
+    if (this.stageSnapshot) {
+      this.stageSnapshot = {
+        type: this.stageSnapshot.type,
+        payload: { ...this.stageSnapshot.payload, durationMs, serverTimestamp: now, lastCall: true },
+      };
+    }
+    this.broadcast("stage_last_call", { stage: session.stage, durationMs, serverTimestamp: now });
+  }
+
+  /** Visual-stage extras: the stock clips and which search backs the box. */
+  private _mediaStagePayload(): Record<string, unknown> {
+    return {
+      searchProvider: isKlipyConfigured() ? "klipy" : "stock",
+      stockMedia: stockMediaCatalogue(),
+      stockFrame: FALLBACK_MEDIA_ENTRY,
+    };
+  }
+
+  /** Who wrote the headline a segment was built on, and what was filled in. */
+  private _creditsFor(session: SessionData, entry: BroadcastSubmission): Record<string, unknown> {
+    const authorId = session.headlineAssignments.get(entry.playerId) ?? "";
+    const author = authorId ? this.room.state.players.get(authorId) : undefined;
+    return {
+      headlineAuthorId: authorId || null,
+      headlineAuthorName: author?.name ?? null,
+      headlineFromWire: session.headlineSubmissions.get(authorId)?.source === "wire",
+      autoFiled: entry.autoFiled ?? [],
+      standIns: entry.standIns ?? [],
+    };
+  }
+
+  /** Tell a producer the newsroom filed part of their segment at the deadline. */
+  private _notifyAutoFiled(playerId: string, part: SegmentPart | "headline", used: "draft" | "stand_in"): void {
+    this.send(playerId, "nb_autofiled", { part, used });
   }
 
   // ── Input handlers ────────────────────────────────────────────────────────
@@ -699,6 +796,7 @@ export default class NewsBroadcastGame extends BaseGame {
       playerId: sessionId,
       headline: normalized,
       submittedAt: Date.now(),
+      source: "submitted",
     });
     this.send(sessionId, "headline_submission_confirmed", { headline: normalized });
     this._broadcastProgress("headline_submission_update", {
@@ -711,13 +809,14 @@ export default class NewsBroadcastGame extends BaseGame {
   private _finalizeHeadlineSubmissions(session: SessionData): void {
     for (const [index, player] of this._roundPlayers(session).entries()) {
       if (session.headlineSubmissions.has(player.id)) continue;
-      const draft = session.headlineDrafts.get(player.id) ?? "";
-      const fallback = normalizeHeadline(draft) ?? pickFallbackHeadline(index, session.seed + 11);
+      const draft = normalizeHeadline(session.headlineDrafts.get(player.id) ?? "");
       session.headlineSubmissions.set(player.id, {
         playerId: player.id,
-        headline: fallback,
+        headline: draft ?? pickFallbackHeadline(index, session.seed + 11),
         submittedAt: Date.now(),
+        source: draft ? "draft" : "wire",
       });
+      this._notifyAutoFiled(player.id, "headline", draft ? "draft" : "stand_in");
     }
   }
 
@@ -737,7 +836,7 @@ export default class NewsBroadcastGame extends BaseGame {
     if (!session || session.stage !== "gif_selection") return;
     const sanitized = query.trim().slice(0, 80);
     if (sanitized.length < 2) return;
-    const results = await fetchKlipyMedia(sanitized);
+    const results = isKlipyConfigured() ? await fetchKlipyMedia(sanitized) : [];
     if (!this._live(session) || session.stage !== "gif_selection") return;
     for (const entry of results) {
       if (session.allowedMedia.size >= MAX_ALLOWED_MEDIA_ENTRIES) {
@@ -746,7 +845,20 @@ export default class NewsBroadcastGame extends BaseGame {
       }
       session.allowedMedia.set(mediaSelectionKey(entry), entry);
     }
-    this.send(sessionId, "media_search_results", { query: sanitized, media: results });
+    if (results.length > 0) {
+      this.send(sessionId, "media_search_results", { query: sanitized, media: results, source: "klipy", fallback: false });
+      return;
+    }
+    // No GIF service, an outage or nothing found: the stock clips that match,
+    // else the whole stock shelf flagged `fallback` ("nothing for that —
+    // here are the stock clips"). A search never leaves an empty grid.
+    const stock = searchStockMedia(sanitized);
+    this.send(sessionId, "media_search_results", {
+      query: sanitized,
+      media: stock.length > 0 ? stock : stockMediaCatalogue(),
+      source: "stock",
+      fallback: stock.length === 0,
+    });
   }
 
   /** G45-3: a client media pick → the server's canonical copy (or null). */
@@ -762,7 +874,9 @@ export default class NewsBroadcastGame extends BaseGame {
     if (!allowedStages.includes(session.stage)) return;
     const existing = session.broadcastDrafts.get(sessionId);
     const media = this._resolveRequestedMedia(session, input.media) ?? existing?.media ?? null;
-    const script = normalizeScript(asString(input.script) ?? existing?.script ?? "") ?? existing?.script ?? "";
+    // A string script replaces the draft (an emptied box clears it).
+    const scriptInput = asString(input.script);
+    const script = scriptInput !== undefined ? normalizeScript(scriptInput) ?? "" : existing?.script ?? "";
     const resolvedVoice = this._resolveVoiceOption(asString(input.voicePresetId) ?? existing?.voicePresetId ?? DEFAULT_VOICE_PRESET_ID);
     const logoInput = asString(input.logoDesign);
     const logoDesign = logoInput !== undefined ? logoInput.slice(0, MAX_LOGO_DESIGN_LENGTH) : existing?.logoDesign ?? "";
@@ -923,12 +1037,17 @@ export default class NewsBroadcastGame extends BaseGame {
     });
   }
 
-  private async _finalizeScriptVoiceSubmissions(session: SessionData): Promise<void> {
-    const pendingJobCreations: Promise<void>[] = [...session.pendingJobCreations];
-    for (const player of this._roundPlayers(session)) {
+  /**
+   * Files every unsubmitted script at the deadline: the producer's draft when
+   * they typed anything, a stand-in script only when they wrote nothing. TTS
+   * job creation is started here but not awaited (buffering awaits it).
+   */
+  private _finalizeScriptVoiceSubmissions(session: SessionData): void {
+    for (const [index, player] of this._roundPlayers(session).entries()) {
       if (session.scriptVoiceSubmitted.has(player.id)) continue;
       const draft = session.broadcastDrafts.get(player.id);
-      const script = normalizeScript(draft?.script ?? "") ?? buildFallbackScript(session.assignedHeadlines.get(player.id) ?? "Breaking update incoming.");
+      const draftScript = normalizeScript(draft?.script ?? "");
+      const script = draftScript ?? buildFallbackScript(index, session.seed + 41);
       const resolvedVoice = this._resolveVoiceOption(draft?.voicePresetId ?? DEFAULT_VOICE_PRESET_ID);
 
       session.broadcastDrafts.set(player.id, {
@@ -955,58 +1074,97 @@ export default class NewsBroadcastGame extends BaseGame {
         logoDesign: draft?.logoDesign ?? "",
       });
 
+      if (draftScript) submission.autoFiled = ["script"];
+      else submission.standIns = ["script"];
       session.broadcastSubmissions.set(player.id, submission);
+      this._notifyAutoFiled(player.id, "script", draftScript ? "draft" : "stand_in");
 
-      pendingJobCreations.push(this._createTTSJobForSubmission(submission));
+      this._trackJobCreation(session, this._createTTSJobForSubmission(submission));
     }
-
-    // Includes jobs started by early submitters (G45-5) so buffering sees
-    // every job id.
-    if (pendingJobCreations.length === 0) return;
-    await Promise.allSettled(pendingJobCreations);
   }
 
-  private _finalizeBroadcastSubmissions(session: SessionData): void {
-    for (const player of this._roundPlayers(session)) {
-      // Ensure GIF fallback
-      if (!session.gifSelectedPlayers.has(player.id)) {
-        const draft = session.broadcastDrafts.get(player.id);
-        // Draft media was resolved against the server allowlist (G45-3).
-        const media = draft?.media ?? FALLBACK_MEDIA_ENTRY;
-        session.broadcastDrafts.set(player.id, {
-          media,
-          script: draft?.script ?? "",
-          voicePresetId: draft?.voicePresetId ?? DEFAULT_VOICE_PRESET_ID,
-          voiceLabel: draft?.voiceLabel ?? "",
-          logoDesign: draft?.logoDesign ?? "",
-          updatedAt: Date.now(),
-        });
-        const submission = session.broadcastSubmissions.get(player.id);
-        if (submission) {
-          submission.selectedMedia = media;
-        }
-        session.gifSelectedPlayers.add(player.id);
-      }
+  /** Keep a job creation in `pendingJobCreations` until it settles. */
+  private _trackJobCreation(session: SessionData, creation: Promise<void>): void {
+    const tracked = creation.catch((error) => {
+      console.error("[NewsBroadcast] TTS job creation failed:", error);
+    }).finally(() => {
+      session.pendingJobCreations.delete(tracked);
+    });
+    session.pendingJobCreations.add(tracked);
+  }
 
-      // Ensure logo fallback
-      if (!session.logoSubmittedPlayers.has(player.id)) {
-        const draft = session.broadcastDrafts.get(player.id);
-        session.broadcastDrafts.set(player.id, {
-          media: draft?.media ?? null,
-          script: draft?.script ?? "",
-          voicePresetId: draft?.voicePresetId ?? DEFAULT_VOICE_PRESET_ID,
-          voiceLabel: draft?.voiceLabel ?? "",
-          logoDesign: draft?.logoDesign ?? "",
-          updatedAt: Date.now(),
-        });
-        const submission = session.broadcastSubmissions.get(player.id);
-        if (submission) {
-          submission.logoDesign = draft?.logoDesign ?? "";
-        }
-        session.logoSubmittedPlayers.add(player.id);
-        session.submittedPlayers.add(player.id);
-      }
+  /**
+   * Buffering: wait for job creations still in flight (bounded by the
+   * buffering deadline), so the status polls below see every job id.
+   */
+  private async _awaitPendingJobCreations(session: SessionData, deadline: number): Promise<void> {
+    while (this._live(session) && session.pendingJobCreations.size > 0 && Date.now() < deadline) {
+      await Promise.race([
+        Promise.allSettled([...session.pendingJobCreations]),
+        this._sleep(Math.max(0, Math.min(1_000, deadline - Date.now()))),
+      ]);
     }
+  }
+
+  /**
+   * Visual stage deadline: an unconfirmed pick (tapped, never locked in) is
+   * filed as the visual; a producer who picked nothing airs the stock frame.
+   */
+  private _finalizeGifSelections(session: SessionData): void {
+    for (const player of this._roundPlayers(session)) {
+      if (session.gifSelectedPlayers.has(player.id)) continue;
+      const draft = session.broadcastDrafts.get(player.id);
+      // Draft media was resolved against the server allowlist (G45-3).
+      const media = draft?.media ?? FALLBACK_MEDIA_ENTRY;
+      session.broadcastDrafts.set(player.id, {
+        media,
+        script: draft?.script ?? "",
+        voicePresetId: draft?.voicePresetId ?? DEFAULT_VOICE_PRESET_ID,
+        voiceLabel: draft?.voiceLabel ?? "",
+        logoDesign: draft?.logoDesign ?? "",
+        updatedAt: Date.now(),
+      });
+      const submission = session.broadcastSubmissions.get(player.id);
+      if (submission) {
+        submission.selectedMedia = media;
+        this._markPart(submission, "visual", Boolean(draft?.media));
+      }
+      session.gifSelectedPlayers.add(player.id);
+      this._notifyAutoFiled(player.id, "visual", draft?.media ? "draft" : "stand_in");
+    }
+  }
+
+  /** Logo stage deadline: an unsubmitted drawing is filed as it stands. */
+  private _finalizeBroadcastSubmissions(session: SessionData): void {
+    this._finalizeGifSelections(session);
+    for (const player of this._roundPlayers(session)) {
+      if (session.logoSubmittedPlayers.has(player.id)) continue;
+      const draft = session.broadcastDrafts.get(player.id);
+      const logoDesign = draft?.logoDesign ?? "";
+      session.broadcastDrafts.set(player.id, {
+        media: draft?.media ?? null,
+        script: draft?.script ?? "",
+        voicePresetId: draft?.voicePresetId ?? DEFAULT_VOICE_PRESET_ID,
+        voiceLabel: draft?.voiceLabel ?? "",
+        logoDesign,
+        updatedAt: Date.now(),
+      });
+      const submission = session.broadcastSubmissions.get(player.id);
+      if (submission) {
+        submission.logoDesign = logoDesign;
+        this._markPart(submission, "logo", Boolean(logoDesign));
+      }
+      session.logoSubmittedPlayers.add(player.id);
+      session.submittedPlayers.add(player.id);
+      this._notifyAutoFiled(player.id, "logo", logoDesign ? "draft" : "stand_in");
+    }
+  }
+
+  /** Record that a part was filed from a draft (or stood in for). */
+  private _markPart(submission: BroadcastSubmission, part: SegmentPart, fromDraft: boolean): void {
+    const key = fromDraft ? "autoFiled" : "standIns";
+    const parts = submission[key] ?? [];
+    if (!parts.includes(part)) submission[key] = [...parts, part];
   }
 
   private _resolveVoiceOption(voicePresetId: string): VoiceOption {
@@ -1033,11 +1191,14 @@ export default class NewsBroadcastGame extends BaseGame {
     selectedMedia: NormalizedMediaEntry;
     logoDesign: string;
   }): BroadcastSubmission {
-    let spokenText = normalizeSpokenText(params.script);
+    // The anchor reads the headline, a beat, then the script (design
+    // "Spoken Payload Shape"); a long pair is trimmed from the script's end.
+    let spokenText = buildSpokenText(params.assignedHeadline, params.script);
     if (!validateSpokenTextWithinBudget(spokenText)) spokenText = trimTextToSpeechBudget(spokenText);
     return {
       ...params,
       spokenText,
+      headlineWordCount: countHeadlineWords(params.assignedHeadline, spokenText),
       estimatedSpeechMs: estimateSpeechMsFromNormalizedText(spokenText),
       submittedAt: Date.now(),
       ttsStatus: isTTSEnabled() ? "queued" : "unavailable",
@@ -1154,10 +1315,9 @@ export default class NewsBroadcastGame extends BaseGame {
     return [...session.broadcastSubmissions.values()].filter((entry) => !!entry.ttsJobId).length;
   }
 
-  private async _waitForInitialReady(session: SessionData): Promise<void> {
+  private async _waitForInitialReady(session: SessionData, deadline: number = Date.now() + BUFFERING_MAX_WAIT_MS): Promise<void> {
     const targetReadyCount = Math.min(2, this._submittedEntryCountWithJobs(session));
     if (targetReadyCount <= 0) return;
-    const deadline = Date.now() + BUFFERING_MAX_WAIT_MS;
     while (this._live(session) && Date.now() < deadline) {
       await this._refreshTTSStatusWindow(session, 0);
       if (!this._live(session)) return;
@@ -1228,7 +1388,10 @@ export default class NewsBroadcastGame extends BaseGame {
       stage: session.stage,
       durationMs: remainingMs,
       serverTimestamp: Date.now(),
+      lastCall: this.stageSnapshot?.payload.lastCall === true,
       voices: session.voices,
+      ttsEnabled: isTTSEnabled(),
+      ...(session.stage === "gif_selection" ? this._mediaStagePayload() : {}),
       assignedHeadline: session.assignedHeadlines.get(sessionId) ?? null,
       headlineDraft: session.headlineDrafts.get(sessionId) ?? "",
       headlineSubmitted: session.headlineSubmissions.has(sessionId),

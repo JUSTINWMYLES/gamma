@@ -154,6 +154,9 @@ describe("Lowball FM itemIndex guard (1.4)", () => {
     const result = game._computeFmResults();
     expect(result.entries).toHaveLength(0);
     expect(result.scores).toBeDefined();
-    expect(() => game._scoreFunnyMessagesRound()).not.toThrow();
+    // The frozen results are what scoreRound applies (D).
+    room.state.gameConfig.gameMode = "funny_messages";
+    game.fmRoundData.results = result;
+    expect(() => game.scoreRound(1)).not.toThrow();
   });
 });

@@ -4,7 +4,7 @@
     "default": [
       {
         "heading": "Word Build",
-        "body": "Arrange your phones to spell the hidden word!",
+        "body": "Every phone shows a few letters of a secret word. Put the phones in the right order to spell it!",
         "bgClass": "bg-gradient-to-br from-cyan-900 via-blue-900 to-indigo-900",
         "headingColor": "text-cyan-300",
         "bodyColor": "text-cyan-100",
@@ -12,8 +12,8 @@
         "icon": "mark-word-build"
       },
       {
-        "heading": "Teams!",
-        "body": "You will be split into two teams. Each phone shows part of the word.",
+        "heading": "Two Teams",
+        "body": "You're split into two teams (new teams each round). Your phone lists your teammates and shows how many pieces the word has, but not where yours goes.",
         "bgClass": "bg-gradient-to-br from-amber-900 via-orange-900 to-red-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
@@ -22,7 +22,7 @@
       },
       {
         "heading": "Arrange and Build",
-        "body": "Physically place your phones in order to spell the word. Only move your own phone!",
+        "body": "Lay your phones side by side and swap places until the word reads left to right. Only move your own phone!",
         "bgClass": "bg-gradient-to-br from-green-900 via-emerald-900 to-teal-900",
         "headingColor": "text-green-300",
         "bodyColor": "text-green-100",
@@ -31,7 +31,7 @@
       },
       {
         "heading": "Lock It In!",
-        "body": "One teammate has the Done button. Press it when your team has the word.",
+        "body": "Spelled it? One teammate has the big Done button, but anyone on the team can tap \"We got it\". The other team keeps going until they lock in or time runs out.",
         "bgClass": "bg-gradient-to-br from-violet-900 via-purple-900 to-fuchsia-900",
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-100",
@@ -39,13 +39,22 @@
         "icon": "check"
       },
       {
+        "heading": "Judge Each Other",
+        "body": "Then the word is revealed. Walk over and check the other team's phones, and tap Correct or Wrong. If you don't answer in time, their word counts.",
+        "bgClass": "bg-gradient-to-br from-sky-900 via-blue-900 to-indigo-900",
+        "headingColor": "text-sky-300",
+        "bodyColor": "text-sky-100",
+        "fontClass": "font-bold",
+        "icon": "vote"
+      },
+      {
         "heading": "Fastest Wins!",
-        "body": "The first team to correctly spell the word wins the round.",
+        "body": "The first team to lock in a correct word scores 100 points each. A correct second team still gets 50.",
         "bgClass": "bg-gradient-to-br from-rose-900 via-red-900 to-orange-900",
         "headingColor": "text-rose-300",
         "bodyColor": "text-rose-100",
         "fontClass": "font-bold",
-        "icon": "timer"
+        "icon": "trophy"
       }
     ]
   }

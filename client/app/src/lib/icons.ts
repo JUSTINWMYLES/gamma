@@ -168,6 +168,21 @@ const ICONS = defineIcons({
   "medal-2": { parts: [...medal(2)], colors: ["#e5e7eb", K.blue, K.coral], outline: "#5b6472", tile: "#b8c0cc" },
   "medal-3": { parts: [...medal(3)], colors: ["#ffab6b", K.blue, K.coral], outline: "#94400f", tile: K.tangerine },
   star: { parts: [P(star(12, 12.5, 9.5, 4.2), "f")], colors: [K.sun] },
+  revolver: {
+    parts: [
+      P("M5.6 12.6h4.3l-1.7 7.6a1.1 1.1 0 0 1-1.07.86H4.7a.9.9 0 0 1-.87-1.12z", "g"),
+      P("M4.6 8.4 6.2 6.6h7.3v6.2H5.4z", "f"),
+      P("M8.3 12.8v1.7a1.7 1.7 0 0 0 3.4 0v-1.7"),
+      R(13.3, 7.3, 7.6, 2.6, 0.8, "f"),
+      P("M19.6 7.3v-1.1", "fat"),
+      R(8.8, 5.8, 5.4, 7, 1.6, "h"),
+      P("M10.6 6.3v6M12.4 6.3v6", "dk thin"),
+      P("M5.2 6.8 3.9 5", "fat"),
+    ],
+    colors: ["#cbd5e1", "#8b5a2b", "#94a3b8"],
+    outline: INK,
+    tile: K.tangerine,
+  },
 
   // ── Instruction-slide actions ─────────────────────────────────────────────
   vote: {
@@ -177,6 +192,36 @@ const ICONS = defineIcons({
   speaker: {
     parts: [P("M4 9.5h3.5L12 5.5v13l-4.5-4H4z", "f"), P("M15.5 9.5a3.5 3.5 0 0 1 0 5M18 7a7 7 0 0 1 0 10", "k2")],
     colors: [K.lilac, K.bubblegum],
+  },
+  "speaker-off": {
+    parts: [P("M4 9.5h3.5L12 5.5v13l-4.5-4H4z", "f"), P("M15.5 9.5l5 5M20.5 9.5l-5 5", "k2 fat")],
+    colors: [K.lilac, K.coral],
+  },
+  lock: {
+    // padlock: shackle, body, keyhole
+    parts: [P("M7.5 10.5V7.8a4.5 4.5 0 0 1 9 0v2.7", "fat"), R(4.5, 10.5, 15, 11, 2.5, "f"), C(12, 15.2, 1.7, "s"), P("M12 16.2v2.4", "dk fat")],
+    colors: [K.sun],
+  },
+  // ── Audio Overlay categories ─────────────────────────────────────────────
+  villain: {
+    parts: [P("M5.6 7.8 4.6 2.6l4.6 2.9zM18.4 7.8l1-5.2-4.6 2.9z", "g"), C(12, 13, 8.5, "f"), P("M7.2 10.4l3 1.3M16.8 10.4l-3 1.3", "dk fat"), C(9.4, 13.2, 1.1, "s"), C(14.6, 13.2, 1.1, "s"), P("M7.8 16.2q4.2 3.6 8.4 0z", "w"), P("M10.2 16.9v1.2M12 17.3v1.4M13.8 16.9v1.2", "dk")],
+    colors: [K.lilac, K.coral],
+  },
+  paw: {
+    parts: [P("M12 11.5c-3.2 0-6 3.4-6 6.2 0 1.9 1.4 2.8 3 2.8 1.2 0 2-.6 3-.6s1.8.6 3 .6c1.6 0 3-.9 3-2.8 0-2.8-2.8-6.2-6-6.2z", "f"), C(5.2, 10.4, 2, "g"), C(9, 6.2, 2.1, "g"), C(15, 6.2, 2.1, "g"), C(18.8, 10.4, 2, "g")],
+    colors: [K.tangerine, K.peach],
+  },
+  car: {
+    parts: [P("M1.5 9.5h3M1 13h2.5", "k2"), P("M5 16.5v-3.2l2.3-4.1a2 2 0 0 1 1.8-1.2h5.5a2 2 0 0 1 1.6.8l2.6 3.4 2.2.6a1.5 1.5 0 0 1 1.1 1.4v2.3z", "f"), P("M9.2 11.6l1.3-2.5h3.5l1.9 2.5z", "w"), C(8.6, 17, 2.2, "s"), C(17.4, 17, 2.2, "s"), C(8.6, 17, 0.8, "w"), C(17.4, 17, 0.8, "w")],
+    colors: [K.coral, K.sky],
+  },
+  megaphone: {
+    parts: [P("M3.5 10h3l8.5-4.5v13L6.5 14h-3z", "f"), R(5.4, 14, 2.6, 4.5, 1, "g"), P("M18 9a4 4 0 0 1 0 6M20.5 6.8a7.2 7.2 0 0 1 0 10.4", "k2")],
+    colors: [K.sun, K.coral],
+  },
+  "ear-off": {
+    parts: [P("M7 9.5a5 5 0 0 1 10 0c0 3-2.6 3.8-3.2 6.2-.4 1.8-1.5 3.3-3.4 3.3-1.6 0-2.7-1-3-2.3", "f"), P("M10 10a2 2 0 0 1 4 .2c0 1.3-1.3 1.6-1.6 2.6", "dk"), P("M4 4l16 16", "k2 fat")],
+    colors: [K.peach, K.coral],
   },
   swap: {
     parts: [P("M4 8.5h14M14.5 5 18 8.5 14.5 12", "k fat"), P("M20 15.5H6M9.5 12 6 15.5 9.5 19", "k2 fat")],
@@ -252,6 +297,71 @@ const ICONS = defineIcons({
     colors: [K.sky],
   },
   bolt: { parts: [P("M13.5 2.5 4.5 13.5H11l-1 8 9-11.5h-6.5z", "f")], colors: [K.sun] },
+  bandage: {
+    // an adhesive plaster at 45° with a dotted pad (Medical Story: complaint)
+    parts: [
+      P("M2.88 16.88 16.88 2.88a3 3 0 0 1 4.24 4.24L7.12 21.12a3 3 0 0 1-4.24-4.24z", "f"),
+      P("M11.72 8.04 15.96 12.28 12.28 15.96 8.04 11.72z", "g"),
+      C(10.9, 12, 0.6, "s"), C(12, 10.9, 0.6, "s"), C(13.1, 12, 0.6, "s"), C(12, 13.1, 0.6, "s"),
+    ],
+    colors: [K.peach, K.cream],
+    tile: K.coral,
+  },
+  thermometer: {
+    // a clinical thermometer with a red bulb (Medical Story: patient)
+    parts: [
+      P("M9.5 13.8V4.5a2.5 2.5 0 0 1 5 0v9.3a4 4 0 1 1-5 0z", "w"),
+      C(12, 16.9, 2.5, "f s0"),
+      P("M12 15V7.5", "k fat"),
+      P("M16.8 6.5h2M16.8 9.5h2M16.8 12.5h2"),
+    ],
+    colors: [K.coral],
+    outline: INK,
+    tile: K.coral,
+  },
+  "nurse-cap": {
+    // a nurse's cap with a red cross (Medical Story: nurse)
+    parts: [
+      P("M3.5 15.5 5 7.5C8.5 5.8 15.5 5.8 19 7.5l1.5 8C15 13.8 9 13.8 3.5 15.5z", "w"),
+      P("M3.5 15.5c5.5-1.7 11.5-1.7 17 0l-.6 3c-5.2-1.4-10.6-1.4-15.8 0z", "g"),
+      P("M11.1 7.5h1.8v1.8h1.8v1.8h-1.8v1.8h-1.8v-1.8H9.3V9.3h1.8z", "f s0"),
+    ],
+    colors: [K.coral, K.bubblegum],
+    outline: INK,
+    tile: K.bubblegum,
+  },
+  scalpel: {
+    // a scalpel: teal handle, steel blade (Medical Story: procedure)
+    parts: [
+      P("M2.87 18.87 9.87 11.87 12.13 14.13 5.13 21.13a1.6 1.6 0 0 1-2.26-2.26z", "f"),
+      P("M9.9 11.9 20.6 3.4c.2 3.4-1.8 7-5.8 9.2L12.1 14.1z", "w"),
+      P("M5.3 18.7l2.6-2.6", "x"),
+    ],
+    colors: [K.teal],
+    tile: K.teal,
+  },
+  flask: {
+    // a lab flask with bubbling liquid (Medical Story: diagnosis tests)
+    parts: [
+      P("M9.5 3.5v6L4.3 18.6A2 2 0 0 0 6 21.5h12a2 2 0 0 0 1.7-2.9L14.5 9.5v-6", "w"),
+      P("M6.64 14.5h10.71l2.35 4.1a2 2 0 0 1-1.7 2.9H6a2 2 0 0 1-1.7-2.9z", "f"),
+      P("M8.5 3.5h7"),
+      C(10.5, 17.6, 0.9, "w s0"), C(13.6, 18.7, 0.6, "w s0"),
+    ],
+    colors: [K.lime],
+    outline: INK,
+    tile: K.lime,
+  },
+  seller: {
+    // the marketplace seller: a shopkeeper bust in a cap (plain face, like team)
+    parts: [
+      P("M4 21.5a8 8 0 0 1 16 0z", "f"),
+      C(12, 10.6, 4.4, "h"),
+      P("M7.5 9.4a4.5 4.5 0 0 1 9 0z", "g"),
+      P("M7.2 9.4h11.6", "dk fat"),
+    ],
+    colors: [K.teal, K.sun, K.peach],
+  },
   team: {
     parts: [P("M12.5 20a4.5 4.5 0 0 1 9 0z", "g"), C(17, 9, 2.6, "h"), P("M3 20.5a6 6 0 0 1 12 0z", "f"), C(9, 8, 3.2, "h")],
     colors: [K.blue, K.bubblegum, K.peach],

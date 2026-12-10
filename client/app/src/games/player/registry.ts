@@ -38,6 +38,7 @@ const REGISTRY: Record<string, GameLoader> = {
   "registry-10-grid-tap-colors":       () => import("./GridTapColors.svelte").then((m) => m.default),
   "registry-27-word-build":            () => import("./WordBuild.svelte").then((m) => m.default),
   "registry-11-tier-ranking":          () => import("./TierRanking.svelte").then((m) => m.default),
+  "registry-14-dont-get-caught":       () => import("./DontGetCaught.svelte").then((m) => m.default),
   "registry-43-medical-story":         () => import("./MedicalStory.svelte").then((m) => m.default),
   "registry-28-wanted-ad":             () => import("./WantedAd.svelte").then((m) => m.default),
   "registry-44-western-standoff":      () => import("./WesternStandoff.svelte").then((m) => m.default),

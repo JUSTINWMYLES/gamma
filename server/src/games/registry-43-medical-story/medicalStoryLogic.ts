@@ -5,6 +5,8 @@
  * Separated from the game class for testability.
  */
 
+import { seededRng } from "../../utils/rng";
+
 // ── Roles ─────────────────────────────────────────────────────────────────────
 
 export type Role = "patient" | "doctor" | "nurse" | "bystander";
@@ -93,29 +95,58 @@ export interface Submission {
 
 // ── Timing constants ──────────────────────────────────────────────────────────
 
-/** Duration for the role-voting phase (seconds). */
+/** Duration for the role-voting phase (seconds); it ends early once everyone has voted. */
 export const ROLE_VOTE_DURATION_SECS = 30;
 
-/** Duration for each submission phase (seconds). */
+/**
+ * Default submission window (seconds), also the game's
+ * `static defaultTimeLimitSecs`: the host's lobby "Time limit" sets it,
+ * clamped to MIN/MAX_SUBMISSION_SECS (`submissionSecsFor`).
+ */
 export const SUBMISSION_DURATION_SECS = 45;
+export const MIN_SUBMISSION_SECS = 20;
+export const MAX_SUBMISSION_SECS = 90;
 
-/** Duration for the phase preview before the countdown starts (seconds). */
-export const PHASE_PREVIEW_SECS = 10;
+/** The ambulance intro before the role vote (ms). */
+export const INTRO_MS = 3_000;
 
-/** Duration for each voting phase (seconds). */
-export const VOTING_DURATION_SECS = 30;
+/** How long the assigned roles stay up (ms). */
+export const ROLES_REVEAL_MS = 5_000;
 
-/** Duration to hold on the "results are in" interstitial (ms). */
-export const RESULTS_PENDING_MS = 5_000;
+/** The phase preview: the prompt and the story so far, before typing opens (seconds). */
+export const PHASE_PREVIEW_SECS = 5;
+
+/** Default voting window (seconds): `votingSecsFor(SUBMISSION_DURATION_SECS)`. */
+export const VOTING_DURATION_SECS = 25;
+
+/** The drumroll before each phase's winner is revealed (ms). */
+export const RESULTS_PENDING_MS = 3_000;
 
 /** Duration to display the revealed winner before advancing (ms). */
-export const RESULTS_DISPLAY_MS = 10_000;
+export const RESULTS_DISPLAY_MS = 7_000;
 
-/** Reveal cadence for each recap item (ms). */
-export const RECAP_STEP_MS = 5_000;
+/** Reveal cadence for each line of the recap story (ms). */
+export const RECAP_STEP_MS = 2_000;
 
-/** Duration to display round recap (ms). */
-export const RECAP_DISPLAY_MS = RECAP_STEP_MS * PHASES.length;
+/** Duration to display the round recap: four lines, then time to read them (ms). */
+export const RECAP_DISPLAY_MS = 12_000;
+
+/** How long "Round skipped" stays up before the round ends (ms). */
+export const ROUND_SKIPPED_HOLD_MS = 4_000;
+
+/**
+ * The submission window for a lobby time limit: clamped to 20–90 s, and the
+ * default (45 s) for anything that isn't a finite number.
+ */
+export function submissionSecsFor(timeLimitSecs: unknown): number {
+  if (typeof timeLimitSecs !== "number" || !Number.isFinite(timeLimitSecs)) return SUBMISSION_DURATION_SECS;
+  return Math.min(MAX_SUBMISSION_SECS, Math.max(MIN_SUBMISSION_SECS, Math.round(timeLimitSecs)));
+}
+
+/** The voting window: about half the submission window, to the nearest 5 s, at least 20 s. */
+export function votingSecsFor(submissionSecs: number): number {
+  return Math.max(20, 5 * Math.round(submissionSecs / 10));
+}
 
 /** Maximum length of a submission text. */
 export const MAX_SUBMISSION_LENGTH = 60;
@@ -138,20 +169,20 @@ export const PHASE_RUNNER_UP_POINTS = 25;
  * Tally role votes and assign roles.
  *
  * Each player votes for who should be patient, doctor, and nurse.
- * The player with the most votes for each role gets it. In case of a tie,
- * the first player alphabetically (by ID) wins. Roles are assigned in order:
+ * The player with the most votes for each role gets it. Ties (and roles
+ * nobody voted for) are broken with `rng` — the game passes a seeded one. Roles are assigned in order:
  * patient first, then doctor (excluding patient), then nurse (excluding both).
  * Remaining players become bystanders.
  *
  * @param votes     Map of voterId → { patient: playerId, doctor: playerId, nurse: playerId }
  * @param playerIds All active player session IDs
- * @param rng       Optional random function for tie-breaking
+ * @param rng       Random function for tie-breaking (seeded; never Math.random)
  * @returns         Map of playerId → Role
  */
 export function tallyRoleVotes(
   votes: Map<string, { patient: string; doctor: string; nurse: string }>,
   playerIds: string[],
-  rng: () => number = Math.random,
+  rng: () => number = seededRng(1),
 ): Map<string, Role> {
   const roles = new Map<string, Role>();
 
@@ -236,12 +267,12 @@ function pickWinner(
  * Assign roles randomly when not enough votes or players skip voting.
  *
  * @param playerIds  Active player IDs
- * @param rng        Optional random function for testability
+ * @param rng        Random function (seeded; never Math.random)
  * @returns          Map of playerId → Role
  */
 export function assignRolesRandomly(
   playerIds: string[],
-  rng: () => number = Math.random,
+  rng: () => number = seededRng(1),
 ): Map<string, Role> {
   const roles = new Map<string, Role>();
   const shuffled = fisherYatesShuffle([...playerIds], rng);
@@ -374,7 +405,8 @@ export function getPhaseVoteWeight(role: Role | undefined, phase: Phase): number
  *
  * @param submissions   All submissions for the phase
  * @param votes         Map of voterId → submissionPlayerId (the submission they voted for)
- * @returns             Submissions sorted by vote count (descending), with ties broken randomly
+ * @returns             Submissions sorted by vote count (descending); ties keep
+ *                      the order given (the game passes a seeded shuffle)
  */
 export function tallySubmissionVotes(
   submissions: Submission[],
@@ -414,8 +446,8 @@ export function tallySubmissionVotes(
  * Compute points for a phase based on vote results.
  *
  * Winner gets PHASE_WIN_POINTS. If 4+ players, runner-up gets PHASE_RUNNER_UP_POINTS.
- * In case of a tie for first, all tied players share the win points; in case of
- * a tie for runner-up, all tied runners-up share the runner-up points.
+ * Every entry tied for first gets the full win points, and every entry tied
+ * for second the full runner-up points (nobody splits).
  *
  * @param voteResults  Sorted results from tallySubmissionVotes (descending)
  * @param playerCount  Number of active players
@@ -435,7 +467,7 @@ export function computePhasePoints(
   // award no win points, otherwise every submitter gains PHASE_WIN_POINTS.
   if (maxVotes <= 0) return points;
 
-  // All tied winners share the win points
+  // Every tied winner gets the full win points (nobody splits).
   const winners = voteResults.filter((r) => r.voteCount === maxVotes);
   for (const winner of winners) {
     points.set(winner.playerId, PHASE_WIN_POINTS);

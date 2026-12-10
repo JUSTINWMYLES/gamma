@@ -2,206 +2,257 @@
   /**
    * Paint Match — Player phone component.
    *
-   * Shows five paint bucket sliders (red, yellow, blue, white, black),
-   * a live colour preview, and a submit button.
+   * Five paint sliders (red, yellow, blue, white, black), a live "paint pot"
+   * preview that drops paint in and squashes as you mix, and a Submit button.
+   * The mixing maths is shared with the server (games/shared/paintMix.ts), so
+   * the pot shows exactly the colour that is scored. When no TV is connected
+   * the target is shown here too, so a dropped display doesn't stop the round.
    *
    * Listens for:
-   *   "color_target"     — { targetRGB: [r,g,b] }
-   *   "submit_confirmed" — { mixRGB: [r,g,b], distance, score }
-   *   "submit_count"     — { submitted, total }
-   *   "round_results"    — { rankings: [...] }
+   *   "color_target"     — { roundId, targetRGB: [r,g,b], endsInMs }
+   *   "submit_confirmed" — { mixRGB: [r,g,b], distance, score, noPaint? }
+   *   "submit_count"     — { submitted, total, submittedIds, playerIds }
+   *   "round_results"    — { roundId, targetRGB, rankings: [...] }
    *   "color_mix_sync"   — { mix, submitted, mixRGB } (round-state resync)
    *
    * Sends:
-   *   game_input { action: "mix_update",  mix: { red, yellow, blue, white, black } }
-   *   game_input { action: "mix_submit",  mix: { red, yellow, blue, white, black } }
+   *   game_input { action: "mix_update", mix } — only when the mix changed
+   *   game_input { action: "mix_submit", mix }
    */
   import { onMount, onDestroy } from "svelte";
+  import { tweened } from "svelte/motion";
+  import { cubicOut } from "svelte/easing";
   import type { Room } from "colyseus.js";
   import type { RoomState, PlayerState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
   import { requestRoundState } from "../roundStateSync";
+  import Icon from "../../components/Icon.svelte";
+  import IconTile from "../../components/IconTile.svelte";
+  import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import Confetti from "../../components/Confetti.svelte";
+  import { impactHaptic, selectionHaptic, successHaptic, vibrate, warningHaptic } from "../../lib/haptics";
+  import { isNativeApp } from "../../lib/native";
+  import { BUCKETS, EMPTY_MIX, isEmptyMix, matchPercent, mixToRGB, rgbCss } from "../shared/paintMix";
+  import type { BucketKey, PaintMix, RGB } from "../shared/paintMix";
 
   export let room: Room;
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
   /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
-   * every room.onMessage handler (the player side leaked all 4). */
+   * every room.onMessage handler. */
   interface Unsubscribe {
     (): void;
   }
   let unsubs: Unsubscribe[] = [];
 
-  // ── Paint bucket amounts (0–1) ─────────────────────────────────
-  let red = 0;
-  let yellow = 0;
-  let blue = 0;
-  let white = 0;
-  let black = 0;
-
-  // ── State ──────────────────────────────────────────────────────
-  let targetRGB: [number, number, number] | null = null;
-  let previewColor = "rgb(255,255,255)";
-  let submitted = false;
-  let submittedColor = "";
-  let submitCount = 0;
-  let totalPlayers = 0;
-  let showResults = false;
-  let myRank = 0;
-  let rankings: Array<{
+  interface Ranking {
     playerId: string;
-    mixRGB: [number, number, number];
+    mixRGB: RGB;
     distance: number;
     score: number;
     rank: number;
     noPaint?: boolean;
-  }> = [];
-  let myResult: (typeof rankings)[number] | undefined;
+  }
 
-  // ── Timer ──────────────────────────────────────────────────────
+  // ── Mix + round state ─────────────────────────────────────────
+  let mix: PaintMix = { ...EMPTY_MIX };
+  let targetRGB: RGB | null = null;
+  let submitted = false;
+  let submittedRGB: RGB | null = null;
+  let submitCount = 0;
+  let totalPlayers = 0;
+  let showResults = false;
+  let rankings: Ranking[] = [];
+
+  $: previewRGB = mixToRGB(mix);
+  $: mixIsEmpty = isEmptyMix(mix);
+  /** P5: the target lives on the TV; show it here whenever no TV is connected. */
+  $: tvMissing = !state.viewScreenConnected;
+
+  // ── Timer (P12: counts down on this device's clock) ──────────
+  /** Local epoch ms when mixing ends (from the server's relative endsInMs). */
+  let deadline = 0;
   let timeLeft = 0;
-  let timerInterval: ReturnType<typeof setInterval>;
+  let warned = false;
+  let timerInterval: ReturnType<typeof setInterval> | null = null;
 
-  // ── Throttled mix update ───────────────────────────────────────
-  let updateInterval: ReturnType<typeof setInterval> | null = null;
-
-  /**
-   * Bilinear interpolation over one RYB cube channel, normalized by the
-   * chromatic shares rn/yn/bn. Lives at top level so it isn't declared
-   * inside a block (svelte/no-inner-declarations).
-   */
-  function interp(c: number[], rn: number, yn: number, bn: number): number {
-    const c00 = c[0]*(1-rn) + c[1]*rn;
-    const c01 = c[4]*(1-rn) + c[5]*rn;
-    const c10 = c[2]*(1-rn) + c[3]*rn;
-    const c11 = c[6]*(1-rn) + c[7]*rn;
-    const c0 = c00*(1-yn) + c10*yn;
-    const c1 = c01*(1-yn) + c11*yn;
-    return c0*(1-bn) + c1*bn;
-  }
-
-  /**
-   * Simplified subtractive RYB→RGB mixing for the client-side preview.
-   * This mirrors the server's mixToRGB but is inlined here to avoid
-   * importing server code into the client bundle.
-   */
-  function localMixToRGB(r: number, y: number, b: number, w: number, k: number): string {
-    const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
-    const lerp = (a: number, b: number, t: number) => a + (b - a) * clamp01(t);
-    r = clamp01(r); y = clamp01(y); b = clamp01(b); w = clamp01(w); k = clamp01(k);
-
-    const chromatic = r + y + b;
-    const total = chromatic + w + k;
-    if (total === 0) return "rgb(255,255,255)";
-
-    let baseR: number, baseG: number, baseB: number;
-
-    if (chromatic === 0) {
-      baseR = 255; baseG = 255; baseB = 255;
+  function refreshTimer() {
+    if (deadline > 0) {
+      timeLeft = Math.max(0, (deadline - Date.now()) / 1000);
     } else {
-      const rn = r / chromatic;
-      const yn = y / chromatic;
-      const bn = b / chromatic;
-
-      // RYB cube corners for each RGB output channel. C8: the green corner
-      // (index 6 = R0Y1B1) is 200 to match the server's RYB_CUBE_G — the
-      // client preview previously used 128, diverging from the authoritative
-      // server mix the player is scored against.
-      const cubeR = [255, 255, 255, 255,   0, 128,   0, 0];
-      const cubeG = [255,   0, 255, 128,   0,   0, 200, 0];
-      const cubeB = [255,   0,   0,   0, 255, 128,   0, 0];
-
-      const hueR = interp(cubeR, rn, yn, bn);
-      const hueG = interp(cubeG, rn, yn, bn);
-      const hueB = interp(cubeB, rn, yn, bn);
-      const pigmentStrength = clamp01(chromatic);
-
-      baseR = lerp(255, hueR, pigmentStrength);
-      baseG = lerp(255, hueG, pigmentStrength);
-      baseB = lerp(255, hueB, pigmentStrength);
+      const elapsed = (Date.now() - state.phaseStartedAt) / 1000;
+      timeLeft = Math.max(0, state.roundDurationSecs - elapsed);
     }
-
-    const whiteWeight = chromatic + w > 0 ? w / (chromatic + w) : 0;
-    const withWhiteR = lerp(baseR, 255, whiteWeight);
-    const withWhiteG = lerp(baseG, 255, whiteWeight);
-    const withWhiteB = lerp(baseB, 255, whiteWeight);
-
-    const blackWeight = total > 0 ? k / total : 0;
-    const fr = Math.round(Math.max(0, Math.min(255, lerp(withWhiteR, 0, blackWeight))));
-    const fg = Math.round(Math.max(0, Math.min(255, lerp(withWhiteG, 0, blackWeight))));
-    const fb = Math.round(Math.max(0, Math.min(255, lerp(withWhiteB, 0, blackWeight))));
-
-    return `rgb(${fr},${fg},${fb})`;
+    if (!warned && !submitted && !showResults && targetRGB && timeLeft > 0 && timeLeft <= 10) {
+      warned = true;
+      warningHaptic();
+    }
   }
 
-  function updatePreview() {
-    previewColor = localMixToRGB(red, yellow, blue, white, black);
+  // ── P10: send the mix only when it changed ───────────────────
+  let updateInterval: ReturnType<typeof setInterval> | null = null;
+  let lastSentKey = "";
+  const mixKey = (m: PaintMix) => `${m.red},${m.yellow},${m.blue},${m.white},${m.black}`;
+
+  function flushMixUpdate() {
+    if (submitted || showResults || !targetRGB) return;
+    const key = mixKey(mix);
+    if (key === lastSentKey) return;
+    lastSentKey = key;
+    room.send("game_input", { action: "mix_update", mix: { ...mix } });
   }
 
-  $: red, yellow, blue, white, black, updatePreview();
+  // ── Tactile mixing: drops, squash, haptics ───────────────────
+  let reducedMotion = false;
+  let potEl: HTMLDivElement | null = null;
+  let lastSquashAt = 0;
+  let lastNotchAt = 0;
+  const lastDropAt: Record<BucketKey, number> = { red: 0, yellow: 0, blue: 0, white: 0, black: 0 };
+  let drops: Array<{ id: number; color: string; x: number }> = [];
+  let dropSeq = 0;
+  const dropTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  function squash() {
+    const now = Date.now();
+    if (reducedMotion || !potEl || now - lastSquashAt < 160 || typeof potEl.animate !== "function") return;
+    lastSquashAt = now;
+    potEl.animate(
+      [
+        { transform: "scale(1, 1)" },
+        { transform: "scale(1.025, 0.94)" },
+        { transform: "scale(0.99, 1.02)" },
+        { transform: "scale(1, 1)" },
+      ],
+      { duration: 220, easing: "ease-out" },
+    );
+  }
+
+  function notchTick() {
+    const now = Date.now();
+    if (now - lastNotchAt < 70) return;
+    lastNotchAt = now;
+    // selectionHaptic is native-only; Android browsers get a tiny buzz instead.
+    if (isNativeApp) selectionHaptic();
+    else void vibrate(8);
+  }
+
+  function dropPaint(key: BucketKey, index: number) {
+    const now = Date.now();
+    if (reducedMotion || now - lastDropAt[key] < 150) return;
+    lastDropAt[key] = now;
+    const bucket = BUCKETS[index];
+    const id = ++dropSeq;
+    drops = [...drops, { id, color: rgbCss(bucket.rgb), x: 16 + index * 17 }];
+    const t = setTimeout(() => {
+      dropTimers.delete(t);
+      drops = drops.filter((d) => d.id !== id);
+    }, 700);
+    dropTimers.add(t);
+  }
+
+  function onSlide(key: BucketKey, index: number, raw: number) {
+    if (submitted || showResults || !Number.isFinite(raw)) return;
+    const next = Math.max(0, Math.min(100, Math.round(raw))) / 100;
+    const prev = mix[key];
+    if (next === prev) return;
+    mix = { ...mix, [key]: next };
+    if (Math.floor(prev * 10) !== Math.floor(next * 10)) notchTick();
+    if (next > prev) dropPaint(key, index);
+    squash();
+  }
+
+  function clearMix() {
+    if (submitted || mixIsEmpty) return;
+    mix = { ...EMPTY_MIX };
+    impactHaptic("light");
+    squash();
+  }
 
   function handleSubmit() {
-    if (submitted) return;
+    if (submitted || !targetRGB) return;
     submitted = true;
-    room.send("game_input", {
-      action: "mix_submit",
-      mix: { red, yellow, blue, white, black },
-    });
+    submittedRGB = previewRGB;
+    room.send("game_input", { action: "mix_submit", mix: { ...mix } });
+  }
+
+  // ── Results ──────────────────────────────────────────────────
+  $: myResult = rankings.find((r) => r.playerId === me?.id);
+  $: myRank = myResult?.rank ?? 0;
+  $: myPct = myResult ? matchPercent(myResult.score) : 0;
+  $: podium = rankings.slice(0, 3);
+  $: showMeBelowPodium = !!myResult && !podium.some((r) => r.playerId === myResult?.playerId);
+  $: resultMixRGB = myResult?.mixRGB ?? submittedRGB ?? previewRGB;
+
+  const shownPct = tweened(0, { duration: 900, delay: 450, easing: cubicOut });
+
+  function rankIcon(rank: number): "medal-1" | "medal-2" | "medal-3" | null {
+    if (rank === 1) return "medal-1";
+    if (rank === 2) return "medal-2";
+    if (rank === 3) return "medal-3";
+    return null;
+  }
+
+  function playerName(id: string): string {
+    return state.players.get(id)?.name ?? "Player";
   }
 
   onMount(() => {
+    reducedMotion =
+      typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
     // M21 (theme #1): a refresh mid-round missed the one-shot `color_target`;
     // ask the server to re-send the target + our current mix.
     requestRoundState(room);
 
-    // Timer
-    timerInterval = setInterval(() => {
-      const elapsed = (Date.now() - state.phaseStartedAt) / 1000;
-      timeLeft = Math.max(0, state.roundDurationSecs - elapsed);
-    }, 200);
+    timerInterval = setInterval(refreshTimer, 200);
+    updateInterval = setInterval(flushMixUpdate, 100);
 
-    // Throttled mix updates at ~10 Hz
-    updateInterval = setInterval(() => {
-      if (!submitted && targetRGB) {
-        room.send("game_input", {
-          action: "mix_update",
-          mix: { red, yellow, blue, white, black },
-        });
-      }
-    }, 100);
-
-    // Listen for server messages
-    unsubs.push(room.onMessage("color_target", (msg: { targetRGB: [number, number, number] }) => {
+    unsubs.push(room.onMessage("color_target", (msg: { targetRGB: RGB; endsInMs?: number }) => {
+      const sameRound = !!targetRGB && !showResults && targetRGB.join(",") === msg.targetRGB.join(",");
       targetRGB = msg.targetRGB;
+      if (typeof msg.endsInMs === "number" && Number.isFinite(msg.endsInMs)) {
+        deadline = Date.now() + Math.max(0, msg.endsInMs);
+      }
+      refreshTimer();
+      // A resync of the round we are already mixing keeps the sliders as they
+      // are (color_mix_sync restores them); a new round starts on a clean canvas.
+      if (sameRound) return;
       submitted = false;
+      submittedRGB = null;
       showResults = false;
-      red = 0; yellow = 0; blue = 0; white = 0; black = 0;
+      warned = false;
+      mix = { ...EMPTY_MIX };
+      lastSentKey = mixKey(EMPTY_MIX);
       rankings = [];
-      submittedColor = "";
+      shownPct.set(0, { duration: 0 });
     }));
 
     // M21 / G40-1: restore the reconnecting player's mix AND whether it was
-    // already locked in (sent with the round-state sync), so a refresh
-    // neither wipes their work nor lets them "submit" again.
+    // already locked in, so a refresh neither wipes their work nor lets them
+    // "submit" again.
     unsubs.push(room.onMessage("color_mix_sync", (msg: {
-      mix: { red: number; yellow: number; blue: number; white: number; black: number };
+      mix: PaintMix;
       submitted?: boolean;
-      mixRGB?: [number, number, number] | null;
+      mixRGB?: RGB | null;
     }) => {
-      red = msg.mix.red;
-      yellow = msg.mix.yellow;
-      blue = msg.mix.blue;
-      white = msg.mix.white;
-      black = msg.mix.black;
+      mix = {
+        red: msg.mix.red,
+        yellow: msg.mix.yellow,
+        blue: msg.mix.blue,
+        white: msg.mix.white,
+        black: msg.mix.black,
+      };
+      lastSentKey = mixKey(mix);
       if (msg.submitted) {
         submitted = true;
-        if (msg.mixRGB) submittedColor = `rgb(${msg.mixRGB[0]},${msg.mixRGB[1]},${msg.mixRGB[2]})`;
+        if (msg.mixRGB) submittedRGB = msg.mixRGB;
       }
     }));
 
-    unsubs.push(room.onMessage("submit_confirmed", (msg: { mixRGB: [number, number, number] }) => {
-      submittedColor = `rgb(${msg.mixRGB[0]},${msg.mixRGB[1]},${msg.mixRGB[2]})`;
+    unsubs.push(room.onMessage("submit_confirmed", (msg: { mixRGB: RGB }) => {
+      submittedRGB = msg.mixRGB;
+      successHaptic();
     }));
 
     unsubs.push(room.onMessage("submit_count", (msg: { submitted: number; total: number }) => {
@@ -209,178 +260,210 @@
       totalPlayers = msg.total;
     }));
 
-    unsubs.push(room.onMessage("round_results", (msg: { rankings: typeof rankings; targetRGB?: [number, number, number] }) => {
+    unsubs.push(room.onMessage("round_results", (msg: { rankings: Ranking[]; targetRGB?: RGB }) => {
+      const firstShow = !showResults;
       rankings = msg.rankings;
       if (msg.targetRGB) targetRGB = msg.targetRGB;
       showResults = true;
-      const result = rankings.find((r) => r.playerId === me?.id);
-      myRank = result?.rank ?? 0;
+      const mine = rankings.find((r) => r.playerId === me?.id);
+      const pct = mine ? matchPercent(mine.score) : 0;
+      shownPct.set(pct, reducedMotion || !firstShow ? { duration: 0, delay: 0 } : undefined);
+      if (firstShow && mine) {
+        if (mine.rank === 1) successHaptic();
+        else impactHaptic("light");
+      }
     }));
-
-    return () => {
-      clearInterval(timerInterval);
-      if (updateInterval) clearInterval(updateInterval);
-    };
   });
 
   onDestroy(() => {
-    clearInterval(timerInterval);
+    if (timerInterval) clearInterval(timerInterval);
     if (updateInterval) clearInterval(updateInterval);
+    for (const t of dropTimers) clearTimeout(t);
+    dropTimers.clear();
     // C9: deregister every room.onMessage handler so stale closures don't run
     // against destroyed state across playlist games / phase remounts.
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
-
-  $: myResult = rankings.find((r) => r.playerId === me?.id);
-
-  // Bucket definitions for rendering
-  const buckets = [
-    { key: "red",    label: "Red",    color: "#ef4444", trackColor: "#7f1d1d" },
-    { key: "yellow", label: "Yellow", color: "#eab308", trackColor: "#713f12" },
-    { key: "blue",   label: "Blue",   color: "#3b82f6", trackColor: "#1e3a5f" },
-    { key: "white",  label: "White",  color: "#f5f5f5", trackColor: "#525252" },
-    { key: "black",  label: "Black",  color: "#1f2937", trackColor: "#0f172a" },
-  ];
-
-  function getBucketValue(key: string): number {
-    switch (key) {
-      case "red": return red;
-      case "yellow": return yellow;
-      case "blue": return blue;
-      case "white": return white;
-      case "black": return black;
-      default: return 0;
-    }
-  }
-
-  function setBucketValue(key: string, value: number) {
-    switch (key) {
-      case "red": red = value; break;
-      case "yellow": yellow = value; break;
-      case "blue": blue = value; break;
-      case "white": white = value; break;
-      case "black": black = value; break;
-    }
-  }
 </script>
 
-<div class="flex-1 flex flex-col bg-app-base select-none" style="--game-accent: #f472b6; --game-accent-strong: #ec4899;" data-testid="paint-match-player">
-  <!-- Top bar: timer + submit count -->
-  <div class="px-4 py-2 bg-app-surface flex items-center justify-between">
-      <div class="flex items-center gap-2">
-      <span class="text-xs text-app-muted uppercase tracking-wider">{getRoundProgressLabel(state)}</span>
-    </div>
-    <div class="flex items-center gap-3">
-      <span class="text-xs text-app-muted">{submitCount}/{totalPlayers} submitted</span>
-      <span
-        class="text-xl font-mono font-black {timeLeft < 10 ? 'text-red-400' : 'text-app-primary'}"
-        data-testid="timer"
-      >{Math.ceil(timeLeft)}</span>
-    </div>
+<div class="pm-root flex-1 flex flex-col min-h-0 bg-app-base select-none" style="--game-accent: #f472b6; --game-accent-strong: #ec4899;" data-testid="paint-match-player">
+  <!-- Top bar: round, lock-in count, timer -->
+  <div class="px-4 py-2 min-h-[3rem] bg-app-surface flex items-center justify-between gap-3">
+    <span class="text-xs text-app-muted uppercase tracking-wider">{getRoundProgressLabel(state)}</span>
+    {#if !showResults && targetRGB}
+      <div class="flex items-center gap-3">
+        <span class="text-xs text-app-muted" data-testid="pm-submit-count">{submitCount}/{totalPlayers} locked in</span>
+        {#if submitted}
+          <span class="chip chip-success" data-testid="pm-locked-chip"><Icon name="check" size="1rem" /> Locked in</span>
+        {:else}
+          <span
+            class="text-xl font-mono font-black tabular-nums {timeLeft < 10 ? 'text-red-400' : 'text-app-primary'}"
+            data-testid="timer"
+          >{Math.ceil(timeLeft)}</span>
+        {/if}
+      </div>
+    {/if}
   </div>
 
   {#if showResults}
-    <!-- ── Results view ─────────────────────────────────────────── -->
-    <div class="flex-1 flex flex-col items-center justify-center gap-4 p-4">
-      <p class="text-lg font-bold text-app-primary">
-        {#if myRank === 1}
-          You got the closest match!
-        {:else if myRank <= 3}
-          Nice try! #{myRank}
+    <!-- ── Results: the target and your mix slide together ───────── -->
+    {#if myRank === 1 && !myResult?.noPaint}
+      <Confetti count={30} />
+    {/if}
+    <div class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col items-center gap-4 px-4 py-5" data-testid="pm-results">
+      <div class="flex items-center gap-2 animate-rise-in" data-testid="pm-result-headline">
+        {#if myResult?.noPaint}
+          <p class="text-lg font-bold text-app-primary">Blank canvas — no paint, no points</p>
+        {:else if myRank === 1}
+          <Icon name="crown" size="2.2rem" />
+          <p class="display-title pm-headline">Closest <span class="pop">match!</span></p>
+        {:else if myRank === 2 || myRank === 3}
+          <Icon name={myRank === 2 ? "medal-2" : "medal-3"} size="2rem" />
+          <p class="display-title pm-headline">{myRank === 2 ? "2nd" : "3rd"} closest</p>
+        {:else if myRank > 0}
+          <p class="display-title pm-headline">You placed #{myRank}</p>
         {:else}
-          You placed #{myRank}
+          <p class="text-lg font-bold text-app-primary">Round over</p>
         {/if}
-      </p>
+      </div>
 
-      <div class="flex gap-4 items-center">
-        <div class="text-center">
-          <p class="text-xs text-app-muted mb-1">Target</p>
-          <div
-            class="w-16 h-16 rounded-lg border-2 border-app"
-            style="background:rgb({targetRGB?.[0] ?? 0},{targetRGB?.[1] ?? 0},{targetRGB?.[2] ?? 0})"
-          ></div>
+      <div class="venn" data-testid="pm-venn" aria-hidden="true">
+        <div class="venn-disc venn-target" style="background:{rgbCss(targetRGB)}">
+          <span class="venn-label">Target</span>
         </div>
-        <div class="text-2xl text-app-faint">vs</div>
-        <div class="text-center">
-          <p class="text-xs text-app-muted mb-1">Your mix</p>
-          <div
-            class="w-16 h-16 rounded-lg border-2 border-app"
-            style="background:{submittedColor || previewColor}"
-          ></div>
+        <div class="venn-disc venn-mix" style="background:{rgbCss(resultMixRGB)}">
+          <span class="venn-label">You</span>
         </div>
       </div>
 
-      {#if myResult}
-        <div class="text-center">
-          <p class="text-3xl font-black text-amber-400">+{myResult.score}</p>
-          {#if myResult.noPaint}
-            <p class="text-xs text-app-muted">No paint added — a blank canvas scores nothing</p>
-          {:else}
-            <p class="text-xs text-app-muted">Distance: {Math.round(myResult.distance * 10) / 10}</p>
+      <div class="flex flex-col items-center" data-testid="pm-match-percent" aria-label="{myPct}% match">
+        <p class="pm-pct"><span class="pop">{Math.round($shownPct)}%</span></p>
+        <p class="text-sm font-bold uppercase tracking-[0.2em] text-app-muted -mt-1">match</p>
+        {#if myResult}
+          <span class="chip chip-accent mt-2">+{myResult.score} pts</span>
+        {/if}
+      </div>
+
+      {#if podium.length > 0}
+        <ol class="w-full max-w-sm flex flex-col gap-1.5" data-testid="pm-podium">
+          {#each podium as r (r.playerId)}
+            {@const icon = rankIcon(r.rank)}
+            {@const player = state.players.get(r.playerId)}
+            <li
+              class="podium-row flex items-center gap-2.5 rounded-xl px-3 py-1.5 bg-app-surface border {r.playerId === me?.id ? 'border-game-accent' : 'border-app'}"
+            >
+              {#if icon}<Icon name={icon} size="1.5rem" />{:else}<span class="w-6 text-center text-sm font-bold text-app-muted">{r.rank}</span>{/if}
+              {#if player}<PlayerIcon {player} size={26} />{/if}
+              <span class="flex-1 min-w-0 truncate text-sm font-semibold text-app-primary">{playerName(r.playerId)}</span>
+              <span class="mini-swatch" style="background:{rgbCss(r.mixRGB)}"></span>
+              <span class="w-11 text-right text-sm font-bold tabular-nums text-app-secondary">{matchPercent(r.score)}%</span>
+            </li>
+          {/each}
+          {#if showMeBelowPodium && myResult}
+            <li class="podium-row flex items-center gap-2.5 rounded-xl px-3 py-1.5 bg-app-surface border border-game-accent">
+              <span class="w-6 text-center text-sm font-bold text-app-muted">{myResult.rank}</span>
+              {#if me}<PlayerIcon player={me} size={26} />{/if}
+              <span class="flex-1 min-w-0 truncate text-sm font-semibold text-app-primary">You</span>
+              <span class="mini-swatch" style="background:{rgbCss(myResult.mixRGB)}"></span>
+              <span class="w-11 text-right text-sm font-bold tabular-nums text-app-secondary">{myPct}%</span>
+            </li>
           {/if}
-        </div>
+        </ol>
       {/if}
     </div>
   {:else if !targetRGB}
     <!-- ── Waiting for target ───────────────────────────────────── -->
-    <div class="flex-1 flex items-center justify-center">
-      <p class="text-app-muted animate-pulse">Waiting for target colour...</p>
+    <div class="flex-1 flex flex-col items-center justify-center gap-3">
+      <span class="dots-loader" aria-hidden="true"><span></span><span></span><span></span></span>
+      <p class="text-app-muted">Get your brushes ready…</p>
     </div>
   {:else}
     <!-- ── Mixing UI ────────────────────────────────────────────── -->
-      <div class="flex-1 flex flex-col p-4 gap-3 overflow-y-auto">
-        <!-- Colour preview -->
-        <div class="flex gap-3 items-start">
-          <!-- Preview swatch -->
-          <div class="flex-1 flex flex-col items-center gap-1">
-            <p class="text-xs text-app-muted">Your Mix</p>
+    <div class="flex-1 min-h-0 flex flex-col p-4 gap-3 overflow-y-auto">
+      <div class="flex gap-3 items-stretch">
+        {#if tvMissing}
+          <div class="flex-1 min-w-0 flex flex-col gap-1">
+            <p class="h-9 flex items-center gap-1.5 text-xs font-semibold text-app-muted"><Icon name="target" size="1rem" /> Target</p>
+            <div class="pot pot-target" style="background:{rgbCss(targetRGB)}" data-testid="pm-target-swatch"></div>
+          </div>
+        {/if}
+        <div class="flex-1 min-w-0 flex flex-col gap-1">
+          <div class="h-9 flex items-center justify-between">
+            <p class="text-xs font-semibold text-app-muted">Your mix</p>
+            {#if !submitted}
+              <button
+                type="button"
+                class="icon-btn icon-btn-sm"
+                on:click={clearMix}
+                disabled={mixIsEmpty}
+                aria-label="Start over"
+                data-testid="clear-button"
+              ><Icon name="refresh" size="1.1rem" /></button>
+            {/if}
+          </div>
+          <div class="pot-wrap" class:locked={submitted}>
+            {#each drops as d (d.id)}
+              <span class="drop" style="left:{d.x}%;--paint:{d.color}" aria-hidden="true"></span>
+              <span class="splash" style="left:{d.x}%;--paint:{d.color}" aria-hidden="true"></span>
+            {/each}
             <div
-              class="w-full aspect-[1.8] rounded-xl border-2 border-app transition-colors"
-              style="background:{previewColor}"
+              class="pot"
+              bind:this={potEl}
+              style="background:{rgbCss(submitted && submittedRGB ? submittedRGB : previewRGB)}"
               data-testid="mix-preview"
             ></div>
+            <span class="pot-frame" aria-hidden="true"></span>
+            {#if submitted}
+              <span class="pot-badge animate-pop-in"><IconTile name="check" size="2.75rem" label="Locked in" /></span>
+            {/if}
+          </div>
         </div>
       </div>
+      {#if tvMissing}
+        <p class="text-xs text-app-muted text-center" data-testid="pm-tv-missing">No TV right now — the target is on your phone.</p>
+      {/if}
 
       <!-- Paint sliders -->
-      <div class="flex flex-col gap-2">
-        {#each buckets as bucket}
-          <div class="flex items-center gap-2">
-            <div
-              class="w-8 h-8 rounded-full border-2 border-app flex-shrink-0"
-              style="background:{bucket.color}"
-            ></div>
+      <div class="sliders flex flex-col gap-1" class:dimmed={submitted}>
+        {#each BUCKETS as bucket, i (bucket.key)}
+          {@const amount = Math.round(mix[bucket.key] * 100)}
+          <div class="flex items-center gap-3">
+            <span class="paint-pot" style="--paint:{rgbCss(bucket.rgb)}" aria-hidden="true"></span>
             <input
               type="range"
               min="0"
               max="100"
-              value={Math.round(getBucketValue(bucket.key) * 100)}
-              on:input={(e) => setBucketValue(bucket.key, parseInt(e.currentTarget.value) / 100)}
-              class="paint-slider flex-1 h-10 rounded-full appearance-none cursor-pointer"
-              style="background: linear-gradient(to right, {bucket.trackColor}, {bucket.color})"
+              step="1"
+              value={amount}
+              on:input={(e) => onSlide(bucket.key, i, Number(e.currentTarget.value))}
+              class="paint-slider flex-1"
+              style="--paint:{rgbCss(bucket.rgb)};--fill:{amount}%"
               disabled={submitted}
+              aria-label="{bucket.label} paint"
               data-testid="slider-{bucket.key}"
             />
-            <span class="w-8 text-xs text-app-muted text-right font-mono">
-              {Math.round(getBucketValue(bucket.key) * 100)}
-            </span>
+            <span class="w-8 text-sm text-app-secondary text-right font-mono tabular-nums">{amount}</span>
           </div>
         {/each}
       </div>
 
-      <!-- Submit button -->
       {#if !submitted}
         <button
-          class="btn btn-primary btn-lg btn-block mt-2"
+          type="button"
+          class="btn btn-primary btn-lg btn-block mt-1"
           on:click={handleSubmit}
           data-testid="submit-button"
         >
-          Submit Mix
+          Lock in my mix
         </button>
       {:else}
-        <div class="mt-2 w-full py-3 rounded-xl text-center font-bold text-lg bg-app-surface-alt border border-app text-green-400" role="status">
-          Submitted! Waiting for results...
+        <div
+          class="mt-1 w-full py-3 rounded-xl flex items-center justify-center gap-2 font-bold bg-app-surface-alt border border-app text-app-primary animate-rise-in"
+          role="status"
+          data-testid="pm-locked-in"
+        >
+          <Icon name="check" size="1.25rem" /> {tvMissing ? "Locked in — waiting for the others" : "Locked in — watch the TV"}
         </div>
       {/if}
     </div>
@@ -388,31 +471,257 @@
 </div>
 
 <style>
-  /* Larger touch targets for paint sliders on mobile */
+  /* ── Paint pot preview ─────────────────────────────────────────── */
+  .pot-wrap {
+    position: relative;
+  }
+  .pot {
+    position: relative;
+    height: clamp(7rem, 24vh, 12rem);
+    border-radius: 28px 28px 34px 34px;
+    border: 3px solid color-mix(in srgb, var(--text-primary) 16%, transparent);
+    box-shadow:
+      inset 0 14px 22px -8px rgba(255, 255, 255, 0.45),
+      inset 0 -16px 24px -10px rgba(0, 0, 0, 0.22),
+      0 10px 24px -14px rgba(0, 0, 0, 0.55);
+    transform-origin: 50% 100%;
+    transition: transform 380ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+  }
+  .pot-target {
+    border-color: color-mix(in srgb, var(--game-accent) 55%, transparent);
+  }
+  /* The picture frame that appears when the mix is locked in. */
+  .pot-frame {
+    position: absolute;
+    inset: 0;
+    border-radius: 28px 28px 34px 34px;
+    border: 4px solid var(--game-accent);
+    opacity: 0;
+    transform: scale(0.8);
+    transition: opacity 300ms ease, transform 380ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+    pointer-events: none;
+  }
+  /* The pot is at rest (identity transform) when it locks, so switching the
+     origin from the squash's bottom pivot to the centre doesn't jump. */
+  .pot-wrap.locked .pot {
+    transform-origin: 50% 50%;
+    transform: scale(0.8) rotate(-1.5deg);
+  }
+  .pot-wrap.locked .pot-frame {
+    opacity: 1;
+    transform: scale(0.88) rotate(-1.5deg);
+  }
+  .pot-badge {
+    position: absolute;
+    right: 4%;
+    bottom: 2%;
+    filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.3));
+  }
+
+  /* A paint drop falls into the pot, then splashes. */
+  .drop {
+    position: absolute;
+    top: 0;
+    z-index: 2;
+    width: 14px;
+    height: 18px;
+    margin-left: -7px;
+    border-radius: 50% 50% 50% 50% / 62% 62% 38% 38%;
+    background: var(--paint);
+    box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.22), inset 0 -3px 4px rgba(0, 0, 0, 0.15);
+    animation: drop-fall 420ms cubic-bezier(0.55, 0, 0.9, 0.5) both;
+    pointer-events: none;
+  }
+  .splash {
+    position: absolute;
+    top: 36px;
+    z-index: 2;
+    width: 34px;
+    height: 14px;
+    margin-left: -17px;
+    border-radius: 50%;
+    border: 3px solid var(--paint);
+    opacity: 0;
+    animation: drop-splash 360ms ease-out 360ms both;
+    pointer-events: none;
+  }
+  @keyframes drop-fall {
+    0% { opacity: 0; transform: translateY(-34px) scale(0.6, 0.6); }
+    20% { opacity: 1; }
+    85% { opacity: 1; transform: translateY(26px) scale(0.9, 1.15); }
+    100% { opacity: 0; transform: translateY(34px) scale(1.3, 0.5); }
+  }
+  @keyframes drop-splash {
+    0% { opacity: 0.85; transform: scale(0.3); }
+    100% { opacity: 0; transform: scale(1.6); }
+  }
+
+  /* ── Sliders ───────────────────────────────────────────────────── */
+  .sliders {
+    transition: opacity 300ms ease;
+  }
+  .sliders.dimmed {
+    opacity: 0.4;
+  }
+  .paint-pot {
+    flex: none;
+    width: 30px;
+    height: 30px;
+    border-radius: 9px 9px 14px 14px;
+    background:
+      radial-gradient(circle at 32% 30%, rgba(255, 255, 255, 0.6) 0 16%, transparent 17%),
+      var(--paint);
+    border: 2px solid color-mix(in srgb, var(--text-primary) 28%, transparent);
+  }
+  .paint-slider {
+    --track-empty: var(--bg-surface-dim);
+    --track-edge: color-mix(in srgb, var(--text-primary) 24%, transparent);
+    -webkit-appearance: none;
+    appearance: none;
+    height: 44px;
+    background: transparent;
+    cursor: pointer;
+    touch-action: pan-x;
+  }
+  .paint-slider:focus-visible {
+    outline: 2px solid var(--game-accent);
+    outline-offset: 2px;
+    border-radius: 9999px;
+  }
+  .paint-slider::-webkit-slider-runnable-track {
+    height: 18px;
+    border-radius: 9999px;
+    background: linear-gradient(to right, var(--paint) 0 var(--fill), var(--track-empty) var(--fill) 100%);
+    box-shadow: inset 0 0 0 2px var(--track-edge);
+  }
+  .paint-slider::-moz-range-track {
+    height: 18px;
+    border-radius: 9999px;
+    background: linear-gradient(to right, var(--paint) 0 var(--fill), var(--track-empty) var(--fill) 100%);
+    box-shadow: inset 0 0 0 2px var(--track-edge);
+  }
   .paint-slider::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
-    width: 36px;
-    height: 36px;
+    width: 34px;
+    height: 34px;
+    margin-top: -8px;
     border-radius: 50%;
     background: #fff;
-    border: 3px solid #6366f1;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+    border: 4px solid var(--game-accent);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
     cursor: pointer;
-    touch-action: pan-x;
   }
   .paint-slider::-moz-range-thumb {
-    width: 36px;
-    height: 36px;
+    width: 26px;
+    height: 26px;
     border-radius: 50%;
     background: #fff;
-    border: 3px solid #6366f1;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+    border: 4px solid var(--game-accent);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
     cursor: pointer;
-    touch-action: pan-x;
   }
-  /* Prevent vertical touch interference */
-  .paint-slider {
-    touch-action: pan-x;
+  .paint-slider:active::-webkit-slider-thumb {
+    transform: scale(1.12);
+  }
+  .paint-slider:disabled {
+    cursor: default;
+  }
+
+  /* ── Results ───────────────────────────────────────────────────── */
+  .pm-headline {
+    font-size: clamp(2rem, 9vw, 2.6rem);
+  }
+  .venn {
+    position: relative;
+    width: 100%;
+    max-width: 22rem;
+    height: 8.5rem;
+  }
+  .venn-disc {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    width: 7.5rem;
+    height: 7.5rem;
+    margin-left: -3.75rem;
+    border-radius: 50%;
+    border: 4px solid var(--bg-base);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--text-primary) 18%, transparent), 0 12px 24px -12px rgba(0, 0, 0, 0.6);
+  }
+  .venn-target {
+    animation: venn-left 900ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+  .venn-mix {
+    animation: venn-right 900ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+  .venn-label {
+    position: absolute;
+    left: 50%;
+    bottom: -1.5rem;
+    transform: translateX(-50%);
+    font-size: 0.75rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  @keyframes venn-left {
+    from { transform: translateX(-9rem); opacity: 0; }
+    30% { opacity: 1; }
+    to { transform: translateX(-2.6rem); opacity: 1; }
+  }
+  @keyframes venn-right {
+    from { transform: translateX(9rem); opacity: 0; }
+    30% { opacity: 1; }
+    to { transform: translateX(2.6rem); opacity: 1; }
+  }
+  .pm-pct {
+    font-family: var(--font-display);
+    font-size: clamp(4.5rem, 24vw, 6.5rem);
+    line-height: 0.9;
+    letter-spacing: 0.02em;
+    margin-top: 0.75rem;
+    animation: pop-in 460ms cubic-bezier(0.2, 0.9, 0.3, 1.2) 350ms both;
+  }
+  .pm-pct .pop {
+    background-image: var(--pop-gradient);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .podium-row {
+    animation: rise-in 420ms cubic-bezier(0.2, 0.8, 0.2, 1) 900ms both;
+  }
+  .mini-swatch {
+    flex: none;
+    width: 1.6rem;
+    height: 1.6rem;
+    border-radius: 0.5rem;
+    border: 2px solid color-mix(in srgb, var(--text-primary) 18%, transparent);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .drop,
+    .splash {
+      display: none;
+    }
+    .pot,
+    .pot-frame {
+      transition: opacity 200ms ease;
+    }
+    .venn-target {
+      animation: none;
+      transform: translateX(-2.6rem);
+    }
+    .venn-mix {
+      animation: none;
+      transform: translateX(2.6rem);
+    }
+    .pm-pct,
+    .podium-row {
+      animation-delay: 0s;
+    }
   }
 </style>

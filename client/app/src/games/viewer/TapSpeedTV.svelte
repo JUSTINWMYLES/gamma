@@ -1,21 +1,44 @@
 <script lang="ts">
   /**
-   * TV game component for "Tap Speed" (registry-03).
+   * TV game component for "Tap Speed" (registry-03). Display only.
    *
-   * Displays the bracket visualization, live match counts, and results.
+   * - Bracket overview / between rounds: the left/right tree with a centred
+   *   final (TapSpeedBracketTree).
+   * - A round: every heat plays at once, so the TV is a mosaic of live heat
+   *   cards — stickers, live counts, "fuel" bars, "+n" bursts, a shared timer,
+   *   and a WINNER stamp on each heat as it is decided.
+   * - Champion: crown, sticker, confetti.
+   *
+   * Sized in vh/clamp() for 1280×720 and up; nothing scrolls (16 players =
+   * 8 heat cards in a 4×2 grid).
    *
    * Server messages listened:
-   *   tap_bracket_init, tap_match_start,
-   *   tap_counts, tap_match_timer_start,
-   *   tap_match_end, tap_match_result,
-   *   tap_bracket_round_advance, tap_tournament_complete, round_skipped
+   *   tap_bracket_init, tap_wave_start, tap_countdown, tap_timer_start,
+   *   tap_counts, tap_heat_result, tap_bracket_round_advance,
+   *   tap_tournament_complete, round_skipped
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
-  import { getTapSpeedTimeRemainingSecs } from "../tapSpeedRealtime";
-  import type { TapSpeedCountsPayload } from "../tapSpeedRealtime";
+  import Icon from "../../components/Icon.svelte";
+  import Confetti from "../../components/Confetti.svelte";
+  import TapSpeedBracketTree from "../shared/TapSpeedBracketTree.svelte";
+  import {
+    advanceRule,
+    getTapSpeedTimeRemainingSecs,
+    mergeTapCounts,
+    waveTitle,
+  } from "../tapSpeedRealtime";
+  import type {
+    TapChampionPayload,
+    TapCountTable,
+    TapCountsPayload,
+    TapHeatResultPayload,
+    TapHeatStanding,
+    TapTimerStartPayload,
+    TapWaveStartPayload,
+  } from "../tapSpeedRealtime";
 
   export let room: Room;
   export let state: RoomState;
@@ -23,302 +46,173 @@
   interface Unsubscribe { (): void; }
   let unsubs: Unsubscribe[] = [];
 
-  // ── Sub-phase state ──────────────────────────────────────────────
+  // ── Phase ───────────────────────────────────────────────────────
 
-  type SubPhase =
-    | "waiting"
-    | "bracket_overview"
-    | "match_preview"
-    | "countdown"
-    | "match_live"
-    | "match_result"
-    | "bracket_advance"
-    | "tournament_complete";
-
-  let subPhase: SubPhase = "waiting";
-
-  // ── Bracket info ─────────────────────────────────────────────────
+  type Phase = "waiting" | "overview" | "wave" | "advance" | "champion";
+  type WavePhase = "preview" | "countdown" | "live" | "result";
+  let phase: Phase = "waiting";
+  let wavePhase: WavePhase = "preview";
 
   let totalPlayers = 0;
-  let totalBracketRounds = 0;
-
-  // ── Live match ───────────────────────────────────────────────────
-
-  let matchId = "";
-  let player1Name = "";
-  let player2Name = "";
-  let player1Taps = 0;
-  let player2Taps = 0;
-  let currentBracketRound = 0;
-  let timeRemaining = 0;
-  let matchDurationMs = 0;
-  let matchEndsAt = 0;
-  let timerInterval: ReturnType<typeof setInterval> | null = null;
-
-  // ── Multi-heat (3-player) state ──────────────────────────────────
-
-  interface MultiPlayer {
-    id: string;
-    name: string;
-  }
-  let isMultiHeat = false;
-  let advancerCount = 0;
-  let multiPlayers: MultiPlayer[] = [];
-  let multiCounts: { playerId: string; taps: number }[] = [];
-  let multiAdvancingIds: string[] = [];
-
-  // ── Match result ─────────────────────────────────────────────────
-
-  let resultWinnerName = "";
-  let resultLoserName = "";
-  let resultWinnerTaps = 0;
-  let resultLoserTaps = 0;
-  let resultDurationSecs = 0;
-  let resultForfeit = false;
-
-  // ── Tournament ───────────────────────────────────────────────────
-
-  let championId = "";
-  let championName = "";
-  let runnerUpName = "";
-
-  // ── Match history ────────────────────────────────────────────────
-
-  interface MatchRecord {
-    matchId: string;
-    winnerName: string;
-    loserName: string;
-    winnerTaps: number;
-    loserTaps: number;
-    bracketRound: number;
-  }
-  let matchHistory: MatchRecord[] = [];
-
-  // ── Round skipped ────────────────────────────────────────────────
-
+  let totalWaves = 0;
+  let wave: TapWaveStartPayload | null = null;
+  let counts: TapCountTable = {};
+  let results: Record<string, TapHeatResultPayload> = {};
+  let nextRound = 0;
+  let champion: TapChampionPayload | null = null;
+  let finalResult: TapHeatResultPayload | null = null;
   let roundSkipped = false;
   let skipReason = "";
 
-  // ── Countdown ──────────────────────────────────────────────────
-
   let countdownValue = 0;
   let countdownInterval: ReturnType<typeof setInterval> | null = null;
+  let durationMs = 0;
+  let endsAt = 0;
+  let timeRemaining = 0;
+  let timerInterval: ReturnType<typeof setInterval> | null = null;
 
-  // ── Timer ───────────────────────────────────────────────────────
+  // "+n" bursts (V1): at most one every 350 ms per player, carrying the sum.
+  interface Bump { key: number; n: number }
+  let bumps: Record<string, Bump> = {};
+  let pendingBump: Record<string, number> = {};
+  let lastBumpAt: Record<string, number> = {};
+  let bumpSeq = 0;
 
-  function startTimer() {
+  let reducedMotion = false;
+  let winH = 720;
+
+  // ── Timers ──────────────────────────────────────────────────────
+
+  function startTimer(ms: number, end: number): void {
     clearTimer();
+    durationMs = ms;
+    endsAt = end;
+    timeRemaining = getTapSpeedTimeRemainingSecs(endsAt);
     timerInterval = setInterval(() => {
-      timeRemaining = getTapSpeedTimeRemainingSecs(matchEndsAt);
+      timeRemaining = getTapSpeedTimeRemainingSecs(endsAt);
     }, 50);
   }
 
-  function clearTimer() {
+  function clearTimer(): void {
     if (timerInterval) {
       clearInterval(timerInterval);
       timerInterval = null;
     }
   }
 
+  function clearCountdown(): void {
+    if (countdownInterval) {
+      clearInterval(countdownInterval);
+      countdownInterval = null;
+    }
+  }
+
   // ── Message handlers ────────────────────────────────────────────
 
-  function onBracketInit(data: { totalPlayers: number; totalWaves: number }) {
-    subPhase = "bracket_overview";
+  function onBracketInit(data: { totalPlayers: number; totalWaves: number }): void {
+    if (phase === "waiting") phase = "overview";
     totalPlayers = data.totalPlayers;
-    // Server broadcasts `totalWaves`; previously the client read `totalRounds`
-    // and rendered "undefined rounds" in the bracket banner.
-    totalBracketRounds = data.totalWaves;
-    matchHistory = [];
+    totalWaves = data.totalWaves;
   }
 
-  function onMatchStart(data: {
-    matchId: string;
-    player1Id: string;
-    player1Name: string;
-    player2Id: string;
-    player2Name: string;
-    bracketRound: number;
-  }) {
-    subPhase = "match_preview";
-    matchId = data.matchId;
-    isMultiHeat = false;
-    advancerCount = 0;
-    multiPlayers = [];
-    multiCounts = [];
-    player1Name = data.player1Name;
-    player2Name = data.player2Name;
-    player1Taps = 0;
-    player2Taps = 0;
-    currentBracketRound = data.bracketRound;
-  }
-
-  /** 3-player heats broadcast `tap_multi_start` with a player list. */
-  function onMultiStart(data: {
-    matchId: string;
-    playerIds: string[];
-    playerNames: string[];
-    advancerCount: number;
-    bracketRound: number;
-  }) {
-    subPhase = "match_preview";
-    matchId = data.matchId;
-    isMultiHeat = true;
-    advancerCount = data.advancerCount;
-    multiPlayers = data.playerIds.map((id, i) => ({
-      id,
-      name: data.playerNames[i] ?? "Unknown",
-    }));
-    multiCounts = data.playerIds.map((id) => ({ playerId: id, taps: 0 }));
-    multiAdvancingIds = [];
-    player1Taps = 0;
-    player2Taps = 0;
-    currentBracketRound = data.bracketRound;
-  }
-
-  function onMatchTimerStart(data: {
-    matchId: string;
-    durationMs: number;
-    endsAt: number;
-  }) {
-    subPhase = "match_live";
-    matchDurationMs = data.durationMs;
-    matchEndsAt = data.endsAt;
-    timeRemaining = data.durationMs / 1000;
-    startTimer();
-  }
-
-  function onTapCounts(data: TapSpeedCountsPayload) {
-    if (data.matchId !== matchId) return;
-    if (data.players) {
-      multiCounts = data.players.map((p) => ({ playerId: p.playerId, taps: p.taps }));
-      return;
-    }
-    player1Taps = data.player1Taps ?? 0;
-    player2Taps = data.player2Taps ?? 0;
-  }
-
-  function onMatchEnd(data: TapSpeedCountsPayload) {
+  function onWaveStart(data: TapWaveStartPayload): void {
+    wave = data;
+    if (data.totalWaves) totalWaves = data.totalWaves;
+    phase = "wave";
+    wavePhase = "preview";
+    counts = {};
+    results = {};
+    bumps = {};
+    pendingBump = {};
+    lastBumpAt = {};
+    timeRemaining = 0;
+    durationMs = 0;
     clearTimer();
-    if (data.players) {
-      multiCounts = data.players.map((p) => ({ playerId: p.playerId, taps: p.taps }));
-      return;
-    }
-    player1Taps = data.player1Taps ?? 0;
-    player2Taps = data.player2Taps ?? 0;
+    clearCountdown();
   }
 
-  /** 3-player heats broadcast `tap_multi_result` with advancing ids + a full
-   * standings list so the TV can show who advanced and by how much. */
-  function onMultiResult(data: {
-    matchId: string;
-    advancingIds: string[];
-    standings: { playerId: string; taps: number }[];
-  }) {
-    subPhase = "match_result";
-    clearTimer();
-    resultForfeit = false;
-    multiAdvancingIds = data.advancingIds;
-    multiCounts = data.standings.map((s) => ({ playerId: s.playerId, taps: s.taps }));
-
-    const sorted = [...data.standings].sort((a, b) => b.taps - a.taps);
-    const top = sorted[0];
-    const bottom = sorted[sorted.length - 1];
-    const nameOf = (id: string) => multiPlayers.find((p) => p.id === id)?.name ?? "Unknown";
-    // A resync (GX-02) can replay the same result — keep history idempotent.
-    if (top && bottom && !matchHistory.some((m) => m.matchId === data.matchId)) {
-      matchHistory = [...matchHistory, {
-        matchId: data.matchId,
-        winnerName: nameOf(top.playerId),
-        loserName: nameOf(bottom.playerId),
-        winnerTaps: top.taps,
-        loserTaps: bottom.taps,
-        bracketRound: currentBracketRound,
-      }];
-    }
-  }
-
-  function onMatchResult(data: {
-    matchId: string;
-    winnerId: string;
-    winnerName: string;
-    loserId: string;
-    loserName: string;
-    winnerTaps: number;
-    loserTaps: number;
-    durationMs: number;
-    forfeitedPlayerId?: string;
-  }) {
-    subPhase = "match_result";
-    clearTimer();
-    resultWinnerName = data.winnerName;
-    resultLoserName = data.loserName;
-    resultWinnerTaps = data.winnerTaps;
-    resultLoserTaps = data.loserTaps;
-    resultDurationSecs = data.durationMs / 1000;
-    resultForfeit = !!data.forfeitedPlayerId;
-
-    // A resync (GX-02) can replay the same result — keep history idempotent.
-    if (matchHistory.some((m) => m.matchId === data.matchId)) return;
-    matchHistory = [...matchHistory, {
-      matchId: data.matchId,
-      winnerName: data.winnerName,
-      loserName: data.loserName,
-      winnerTaps: data.winnerTaps,
-      loserTaps: data.loserTaps,
-      bracketRound: currentBracketRound,
-    }];
-  }
-
-  function onBracketAdvance(data: { newRound: number }) {
-    subPhase = "bracket_advance";
-    currentBracketRound = data.newRound;
-  }
-
-  function onTournamentComplete(data: {
-    championId: string;
-    championName: string;
-    runnerUpId: string;
-    runnerUpName: string;
-  }) {
-    subPhase = "tournament_complete";
-    championId = data.championId;
-    championName = data.championName;
-    runnerUpName = data.runnerUpName;
-  }
-
-  function onRoundSkipped(data: { reason: string }) {
-    roundSkipped = true;
-    skipReason = data.reason;
-  }
-
-  function onCountdown(data: { seconds: number }) {
+  function onCountdown(data: { seconds: number }): void {
+    wavePhase = "countdown";
     countdownValue = data.seconds;
-    subPhase = "countdown";
-    if (countdownInterval) clearInterval(countdownInterval);
+    clearCountdown();
     countdownInterval = setInterval(() => {
       countdownValue--;
-      if (countdownValue <= 0) {
-        if (countdownInterval) {
-          clearInterval(countdownInterval);
-          countdownInterval = null;
+      if (countdownValue <= 0) clearCountdown();
+    }, 1000);
+  }
+
+  function onTimerStart(data: TapTimerStartPayload): void {
+    if (wavePhase === "result") return;
+    wavePhase = "live";
+    clearCountdown();
+    countdownValue = 0;
+    startTimer(data.durationMs, data.endsAt);
+  }
+
+  function onTapCounts(data: TapCountsPayload): void {
+    const prev = counts;
+    counts = mergeTapCounts(counts, data);
+    if (reducedMotion) return;
+    const now = Date.now();
+    let changed = false;
+    for (const h of data.heats ?? []) {
+      for (const p of h.players) {
+        const delta = (counts[h.matchId]?.[p.playerId] ?? 0) - (prev[h.matchId]?.[p.playerId] ?? 0);
+        if (delta <= 0) continue;
+        pendingBump[p.playerId] = (pendingBump[p.playerId] ?? 0) + delta;
+        if (now - (lastBumpAt[p.playerId] ?? 0) >= 350) {
+          bumps[p.playerId] = { key: ++bumpSeq, n: pendingBump[p.playerId] };
+          pendingBump[p.playerId] = 0;
+          lastBumpAt[p.playerId] = now;
+          changed = true;
         }
       }
-    }, 1000);
+    }
+    if (changed) bumps = bumps;
+  }
+
+  function onHeatResult(data: TapHeatResultPayload): void {
+    results = { ...results, [data.matchId]: data };
+    counts = { ...counts, [data.matchId]: Object.fromEntries(data.standings.map((s) => [s.playerId, s.taps])) };
+    if (data.isFinal && !data.practice) finalResult = data;
+    if (wave && wave.heats.every((h) => !!results[h.matchId])) {
+      wavePhase = "result";
+      clearTimer();
+      clearCountdown();
+      timeRemaining = 0;
+    }
+  }
+
+  function onBracketAdvance(data: { newRound: number }): void {
+    phase = "advance";
+    nextRound = data.newRound;
+    clearTimer();
+    clearCountdown();
+  }
+
+  function onTournamentComplete(data: TapChampionPayload): void {
+    phase = "champion";
+    champion = data;
+    clearTimer();
+    clearCountdown();
+  }
+
+  function onRoundSkipped(data: { reason: string }): void {
+    roundSkipped = true;
+    skipReason = data.reason;
   }
 
   // ── Lifecycle ───────────────────────────────────────────────────
 
   onMount(() => {
+    reducedMotion = typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     unsubs = [
       room.onMessage("tap_bracket_init", onBracketInit),
-      room.onMessage("tap_match_start", onMatchStart),
-      room.onMessage("tap_multi_start", onMultiStart),
+      room.onMessage("tap_wave_start", onWaveStart),
       room.onMessage("tap_countdown", onCountdown),
-      room.onMessage("tap_match_timer_start", onMatchTimerStart),
+      room.onMessage("tap_timer_start", onTimerStart),
       room.onMessage("tap_counts", onTapCounts),
-      room.onMessage("tap_match_end", onMatchEnd),
-      room.onMessage("tap_match_result", onMatchResult),
-      room.onMessage("tap_multi_result", onMultiResult),
+      room.onMessage("tap_heat_result", onHeatResult),
       room.onMessage("tap_bracket_round_advance", onBracketAdvance),
       room.onMessage("tap_tournament_complete", onTournamentComplete),
       room.onMessage("round_skipped", onRoundSkipped),
@@ -327,391 +221,546 @@
 
   onDestroy(() => {
     clearTimer();
-    if (countdownInterval) clearInterval(countdownInterval);
+    clearCountdown();
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
 
   // ── Derived ─────────────────────────────────────────────────────
 
-  $: sortedPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);
+  $: heatCount = wave?.heats.length ?? 0;
+  $: cols = heatCount <= 3 ? Math.max(1, heatCount) : heatCount === 4 ? 2 : heatCount <= 6 ? 3 : 4;
+  $: rows = Math.max(1, Math.ceil(heatCount / cols));
+  $: scale = heatCount <= 1 ? 1.9 : heatCount === 2 ? 1.45 : heatCount === 3 ? 1.2 : heatCount === 4 ? 1.1 : heatCount <= 6 ? 1.0 : 0.9;
+  $: iconPx = Math.round(Math.min(140, Math.max(24, winH * 0.055 * scale)));
+  $: allTaps = Object.values(counts).flatMap((row) => Object.values(row));
+  $: maxTaps = Math.max(1, ...allTaps);
   $: timerDisplay = Math.ceil(timeRemaining);
-  $: timerPct = matchDurationMs > 0 ? (1 - timeRemaining / (matchDurationMs / 1000)) * 100 : 0;
-  $: p1Leading = player1Taps > player2Taps;
-  $: p2Leading = player2Taps > player1Taps;
-  $: maxTaps = Math.max(player1Taps, player2Taps, 1);
-  $: multiTapById = new Map(multiCounts.map((c) => [c.playerId, c.taps]));
-  $: multiMaxTaps = Math.max(1, ...multiCounts.map((c) => c.taps));
-  $: multiSorted = [...multiPlayers]
-    .map((mp) => ({ ...mp, taps: multiTapById.get(mp.id) ?? 0 }))
-    .sort((a, b) => b.taps - a.taps);
+  $: timeLeftFrac = durationMs > 0 ? Math.min(1, Math.max(0, timeRemaining / (durationMs / 1000))) : 1;
+  $: alive = [...state.players.values()].filter((p) => !p.isEliminated).length;
+  $: champPlayer = champion ? state.players.get(champion.championId) : undefined;
+  $: finalWinner = finalResult?.standings[0];
+  $: finalLoser = finalResult?.standings[1];
+
+  $: headTitle =
+    phase === "wave" && wave
+      ? waveTitle(wave.wave, wave.totalWaves, wave.practice)
+      : phase === "advance"
+        ? nextRound >= totalWaves ? "The final is next" : `Round ${nextRound} is next`
+        : phase === "champion"
+          ? "Champion"
+          : "Bracket tournament";
+  $: headSub =
+    phase === "wave" && wave
+      ? wave.practice
+        ? "Warm-up — nobody goes out"
+        : heatCount === 1 && wave.heats[0]?.isFinal
+          ? "Winner takes the crown"
+          : `${heatCount} ${heatCount === 1 ? "heat" : "heats"} at once`
+      : phase === "advance"
+        ? `${alive} ${alive === 1 ? "player" : "players"} left`
+        : phase === "champion"
+          ? ""
+          : totalPlayers > 0
+            ? `${totalPlayers} players • ${totalWaves} ${totalWaves === 1 ? "round" : "rounds"}`
+            : "";
+
+  function heatMax(matchId: string): number {
+    const row = counts[matchId];
+    return row ? Math.max(0, ...Object.values(row)) : 0;
+  }
+
+  function standingOf(res: TapHeatResultPayload | undefined, pid: string): { st: TapHeatStanding | undefined; place: number } {
+    if (!res) return { st: undefined, place: -1 };
+    const place = res.standings.findIndex((s) => s.playerId === pid);
+    return { st: res.standings[place], place };
+  }
+
+  function stampFor(res: TapHeatResultPayload | undefined, pid: string): string {
+    const { st, place } = standingOf(res, pid);
+    if (!res || !st) return "";
+    if (res.practice) return place === 0 ? "Fastest" : "";
+    if (!st.advanced) return "";
+    return place === 0 ? "Winner" : "Through";
+  }
+
+  function laneNote(res: TapHeatResultPayload | undefined, pid: string): string {
+    const { st } = standingOf(res, pid);
+    if (!res || !st || res.practice) return "";
+    if (st.forfeited) return "Left";
+    return st.advanced ? "" : "Out";
+  }
 </script>
 
-<div class="flex-1 flex flex-col items-center justify-center gap-8 p-10" style="--game-accent: #38bdf8; --game-accent-strong: #0ea5e9;" data-testid="tap-speed-tv">
+<svelte:window bind:innerHeight={winH} />
 
-  <!-- Title bar -->
-  <p class="text-sm text-app-muted uppercase tracking-widest">
-    Tap Speed &mdash; Bracket Tournament
-  </p>
+<div
+  class="ts-tv flex-1 min-w-0 min-h-0 flex flex-col"
+  style="--game-accent: #ff7a3d; --game-accent-strong: #e8590c;"
+  data-testid="tap-speed-tv"
+  data-phase={phase}
+>
+  <header class="tv-head">
+    <span class="tv-eyebrow"><Icon name="mark-tap-speed" size="1.3em" /> Tap Speed</span>
+    <h1 class="tv-title">{headTitle}</h1>
+    {#if headSub}<span class="tv-sub">{headSub}</span>{/if}
+  </header>
 
   {#if roundSkipped}
-    <div class="text-center space-y-4">
-      <h1 class="text-3xl font-black text-yellow-400">Round Skipped</h1>
-      <p class="text-xl text-app-secondary">{skipReason}</p>
+    <div class="tv-center">
+      <h2 class="tv-big">Round skipped</h2>
+      <p class="tv-body">{skipReason}</p>
     </div>
 
-  {:else if subPhase === "waiting" || subPhase === "bracket_overview"}
-    <div class="text-center space-y-6">
-      <h1 class="text-5xl font-black text-cyan-400">Tap Speed</h1>
-      <p class="text-2xl text-app-secondary">1v1 Bracket Tournament</p>
-      {#if totalPlayers > 0}
-        <p class="text-lg text-app-muted">
-          {totalPlayers} players &bull; {totalBracketRounds} elimination rounds
-        </p>
-      {/if}
-
-        <!-- Player roster -->
-        <div class="flex gap-3 justify-center flex-wrap">
-          {#each sortedPlayers as p}
-            <div class="px-4 py-2 bg-app-surface-alt rounded-lg text-center flex items-center gap-2">
-              <PlayerIcon player={p} size={24} />
-              <p class="font-semibold text-app-primary">{p.name}</p>
-            </div>
-          {/each}
-        </div>
+  {:else if phase === "waiting" || phase === "overview"}
+    <div class="tree-box" data-testid="tap-speed-tv-overview">
+      <TapSpeedBracketTree {state} />
     </div>
+    <p class="tv-foot">Every heat in a round plays at the same time &mdash; fastest thumbs go through.</p>
 
-  {:else if subPhase === "match_preview"}
-    <!-- Match announcement -->
-    <div class="text-center space-y-8 w-full max-w-3xl">
-      <p class="text-sm text-app-faint uppercase tracking-widest">
-        Round {currentBracketRound} &mdash; {isMultiHeat ? `Next Heat (top ${advancerCount} advance)` : "Next Match"}
-      </p>
-
-      {#if isMultiHeat}
-        <div class="flex items-center justify-center gap-8">
-          {#each multiPlayers as mp, i}
-            <div class="text-center space-y-2">
-              <div
-                class="w-20 h-20 rounded-full border-4 flex items-center justify-center
-                  {i === 0 ? 'bg-cyan-900 border-cyan-500' : i === 1 ? 'bg-orange-900 border-orange-500' : 'bg-purple-900 border-purple-500'}"
-              >
-                <span class="text-2xl font-black {i === 0 ? 'text-cyan-300' : i === 1 ? 'text-orange-300' : 'text-purple-300'}">
-                  {mp.name.charAt(0).toUpperCase()}
-                </span>
-              </div>
-              <p class="text-lg font-bold text-app-primary">{mp.name}</p>
-            </div>
-            {#if i < multiPlayers.length - 1}
-              <p class="text-3xl font-black text-app-faint">VS</p>
-            {/if}
-          {/each}
-        </div>
+  {:else if phase === "wave" && wave}
+    <div class="timer-row" class:hurry={wavePhase === "live" && timeRemaining < 3}>
+      {#if wavePhase === "live"}
+        <span class="timer-num" data-testid="tap-speed-tv-timer"><Icon name="timer" size="0.9em" />{timerDisplay}</span>
+      {:else if wavePhase === "result"}
+        <span class="timer-label">Time!</span>
+      {:else if wavePhase === "countdown"}
+        <span class="timer-label">Get ready&hellip;</span>
       {:else}
-        <div class="flex items-center justify-center gap-12">
-          <div class="text-center space-y-2">
-            <div class="w-24 h-24 rounded-full bg-cyan-900 border-4 border-cyan-500 flex items-center justify-center">
-              <span class="text-3xl font-black text-cyan-300">
-                {player1Name.charAt(0).toUpperCase()}
-              </span>
-            </div>
-            <p class="text-xl font-bold text-app-primary">{player1Name}</p>
-          </div>
-
-          <div class="text-center">
-            <p class="text-5xl font-black text-app-faint">VS</p>
-          </div>
-
-          <div class="text-center space-y-2">
-            <div class="w-24 h-24 rounded-full bg-orange-900 border-4 border-orange-500 flex items-center justify-center">
-              <span class="text-3xl font-black text-orange-300">
-                {player2Name.charAt(0).toUpperCase()}
-              </span>
-            </div>
-            <p class="text-xl font-bold text-app-primary">{player2Name}</p>
-          </div>
-        </div>
+        <span class="timer-label">{wave.practice ? "Warm-up heats" : "Line-up"}</span>
       {/if}
-    </div>
-
-  {:else if subPhase === "countdown"}
-    <!-- Countdown before match -->
-    <div class="text-center space-y-8 w-full max-w-3xl">
-      <p class="text-sm text-app-faint uppercase tracking-widest">
-        Round {currentBracketRound}
-      </p>
-
-      {#if isMultiHeat}
-        <div class="flex items-center justify-center gap-8">
-          {#each multiPlayers as mp, i}
-            <div class="text-center space-y-2">
-              <div
-                class="w-20 h-20 rounded-full border-4 flex items-center justify-center
-                  {i === 0 ? 'bg-cyan-900 border-cyan-500' : i === 1 ? 'bg-orange-900 border-orange-500' : 'bg-purple-900 border-purple-500'}"
-              >
-                <span class="text-2xl font-black {i === 0 ? 'text-cyan-300' : i === 1 ? 'text-orange-300' : 'text-purple-300'}">
-                  {mp.name.charAt(0).toUpperCase()}
-                </span>
-              </div>
-              <p class="text-lg font-bold text-app-primary">{mp.name}</p>
-            </div>
-          {/each}
-        </div>
-        <p class="text-9xl font-black {countdownValue > 0 ? 'text-cyan-400 animate-pulse' : 'text-green-400'}">{countdownValue > 0 ? countdownValue : 'GO!'}</p>
-      {:else}
-        <div class="flex items-center justify-center gap-12">
-          <div class="text-center space-y-2">
-            <div class="w-24 h-24 rounded-full bg-cyan-900 border-4 border-cyan-500 flex items-center justify-center">
-              <span class="text-3xl font-black text-cyan-300">
-                {player1Name.charAt(0).toUpperCase()}
-              </span>
-            </div>
-            <p class="text-xl font-bold text-app-primary">{player1Name}</p>
-          </div>
-
-          <div class="text-center">
-            <p class="text-9xl font-black {countdownValue > 0 ? 'text-cyan-400 animate-pulse' : 'text-green-400'}">{countdownValue > 0 ? countdownValue : 'GO!'}</p>
-          </div>
-
-          <div class="text-center space-y-2">
-            <div class="w-24 h-24 rounded-full bg-orange-900 border-4 border-orange-500 flex items-center justify-center">
-              <span class="text-3xl font-black text-orange-300">
-                {player2Name.charAt(0).toUpperCase()}
-              </span>
-            </div>
-            <p class="text-xl font-bold text-app-primary">{player2Name}</p>
-          </div>
-        </div>
-      {/if}
-    </div>
-
-  {:else if subPhase === "match_live"}
-    <!-- Live match view -->
-    <div class="w-full max-w-4xl space-y-6">
-      <!-- Timer -->
-      <div class="text-center">
-        <p
-          class="text-8xl font-mono font-black {timeRemaining < 3 ? 'text-red-400 animate-pulse' : 'text-app-primary'}"
-          data-testid="tap-speed-tv-timer"
-        >
-          {timerDisplay}
-        </p>
-        <div class="w-full h-3 bg-app-surface-dim rounded-full overflow-hidden mt-4">
-          <div
-            class="h-full rounded-full transition-all duration-100
-              {timeRemaining < 3 ? 'bg-red-500' : timeRemaining < 7 ? 'bg-yellow-500' : 'bg-cyan-500'}"
-            style="width:{100 - timerPct}%"
-          ></div>
-        </div>
+      <div class="timebar" aria-hidden="true">
+        <div
+          class="timefill"
+          class:warn={wavePhase === "live" && timeRemaining < 7}
+          class:hurry={wavePhase === "live" && timeRemaining < 3}
+          style="transform: scaleX({wavePhase === 'result' ? 0 : timeLeftFrac})"
+        ></div>
       </div>
-
-      <!-- Tap battle visualization -->
-      {#if isMultiHeat}
-        <div class="flex items-end justify-center gap-6">
-          {#each multiSorted as mp, i}
-            <div class="flex-1 text-center space-y-3 max-w-[200px]">
-              <p class="text-lg font-bold {i === 0 ? 'text-cyan-400' : 'text-app-primary'} truncate">{mp.name}</p>
-              <div class="relative h-64 bg-app-surface-alt rounded-xl overflow-hidden mx-auto w-full">
-                <div
-                  class="absolute bottom-0 left-0 right-0 rounded-t-lg transition-all duration-150
-                    {i === 0 ? 'bg-gradient-to-t from-cyan-600 to-cyan-400' : i === 1 ? 'bg-gradient-to-t from-orange-600 to-orange-400' : 'bg-gradient-to-t from-purple-600 to-purple-400'}"
-                  style="height:{multiMaxTaps > 0 ? (mp.taps / multiMaxTaps) * 100 : 0}%"
-                ></div>
-                <div class="absolute inset-0 flex items-center justify-center">
-                  <span class="text-5xl font-black text-app-primary drop-shadow-lg">{mp.taps}</span>
-                </div>
-              </div>
-            </div>
-          {/each}
-        </div>
-      {:else}
-        <div class="flex items-end justify-center gap-8">
-          <!-- Player 1 -->
-          <div class="flex-1 text-center space-y-3">
-            <p class="text-lg font-bold {p1Leading ? 'text-cyan-400' : 'text-app-primary'}">{player1Name}</p>
-            <div class="relative h-64 bg-app-surface-alt rounded-xl overflow-hidden mx-auto w-full max-w-[200px]">
-              <div
-                class="absolute bottom-0 left-0 right-0 rounded-t-lg transition-all duration-150
-                  {p1Leading ? 'bg-gradient-to-t from-cyan-600 to-cyan-400' : 'bg-gradient-to-t from-gray-600 to-gray-500'}"
-                 style="height:{(player1Taps / maxTaps) * 100}%"
-                 data-testid="tap-speed-tv-player1-bar"
-               ></div>
-              <div class="absolute inset-0 flex items-center justify-center">
-                 <span class="text-5xl font-black text-app-primary drop-shadow-lg" data-testid="tap-speed-tv-player1-count">{player1Taps}</span>
-               </div>
-            </div>
-          </div>
-
-          <!-- VS -->
-          <div class="flex-shrink-0 pb-32">
-            <p class="text-2xl font-black text-app-dim">VS</p>
-          </div>
-
-          <!-- Player 2 -->
-          <div class="flex-1 text-center space-y-3">
-            <p class="text-lg font-bold {p2Leading ? 'text-orange-400' : 'text-app-primary'}">{player2Name}</p>
-            <div class="relative h-64 bg-app-surface-alt rounded-xl overflow-hidden mx-auto w-full max-w-[200px]">
-              <div
-                class="absolute bottom-0 left-0 right-0 rounded-t-lg transition-all duration-150
-                  {p2Leading ? 'bg-gradient-to-t from-orange-600 to-orange-400' : 'bg-gradient-to-t from-gray-600 to-gray-500'}"
-                 style="height:{(player2Taps / maxTaps) * 100}%"
-                 data-testid="tap-speed-tv-player2-bar"
-               ></div>
-              <div class="absolute inset-0 flex items-center justify-center">
-                 <span class="text-5xl font-black text-app-primary drop-shadow-lg" data-testid="tap-speed-tv-player2-count">{player2Taps}</span>
-               </div>
-            </div>
-          </div>
-        </div>
-      {/if}
     </div>
 
-  {:else if subPhase === "match_result"}
-    <!-- Match result -->
-    <div class="text-center space-y-6 w-full max-w-3xl">
-      {#if isMultiHeat}
-        <h1 class="text-4xl font-black text-cyan-400">Heat Complete!</h1>
-        <div class="flex items-end justify-center gap-6">
-          {#each multiSorted as mp, i}
-            <div class="text-center space-y-2">
-              <p class="text-3xl font-black {multiAdvancingIds.includes(mp.id) ? 'text-green-400' : 'text-red-400'}">{mp.taps}</p>
-              <p class="text-sm text-app-faint">taps</p>
-              <p class="text-xl font-bold text-app-primary truncate max-w-[180px]">{mp.name}</p>
-              {#if multiAdvancingIds.includes(mp.id)}
-                <p class="text-xs font-bold text-green-400 uppercase tracking-widest">Advances</p>
-              {:else}
-                <p class="text-xs font-bold text-red-400 uppercase tracking-widest">Eliminated</p>
-              {/if}
+    <div class="mosaic-wrap">
+      <div
+        class="mosaic"
+        class:single={heatCount === 1}
+        class:counting={wavePhase === "countdown"}
+        style="--cols:{cols}; --rows:{rows}; --s:{scale}"
+        data-testid="tap-speed-tv-mosaic"
+      >
+        {#each wave.heats as heat, hi (heat.matchId)}
+          {@const res = results[heat.matchId]}
+          {@const hmax = heatMax(heat.matchId)}
+          <div
+            class="heat"
+            class:decided={!!res}
+            class:final={heat.isFinal && !wave.practice}
+            style="--i:{hi}"
+            data-testid="tap-speed-tv-heat"
+            data-match-id={heat.matchId}
+          >
+            <div class="heat-head">
+              <span class="heat-name">{heat.isFinal && !wave.practice ? "Final" : `Heat ${hi + 1}`}</span>
+              <span class="heat-rule">{wave.practice ? "Warm-up" : res?.walkover ? "Walkover" : advanceRule(heat.advancerCount)}</span>
             </div>
-            {#if i < multiSorted.length - 1}
-              <p class="text-2xl text-app-dim pb-8">vs</p>
-            {/if}
-          {/each}
-        </div>
-      {:else}
-        <h1 class="text-4xl font-black text-green-400">{resultWinnerName} Wins!</h1>
-
-        <div class="flex items-center justify-center gap-12">
-          <div class="text-center space-y-1">
-            <p class="text-sm text-green-400 uppercase tracking-widest">Winner</p>
-            <p class="text-xl font-bold text-app-primary">{resultWinnerName}</p>
-            <p class="text-5xl font-black text-green-400">{resultWinnerTaps}</p>
-            <p class="text-xs text-app-faint">taps</p>
-          </div>
-
-          <p class="text-2xl text-app-dim">vs</p>
-
-          <div class="text-center space-y-1">
-            <p class="text-sm text-red-400 uppercase tracking-widest">Eliminated</p>
-            <p class="text-xl font-bold text-app-muted">{resultLoserName}</p>
-            <p class="text-5xl font-black text-red-400">{resultLoserTaps}</p>
-            <p class="text-xs text-app-faint">taps</p>
-          </div>
-        </div>
-      {/if}
-
-      <p class="text-app-faint">{resultForfeit ? "Won by forfeit" : `${resultDurationSecs.toFixed(1)}s match`}</p>
-
-      <!-- Recent match history -->
-      {#if matchHistory.length > 1}
-        <div class="bg-app-surface-alt rounded-xl p-4 max-w-md mx-auto">
-          <p class="text-xs text-app-muted uppercase tracking-widest mb-2">Match History</p>
-          <div class="space-y-1">
-            {#each matchHistory as m, i}
-              <div class="flex items-center gap-2 text-sm">
-                <span class="w-5 text-app-faint font-mono">{i + 1}.</span>
-                <span class="flex-1 text-app-primary font-semibold">{m.winnerName}</span>
-                <span class="text-green-400 font-mono">{m.winnerTaps}</span>
-                <span class="text-app-dim">-</span>
-                <span class="text-red-400 font-mono">{m.loserTaps}</span>
-                <span class="flex-1 text-right text-app-muted">{m.loserName}</span>
+            {#each heat.playerIds as pid, lane (pid)}
+              {@const taps = counts[heat.matchId]?.[pid] ?? 0}
+              {@const stamp = stampFor(res, pid)}
+              {@const note = laneNote(res, pid)}
+              <div
+                class="lane lane-{lane}"
+                class:lead={!res && taps > 0 && taps === hmax}
+                class:through={!!stamp}
+                class:out={note !== ""}
+                style="--from:{lane % 2 === 0 ? -40 : 40}px"
+              >
+                <span class="lane-icon"><PlayerIcon player={state.players.get(pid)} size={iconPx} /></span>
+                <div class="lane-body">
+                  <div class="lane-top">
+                    <span class="lane-name">{heat.playerNames[lane] ?? "Player"}</span>
+                    {#if note}<span class="lane-note">{note}</span>{/if}
+                    <span
+                      class="lane-count"
+                      data-testid={hi === 0 && lane < 2 ? `tap-speed-tv-player${lane + 1}-count` : "tap-speed-tv-count"}
+                      data-player-id={pid}
+                    >{taps}</span>
+                  </div>
+                  <div class="bar">
+                    <div class="fill" style="transform: scaleX({taps / maxTaps})"></div>
+                    {#if bumps[pid] && !res}
+                      {#key bumps[pid].key}
+                        <span class="plus" style="left:{Math.min(94, (taps / maxTaps) * 100)}%">+{bumps[pid].n}</span>
+                      {/key}
+                    {/if}
+                  </div>
+                </div>
+                {#if stamp}
+                  <span class="stamp" data-testid="tap-speed-tv-stamp">{stamp}</span>
+                {/if}
               </div>
             {/each}
-          </div>
-        </div>
-      {/if}
-    </div>
-
-  {:else if subPhase === "bracket_advance"}
-    <div class="text-center space-y-6">
-      <h1 class="text-4xl font-black text-cyan-400">Round {currentBracketRound}!</h1>
-      <p class="text-xl text-app-secondary">Next round of matches starting...</p>
-
-      <!-- Remaining players -->
-      <div class="flex gap-3 justify-center flex-wrap">
-        {#each sortedPlayers.filter(p => !p.isEliminated) as p}
-          <div class="px-4 py-2 bg-cyan-900 border border-cyan-600 rounded-lg text-center flex items-center gap-2">
-            <PlayerIcon player={p} size={24} />
-            <p class="font-semibold text-app-primary">{p.name}</p>
-            <p class="text-xs text-cyan-400">{p.score} pts</p>
           </div>
         {/each}
-      </div>
 
-      <!-- Eliminated players -->
-      {#if sortedPlayers.filter(p => p.isEliminated).length > 0}
-        <div>
-          <p class="text-xs text-app-faint uppercase tracking-widest mb-2">Eliminated</p>
-          <div class="flex gap-2 justify-center flex-wrap">
-            {#each sortedPlayers.filter(p => p.isEliminated) as p}
-              <div class="px-3 py-1 bg-app-surface-alt rounded-lg text-app-faint text-sm flex items-center gap-2">
-                <PlayerIcon player={p} size={18} />
-                <span>{p.name}</span>
-              </div>
-            {/each}
+        {#if wavePhase === "countdown"}
+          <div class="cd-overlay" aria-live="polite">
+            {#key countdownValue}
+              <span class="cd-num" class:go={countdownValue <= 0}>{countdownValue > 0 ? countdownValue : "GO!"}</span>
+            {/key}
           </div>
-        </div>
-      {/if}
+        {/if}
+      </div>
     </div>
 
-  {:else if subPhase === "tournament_complete"}
-    <div class="text-center space-y-8 w-full max-w-3xl">
-      <p class="text-sm text-yellow-400 uppercase tracking-widest">Tournament Complete</p>
-      <h1 class="text-6xl font-black text-yellow-400">{championName}</h1>
-      <p class="text-2xl text-app-secondary">is the Champion!</p>
-
-      {#if runnerUpName}
-        <p class="text-lg text-app-muted">Runner-up: <span class="text-app-primary font-bold">{runnerUpName}</span></p>
-      {/if}
-
-      <!-- Final match history -->
-      {#if matchHistory.length > 0}
-        <div class="bg-app-surface-alt rounded-xl p-6 max-w-lg mx-auto">
-          <p class="text-xs text-app-muted uppercase tracking-widest mb-3">All Matches</p>
-          <div class="space-y-1">
-            {#each matchHistory as m, i}
-              <div class="flex items-center gap-2 text-sm">
-                <span class="w-5 text-app-faint font-mono">{i + 1}.</span>
-                <span class="flex-1 text-app-primary font-semibold">{m.winnerName}</span>
-                <span class="text-green-400 font-mono">{m.winnerTaps}</span>
-                <span class="text-app-dim">-</span>
-                <span class="text-red-400 font-mono">{m.loserTaps}</span>
-                <span class="flex-1 text-right text-app-muted">{m.loserName}</span>
-              </div>
-            {/each}
-          </div>
-        </div>
-      {/if}
-
-      <!-- Final standings -->
-      <div class="bg-app-surface-alt rounded-xl p-6 max-w-lg mx-auto">
-        <p class="text-xs text-app-muted uppercase tracking-widest mb-3">Final Standings</p>
-        <div class="space-y-1">
-          {#each sortedPlayers as p, i}
-            <div class="flex items-center gap-3">
-              <span class="w-6 text-center text-app-faint font-mono text-sm">{i + 1}.</span>
-              <PlayerIcon player={p} size={24} />
-              <span class="flex-1 truncate font-semibold {p.id === championId ? 'text-yellow-400' : 'text-app-primary'}">
-                {p.name}
-                {#if p.id === championId}
-                  <span class="text-yellow-400 text-xs ml-1">Champion</span>
-                {/if}
-              </span>
-              <span class="font-mono text-lg font-bold text-app-primary">{p.score}</span>
-            </div>
-          {/each}
-        </div>
+    {#if wave.byeIds.length > 0}
+      <div class="byes">
+        <Icon name="check" size="1.2em" />
+        <span>Already through:</span>
+        {#each wave.byeIds.slice(0, 4) as id (id)}
+          <span class="bye-chip"><PlayerIcon player={state.players.get(id)} size={Math.round(winH * 0.035)} />{state.players.get(id)?.name ?? "Player"}</span>
+        {/each}
+        {#if wave.byeIds.length > 4}<span class="bye-more">+{wave.byeIds.length - 4} more</span>{/if}
       </div>
+    {/if}
+
+  {:else if phase === "advance"}
+    <div class="tree-box" data-testid="tap-speed-tv-advance">
+      <TapSpeedBracketTree {state} />
+    </div>
+
+  {:else if phase === "champion" && champion}
+    <Confetti count={120} />
+    <div class="tv-center champ-wrap" data-testid="tap-speed-tv-champion">
+      <div class="champ">
+        <span class="crown-drop"><Icon name="crown" size="9vh" /></span>
+        <span class="champ-ring"><PlayerIcon player={champPlayer} size={Math.round(winH * 0.22)} /></span>
+      </div>
+      <h2 class="champ-name">{champion.championName}</h2>
+      <p class="tv-body"><Icon name="trophy" size="1.1em" /> is the Tap Speed champion!</p>
+      {#if finalResult && finalWinner && finalLoser && !finalResult.walkover}
+        <p class="tv-small">Won the final {finalWinner.taps}&ndash;{finalLoser.taps} against {finalLoser.name}</p>
+      {:else if champion.runnerUpName}
+        <p class="tv-small">Runner-up: {champion.runnerUpName}</p>
+      {/if}
     </div>
   {/if}
 </div>
+
+<style>
+  .ts-tv {
+    --ts-accent: #ff7a3d;
+    --ts-accent-text: #ff9a62;
+    --ts-good: #4ade80;
+    --ts-bad: #f87171;
+    --ts-lane-0: #ff7a3d;
+    --ts-lane-1: var(--pop-pink);
+    --ts-lane-2: var(--pop-teal);
+    --ts-stamp: #c2410c;
+    position: relative;
+    isolation: isolate;
+    gap: 1.6vh;
+    padding: 2.5vh 2.5vw 2.5vh;
+    overflow: hidden;
+  }
+  :global(.light) .ts-tv {
+    --ts-accent-text: #c2410c;
+    --ts-good: #15803d;
+    --ts-bad: #b91c1c;
+  }
+
+  /* ── Header ───────────────────────────────────────────────────────── */
+  .tv-head { flex: none; display: flex; align-items: baseline; gap: 1.4vw; min-width: 0; padding-right: 7vw; }
+  .tv-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4em;
+    font-size: clamp(0.8rem, 2vh, 1.2rem);
+    font-weight: 800;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--text-faint);
+    white-space: nowrap;
+  }
+  .tv-title {
+    font-family: var(--font-display);
+    font-size: clamp(1.8rem, 6vh, 4rem);
+    line-height: 1;
+    letter-spacing: 0.04em;
+    color: var(--text-primary);
+    white-space: nowrap;
+  }
+  .tv-sub { font-size: clamp(0.9rem, 2.4vh, 1.5rem); font-weight: 700; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tv-center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.6vh; text-align: center; min-height: 0; }
+  .tv-big { font-size: clamp(1.6rem, 5vh, 3rem); font-weight: 900; color: var(--text-primary); }
+  .tv-body { font-size: clamp(1rem, 2.8vh, 1.75rem); color: var(--text-secondary); display: inline-flex; align-items: center; gap: 0.4em; }
+  .tv-small { font-size: clamp(0.85rem, 2.2vh, 1.3rem); color: var(--text-muted); }
+  .tv-foot { flex: none; text-align: center; font-size: clamp(0.85rem, 2.2vh, 1.3rem); color: var(--text-muted); }
+
+  .tree-box { flex: 1; min-height: 0; display: flex; }
+
+  /* ── Timer ────────────────────────────────────────────────────────── */
+  .timer-row { flex: none; display: flex; align-items: center; gap: 1.5vw; height: clamp(2.4rem, 7vh, 4.5rem); }
+  .timer-num {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25em;
+    min-width: 3.2ch;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: clamp(2rem, 6.5vh, 4.2rem);
+    font-weight: 900;
+    color: var(--text-primary);
+  }
+  .timer-row.hurry .timer-num { color: var(--ts-bad); }
+  .timer-label { min-width: 3.2ch; font-size: clamp(1rem, 3vh, 1.8rem); font-weight: 800; color: var(--text-muted); white-space: nowrap; }
+  .timebar { position: relative; flex: 1; height: clamp(0.6rem, 1.6vh, 1rem); border-radius: 999px; background: var(--bg-surface-dim); overflow: hidden; }
+  .timefill {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    transform-origin: left center;
+    background: var(--ts-accent);
+    transition: transform 100ms linear;
+  }
+  .timefill.warn { background: #f59e0b; }
+  .timefill.hurry { background: #ef4444; }
+  .timefill.hurry::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent);
+    animation: shimmer 600ms linear infinite;
+  }
+  @keyframes shimmer {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(100%); }
+  }
+
+  /* ── Heat mosaic (V1) ─────────────────────────────────────────────── */
+  .mosaic-wrap { flex: 1; min-height: 0; display: flex; justify-content: center; }
+  .mosaic {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+    grid-template-rows: repeat(var(--rows), minmax(0, 1fr));
+    gap: clamp(0.5rem, 1.8vh, 1.3rem);
+  }
+  .mosaic.single { flex: 0 1 min(100%, 64vw); }
+  .heat {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: calc(var(--s) * 1.1vh);
+    min-height: 0;
+    min-width: 0;
+    padding: calc(var(--s) * 1.3vh) calc(var(--s) * 1.1vw);
+    border-radius: clamp(0.8rem, 2.4vh, 1.6rem);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-default);
+    box-shadow: var(--shadow-panel);
+    animation: card-in 420ms cubic-bezier(0.2, 0.8, 0.3, 1.1) backwards;
+    animation-delay: calc(var(--i) * 70ms);
+    transition: opacity 300ms ease;
+  }
+  .heat.final { border: 2px solid var(--ts-accent); }
+  .mosaic.counting .heat { opacity: 0.55; }
+  @keyframes card-in {
+    from { opacity: 0; transform: translateY(2vh) scale(0.96); }
+    to { opacity: 1; transform: none; }
+  }
+  .heat-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.6em; min-width: 0; }
+  .heat-name {
+    font-size: calc(var(--s) * 1.9vh);
+    font-weight: 900;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--text-faint);
+    white-space: nowrap;
+  }
+  .heat.final .heat-name { color: var(--ts-accent-text); }
+  .heat-rule { font-size: calc(var(--s) * 1.7vh); font-weight: 700; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .lane {
+    position: relative;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: calc(var(--s) * 0.8vw);
+    animation: lane-in 360ms cubic-bezier(0.2, 0.8, 0.3, 1) backwards;
+    animation-delay: calc(var(--i) * 70ms + 80ms);
+    transition: opacity 400ms ease, transform 400ms ease;
+  }
+  @keyframes lane-in {
+    from { opacity: 0; transform: translateX(var(--from, 0)); }
+    to { opacity: 1; transform: none; }
+  }
+  .lane-icon { display: inline-flex; border-radius: 999px; box-shadow: 0 0 0 3px var(--ts-lane-0); }
+  .lane-1 .lane-icon { box-shadow: 0 0 0 3px var(--ts-lane-1); }
+  .lane-2 .lane-icon { box-shadow: 0 0 0 3px var(--ts-lane-2); }
+  .lane-body { display: flex; flex-direction: column; gap: calc(var(--s) * 0.6vh); min-width: 0; }
+  .lane-top { display: flex; align-items: baseline; gap: 0.5em; min-width: 0; }
+  .lane-name {
+    flex: 1;
+    min-width: 0;
+    font-size: calc(var(--s) * 2.5vh);
+    font-weight: 800;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lane-note { font-size: calc(var(--s) * 1.6vh); font-weight: 900; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ts-bad); }
+  .lane-count {
+    font-family: var(--font-display);
+    font-size: calc(var(--s) * 4.4vh);
+    line-height: 0.9;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  .lane.lead .lane-count { color: var(--ts-accent-text); }
+  .bar { position: relative; height: calc(var(--s) * 1.3vh); border-radius: 999px; background: var(--bg-surface-dim); }
+  .fill {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    transform-origin: left center;
+    background: var(--ts-lane-0);
+    transition: transform 120ms linear;
+  }
+  .lane-1 .fill { background: var(--ts-lane-1); }
+  .lane-2 .fill { background: var(--ts-lane-2); }
+  .plus {
+    position: absolute;
+    bottom: 100%;
+    margin-left: -0.6em;
+    font-size: calc(var(--s) * 1.8vh);
+    font-weight: 900;
+    color: var(--ts-accent-text);
+    pointer-events: none;
+    animation: plus-float 450ms ease-out forwards;
+  }
+  @keyframes plus-float {
+    from { opacity: 1; transform: translateY(0) scale(1.1); }
+    to { opacity: 0; transform: translateY(-12px) scale(1); }
+  }
+
+  /* Results: winners lift, the rest fade (V5); the stamp lands. */
+  .lane.through { transform: scale(1.03); }
+  .lane.through .lane-count { color: var(--ts-accent-text); }
+  .lane.out { opacity: 0.5; transform: translateY(0.6vh); }
+  .stamp {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    padding: 0.1em 0.45em;
+    border-radius: 0.35em;
+    font-family: var(--font-display);
+    font-size: calc(var(--s) * 3.6vh);
+    letter-spacing: 0.08em;
+    line-height: 1.05;
+    color: #ffffff;
+    background: var(--ts-stamp);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ts-stamp) 35%, transparent), 0 8px 18px -8px rgba(0, 0, 0, 0.5);
+    transform: translate(-50%, -50%) rotate(-8deg);
+    pointer-events: none;
+    animation: stamp-in 420ms cubic-bezier(0.2, 0.9, 0.3, 1.3) both;
+  }
+  @keyframes stamp-in {
+    0% { opacity: 0; transform: translate(-50%, -50%) rotate(-8deg) scale(1.8); }
+    70% { opacity: 1; transform: translate(-50%, -50%) rotate(-8deg) scale(0.94); }
+    100% { opacity: 1; transform: translate(-50%, -50%) rotate(-8deg) scale(1); }
+  }
+
+  /* Countdown beats over the line-up (V4). */
+  .cd-overlay {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+  }
+  .cd-num {
+    font-family: var(--font-display);
+    font-size: clamp(6rem, 30vh, 16rem);
+    line-height: 1;
+    color: var(--ts-accent-text);
+    text-shadow: 0 6px 30px rgba(0, 0, 0, 0.35);
+    animation: count-pop 420ms cubic-bezier(0.2, 0.9, 0.3, 1.25) both;
+  }
+  .cd-num.go {
+    color: #1a2e05;
+    background: var(--pop-lime);
+    border-radius: 0.2em;
+    padding: 0 0.25em;
+    text-shadow: none;
+    animation: go-burst 420ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+  }
+  @keyframes count-pop {
+    from { opacity: 0; transform: scale(1.7); }
+    to { opacity: 1; transform: scale(1); }
+  }
+  @keyframes go-burst {
+    0% { opacity: 0; transform: scale(0.6); }
+    60% { opacity: 1; transform: scale(1.2); }
+    100% { opacity: 1; transform: scale(1); }
+  }
+
+  .byes {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.8vw;
+    font-size: clamp(0.85rem, 2.2vh, 1.3rem);
+    font-weight: 700;
+    color: var(--text-muted);
+  }
+  .bye-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4em;
+    padding: 0.3vh 0.8vw 0.3vh 0.3vw;
+    border-radius: 999px;
+    background: var(--bg-surface-alt);
+    border: 1px solid var(--border-default);
+    color: var(--text-primary);
+  }
+  .bye-more { color: var(--text-faint); }
+
+  /* ── Champion (V6) ────────────────────────────────────────────────── */
+  .champ { position: relative; display: inline-flex; padding-top: 8vh; }
+  .crown-drop {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    animation: crown-drop 760ms cubic-bezier(0.3, 1.4, 0.5, 1) 250ms both;
+  }
+  @keyframes crown-drop {
+    from { opacity: 0; transform: translate(-50%, -30px); }
+    to { opacity: 1; transform: translate(-50%, 0); }
+  }
+  .champ-ring {
+    display: inline-flex;
+    border-radius: 999px;
+    box-shadow: 0 0 0 6px var(--ts-accent), 0 0 60px color-mix(in srgb, var(--ts-accent) 50%, transparent);
+    animation: pop-in 520ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+  }
+  .champ-name {
+    font-family: var(--font-display);
+    font-size: clamp(2.6rem, 11vh, 7rem);
+    line-height: 0.95;
+    letter-spacing: 0.04em;
+    color: var(--ts-accent-text);
+    max-width: 80vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .plus, .timefill.hurry::after { display: none; }
+    .lane.through, .lane.out { transform: none; }
+  }
+</style>

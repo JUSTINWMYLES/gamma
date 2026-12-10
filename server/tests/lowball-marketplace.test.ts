@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import LowballGame, { ITEM_CATALOGUE } from "../src/games/registry-25-lowball-marketplace";
+import LowballGame, {
+  FM_REVEAL_ENTRY_MS,
+  FM_RUSH_REMAINING_MS,
+  FM_WRITE_DURATION_MS,
+  ITEM_CATALOGUE,
+  REVEAL_PER_BID_MS,
+  REVEAL_VERDICT_HOLD_MS,
+  computeReserve,
+} from "../src/games/registry-25-lowball-marketplace";
 
 // ── Stubs ────────────────────────────────────────────────────────────────────
 
@@ -392,9 +400,12 @@ describe("Lowball FM non-submitters (G25-3)", () => {
     game.handleInput(p2, { action: "fm_submit_message", message: "I can do $3" });
     game.handleInput(p3, { action: "fm_pick_item", itemIndex: 2 });
 
-    // p3 never submits → browse window times out.
-    await vi.advanceTimersByTimeAsync(182_500);
+    // p3 never submits (2 of 3 is under the 75% rush) → the 90 s window times out.
+    await vi.advanceTimersByTimeAsync(FM_WRITE_DURATION_MS - 1_000);
+    expect(game.fmRoundData.phase).toBe("writing");
+    await vi.advanceTimersByTimeAsync(2_900);
     expect(game.fmRoundData.phase).toBe("reveal");
+    expect(broadcastsOf(room, "fm_deadline")).toHaveLength(0);
 
     // A late message during the reveal must not create a hidden scored entry.
     game.handleInput(p3, { action: "fm_submit_message", message: "late!" });
@@ -404,8 +415,9 @@ describe("Lowball FM non-submitters (G25-3)", () => {
     expect(reveals).toHaveLength(1); // first reveal fires immediately
     expect(reveals[0]).toMatchObject({ index: 0, total: 2 });
 
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(FM_REVEAL_ENTRY_MS);
     expect(broadcastsOf(room, "fm_reveal_entry")).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(FM_REVEAL_ENTRY_MS);
     expect(broadcastsOf(room, "fm_reveal_entry").map((r) => r.playerId).sort()).toEqual(["p1", "p2"]);
     expect(broadcastsOf(room, "fm_reveal_done")).toHaveLength(0); // GX-11: dead broadcast removed
 
@@ -420,6 +432,10 @@ describe("Lowball FM non-submitters (G25-3)", () => {
     const result = broadcastsOf(room, "fm_result")[0];
     expect(result.entries).toHaveLength(2);
     expect(result.scores).toEqual({ p1: 25 + 2 * 50 + 100, p2: 25 + 50, p3: 0 });
+    expect(result.winners).toEqual(["p1"]);
+    expect(result.votingSkipped).toBeNull();
+    // Authors are unmasked on the results, most votes first.
+    expect(result.entries[0]).toMatchObject({ playerId: "p1", playerName: "Player 1", voteCount: 2, points: 225 });
     expect(game.lastSync.type).toBe("fm_result");
 
     await vi.advanceTimersByTimeAsync(15_000);
@@ -536,5 +552,275 @@ describe("Lowball untrusted input", () => {
       game.handleInput(p1, { action: 7 });
     }).not.toThrow();
     expect(game.fmRoundData.picks.size).toBe(0);
+  });
+});
+
+// ── H: bidding time follows the lobby time limit ─────────────────────────────
+
+describe("Lowball classic bidding time (H)", () => {
+  it("uses the lobby time limit, clamped to 10–60 s", () => {
+    expect(LowballGame.biddingDurationMs(20)).toBe(20_000);
+    expect(LowballGame.biddingDurationMs(5)).toBe(10_000);
+    expect(LowballGame.biddingDurationMs(300)).toBe(60_000);
+    expect(LowballGame.biddingDurationMs(Number.NaN)).toBe(20_000);
+    expect(LowballGame.biddingDurationMs(undefined)).toBe(20_000);
+    expect(LowballGame.defaultTimeLimitSecs).toBe(20);
+  });
+
+  it("announces the configured bidding time and closes bidding after it", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    room.state.gameConfig.timeLimitSecs = 30;
+    const game = new LowballGame(room) as any;
+    const round = game.runRound(1);
+    expect(broadcastsOf(room, "item_listing")[0].durationMs).toBe(30_000);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(game.roundData.phase).toBe("bidding");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(game.roundData.phase).toBe("reveal");
+
+    game.teardown();
+    void round;
+  });
+});
+
+// ── C: round range per mode ──────────────────────────────────────────────────
+
+describe("Lowball round count per mode (C)", () => {
+  it("clamps Funny Messages to 1–3 rounds and classic to 3–10", async () => {
+    const fm = createRoomStub(["p1", "p2", "p3"], { gameMode: "funny_messages" });
+    fm.state.gameConfig.roundCount = 5;
+    await (new LowballGame(fm) as any).onLoad();
+    expect(fm.state.gameConfig.roundCount).toBe(3);
+
+    const fmOne = createRoomStub(["p1", "p2", "p3"], { gameMode: "funny_messages" });
+    fmOne.state.gameConfig.roundCount = 1;
+    await (new LowballGame(fmOne) as any).onLoad();
+    expect(fmOne.state.gameConfig.roundCount).toBe(1);
+
+    const classic = createRoomStub(["p1", "p2"]);
+    classic.state.gameConfig.roundCount = 1;
+    await (new LowballGame(classic) as any).onLoad();
+    expect(classic.state.gameConfig.roundCount).toBe(3);
+
+    expect(LowballGame.roundRangeForMode("funny_messages")).toEqual({ min: 1, max: 3, default: 2 });
+    expect(LowballGame.roundRangeForMode("classic")).toEqual({ min: 3, max: 10, default: 5 });
+  });
+});
+
+// ── K: the reserve always comes from reserveFraction ─────────────────────────
+
+describe("Lowball reserve (K)", () => {
+  it("is asking × reserveFraction, kept within 5–95% of asking", () => {
+    for (const item of ITEM_CATALOGUE) {
+      const reserve = computeReserve(item);
+      expect(reserve).toBe(Math.max(1, Math.round(item.askingPrice * item.reserveFraction)));
+      expect(reserve).toBeLessThanOrEqual(item.askingPrice);
+      expect(reserve).toBeGreaterThanOrEqual(1);
+    }
+    expect(computeReserve({ ...ITEM_CATALOGUE[0], askingPrice: 100, reserveFraction: 2 })).toBe(95);
+  });
+});
+
+// ── D: classic results are frozen when the reveal starts ─────────────────────
+
+/** Run a classic round up to the reveal with fixed bids (item: asking 450, reserve 180). */
+async function classicToReveal(ids: string[], bids: Record<string, number>) {
+  vi.useFakeTimers();
+  const room = createRoomStub(ids);
+  room.state.gameConfig.timeLimitSecs = 20;
+  const game = new LowballGame(room) as any;
+  const round = game.runRound(1);
+  game.roundData.item = { ...game.roundData.item, askingPrice: 450 };
+  game.roundData.reserve = 180;
+  for (const [id, amount] of Object.entries(bids)) {
+    game.handleInput(client(room, id), { action: "place_bid", amount });
+    await vi.advanceTimersByTimeAsync(5); // distinct timestamps
+  }
+  await vi.advanceTimersByTimeAsync(400);
+  return { room, game, round };
+}
+
+describe("Lowball classic frozen results (D)", () => {
+  it("sends the verdicts and pacing with the reveal and scores exactly what was shown", async () => {
+    const { room, game, round } = await classicToReveal(["p1", "p2", "p3"], { p1: 150, p2: 190, p3: 300 });
+    const reveal = broadcastsOf(room, "reveal_start")[0];
+    expect(reveal.bids.map((b: { amount: number }) => b.amount)).toEqual([150, 190, 300]);
+    expect(reveal.stepMs).toBe(REVEAL_PER_BID_MS);
+    expect(reveal.reserveAtMs).toBe(4 * REVEAL_PER_BID_MS);
+    expect(reveal.durationMs).toBe(8_000); // 3.2 s + 3.5 s hold, floored at 8 s
+    expect(reveal.rankings).toEqual([
+      { playerId: "p2", playerName: "Player 2", amount: 190, accepted: true, rank: 1, pointsEarned: 25 + 100 + 25, rankBonus: 100, closeShave: true },
+      { playerId: "p3", playerName: "Player 3", amount: 300, accepted: true, rank: 2, pointsEarned: 25 + 50, rankBonus: 50, closeShave: false },
+      { playerId: "p1", playerName: "Player 1", amount: 150, accepted: false, rank: 0, pointsEarned: 0, rankBonus: 0, closeShave: false },
+    ]);
+
+    // p2's phone locks during the reveal and the grace runs out.
+    room.state.players.delete("p2");
+    game.onPlayerDropped("p2");
+    expect(game.roundData.bids.has("p2")).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(8_000);
+    const result = broadcastsOf(room, "round_result")[0];
+    expect(result.rankings).toEqual(reveal.rankings);
+    expect(result.scores).toEqual({ p1: 0, p2: 150, p3: 75 });
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    await round;
+    game.scoreRound(1);
+    // p3 stays 2nd (+75): the shown results, not a recomputation without p2.
+    expect(room.state.players.get("p3").score).toBe(75);
+    expect(room.state.players.get("p1").score).toBe(0);
+  });
+
+  it("scales the reveal with the number of bids (capped)", async () => {
+    const ids = Array.from({ length: 12 }, (_, i) => `p${i + 1}`);
+    const bids = Object.fromEntries(ids.map((id, i) => [id, 100 + i * 10]));
+    const { room, game } = await classicToReveal(ids, bids);
+    const reveal = broadcastsOf(room, "reveal_start")[0];
+    expect(reveal.reserveAtMs).toBe(13 * REVEAL_PER_BID_MS);
+    expect(reveal.durationMs).toBe(13 * REVEAL_PER_BID_MS + REVEAL_VERDICT_HOLD_MS);
+    game.teardown();
+  });
+
+  it("still drops a bid when the player leaves during bidding", () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new LowballGame(room) as any;
+    const round = game.runRound(1);
+    game.handleInput(client(room, "p2"), { action: "place_bid", amount: 5 });
+    game.onPlayerDropped("p2");
+    expect(game.roundData.bids.has("p2")).toBe(false);
+    game.teardown();
+    void round;
+  });
+});
+
+// ── C: Funny Messages pacing ─────────────────────────────────────────────────
+
+/** Start a real FM round; every listed player picks item i and sends a message. */
+function startFm(ids: string[]) {
+  vi.useFakeTimers();
+  const room = createRoomStub(ids, { gameMode: "funny_messages", tvIds: ["tv"] });
+  const game = new LowballGame(room) as any;
+  const round = game.runRound(1);
+  const send = (id: string, i: number, message = `msg ${id}`) => {
+    game.handleInput(client(room, id), { action: "fm_pick_item", itemIndex: i });
+    game.handleInput(client(room, id), { action: "fm_submit_message", message });
+  };
+  return { room, game, round, send };
+}
+
+describe("Lowball Funny Messages pacing (C)", () => {
+  it("writes for 90 s, and cuts the clock to 20 s once 75% have sent", async () => {
+    const { room, game, round, send } = startFm(["p1", "p2", "p3", "p4"]);
+    expect(broadcastsOf(room, "fm_browse_start")[0]).toMatchObject({ durationMs: FM_WRITE_DURATION_MS, rushed: false });
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    send("p1", 0);
+    send("p2", 1);
+    expect(broadcastsOf(room, "fm_deadline")).toHaveLength(0);
+    send("p3", 2);
+
+    const deadline = broadcastsOf(room, "fm_deadline");
+    expect(deadline).toHaveLength(1);
+    expect(deadline[0]).toMatchObject({ durationMs: FM_RUSH_REMAINING_MS, rushed: true });
+    // A phone/TV that resyncs now gets the rushed clock.
+    expect(game.lastSync.payload).toMatchObject({ durationMs: FM_RUSH_REMAINING_MS, rushed: true });
+    // p4 picks late: its write clock is the rushed one.
+    game.handleInput(client(room, "p4"), { action: "fm_pick_item", itemIndex: 3 });
+    expect(sentPayload(client(room, "p4"), "fm_write_start")).toMatchObject({ rushed: true });
+    expect(sentPayload(client(room, "p4"), "fm_write_start").durationMs).toBeLessThanOrEqual(FM_RUSH_REMAINING_MS);
+
+    await vi.advanceTimersByTimeAsync(FM_RUSH_REMAINING_MS - 1_000);
+    expect(game.fmRoundData.phase).toBe("writing");
+    await vi.advanceTimersByTimeAsync(3_000); // + the 1.5 s in-flight grace
+    expect(game.fmRoundData.phase).toBe("reveal");
+    expect(broadcastsOf(room, "fm_deadline")).toHaveLength(1);
+
+    game.teardown();
+    void round;
+  });
+
+  it("reveals each message anonymously for 9.5 s", async () => {
+    const { room, game, round, send } = startFm(["p1", "p2", "p3"]);
+    send("p1", 0, "one");
+    send("p2", 1, "two");
+    send("p3", 2, "three");
+    await vi.advanceTimersByTimeAsync(400);
+
+    const first = broadcastsOf(room, "fm_reveal_entry")[0];
+    expect(first).toMatchObject({ buyerNo: 1, index: 0, total: 3, durationMs: FM_REVEAL_ENTRY_MS });
+    expect(first.messageAtMs).toBeLessThan(FM_REVEAL_ENTRY_MS);
+    expect(first).not.toHaveProperty("playerName");
+
+    await vi.advanceTimersByTimeAsync(3 * FM_REVEAL_ENTRY_MS);
+    const ballot = broadcastsOf(room, "fm_voting_start")[0];
+    expect(ballot.entries.map((e: { buyerNo: number }) => e.buyerNo)).toEqual([1, 2, 3]);
+    for (const e of ballot.entries) expect(e).not.toHaveProperty("playerName");
+
+    game.teardown();
+    void round;
+  });
+});
+
+// ── F: two players, ties ─────────────────────────────────────────────────────
+
+describe("Lowball Funny Messages votes (F)", () => {
+  it("skips the vote with two players and gives both participation points", async () => {
+    const { room, game, round, send } = startFm(["p1", "p2"]);
+    send("p1", 0);
+    send("p2", 1);
+    await vi.advanceTimersByTimeAsync(400 + 2 * FM_REVEAL_ENTRY_MS + 100);
+
+    expect(broadcastsOf(room, "fm_voting_start")).toHaveLength(0);
+    const result = broadcastsOf(room, "fm_result")[0];
+    expect(result.votingSkipped).toBe("two_players");
+    expect(result.winners).toEqual([]);
+    expect(result.scores).toEqual({ p1: 25, p2: 25 });
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    await round;
+    game.scoreRound(1);
+    expect(room.state.players.get("p1").score).toBe(25);
+  });
+
+  it("names every tied winner and gives each the bonus", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new LowballGame(room) as any;
+    seedFmRound(game, "voting");
+    addEntry(game, "p1", 0, "one");
+    addEntry(game, "p2", 1, "two");
+    addEntry(game, "p3", 2, "three");
+    game.fmRoundData.votes.set("p1", "p2");
+    game.fmRoundData.votes.set("p2", "p1");
+    game.fmRoundData.votes.set("p3", "p1");
+    game.fmRoundData.votes.set("p4", "p2");
+
+    const result = game._computeFmResults();
+    expect(result.winners.sort()).toEqual(["p1", "p2"]);
+    expect(result.scores).toEqual({ p1: 25 + 100 + 100, p2: 25 + 100 + 100, p3: 25 });
+    expect(result.entries.map((e: { buyerNo: number }) => e.buyerNo)).toEqual([1, 2, 3]);
+  });
+
+  it("keeps a dropped player's entry and the scores shown once the reveal has started (D)", () => {
+    const room = createRoomStub(["p1", "p2", "p3"], { gameMode: "funny_messages" });
+    const game = new LowballGame(room) as any;
+    seedFmRound(game, "voting");
+    addEntry(game, "p1", 0, "one");
+    addEntry(game, "p2", 1, "two");
+    game.fmRoundData.votes.set("p3", "p2");
+
+    game.onPlayerDropped("p2");
+    expect(game.fmRoundData.entries.has("p2")).toBe(true);
+    expect(game.fmRoundData.votes.get("p3")).toBe("p2");
+
+    game.fmRoundData.results = game._computeFmResults();
+    game.fmRoundData.phase = "results";
+    room.state.players.delete("p2");
+    game.scoreRound(1);
+    expect(room.state.players.get("p1").score).toBe(25);
+    expect(room.state.players.get("p3").score).toBe(0);
   });
 });

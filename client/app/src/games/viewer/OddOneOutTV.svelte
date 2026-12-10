@@ -2,11 +2,13 @@
   /**
    * TV game component for "Odd One Out" (registry-20).
    *
-   * Displays the shared-screen view: sub-phase info, observation timer with
-   * live vote progress, final voting countdown, and round results with scores.
+   * Shared screen: who has peeked at their card, a big observation-window
+   * timer with the suspect line-up, an anonymous live vote count, and the
+   * reveal — accusation counts, the unmask of the odd one(s), who-accused-whom
+   * arcs, per-player round points and accuracy.
    *
    * Server messages listened:
-   *   phase_info, voting_open, window_start, window_pause,
+   *   round_setup, phase_info, voting_open, window_start, window_pause,
    *   voting_final, vote_count_update, round_result, round_skipped
    *
    * Display-only (GX-02): never sends. A TV that joins/refreshes mid-round is
@@ -17,6 +19,10 @@
   import type { RoomState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import Icon from "../../components/Icon.svelte";
+  import IconTile from "../../components/IconTile.svelte";
+  import { accusationArc, accusationCounts, phaseRemainingMs } from "../shared/oddOneOut";
+  import type { OooRoundResults, VoteTarget } from "../shared/oddOneOut";
 
   export let room: Room;
   export let state: RoomState;
@@ -29,97 +35,82 @@
   type SubPhase = "waiting" | "prompts" | "observing" | "paused" | "voting_final" | "results";
   let subPhase: SubPhase = "waiting";
 
-  // Observation windows
+  let roundPlayers: VoteTarget[] = [];
+  let totalWindows = 3;
+  let votingOpensAfterWindow = 1;
+
   let currentWindow = 0;
-  let totalWindows = 0;
-  let windowTimeLeft = 0;
-  let windowEndTime = 0;
-  let windowTimer: ReturnType<typeof setInterval> | null = null;
-
-  // Pause
-  let pauseTimeLeft = 0;
-  let pauseEndTime = 0;
-  let pauseTimer: ReturnType<typeof setInterval> | null = null;
-
-  // Voting (open during observation)
   let votingOpen = false;
   let votesIn = 0;
   let totalVoters = 0;
 
-  // Final voting timer
-  let votingTimeLeft = 0;
-  let votingEndTime = 0;
-  let votingTimer: ReturnType<typeof setInterval> | null = null;
+  // Skew-tolerant phase timer (anchored to each message's arrival)
+  let now = Date.now();
+  let phaseEndAt = 0;
+  let phaseTotalMs = 1;
+  let ticker: ReturnType<typeof setInterval> | null = null;
 
-  // Results
-  let results: {
-    oddPlayerIds: string[];
-    votes: Record<string, string>;
-    scores: Record<string, number>;
-    promptPair: { normal: string; odd: string };
-  } | null = null;
+  // Results + staged reveal (0: line-up, 1: unmask, 2: arcs + points)
+  let results: OooRoundResults | null = null;
+  let revealStage = 0;
+  let revealTimers: ReturnType<typeof setTimeout>[] = [];
 
-  // Round skipped
   let roundSkipped = false;
   let skipReason = "";
 
-  // ── Message handlers ──────────────────────────────────────────────
+  // Layout measurements (a TV can't scroll — everything scales to fit)
+  let innerHeight = 720;
+  let innerWidth = 1280;
+  let stageW = 0;
 
-  function onPhaseInfo(data: { subPhase: string }) {
-    if (data.subPhase === "prompt_acknowledge") {
-      subPhase = "prompts";
-    }
+  // ── Timer ─────────────────────────────────────────────────────────
+
+  function startPhaseTimer(serverTimestamp: number, durationMs: number, totalMs: number | undefined) {
+    const t = Date.now();
+    now = t;
+    phaseEndAt = t + phaseRemainingMs(t, serverTimestamp, durationMs);
+    phaseTotalMs = Math.max(1, totalMs ?? durationMs);
   }
 
-  function onVotingOpen(data: {
-    serverTimestamp: number;
-    playerIds: { id: string; name: string }[];
-    voterCount: number;
-  }) {
+  // ── Message handlers ──────────────────────────────────────────────
+
+  function onRoundSetup(data: { players: VoteTarget[]; totalWindows: number; votingOpensAfterWindow: number }) {
+    roundPlayers = data.players;
+    totalWindows = data.totalWindows;
+    votingOpensAfterWindow = data.votingOpensAfterWindow;
+  }
+
+  function onPhaseInfo(data: { subPhase: string }) {
+    // M: the ready tiles only appear once the server has reset everyone's
+    // ready flag for this round (no stale "Ready" flash).
+    if (data.subPhase === "prompt_acknowledge") subPhase = "prompts";
+  }
+
+  function onVotingOpen(data: { playerIds: VoteTarget[]; voterCount: number }) {
     votingOpen = true;
+    roundPlayers = data.playerIds;
     votesIn = 0;
     totalVoters = data.voterCount;
   }
 
-  function onWindowStart(data: { windowNumber: number; totalWindows: number; durationMs: number; serverTimestamp: number }) {
+  function onWindowStart(data: { windowNumber: number; durationMs: number; totalMs?: number; serverTimestamp: number; votingOpen?: boolean }) {
     subPhase = "observing";
     currentWindow = data.windowNumber;
-    totalWindows = data.totalWindows;
-
-    windowEndTime = data.serverTimestamp + data.durationMs;
-    windowTimeLeft = Math.max(0, (windowEndTime - Date.now()) / 1000);
-
-    clearTimer("window");
-    windowTimer = setInterval(() => {
-      windowTimeLeft = Math.max(0, (windowEndTime - Date.now()) / 1000);
-    }, 100);
+    if (typeof data.votingOpen === "boolean") votingOpen = votingOpen || data.votingOpen;
+    startPhaseTimer(data.serverTimestamp, data.durationMs, data.totalMs);
   }
 
-  function onWindowPause(data: { nextWindowIn: number; serverTimestamp: number }) {
+  function onWindowPause(data: { nextWindowIn: number; totalMs?: number; serverTimestamp: number; windowNumber?: number }) {
     subPhase = "paused";
-    clearTimer("window");
-
-    pauseEndTime = data.serverTimestamp + data.nextWindowIn;
-    pauseTimeLeft = Math.max(0, (pauseEndTime - Date.now()) / 1000);
-
-    clearTimer("pause");
-    pauseTimer = setInterval(() => {
-      pauseTimeLeft = Math.max(0, (pauseEndTime - Date.now()) / 1000);
-    }, 100);
+    if (typeof data.windowNumber === "number" && data.windowNumber > 0) currentWindow = data.windowNumber;
+    startPhaseTimer(data.serverTimestamp, data.nextWindowIn, data.totalMs);
   }
 
-  function onVotingFinal(data: { durationMs: number; serverTimestamp: number; playerIds: { id: string; name: string }[] }) {
+  function onVotingFinal(data: { durationMs: number; totalMs?: number; serverTimestamp: number; playerIds: VoteTarget[] }) {
     subPhase = "voting_final";
-    clearTimer("window");
-    clearTimer("pause");
-
-    votingEndTime = data.serverTimestamp + data.durationMs;
-    votingTimeLeft = Math.max(0, (votingEndTime - Date.now()) / 1000);
-
-    clearTimer("voting");
-    votingTimer = setInterval(() => {
-      votingTimeLeft = Math.max(0, (votingEndTime - Date.now()) / 1000);
-    }, 100);
+    votingOpen = true;
+    roundPlayers = data.playerIds;
+    startPhaseTimer(data.serverTimestamp, data.durationMs, data.totalMs);
   }
 
   function onVoteCountUpdate(data: { votesIn: number; totalVoters: number }) {
@@ -127,13 +118,23 @@
     totalVoters = data.totalVoters;
   }
 
-  function onRoundResult(data: typeof results) {
+  function clearRevealTimers() {
+    for (const t of revealTimers) clearTimeout(t);
+    revealTimers = [];
+  }
+
+  function onRoundResult(data: OooRoundResults) {
+    const firstShow = subPhase !== "results";
     subPhase = "results";
     results = data;
     votingOpen = false;
-    clearTimer("window");
-    clearTimer("pause");
-    clearTimer("voting");
+    if (!firstShow) return;
+    clearRevealTimers();
+    revealStage = 0;
+    revealTimers = [
+      setTimeout(() => (revealStage = 1), 1400),
+      setTimeout(() => (revealStage = 2), 2600),
+    ];
   }
 
   function onRoundSkipped(data: { reason: string }) {
@@ -141,18 +142,14 @@
     skipReason = data.reason;
   }
 
-  // ── Helpers ────────────────────────────────────────────────────────
-
-  function clearTimer(which: "window" | "pause" | "voting") {
-    if (which === "window" && windowTimer) { clearInterval(windowTimer); windowTimer = null; }
-    if (which === "pause" && pauseTimer) { clearInterval(pauseTimer); pauseTimer = null; }
-    if (which === "voting" && votingTimer) { clearInterval(votingTimer); votingTimer = null; }
-  }
-
   // ── Lifecycle ─────────────────────────────────────────────────────
 
   onMount(() => {
+    ticker = setInterval(() => {
+      now = Date.now();
+    }, 100);
     unsubs = [
+      room.onMessage("round_setup", onRoundSetup),
       room.onMessage("phase_info", onPhaseInfo),
       room.onMessage("voting_open", onVotingOpen),
       room.onMessage("window_start", onWindowStart),
@@ -165,193 +162,623 @@
   });
 
   onDestroy(() => {
-    clearTimer("window");
-    clearTimer("pause");
-    clearTimer("voting");
+    if (ticker) clearInterval(ticker);
+    ticker = null;
+    clearRevealTimers();
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
 
-  $: sortedPlayers = [...state.players.values()].sort((a, b) => b.score - a.score);
+  // ── Derived ───────────────────────────────────────────────────────
+
+  $: roundLabel = getRoundProgressLabel(state);
+  $: lineup = roundPlayers.length
+    ? roundPlayers
+    : [...state.players.values()].map((p) => ({ id: p.id, name: p.name }));
+  $: windowNumbers = Array.from({ length: Math.max(0, totalWindows) }, (_, i) => i + 1);
+  $: timeLeftMs = Math.max(0, phaseEndAt - now);
+  $: timeLeftSecs = Math.ceil(timeLeftMs / 1000);
+  $: drainFrac = Math.min(1, timeLeftMs / phaseTotalMs);
+  $: timerTestId = subPhase === "observing" ? "tv-window-timer" : subPhase === "paused" ? "tv-pause-timer" : "tv-voting-timer";
+  $: timerLabel =
+    subPhase === "observing"
+      ? `Window ${currentWindow} of ${totalWindows}`
+      : subPhase === "paused"
+        ? "Next window in"
+        : "Last chance to vote!";
+  $: callout =
+    subPhase === "observing"
+      ? currentWindow <= votingOpensAfterWindow && !votingOpen
+        ? "Do your secret action once — and watch everyone!"
+        : "Do it again… who's doing something different?"
+      : subPhase === "paused"
+        ? "Get ready for the next window"
+        : "Lock in your vote on your phone";
+  $: hurry = subPhase !== "paused" && timeLeftSecs <= 3;
+  $: votesFrac = totalVoters > 0 ? Math.min(1, votesIn / totalVoters) : 0;
+  // Line-up columns: at most 9vw each, shrinking so 12 players fit in 92vw.
+  $: lineupItemW = Math.min(innerWidth * 0.09, (innerWidth * 0.92 - (lineup.length - 1) * innerWidth * 0.01) / Math.max(1, lineup.length));
+  $: lineupIcon = Math.round(Math.max(28, Math.min(innerHeight * 0.095, lineupItemW * 0.78)));
+
+  // Ready tiles (prompt phase)
+  $: readyPlayers = lineup.map((t) => ({ ...t, ready: state.players.get(t.id)?.isReady ?? false }));
+  $: readyCount = readyPlayers.filter((p) => p.ready).length;
+
+  // Reveal
+  $: revealPlayers = results ? results.players : [];
+  let accusations: Record<string, number> = {};
+  $: accusations = results ? accusationCounts(results) : {};
+  $: oddSet = new Set(results?.oddPlayerIds ?? []);
+  $: oddNameList = revealPlayers.filter((p) => oddSet.has(p.id)).map((p) => p.name);
+  $: oddTitle =
+    oddNameList.length <= 1
+      ? `${oddNameList[0] ?? "Nobody"} was the odd one out!`
+      : `${oddNameList.slice(0, -1).join(", ")} & ${oddNameList[oddNameList.length - 1]} were odd!`;
+  $: colCount = Math.max(1, revealPlayers.length);
+  $: colW = stageW > 0 ? stageW / colCount : 100;
+  $: revealIcon = Math.round(Math.max(34, Math.min(innerHeight * 0.11, colW * 0.6)));
+  $: arcH = Math.round(innerHeight * 0.19);
+
+  interface Arc {
+    key: string;
+    d: string;
+    kind: "good" | "bad" | "decoy";
+  }
+  function buildArcs(r: OooRoundResults | null, width: number, height: number): Arc[] {
+    if (!r || width <= 0) return [];
+    const index = new Map(r.players.map((p, i): [string, number] => [p.id, i]));
+    const n = Math.max(1, r.players.length);
+    const odd = new Set(r.oddPlayerIds);
+    const arcs: Arc[] = [];
+    for (const [voter, suspect] of Object.entries(r.votes)) {
+      const a = index.get(voter);
+      const b = index.get(suspect);
+      if (a === undefined || b === undefined || a === b) continue;
+      const x1 = ((a + 0.5) * width) / n;
+      const x2 = ((b + 0.5) * width) / n;
+      arcs.push({
+        key: `${voter}>${suspect}`,
+        d: accusationArc(x1, x2, height - 4, height - 12),
+        kind: odd.has(voter) ? "decoy" : odd.has(suspect) ? "good" : "bad",
+      });
+    }
+    return arcs;
+  }
+  $: arcs = buildArcs(results, stageW, arcH);
+
+  function accuracyLine(id: string, r: OooRoundResults): string {
+    const o = r.outcomes[id];
+    if (o?.role === "odd") {
+      const fooled = Math.max(0, r.normalVoterCount - o.spottedBy);
+      return `Fooled ${fooled}/${r.normalVoterCount}`;
+    }
+    const acc = r.accuracy[id];
+    if (acc && acc.rounds > 0) return `Spotted ${acc.correct}/${acc.rounds}`;
+    return o?.votedFor ? (o.correct ? "Spotted it" : "Missed") : "No vote";
+  }
 </script>
 
-<div class="flex-1 min-h-0 flex flex-col items-center justify-center gap-[3vh] px-10 py-[4vh]" data-testid="odd-one-out-tv" style="--game-accent: #d946ef; --game-accent-strong: #c026d3;">
+<svelte:window bind:innerHeight bind:innerWidth />
 
-  <!-- Round header -->
-  <p class="text-sm text-app-muted uppercase tracking-widest">
-    Odd One Out — {getRoundProgressLabel(state)}
-  </p>
+<div class="ooo-tv flex-1 min-h-0 flex flex-col items-center justify-center gap-[2.2vh] px-[4vw] py-[3vh]" data-testid="odd-one-out-tv">
+
+  <p class="eyebrow ooo-tv-eyebrow">Odd One Out · {roundLabel}</p>
 
   {#if roundSkipped}
-    <!-- Round was skipped (e.g. not enough players) -->
-    <div class="text-center space-y-4">
-      <h1 class="text-3xl font-black text-yellow-400">Round Skipped</h1>
-      <p class="text-xl text-app-secondary">{skipReason}</p>
+    <div class="text-center space-y-[2vh] animate-rise-in" data-testid="ooo-tv-skipped">
+      <IconTile name="flag" size="12vh" />
+      <h1 class="ooo-tv-title">Round skipped</h1>
+      <p class="ooo-tv-sub">{skipReason}</p>
     </div>
 
-  {:else if subPhase === "waiting" || subPhase === "prompts"}
-    <!-- Prompts being distributed -->
-    <div class="text-center space-y-4">
-      <h1 class="text-4xl font-black text-game-accent">Check your phones!</h1>
-      <p class="text-xl text-app-secondary">Each player is receiving their role...</p>
-      <div class="flex gap-3 justify-center flex-wrap mt-4">
-        {#each [...state.players.values()] as p}
-          <div class="px-4 py-2 bg-app-surface-alt rounded-lg text-center min-w-[100px]">
-            <p class="font-semibold text-app-primary">{p.name}</p>
-            <p class="text-xs {p.isReady ? 'text-green-400' : 'text-app-faint'}">
-              {p.isReady ? 'Ready' : 'Reading...'}
-            </p>
+  {:else if subPhase === "waiting"}
+    <div class="text-center space-y-[3vh]" role="status">
+      <span class="dots-loader" aria-hidden="true"><span></span><span></span><span></span></span>
+      <h1 class="ooo-tv-title">Dealing secret cards…</h1>
+    </div>
+
+  {:else if subPhase === "prompts"}
+    <div class="flex w-full flex-col items-center gap-[3vh] text-center" data-testid="ooo-tv-prompts">
+      <span class="ooo-tv-bob"><IconTile name="mark-odd-one-out" size="13vh" /></span>
+      <div>
+        <h1 class="ooo-tv-title">Check your phones!</h1>
+        <p class="ooo-tv-sub mt-[1vh]">Hold your card to peek — and keep it hidden. {readyCount}/{readyPlayers.length} ready</p>
+      </div>
+      <div class="ooo-tv-ready">
+        {#each readyPlayers as p, i (p.id)}
+          <div class="ooo-tv-ready-tile animate-pop-in" class:ready={p.ready} style="animation-delay: {i * 60}ms">
+            <PlayerIcon player={state.players.get(p.id)} size={Math.round(innerHeight * 0.065)} />
+            <span class="min-w-0 flex-1 truncate text-left">{p.name}</span>
+            {#if p.ready}
+              <Icon name="check" size="3.4vh" label="Ready" />
+            {:else}
+              <span class="dots-loader ooo-tv-mini-dots" aria-label="Peeking"><span></span><span></span><span></span></span>
+            {/if}
           </div>
         {/each}
       </div>
     </div>
 
-  {:else if subPhase === "observing"}
-    <!-- Observation window -->
-    <div class="text-center space-y-6">
-      <h1 class="text-3xl font-bold text-app-primary">Observe!</h1>
-      <p class="text-app-muted">Window {currentWindow} of {totalWindows}</p>
-      <p class="text-8xl font-mono font-black text-app-primary" data-testid="tv-window-timer">
-        {Math.ceil(windowTimeLeft)}
-      </p>
-      <!-- 2.10: the odd player's action is NOT shown on the TV anymore — it
-           leaked the secret to everyone and gutted the deduction loop. -->
-      <p class="text-lg text-app-secondary">Watch each other carefully... vote on your phones when ready!</p>
-
-      <!-- Live vote progress during observation -->
-      {#if votingOpen && totalVoters > 0}
-        <div class="w-full max-w-md mx-auto">
-          <div class="flex justify-between text-sm text-app-muted mb-1">
-            <span>Votes in</span>
-            <span>{votesIn} / {totalVoters}</span>
-          </div>
-          <div class="h-4 bg-app-surface-dim rounded-full overflow-hidden">
-            <div
-              class="h-full bg-game-accent rounded-full transition-all"
-              style="width:{totalVoters > 0 ? (votesIn / totalVoters) * 100 : 0}%"
-            ></div>
-          </div>
+  {:else if subPhase === "observing" || subPhase === "paused" || subPhase === "voting_final"}
+    <div class="flex w-full flex-col items-center gap-[2.2vh]" data-testid="ooo-tv-play" data-subphase={subPhase}>
+      <div class="ooo-tv-clock" class:final={subPhase === "voting_final"}>
+        <p class="ooo-tv-clock-label">
+          {#if subPhase === "voting_final"}<Icon name="vote" />{:else}<Icon name="timer" />{/if}
+          {timerLabel}
+        </p>
+        <p class="ooo-tv-big" class:hurry class:paused={subPhase === "paused"} data-testid={timerTestId}>{timeLeftSecs}</p>
+        <div class="ooo-tv-drainrow">
+          <span class="ooo-tv-pips" aria-hidden="true">
+            {#each windowNumbers as w}
+              <span
+                class="ooo-tv-pip"
+                class:done={w < currentWindow || (w === currentWindow && subPhase !== "observing")}
+                class:now={w === currentWindow && subPhase === "observing"}
+              ></span>
+            {/each}
+          </span>
+          <span class="ooo-tv-drain" aria-hidden="true">
+            <span class:hurry class:paused={subPhase === "paused"} style="transform: scaleX({drainFrac})"></span>
+          </span>
         </div>
-      {/if}
-    </div>
+      </div>
 
-  {:else if subPhase === "paused"}
-    <!-- Between windows -->
-    <div class="text-center space-y-4">
-      <p class="text-2xl text-app-secondary">Next window in...</p>
-      <p class="text-6xl font-mono font-black text-game-accent">
-        {Math.ceil(pauseTimeLeft)}
-      </p>
+      <p class="ooo-tv-callout">{callout}</p>
 
-      <!-- Vote progress during pause -->
-      {#if votingOpen && totalVoters > 0}
-        <div class="w-full max-w-md mx-auto">
-          <div class="flex justify-between text-sm text-app-muted mb-1">
-            <span>Votes in</span>
-            <span>{votesIn} / {totalVoters}</span>
+      <!-- P3: send the room's eyes to the people -->
+      <div class="ooo-tv-lineup" style="--n: {Math.max(1, lineup.length)}" data-testid="ooo-tv-lineup">
+        {#each lineup as p, i (p.id)}
+          <div class="ooo-tv-suspect" style="--i: {i}">
+            <PlayerIcon player={state.players.get(p.id)} size={lineupIcon} />
+            <span class="truncate">{p.name}</span>
           </div>
-          <div class="h-4 bg-app-surface-dim rounded-full overflow-hidden">
-            <div
-              class="h-full bg-game-accent rounded-full transition-all"
-              style="width:{totalVoters > 0 ? (votesIn / totalVoters) * 100 : 0}%"
-            ></div>
-          </div>
-        </div>
-      {/if}
-    </div>
+        {/each}
+      </div>
 
-  {:else if subPhase === "voting_final"}
-    <!-- Final voting window (last chance) -->
-    <div class="text-center space-y-6">
-      <h1 class="text-3xl font-bold text-game-accent">Last Chance to Vote!</h1>
-      <p class="text-6xl font-mono font-black {votingTimeLeft < 5 ? 'text-red-400' : 'text-app-primary'}" data-testid="tv-voting-timer">
-        {Math.ceil(votingTimeLeft)}
-      </p>
-      <p class="text-xl text-app-secondary">Who is the odd one out?</p>
-
-      <!-- Vote progress bar -->
-      <div class="w-full max-w-md mx-auto">
-        <div class="flex justify-between text-sm text-app-muted mb-1">
+      <div class="ooo-tv-votes" data-testid="ooo-tv-vote-count">
+        {#if votingOpen && totalVoters > 0}
+          <Icon name="vote" size="3.6vh" />
           <span>Votes in</span>
-          <span>{votesIn} / {totalVoters}</span>
-        </div>
-        <div class="h-4 bg-app-surface-dim rounded-full overflow-hidden">
-          <div
-            class="h-full bg-game-accent rounded-full transition-all"
-            style="width:{totalVoters > 0 ? (votesIn / totalVoters) * 100 : 0}%"
-          ></div>
-        </div>
+          <span class="ooo-tv-votebar" aria-hidden="true"><span style="transform: scaleX({votesFrac})"></span></span>
+          <span class="font-mono font-black text-app-primary">{votesIn} / {totalVoters}</span>
+        {:else}
+          <Icon name="eye" size="3.6vh" />
+          <span>Voting opens after window {votingOpensAfterWindow}</span>
+        {/if}
       </div>
     </div>
 
-  {:else if subPhase === "results"}
-    <!-- Results -->
-    <!-- A TV can't scroll: the reveal sits beside the round scores, which go
-         to two columns past six players (up to 12). -->
-    <div class="flex w-full max-w-6xl flex-col gap-[2.5vh]">
-      <h1 class="text-3xl font-bold text-center text-game-accent">Results</h1>
-
-      {#if results}
-        <div class="grid grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] items-start gap-6">
-        <div class="space-y-[2.5vh]">
-        <!-- Who was odd -->
-        <div class="text-center">
-          <p class="text-sm text-app-muted uppercase tracking-widest mb-3">The odd one(s) out:</p>
-          <div class="flex gap-3 justify-center flex-wrap">
-            {#each results.oddPlayerIds as oddId}
-              {@const oddPlayer = state.players.get(oddId)}
-              <span class="flex items-center gap-3 px-5 py-2 bg-indigo-900 border-2 border-game-accent rounded-xl text-xl font-black text-app-primary">
-                {#if oddPlayer}<PlayerIcon player={oddPlayer} size={30} />{/if}
-                <span>{oddPlayer?.name ?? oddId}</span>
-              </span>
-            {/each}
-          </div>
-        </div>
-
-        <!-- Prompts revealed -->
-        <div class="grid grid-cols-2 gap-4 max-w-lg mx-auto">
-          <div class="bg-app-surface-alt rounded-xl p-4 text-center">
-            <p class="text-xs text-app-muted uppercase tracking-widest mb-2">Normal players</p>
-            <p class="text-app-primary font-medium">(no action — just observe)</p>
-          </div>
-          <div class="bg-indigo-900 rounded-xl p-4 text-center border border-indigo-600">
-            <p class="text-xs text-game-accent uppercase tracking-widest mb-2">Odd action</p>
-            <p class="text-app-primary font-medium">{results.promptPair.odd}</p>
-          </div>
-        </div>
-
-        </div>
-
-        <!-- Scores this round -->
-        <div class="bg-app-surface-alt rounded-xl p-4">
-          <p class="text-xs text-app-muted uppercase tracking-widest mb-3 text-center">Round Scores</p>
-          <div class="grid gap-y-[1vh] {sortedPlayers.length > 6 ? 'grid-cols-2 gap-x-6' : ''}">
-            {#each sortedPlayers as p}
-              {@const roundScore = results.scores[p.id] ?? 0}
-              {@const isOdd = results.oddPlayerIds.includes(p.id)}
-              <div class="flex min-w-0 items-center gap-3">
-                <div class="flex w-36 min-w-0 items-center gap-2 truncate font-semibold text-app-primary">
-                  <PlayerIcon player={p} size={24} />
-                  <span class="truncate">{p.name}</span>
-                  {#if isOdd}
-                    <span class="text-game-accent text-xs ml-1">(odd)</span>
-                  {/if}
-                </div>
-                <div class="flex-1 h-6 bg-app-surface-dim rounded-full overflow-hidden">
-                  <div
-                    class="h-full rounded-full transition-all {roundScore > 0 ? 'bg-green-500' : 'bg-app-surface-dim'}"
-                    style="width:{roundScore > 0 ? Math.min(100, (roundScore / 150) * 100) : 0}%"
-                  ></div>
-                </div>
-                <span class="w-16 text-right font-mono {roundScore > 0 ? 'text-green-400' : 'text-app-faint'}">
-                  +{roundScore}
-                </span>
-              </div>
-            {/each}
-          </div>
-        </div>
-        </div>
+  {:else if subPhase === "results" && results}
+    <div class="flex w-full min-h-0 flex-col items-center gap-[1.6vh]" data-testid="ooo-tv-reveal" data-stage={revealStage}>
+      {#if state.isPracticeRound}
+        <span class="chip">Practice round — no points</span>
       {/if}
+      {#key revealStage >= 1}
+        <h1 class="ooo-tv-title animate-pop-in" data-testid="ooo-tv-reveal-title">
+          {revealStage >= 1 ? oddTitle : "Who was odd?"}
+        </h1>
+      {/key}
+
+      <div class="ooo-tv-stage" bind:clientWidth={stageW}>
+        <svg
+          class="ooo-tv-arcs"
+          class:show={revealStage >= 2}
+          width={Math.max(1, stageW)}
+          height={arcH}
+          viewBox="0 0 {Math.max(1, stageW)} {arcH}"
+          aria-hidden="true"
+          data-testid="ooo-tv-arcs"
+        >
+          <defs>
+            {#each ["good", "bad", "decoy"] as k}
+              <marker id="ooo-arrow-{k}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                <path d="M0 0 L10 5 L0 10 z" class="ooo-arrowhead {k}" />
+              </marker>
+            {/each}
+          </defs>
+          {#each arcs as a, i (a.key)}
+            <path d={a.d} class="ooo-arc {a.kind}" marker-end="url(#ooo-arrow-{a.kind})" style="transition-delay: {i * 90}ms" />
+          {/each}
+        </svg>
+
+        <div class="ooo-tv-cols" style="grid-template-columns: repeat({colCount}, minmax(0, 1fr))">
+          {#each revealPlayers as p, i (p.id)}
+            {@const isOdd = oddSet.has(p.id)}
+            {@const count = accusations[p.id] ?? 0}
+            {@const points = results.scores[p.id] ?? 0}
+            {@const outcome = results.outcomes[p.id]}
+            <div
+              class="ooo-tv-col"
+              class:odd={isOdd && revealStage >= 1}
+              class:innocent={!isOdd && revealStage >= 1}
+              style="--i: {i}"
+              data-testid="ooo-tv-player"
+              data-player-id={p.id}
+              data-odd={isOdd && revealStage >= 1}
+            >
+              <div class="ooo-tv-avatar">
+                <PlayerIcon player={state.players.get(p.id)} size={revealIcon} />
+                {#if count > 0}
+                  <span class="ooo-tv-badge" aria-label="{count} accusations">{count}</span>
+                {/if}
+                {#if isOdd && revealStage >= 1}
+                  <span class="ooo-tv-stamp" data-testid="ooo-tv-odd-stamp">Odd!</span>
+                {/if}
+              </div>
+              <p class="ooo-tv-name truncate">{p.name}</p>
+              <div class="ooo-tv-score" class:show={revealStage >= 2}>
+                <p class="ooo-tv-points" class:zero={points <= 0}>
+                  {#if outcome?.speedRank === 1}<Icon name="star" label="First to spot" />{/if}+{points}
+                </p>
+                <p class="ooo-tv-acc">
+                  {#if outcome && outcome.role === "normal" && outcome.votedFor}
+                    <Icon name={outcome.correct ? "check" : "close"} size="2vh" label={outcome.correct ? "Correct" : "Wrong"} />
+                  {/if}
+                  {accuracyLine(p.id, results)}
+                </p>
+              </div>
+            </div>
+          {/each}
+        </div>
+      </div>
+
+      <div class="ooo-tv-actions" class:show={revealStage >= 2}>
+        <div class="ooo-tv-action">
+          <p class="eyebrow">Everyone else did</p>
+          <p class="ooo-tv-action-text">{results.promptPair.normal}</p>
+        </div>
+        <div class="ooo-tv-action odd">
+          <p class="eyebrow">The odd one did</p>
+          <p class="ooo-tv-action-text">{results.promptPair.odd}</p>
+        </div>
+      </div>
     </div>
   {/if}
 </div>
+
+<style>
+  .ooo-tv {
+    --game-accent: #ff6bb0;
+    --game-accent-strong: #be2f84;
+    --ooo-good: #4ade80;
+    --ooo-bad: #fb7185;
+    --ooo-hurry: #ff8a3d;
+  }
+  :global(.light) .ooo-tv {
+    --game-accent: #b81d72;
+    --ooo-good: #15803d;
+    --ooo-bad: #be123c;
+    --ooo-hurry: #c2410c;
+  }
+
+  .ooo-tv-eyebrow { font-size: clamp(0.75rem, 1.9vh, 1.1rem); }
+  .ooo-tv-title {
+    font-family: var(--font-display);
+    font-size: clamp(2rem, 7.5vh, 5rem);
+    line-height: 1;
+    letter-spacing: 0.03em;
+    text-align: center;
+    color: var(--text-primary);
+  }
+  .ooo-tv-sub {
+    font-size: clamp(1rem, 3vh, 1.75rem);
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+  .ooo-tv-bob { display: inline-flex; animation: ooo-bob 3s ease-in-out infinite; }
+
+  /* ── Prompt / ready tiles ─────────────────────────────────────── */
+  .ooo-tv-ready {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 1.4vh 1.2vw;
+    max-width: 92vw;
+  }
+  .ooo-tv-ready-tile {
+    display: flex;
+    align-items: center;
+    gap: 1vw;
+    width: clamp(10rem, 14.5vw, 17rem);
+    padding: 1vh 1vw;
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    border: 2px solid var(--border-default);
+    font-size: clamp(0.9rem, 2.6vh, 1.5rem);
+    font-weight: 800;
+    color: var(--text-primary);
+    transition: border-color 200ms ease;
+  }
+  .ooo-tv-ready-tile.ready { border-color: var(--ooo-good); }
+  .ooo-tv-mini-dots { height: 1.4vh; gap: 0.3vh; transform: scale(0.6); transform-origin: right center; }
+
+  /* ── Window clock ─────────────────────────────────────────────── */
+  .ooo-tv-clock {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: min(70vw, 60rem);
+  }
+  .ooo-tv-clock-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6vw;
+    font-size: clamp(1.1rem, 4vh, 2.5rem);
+    font-weight: 800;
+    color: var(--text-secondary);
+  }
+  .ooo-tv-clock.final .ooo-tv-clock-label { color: var(--game-accent); }
+  .ooo-tv-big {
+    font-family: var(--font-display);
+    font-size: clamp(5rem, 24vh, 16rem);
+    line-height: 0.9;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+    transition: color 200ms ease, transform 200ms ease;
+  }
+  .ooo-tv-big.paused { color: var(--text-muted); transform: scale(0.8); }
+  .ooo-tv-big.hurry { color: var(--ooo-hurry); }
+  .ooo-tv-drainrow {
+    display: flex;
+    align-items: center;
+    gap: 1.2vw;
+    width: 100%;
+    margin-top: 1vh;
+  }
+  .ooo-tv-pips { display: inline-flex; gap: 0.6vw; flex: none; }
+  .ooo-tv-pip {
+    width: 2.2vh;
+    height: 2.2vh;
+    border-radius: 9999px;
+    background: var(--bg-surface-dim);
+    transform: scale(0.6);
+    transition: transform 260ms cubic-bezier(0.2, 0.9, 0.3, 1.3), background-color 200ms ease;
+  }
+  .ooo-tv-pip.done { background: var(--text-faint); transform: scale(0.8); }
+  .ooo-tv-pip.now { background: var(--game-accent); transform: scale(1); }
+  .ooo-tv-drain {
+    position: relative;
+    flex: 1;
+    height: 1.8vh;
+    overflow: hidden;
+    border-radius: 9999px;
+    background: var(--bg-surface-dim);
+  }
+  .ooo-tv-drain > span {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: var(--game-accent);
+    transform-origin: left center;
+    transition: transform 100ms linear, background-color 200ms ease;
+  }
+  .ooo-tv-drain > span.hurry { background: var(--ooo-hurry); }
+  .ooo-tv-drain > span.paused { background: var(--text-faint); }
+  .ooo-tv-callout {
+    font-size: clamp(1.1rem, 3.6vh, 2.2rem);
+    font-weight: 800;
+    color: var(--text-primary);
+    text-align: center;
+  }
+
+  .ooo-tv-lineup {
+    display: grid;
+    grid-template-columns: repeat(var(--n), minmax(0, 9vw));
+    justify-content: center;
+    column-gap: 1vw;
+    width: 100%;
+    max-width: 92vw;
+  }
+  .ooo-tv-suspect {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.6vh;
+    min-width: 0;
+    max-width: 100%;
+    font-size: clamp(0.8rem, 2.2vh, 1.3rem);
+    font-weight: 700;
+    color: var(--text-secondary);
+    animation: ooo-bob 3s ease-in-out infinite;
+    animation-delay: calc(var(--i) * -0.37s);
+  }
+  @keyframes ooo-bob {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-0.7vh); }
+  }
+
+  .ooo-tv-votes {
+    display: inline-flex;
+    align-items: center;
+    gap: 1vw;
+    padding: 1vh 1.6vw;
+    border-radius: 9999px;
+    background: var(--bg-surface-alt);
+    border: 1px solid var(--border-default);
+    font-size: clamp(0.95rem, 2.8vh, 1.6rem);
+    font-weight: 700;
+    color: var(--text-secondary);
+  }
+  .ooo-tv-votebar {
+    position: relative;
+    width: 18vw;
+    height: 1.4vh;
+    overflow: hidden;
+    border-radius: 9999px;
+    background: var(--bg-surface-dim);
+  }
+  .ooo-tv-votebar > span {
+    position: absolute;
+    inset: 0;
+    background: var(--game-accent);
+    transform-origin: left center;
+    transition: transform 360ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+  }
+
+  /* ── Reveal ───────────────────────────────────────────────────── */
+  .ooo-tv-stage {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: 92vw;
+  }
+  .ooo-tv-arcs { display: block; overflow: visible; }
+  .ooo-arc {
+    fill: none;
+    stroke-width: 3;
+    stroke-linecap: round;
+    opacity: 0;
+    transform: translateY(1.2vh);
+    transition: opacity 380ms ease, transform 380ms ease;
+  }
+  .ooo-tv-arcs.show .ooo-arc { opacity: 0.9; transform: none; }
+  .ooo-arc.good { stroke: var(--ooo-good); stroke-width: 3.5; }
+  .ooo-arc.bad { stroke: var(--ooo-bad); }
+  .ooo-arc.decoy { stroke: var(--text-faint); stroke-dasharray: 6 6; stroke-width: 2.5; }
+  .ooo-arrowhead.good { fill: var(--ooo-good); }
+  .ooo-arrowhead.bad { fill: var(--ooo-bad); }
+  .ooo-arrowhead.decoy { fill: var(--text-faint); }
+
+  .ooo-tv-cols { display: grid; align-items: start; }
+  .ooo-tv-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.6vh;
+    min-width: 0;
+    padding: 0 0.3vw;
+    /* backwards, not both: a held end state would override the unmask. */
+    animation: pop-in 460ms cubic-bezier(0.2, 0.9, 0.3, 1.2) backwards;
+    animation-delay: calc(var(--i) * 90ms);
+  }
+  /* Unmask: innocents' faces fade back (their points stay readable). */
+  .ooo-tv-name { transition: opacity 420ms ease; }
+  .ooo-tv-col.innocent .ooo-tv-avatar { opacity: 0.4; transform: translateY(0.8vh) scale(0.92); }
+  .ooo-tv-col.innocent .ooo-tv-name { opacity: 0.55; }
+  .ooo-tv-avatar {
+    position: relative;
+    display: grid;
+    place-items: center;
+    padding: 0.6vh;
+    border-radius: 9999px;
+    transition: transform 420ms cubic-bezier(0.2, 0.9, 0.3, 1.3), opacity 420ms ease;
+  }
+  .ooo-tv-avatar::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: 0 0 0 0.6vh var(--game-accent), 0 0 4vh 0.5vh color-mix(in srgb, var(--game-accent) 55%, transparent);
+    opacity: 0;
+    transform: scale(0.7);
+    transition: opacity 360ms ease, transform 420ms cubic-bezier(0.2, 0.9, 0.3, 1.3);
+  }
+  .ooo-tv-col.odd .ooo-tv-avatar { transform: scale(1.15); }
+  .ooo-tv-col.odd .ooo-tv-avatar::after { opacity: 1; transform: scale(1); }
+  .ooo-tv-badge {
+    position: absolute;
+    top: -0.4vh;
+    right: -0.4vh;
+    display: grid;
+    place-items: center;
+    min-width: 3.4vh;
+    height: 3.4vh;
+    padding: 0 0.6vh;
+    border-radius: 9999px;
+    background: var(--bg-inverse);
+    color: var(--bg-base);
+    font-size: 2vh;
+    font-weight: 900;
+    animation: pop-in 420ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+    animation-delay: calc(400ms + var(--i) * 90ms);
+  }
+  .ooo-tv-stamp {
+    position: absolute;
+    /* Top-left corner, opposite the accusation badge, so the name stays readable. */
+    left: -2.2vh;
+    top: -1.2vh;
+    padding: 0.2vh 1vh;
+    border-radius: 0.6vh;
+    background: var(--game-accent-strong);
+    color: #ffffff;
+    font-family: var(--font-display);
+    font-size: clamp(1rem, 3.4vh, 2rem);
+    letter-spacing: 0.06em;
+    line-height: 1.1;
+    white-space: nowrap;
+    transform: rotate(-12deg);
+    animation: ooo-stamp 320ms cubic-bezier(0.2, 1.4, 0.4, 1) both;
+  }
+  @keyframes ooo-stamp {
+    0% { opacity: 0; transform: rotate(-12deg) scale(2.2); }
+    100% { opacity: 1; transform: rotate(-12deg) scale(1); }
+  }
+  .ooo-tv-name {
+    max-width: 100%;
+    margin-top: 0.4vh;
+    font-size: clamp(0.8rem, 2.4vh, 1.4rem);
+    font-weight: 800;
+    color: var(--text-primary);
+  }
+  .ooo-tv-score {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    opacity: 0;
+    transform: translateY(0.8vh);
+    transition: opacity 360ms ease, transform 360ms ease;
+    transition-delay: calc(var(--i) * 60ms);
+  }
+  .ooo-tv-score.show { opacity: 1; transform: none; }
+  .ooo-tv-points {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3vw;
+    font-family: var(--font-display);
+    font-size: clamp(1.1rem, 4.2vh, 2.6rem);
+    line-height: 1;
+    color: var(--game-accent);
+  }
+  .ooo-tv-points.zero { color: var(--text-faint); }
+  .ooo-tv-acc {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3vw;
+    font-size: clamp(0.7rem, 1.9vh, 1.1rem);
+    font-weight: 700;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+
+  .ooo-tv-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.6vw;
+    width: min(80vw, 64rem);
+    opacity: 0;
+    transform: translateY(1.5vh);
+    transition: opacity 420ms ease 200ms, transform 420ms ease 200ms;
+  }
+  .ooo-tv-actions.show { opacity: 1; transform: none; }
+  .ooo-tv-action {
+    padding: 1.4vh 1.4vw;
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-default);
+    text-align: center;
+  }
+  .ooo-tv-action.odd { border: 2px solid var(--game-accent); }
+  .ooo-tv-action-text {
+    margin-top: 0.4vh;
+    font-size: clamp(1rem, 3.4vh, 2rem);
+    font-weight: 800;
+    color: var(--text-primary);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ooo-tv-suspect,
+    .ooo-tv-bob { animation: none; }
+    .ooo-tv-col.innocent .ooo-tv-avatar,
+    .ooo-tv-col.odd .ooo-tv-avatar { transform: none; }
+  }
+</style>

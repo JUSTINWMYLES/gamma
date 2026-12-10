@@ -182,6 +182,8 @@ export class GammaRoom extends Room<RoomState> {
 
   /** SRV-17: round bounds of the currently selected game. */
   private _selectedGameRounds: { min: number; max: number } = { min: 1, max: 10 };
+  /** The selected game's class, for a per-mode round range (Lowball Funny Messages: 1–3). */
+  private _selectedGameClass: Awaited<ReturnType<typeof loadGame>> | null = null;
 
   /** Session ids of currently-connected view-screen (TV/projector) clients.
    * Games use this to target TV-only payloads (e.g. Audio Overlay clips). */
@@ -1017,8 +1019,15 @@ export class GammaRoom extends Room<RoomState> {
       // S24: validate gameMode against the *selected* game's allowed modes.
       if (typeof data.gameMode === "string") {
         const allowed = this._allowedGameModesFor(this.state.selectedGame);
-        if (allowed.has(data.gameMode)) {
+        if (allowed.has(data.gameMode) && data.gameMode !== this.state.gameConfig.gameMode) {
           this.state.gameConfig.gameMode = data.gameMode;
+          // A mode can have its own round range (Lowball Funny Messages 1–3,
+          // default 2): re-bound the stepper and reset to that mode's default.
+          if (this._selectedGameClass) {
+            const range = GammaRoom._roundRangeFor(this._selectedGameClass, data.gameMode);
+            this._selectedGameRounds = { min: range.min, max: range.max };
+            this.state.gameConfig.roundCount = range.default;
+          }
         }
       }
     });
@@ -1149,6 +1158,7 @@ export class GammaRoom extends Room<RoomState> {
   private async _applyGameSelection(gameId: string): Promise<void> {
     this.state.selectedGame = gameId;
     this.state.resolvedGameMode = "";
+    this._selectedGameClass = null;
 
     const allowed = this._allowedGameModesFor(gameId);
     if (!allowed.has(this.state.gameConfig.gameMode)) {
@@ -1165,10 +1175,10 @@ export class GammaRoom extends Room<RoomState> {
     // The host may have picked something else while the module loaded.
     if (this.state.selectedGame !== gameId || this.state.phase !== "lobby") return;
 
-    const min = Math.max(1, GameClass.minRounds || 1);
-    const max = Math.max(min, GameClass.maxRounds || 10);
-    this._selectedGameRounds = { min, max };
-    this.state.gameConfig.roundCount = Math.min(max, Math.max(min, GameClass.defaultRoundCount || min));
+    this._selectedGameClass = GameClass;
+    const range = GammaRoom._roundRangeFor(GameClass, this.state.gameConfig.gameMode);
+    this._selectedGameRounds = { min: range.min, max: range.max };
+    this.state.gameConfig.roundCount = range.default;
     this.state.gameConfig.timeLimitSecs =
       typeof GameClass.defaultTimeLimitSecs === "number"
         ? GameClass.defaultTimeLimitSecs
@@ -1180,6 +1190,27 @@ export class GammaRoom extends Room<RoomState> {
     ) {
       this.state.gameConfig.matchMode = "ffa";
     }
+  }
+
+  /**
+   * A game's round range for a mode: its own static `roundRangeForMode` when
+   * it has one (Lowball: classic 3–10 default 5, Funny Messages 1–3 default 2),
+   * else the class's min/max/defaultRoundCount.
+   */
+  private static _roundRangeFor(
+    GameClass: Awaited<ReturnType<typeof loadGame>>,
+    gameMode: string,
+  ): { min: number; max: number; default: number } {
+    const perMode: unknown = (GameClass as unknown as Record<string, unknown>).roundRangeForMode;
+    const r = typeof perMode === "function"
+      ? (perMode.call(GameClass, gameMode) as Partial<Record<"min" | "max" | "default", unknown>> | null)
+      : null;
+    const num = (v: unknown, fallback: number) =>
+      typeof v === "number" && Number.isFinite(v) ? Math.round(v) : fallback;
+    const min = Math.max(1, num(r?.min, GameClass.minRounds || 1));
+    const max = Math.max(min, num(r?.max, GameClass.maxRounds || 10));
+    const def = num(r?.default, GameClass.defaultRoundCount || min);
+    return { min, max, default: Math.min(max, Math.max(min, def)) };
   }
 
   // ── Game start ────────────────────────────────────────────────────────────
@@ -1273,8 +1304,7 @@ export class GammaRoom extends Room<RoomState> {
 
     // SRV-17: enforce the game's own round bounds at start, whatever path
     // set the config.
-    const minRounds = Math.max(1, GameClass.minRounds || 1);
-    const maxRounds = Math.max(minRounds, GameClass.maxRounds || 10);
+    const { min: minRounds, max: maxRounds } = GammaRoom._roundRangeFor(GameClass, this.state.gameConfig.gameMode);
     this.state.gameConfig.roundCount = Math.min(maxRounds, Math.max(minRounds, this.state.gameConfig.roundCount));
 
     // SRV-19: a throwing constructor used to leave `_startInProgress` set
@@ -1459,6 +1489,7 @@ export class GammaRoom extends Room<RoomState> {
     this.state.resolvedGameMode = "";
     this._restoreMatchMode();
     this._selectedGameRounds = { min: 1, max: 10 };
+    this._selectedGameClass = null;
     this.state.currentRound = 0;
     this.state.isPracticeRound = false;
     this.state.phaseStartedAt = 0;

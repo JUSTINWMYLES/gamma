@@ -1,9 +1,12 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   splitWordIntoFragments,
+  mergeDroppedFragment,
   selectWord,
   assignTeams,
   scoreRoundResults,
+  teamPointsFor,
+  buildDurationSecs,
   WORD_LIST,
   FIRST_CORRECT_POINTS,
   SECOND_CORRECT_POINTS,
@@ -14,7 +17,10 @@ import {
   type TeamAssignment,
   type TeamResult,
 } from "../src/games/registry-27-word-build/wordBuildLogic";
-import WordBuildGame from "../src/games/registry-27-word-build";
+import WordBuildGame, { CONFIRM_DURATION_MS, RESULTS_DISPLAY_MS } from "../src/games/registry-27-word-build";
+import { seededRng, stringSeed } from "../src/utils/rng";
+
+const seededRngFor = (key: string) => seededRng(stringSeed(`wb-test:${key}`));
 
 // ── splitWordIntoFragments ──────────────────────────────────────────────────
 
@@ -159,6 +165,111 @@ describe("selectWord", () => {
   });
 });
 
+// ── mergeDroppedFragment ─────────────────────────────────────────────────────
+
+describe("mergeDroppedFragment", () => {
+  const frags = (word: string, n: number) => splitWordIntoFragments(word, n);
+  const spell = (fs: { letters: string; index: number }[]) =>
+    [...fs].sort((a, b) => a.index - b.index).map((f) => f.letters).join("");
+
+  it("splits a 2-letter gap between the phones either side", () => {
+    const [a, b, c, d] = frags("MOUNTAIN", 4); // MO UN TA IN
+    const out = mergeDroppedFragment([a, c, d], b);
+    expect(out.map((f) => f.letters)).toEqual(["MOU", "NTA", "IN"]);
+    expect(spell(out)).toBe("MOUNTAIN");
+  });
+
+  it("gives a single letter to the shorter neighbour", () => {
+    const [a, b, c] = frags("BLANKET", 3); // BLA NK ET
+    const out = mergeDroppedFragment([c, a], { letters: "X", index: 1.5 });
+    expect(out.map((f) => f.letters)).toEqual(["XET", "BLA"]);
+    const out2 = mergeDroppedFragment([a, b], { letters: "Z", index: 0.5 });
+    expect(out2.map((f) => f.letters)).toEqual(["BLA", "ZNK"]);
+  });
+
+  it("gives everything to the one neighbour at either end of the word", () => {
+    const [a, b, c] = frags("PLANET", 3); // PL AN ET
+    expect(mergeDroppedFragment([b, c], a).map((f) => f.letters)).toEqual(["PLAN", "ET"]);
+    expect(mergeDroppedFragment([a, b], c).map((f) => f.letters)).toEqual(["PL", "ANET"]);
+  });
+
+  it("keeps the word spellable through repeated drops", () => {
+    let team = frags("WATERMELON", 6);
+    while (team.length > 1) {
+      const gone = team[Math.floor(team.length / 2)];
+      team = mergeDroppedFragment(team.filter((f) => f !== gone), gone);
+      expect(spell(team)).toBe("WATERMELON");
+    }
+    expect(team[0].letters).toBe("WATERMELON");
+  });
+
+  it("does nothing when no teammate is left", () => {
+    expect(mergeDroppedFragment([], { letters: "AB", index: 0 })).toEqual([]);
+  });
+});
+
+// ── buildDurationSecs ────────────────────────────────────────────────────────
+
+describe("buildDurationSecs", () => {
+  it("uses the lobby time limit, clamped to the lobby bounds", () => {
+    expect(buildDurationSecs(45)).toBe(45);
+    expect(buildDurationSecs(5)).toBe(10);
+    expect(buildDurationSecs(900)).toBe(300);
+  });
+
+  it("falls back to 60 s for a missing or broken value", () => {
+    expect(buildDurationSecs(undefined)).toBe(ROUND_DURATION_SECS);
+    expect(buildDurationSecs(Number.NaN)).toBe(ROUND_DURATION_SECS);
+    expect(buildDurationSecs("30")).toBe(ROUND_DURATION_SECS);
+  });
+
+  it("is the class default the lobby starts from", () => {
+    expect(WordBuildGame.defaultTimeLimitSecs).toBe(60);
+  });
+});
+
+// ── Word supply ──────────────────────────────────────────────────────────────
+
+describe("word supply for a full game", () => {
+  const picksPerGame = WordBuildGame.maxRounds + 1; // 10 rounds + practice
+
+  function teamSizes(players: number): [number, number] {
+    const [a, b] = assignTeams(Array.from({ length: players }, (_, i) => `p${i}`));
+    const sizes = [a.playerIds.length, b.playerIds.length];
+    return [Math.min(...sizes), Math.max(...sizes)];
+  }
+
+  it("every player count 6–16 has enough words in its normal range for a full game", () => {
+    // Each pick removes one word, so a pool of ≥ maxRounds + 1 can never run
+    // dry, whatever mix of player counts the rounds of one game see.
+    for (let n = MIN_PLAYERS; n <= MAX_PLAYERS; n++) {
+      const [minTeam, maxTeam] = teamSizes(n);
+      const pool = WORD_LIST.filter((e) => e.word.length >= maxTeam && e.word.length <= minTeam * 2);
+      expect(pool.length, `${n} players`).toBeGreaterThanOrEqual(picksPerGame);
+    }
+  });
+
+  it("15–16 players play 10 rounds + practice without a skipped round", () => {
+    for (const n of [15, 16]) {
+      const [minTeam, maxTeam] = teamSizes(n);
+      const used = new Set<string>();
+      for (let round = 0; round < picksPerGame; round++) {
+        const w = selectWord(minTeam, maxTeam, used, seededRngFor(`${n}:${round}`));
+        expect(w, `${n} players, pick ${round + 1}`).not.toBeNull();
+        expect(w!.word.length).toBeGreaterThanOrEqual(8);
+        expect(w!.word.length).toBeLessThanOrEqual(10);
+        used.add(w!.word);
+      }
+    }
+  });
+
+  it("has 5–10 letter words, all unique", () => {
+    const lengths = new Set(WORD_LIST.map((e) => e.word.length));
+    for (let len = 5; len <= 10; len++) expect(lengths.has(len), `${len} letters`).toBe(true);
+    expect(new Set(WORD_LIST.map((e) => e.word)).size).toBe(WORD_LIST.length);
+  });
+});
+
 // ── assignTeams ─────────────────────────────────────────────────────────────
 
 describe("assignTeams", () => {
@@ -227,8 +338,8 @@ describe("scoreRoundResults", () => {
 
   it("awards FIRST_CORRECT_POINTS to the team that finishes first correctly", () => {
     const results: TeamResult[] = [
-      { teamId: "team-a", completionTimeMs: 10000, selfReportCorrect: true },
-      { teamId: "team-b", completionTimeMs: 20000, selfReportCorrect: true },
+      { teamId: "team-a", completionTimeMs: 10000, judgedCorrect: true },
+      { teamId: "team-b", completionTimeMs: 20000, judgedCorrect: true },
     ];
     const scores = scoreRoundResults(teams, results);
     expect(scores.get("p1")).toBe(FIRST_CORRECT_POINTS);
@@ -241,8 +352,8 @@ describe("scoreRoundResults", () => {
 
   it("awards DRAW_POINTS when neither team is correct", () => {
     const results: TeamResult[] = [
-      { teamId: "team-a", completionTimeMs: 10000, selfReportCorrect: false },
-      { teamId: "team-b", completionTimeMs: 20000, selfReportCorrect: false },
+      { teamId: "team-a", completionTimeMs: 10000, judgedCorrect: false },
+      { teamId: "team-b", completionTimeMs: 20000, judgedCorrect: false },
     ];
     const scores = scoreRoundResults(teams, results);
     expect(scores.get("p1")).toBe(DRAW_POINTS);
@@ -251,8 +362,8 @@ describe("scoreRoundResults", () => {
 
   it("awards first-correct to the only team that got it right", () => {
     const results: TeamResult[] = [
-      { teamId: "team-a", completionTimeMs: 10000, selfReportCorrect: false },
-      { teamId: "team-b", completionTimeMs: 20000, selfReportCorrect: true },
+      { teamId: "team-a", completionTimeMs: 10000, judgedCorrect: false },
+      { teamId: "team-b", completionTimeMs: 20000, judgedCorrect: true },
     ];
     const scores = scoreRoundResults(teams, results);
     expect(scores.get("p1")).toBe(DRAW_POINTS);
@@ -261,18 +372,32 @@ describe("scoreRoundResults", () => {
 
   it("handles team that did not complete (null completionTimeMs)", () => {
     const results: TeamResult[] = [
-      { teamId: "team-a", completionTimeMs: null, selfReportCorrect: null },
-      { teamId: "team-b", completionTimeMs: 20000, selfReportCorrect: true },
+      { teamId: "team-a", completionTimeMs: null, judgedCorrect: null },
+      { teamId: "team-b", completionTimeMs: 20000, judgedCorrect: true },
     ];
     const scores = scoreRoundResults(teams, results);
     expect(scores.get("p1")).toBe(DRAW_POINTS);
     expect(scores.get("p4")).toBe(FIRST_CORRECT_POINTS);
   });
 
+  it("teamPointsFor ranks only correct finishers, earliest first", () => {
+    const pts = teamPointsFor([
+      { teamId: "team-a", completionTimeMs: 30000, judgedCorrect: true },
+      { teamId: "team-b", completionTimeMs: 10000, judgedCorrect: true },
+    ]);
+    expect(pts.get("team-b")).toBe(FIRST_CORRECT_POINTS);
+    expect(pts.get("team-a")).toBe(SECOND_CORRECT_POINTS);
+    const wrongFirst = teamPointsFor([
+      { teamId: "team-a", completionTimeMs: 1000, judgedCorrect: false },
+      { teamId: "team-b", completionTimeMs: null, judgedCorrect: null },
+    ]);
+    expect([...wrongFirst.values()]).toEqual([DRAW_POINTS, DRAW_POINTS]);
+  });
+
   it("handles both teams not completing", () => {
     const results: TeamResult[] = [
-      { teamId: "team-a", completionTimeMs: null, selfReportCorrect: null },
-      { teamId: "team-b", completionTimeMs: null, selfReportCorrect: null },
+      { teamId: "team-a", completionTimeMs: null, judgedCorrect: null },
+      { teamId: "team-b", completionTimeMs: null, judgedCorrect: null },
     ];
     const scores = scoreRoundResults(teams, results);
     expect(scores.get("p1")).toBe(DRAW_POINTS);
@@ -361,8 +486,8 @@ describe("integration: full round flow", () => {
 
     // Simulate: team A finishes first and correctly
     const results: TeamResult[] = [
-      { teamId: "team-a", completionTimeMs: 15000, selfReportCorrect: true },
-      { teamId: "team-b", completionTimeMs: 30000, selfReportCorrect: true },
+      { teamId: "team-a", completionTimeMs: 15000, judgedCorrect: true },
+      { teamId: "team-b", completionTimeMs: 30000, judgedCorrect: true },
     ];
 
     const scores = scoreRoundResults([teamA, teamB], results);
@@ -380,9 +505,12 @@ describe("integration: full round flow", () => {
 
 const WB_IDS = ["p1", "p2", "p3", "p4", "p5", "p6"];
 
-function createWbRoom(opts: { tvIds?: string[]; practice?: boolean } = {}) {
+function createWbRoom(
+  opts: { tvIds?: string[]; practice?: boolean; ids?: string[]; timeLimitSecs?: number } = {},
+) {
+  const ids = opts.ids ?? WB_IDS;
   const players = new Map(
-    WB_IDS.map((id) => [
+    ids.map((id) => [
       id,
       {
         id,
@@ -405,11 +533,11 @@ function createWbRoom(opts: { tvIds?: string[]; practice?: boolean } = {}) {
       isPracticeRound: opts.practice ?? false,
       roundDurationSecs: 60,
       phaseStartedAt: 0,
-      gameConfig: { roundCount: 3, timeLimitSecs: 60, practiceRoundEnabled: false },
+      gameConfig: { roundCount: 3, timeLimitSecs: opts.timeLimitSecs ?? 60, practiceRoundEnabled: false },
       players,
     },
     broadcast: vi.fn(),
-    clients: [...WB_IDS, ...tvIds].map((id) => ({ sessionId: id, send: vi.fn() })),
+    clients: [...ids, ...tvIds].map((id) => ({ sessionId: id, send: vi.fn() })),
     getViewScreenSessionIds: () => new Set(tvIds),
   } as any;
   return room;
@@ -427,8 +555,17 @@ function holders(game: any): Map<string, string> {
   return out;
 }
 
+function teamOf(game: any, teamId: string): string[] {
+  return [...game.round.teams.find((t: { teamId: string }) => t.teamId === teamId).playerIds];
+}
+
 function broadcastsOf(room: any, type: string) {
   return room.broadcast.mock.calls.filter((c: unknown[]) => c[0] === type);
+}
+
+function lastSent(client: any, type: string): any {
+  const calls = client.send.mock.calls.filter((c: unknown[]) => c[0] === type);
+  return calls.length ? calls[calls.length - 1][1] : undefined;
 }
 
 function sentTypes(client: any): string[] {
@@ -479,37 +616,139 @@ describe("WordBuildGame round flow", () => {
     game.teardown();
   });
 
-  it("G27-3: only teams that pressed Done are asked to confirm and can be marked correct", async () => {
+  it("G27-3: only teams that pressed Done are judged — by the OTHER team, never by themselves", async () => {
     vi.useFakeTimers();
     const room = createWbRoom();
     const game = new WordBuildGame(room) as any;
 
     const r = game.runRound(1);
     const h = holders(game);
-    const finishedTeam = "team-a";
-    const unfinishedTeam = "team-b";
-    game.handleInput(wbClient(room, h.get(finishedTeam)!), { action: "wb_done" });
+    game.handleInput(wbClient(room, h.get("team-a")!), { action: "wb_done" });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(game.round.stage).toBe("confirm");
 
-    // The unfinished team's holder is never prompted and can't claim correct.
-    expect(sentTypes(wbClient(room, h.get(unfinishedTeam)!))).not.toContain("wb_confirm_start");
-    expect(sentTypes(wbClient(room, h.get(finishedTeam)!))).toContain("wb_confirm_start");
-    game.handleInput(wbClient(room, h.get(unfinishedTeam)!), { action: "wb_confirm", correct: true });
-    expect(game.round.teamConfirm.has(unfinishedTeam)).toBe(false);
+    // One claim (team A's), judged by team B, announced to everyone.
+    const [, judging] = broadcastsOf(room, "wb_judging")[0];
+    expect(judging.claims).toHaveLength(1);
+    expect(judging.claims[0]).toMatchObject({ teamId: "team-a", judgeTeamId: "team-b", selfJudge: false, verdict: null });
+    expect(judging.totalMs).toBe(CONFIRM_DURATION_MS);
 
-    // The finished team confirming ends the confirm stage immediately.
-    game.handleInput(wbClient(room, h.get(finishedTeam)!), { action: "wb_confirm", correct: true });
+    // Team A can't certify its own word.
+    for (const id of teamOf(game, "team-a")) {
+      game.handleInput(wbClient(room, id), { action: "wb_confirm", correct: true });
+      game.handleInput(wbClient(room, id), { action: "wb_confirm", correct: true, teamId: "team-a" });
+    }
+    expect(game.round.claims.get("team-a").verdict).toBeNull();
+    expect(game.round.stage).toBe("confirm");
+
+    // A non-boolean verdict is ignored.
+    game.handleInput(wbClient(room, h.get("team-b")!), { action: "wb_confirm", correct: "yes" });
+    expect(game.round.claims.get("team-a").verdict).toBeNull();
+
+    // Team B's holder rules → the stage ends at once.
+    game.handleInput(wbClient(room, h.get("team-b")!), { action: "wb_confirm", correct: true });
     await vi.advanceTimersByTimeAsync(0);
+    expect(game.round.stage).toBe("results");
+    const [, verdict] = broadcastsOf(room, "wb_verdict")[0];
+    expect(verdict).toMatchObject({ teamId: "team-a", judgeTeamId: "team-b", verdict: true, source: "judge" });
+
+    const [, result] = broadcastsOf(room, "wb_round_result")[0];
+    const a = result.teamResults.find((t: any) => t.teamId === "team-a");
+    const b = result.teamResults.find((t: any) => t.teamId === "team-b");
+    expect(a).toMatchObject({ finished: true, verdict: true, verdictSource: "judge", elapsedMs: 0, points: 100 });
+    expect(b).toMatchObject({ finished: false, verdict: null, elapsedMs: null, points: 0 });
+    expect(result.winnerTeamId).toBe("team-a");
+    expect(result.practice).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(RESULTS_DISPLAY_MS);
+    await r;
+    game.teardown();
+  });
+
+  it("any member of the judging team can rule; the first verdict stands", async () => {
+    vi.useFakeTimers();
+    const room = createWbRoom();
+    const game = new WordBuildGame(room) as any;
+    const r = game.runRound(1);
+    const h = holders(game);
+    for (const id of h.values()) game.handleInput(wbClient(room, id), { action: "wb_done" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(game.round.stage).toBe("confirm");
+
+    const bNonHolder = teamOf(game, "team-b").find((id) => id !== h.get("team-b"))!;
+    game.handleInput(wbClient(room, bNonHolder), { action: "wb_confirm", correct: false, teamId: "team-a" });
+    expect(game.round.claims.get("team-a")).toMatchObject({ verdict: false, source: "judge" });
+
+    // A later, different answer doesn't overturn it; the sender is re-acked.
+    const holderB = wbClient(room, h.get("team-b")!);
+    holderB.send.mockClear();
+    game.handleInput(holderB, { action: "wb_confirm", correct: true });
+    expect(game.round.claims.get("team-a").verdict).toBe(false);
+    expect(sentTypes(holderB)).toEqual(["wb_verdict"]);
+    expect(broadcastsOf(room, "wb_verdict")).toHaveLength(1);
+
+    // Unknown / foreign claim ids are ignored.
+    game.handleInput(wbClient(room, bNonHolder), { action: "wb_confirm", correct: true, teamId: "__proto__" });
+    game.handleInput(wbClient(room, bNonHolder), { action: "wb_confirm", correct: true, teamId: 7 });
+    expect(game.round.claims.get("team-b").verdict).toBeNull();
+
+    // Team A judges team B's claim → every claim ruled → results.
+    game.handleInput(wbClient(room, teamOf(game, "team-a")[0]), { action: "wb_confirm", correct: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(game.round.stage).toBe("results");
+    const [, result] = broadcastsOf(room, "wb_round_result")[0];
+    expect(result.winnerTeamId).toBe("team-b");
+    for (const id of teamOf(game, "team-b")) expect(result.scores[id]).toBe(100);
+    for (const id of teamOf(game, "team-a")) expect(result.scores[id]).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(RESULTS_DISPLAY_MS);
+    await r;
+    game.teardown();
+  });
+
+  it("a claim nobody judges in time stands (a quiet judge can't cost the other team)", async () => {
+    vi.useFakeTimers();
+    const room = createWbRoom();
+    const game = new WordBuildGame(room) as any;
+    const r = game.runRound(1);
+    game.handleInput(wbClient(room, teamOf(game, "team-b")[1]), { action: "wb_done" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(game.round.stage).toBe("confirm");
+    await vi.advanceTimersByTimeAsync(CONFIRM_DURATION_MS);
     expect(game.round.stage).toBe("results");
 
     const [, result] = broadcastsOf(room, "wb_round_result")[0];
-    const a = result.teamResults.find((t: any) => t.teamId === finishedTeam);
-    const b = result.teamResults.find((t: any) => t.teamId === unfinishedTeam);
-    expect(a).toMatchObject({ finished: true, selfReportCorrect: true, elapsedMs: 0 });
-    expect(b).toMatchObject({ finished: false, selfReportCorrect: null, elapsedMs: null });
+    const b = result.teamResults.find((t: any) => t.teamId === "team-b");
+    expect(b).toMatchObject({ finished: true, verdict: true, verdictSource: "unchallenged", points: 100 });
+    await vi.advanceTimersByTimeAsync(RESULTS_DISPLAY_MS);
+    await r;
+    game.teardown();
+  });
 
-    await vi.advanceTimersByTimeAsync(5_000);
+  it("with nobody connected on the other team, a team confirms itself (and the claim is public)", async () => {
+    vi.useFakeTimers();
+    const room = createWbRoom();
+    const game = new WordBuildGame(room) as any;
+    const r = game.runRound(1);
+    game.handleInput(wbClient(room, teamOf(game, "team-a")[0]), { action: "wb_done" });
+    // Team B all lose connection (still inside the reconnect grace).
+    for (const id of teamOf(game, "team-b")) {
+      const p = room.state.players.get(id);
+      p.isConnected = false;
+      p.disconnectedAt = Date.now();
+    }
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    const [, judging] = broadcastsOf(room, "wb_judging")[0];
+    expect(judging.claims[0]).toMatchObject({ teamId: "team-a", judgeTeamId: "team-a", selfJudge: true });
+
+    game.handleInput(wbClient(room, teamOf(game, "team-a")[2]), { action: "wb_confirm", correct: true });
+    await vi.advanceTimersByTimeAsync(0);
+    const [, verdict] = broadcastsOf(room, "wb_verdict")[0];
+    expect(verdict).toMatchObject({ teamId: "team-a", selfJudge: true, verdict: true, source: "self" });
+    expect(game.round.stage).toBe("results");
+
+    await vi.advanceTimersByTimeAsync(RESULTS_DISPLAY_MS);
     await r;
     game.teardown();
   });
@@ -553,23 +792,22 @@ describe("WordBuildGame round flow", () => {
       "wb_team_done",
       "wb_team_done",
       "wb_round_reveal",
-      "wb_confirm_start",
+      "wb_judging",
     ]);
     const setup = newClient.send.mock.calls[0][1];
     expect(setup.hasDoneButton).toBe(true);
     expect(setup.remainingMs).toBe(0);
 
-    // The refreshed holder can confirm; a second sync then acknowledges.
-    game.handleInput(newClient, { action: "wb_confirm", correct: true });
-    expect(game.round.teamConfirm.get("team-a")).toBe(true);
+    // The refreshed holder can judge team B; a second sync replays the verdict.
+    game.handleInput(newClient, { action: "wb_confirm", correct: false });
+    expect(game.round.claims.get("team-b").verdict).toBe(false);
     newClient.send.mockClear();
     game.sendRoundStateSync(newClient);
-    expect(sentTypes(newClient)).toContain("wb_confirm_received");
-    expect(sentTypes(newClient)).not.toContain("wb_confirm_start");
+    const judging = newClient.send.mock.calls.find((c: unknown[]) => c[0] === "wb_judging")[1];
+    expect(judging.claims.find((c: any) => c.teamId === "team-b")).toMatchObject({ verdict: false, byName: oldId.toUpperCase() });
 
-    for (const id of h.values()) {
-      if (id !== oldId) game.handleInput(wbClient(room, id), { action: "wb_confirm", correct: false });
-    }
+    // Team B judges team A correct.
+    game.handleInput(wbClient(room, h.get("team-b")!), { action: "wb_confirm", correct: true });
     await vi.advanceTimersByTimeAsync(0);
     expect(game.round.stage).toBe("results");
 
@@ -605,8 +843,8 @@ describe("WordBuildGame round flow", () => {
     await vi.advanceTimersByTimeAsync(40_000);
     tv.send.mockClear();
     game.sendRoundStateSync(tv);
-    expect(sentTypes(tv)).toEqual(["wb_round_go", "wb_team_done", "wb_round_reveal"]);
-    expect(sentTypes(tv)).not.toContain("wb_confirm_start");
+    expect(sentTypes(tv)).toEqual(["wb_round_go", "wb_team_done", "wb_round_reveal", "wb_judging"]);
+    expect(sentTypes(tv)).not.toContain("wb_round_setup");
 
     await vi.advanceTimersByTimeAsync(15_000 + 5_000);
     await r;
@@ -625,6 +863,8 @@ describe("WordBuildGame round flow", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     await practice;
     expect(game.pendingScores.size).toBeGreaterThan(0); // practice never calls scoreRound
+    expect(broadcastsOf(room, "wb_round_result")[0][1].practice).toBe(true);
+    expect(lastSent(wbClient(room, "p1"), "wb_round_setup").practice).toBe(true);
 
     // Round 1 is skipped (players left) → nothing must be scored.
     room.state.isPracticeRound = false;
@@ -664,6 +904,148 @@ describe("WordBuildGame round flow", () => {
     expect(() => game.handleInput(wbClient(room, holder), { action: 42 })).not.toThrow();
     expect(() => game.handleInput(wbClient(room, holder), {})).not.toThrow();
     expect(game.round.teamDone.size).toBe(0);
+    game.teardown();
+  });
+
+  it("a phone's setup never reveals its position — only the team size, teammates and Done holder", () => {
+    const ids = ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8"];
+    const room = createWbRoom({ ids });
+    const game = new WordBuildGame(room) as any;
+    void game.runRound(1);
+    for (const id of ids) {
+      const setup = lastSent(wbClient(room, id), "wb_round_setup");
+      expect(setup).not.toHaveProperty("myFragmentIndex");
+      expect(JSON.stringify(setup)).not.toMatch(/index/i);
+      expect(setup.teamSize).toBe(4);
+      const myTeam = setup.teams.find((t: any) => t.teamId === setup.myTeamId);
+      expect(myTeam.playerIds).toContain(id);
+      expect(myTeam.playerNames).toContain(id.toUpperCase());
+      expect(myTeam.doneHolderId).toBe(holders(game).get(setup.myTeamId));
+      expect(setup.hasDoneButton).toBe(myTeam.doneHolderId === id);
+      expect(typeof setup.serverTimestamp).toBe("number");
+    }
+    game.teardown();
+  });
+
+  it("the build stage follows the lobby time limit", async () => {
+    vi.useFakeTimers();
+    const room = createWbRoom({ timeLimitSecs: 30 });
+    const game = new WordBuildGame(room) as any;
+    const r = game.runRound(1);
+    expect(lastSent(wbClient(room, "p1"), "wb_round_setup").roundDurationMs).toBe(30_000);
+    expect(broadcastsOf(room, "wb_round_go")[0][1].roundDurationMs).toBe(30_000);
+    expect(room.state.roundDurationSecs).toBe(30);
+
+    await vi.advanceTimersByTimeAsync(29_900);
+    expect(broadcastsOf(room, "wb_round_reveal")).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(broadcastsOf(room, "wb_round_reveal")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(RESULTS_DISPLAY_MS);
+    await r;
+    game.teardown();
+  });
+
+  it("any teammate can lock the team in, not just the Done holder", () => {
+    const room = createWbRoom();
+    const game = new WordBuildGame(room) as any;
+    void game.runRound(1);
+    const holderA = holders(game).get("team-a");
+    const other = teamOf(game, "team-a").find((id) => id !== holderA)!;
+    game.handleInput(wbClient(room, other), { action: "wb_done" });
+    const [, done] = broadcastsOf(room, "wb_team_done")[0];
+    expect(done).toMatchObject({ teamId: "team-a", byName: other.toUpperCase(), elapsedMs: 0 });
+    game.teardown();
+  });
+
+  it("a dropped player's letters go to their neighbours and the Done button moves to a connected teammate", () => {
+    const ids = ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8"];
+    const room = createWbRoom({ ids });
+    const game = new WordBuildGame(room) as any;
+    void game.runRound(1);
+    const word = game.round.word.word;
+    const holderA = holders(game).get("team-a")!;
+    const matesBefore = teamOf(game, "team-a").filter((id) => id !== holderA);
+    // The first remaining teammate is offline: the button must skip them.
+    room.state.players.get(matesBefore[0]).isConnected = false;
+    for (const c of room.clients) c.send.mockClear();
+
+    game.onPlayerDropped(holderA);
+
+    const mates = teamOf(game, "team-a");
+    expect(mates).toEqual(matesBefore);
+    const fragments = mates
+      .map((id) => game.round.assignments.get(id).fragment)
+      .sort((a: any, b: any) => a.index - b.index);
+    expect(fragments.map((f: any) => f.letters).join("")).toBe(word);
+
+    const newHolder = holders(game).get("team-a");
+    expect(newHolder).toBe(matesBefore[1]);
+    const [, update] = broadcastsOf(room, "wb_teams_update")[0];
+    expect(update).toMatchObject({ teamId: "team-a", droppedName: holderA.toUpperCase(), lettersMoved: true });
+    expect(update.teams.find((t: any) => t.teamId === "team-a")).toMatchObject({
+      playerIds: matesBefore,
+      doneHolderId: newHolder,
+    });
+    expect(lastSent(wbClient(room, newHolder!), "wb_round_setup")).toMatchObject({ hasDoneButton: true, teamSize: 3 });
+    // Team B is untouched.
+    for (const id of teamOf(game, "team-b")) expect(lastSent(wbClient(room, id), "wb_round_setup")).toBeUndefined();
+
+    game.handleInput(wbClient(room, newHolder!), { action: "wb_done" });
+    expect(game.round.teamDone.has("team-a")).toBe(true);
+    game.teardown();
+  });
+
+  it("a team emptied by drops doesn't hold the round up; the other team then confirms itself", async () => {
+    vi.useFakeTimers();
+    const room = createWbRoom();
+    const game = new WordBuildGame(room) as any;
+    const r = game.runRound(1);
+    game.handleInput(wbClient(room, teamOf(game, "team-b")[0]), { action: "wb_done" });
+    for (const id of teamOf(game, "team-a")) game.onPlayerDropped(id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(broadcastsOf(room, "wb_round_reveal")).toHaveLength(1);
+    const [, judging] = broadcastsOf(room, "wb_judging")[0];
+    expect(judging.claims[0]).toMatchObject({ teamId: "team-b", judgeTeamId: "team-b", selfJudge: true });
+    await vi.advanceTimersByTimeAsync(CONFIRM_DURATION_MS + RESULTS_DISPLAY_MS);
+    await r;
+    game.teardown();
+  });
+
+  it("a judge-team drop during judging re-announces the claims with the new lead", async () => {
+    vi.useFakeTimers();
+    const room = createWbRoom();
+    const game = new WordBuildGame(room) as any;
+    const r = game.runRound(1);
+    game.handleInput(wbClient(room, teamOf(game, "team-a")[0]), { action: "wb_done" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    const holderB = holders(game).get("team-b")!;
+    expect(broadcastsOf(room, "wb_judging")[0][1].claims[0].judgeHolderName).toBe(holderB.toUpperCase());
+
+    game.onPlayerDropped(holderB);
+    const judgings = broadcastsOf(room, "wb_judging");
+    expect(judgings).toHaveLength(2);
+    const newHolder = holders(game).get("team-b")!;
+    expect(newHolder).not.toBe(holderB);
+    expect(judgings[1][1].claims[0].judgeHolderName).toBe(newHolder.toUpperCase());
+    // Letters are only reshuffled while building.
+    expect(broadcastsOf(room, "wb_teams_update")[0][1].lettersMoved).toBe(false);
+
+    game.handleInput(wbClient(room, newHolder), { action: "wb_confirm", correct: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(game.round.stage).toBe("results");
+    await vi.advanceTimersByTimeAsync(RESULTS_DISPLAY_MS);
+    await r;
+    game.teardown();
+  });
+
+  it("a phone with no assignment (joined mid-round) gets the shared view", () => {
+    const room = createWbRoom();
+    const game = new WordBuildGame(room) as any;
+    void game.runRound(1);
+    const late = { sessionId: "late", send: vi.fn() };
+    room.clients.push(late);
+    game.sendRoundStateSync(late);
+    expect(sentTypes(late)).toEqual(["wb_round_go"]);
     game.teardown();
   });
 });

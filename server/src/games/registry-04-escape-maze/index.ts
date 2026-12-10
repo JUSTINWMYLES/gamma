@@ -5,97 +5,100 @@
  *
  * Mode 1 — Individual Navigation
  * ──────────────────────────────
- * - Each player controls their own avatar on a shared maze.
- * - Maze is shown on the TV; phones have a D-pad / swipe UI.
+ * - Each player controls their own runner on a shared maze.
+ * - The whole maze is on the TV (required); each phone shows a close-up map
+ *   around its own runner above a four-wedge tap pad.
  * - Players race to reach the exit within the time limit.
- * - Scoring based on order of finishing + time taken.
+ * - Scoring: escaping is worth a flat bonus + finish-order points + time
+ *   left; not escaping is worth a little + how close you got.
  *
  * Mode 2 — Team Shake (4 players per team)
  * ─────────────────────────────────────────
  * - Hosts can explicitly choose individual or team mode.
  * - Team mode only runs when motion-ready players can form full teams of 4.
  * - Otherwise the game falls back to individual mode.
- * - Each team of 4 shares a single avatar on the maze.
+ * - Each team of 4 shares a single runner on the maze.
  * - Each team member is assigned a direction: UP, DOWN, LEFT, RIGHT.
  * - Shaking the phone sends a movement impulse in the assigned direction.
- * - Teams race to get their shared avatar to the exit.
+ * - Teams race to get their shared runner to the exit.
  * - G04-2: if a later round can't form full teams (someone dropped), the
  *   leftovers join existing teams doubling up a direction; with fewer than 4
  *   motion-ready players left the rest of the game runs in individual mode.
  *   The resolved mode is always mirrored to `state.resolvedGameMode`, which
  *   the TV reads (G04-1 — a one-shot broadcast fired before it mounted).
  *
- * Maze Generation
+ * Maze Generation (mazeGen.ts)
  * ───────────────
- * - Recursive backtracker (DFS) algorithm, seeded for determinism.
- * - After the perfect maze is generated, a fraction of interior walls
- *   are removed to create loops and multiple routes from start to exit.
- *   This makes the maze feel more complex and gives players strategic
- *   choices about which way to go (WALL_REMOVAL_RATIO controls density).
- * - Maze is stored as a flat array of tiles (0 = wall, 1 = path, 2 = exit).
- * - Serialized to RoomState.mapTiles as JSON string.
- * - Start is always top-left area; exit is always bottom-right area.
+ * - Seeded recursive backtracker, a few loops knocked through single walls,
+ *   one fork, and a route budget so the clock is always beatable.
+ * - Start and exit are in opposite corners (seeded).
+ * - Mazes grow each round: 10×7 cells / ~10 % loops in round 1, 14×10 / ~3 %
+ *   in the last round. A short time limit (or team play) shrinks them.
+ * - Stored as a flat tile array (0 wall, 1 path, 2 exit, 3 start), mirrored
+ *   to RoomState.mapTiles as JSON.
  *
  * Lifecycle
  * ─────────
- * Uses standard BaseGame round loop. Each round generates a new maze.
- * Mode selection happens in onLoad() based on player count.
+ * Standard BaseGame round loop. Each round: new maze → race (ends when the
+ * clock runs out or every runner escaped) → a short recap (`maze_round_over`,
+ * still in_round, input closed) with every runner's trail and the fastest
+ * escape → round_end.
  */
 
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
-import { buildFixedBracket, type Finisher } from "../../utils/bracket";
-import { pickTopNSorted } from "../../utils/ranking";
-import { Heat } from "../../schema/BracketState";
-import { seededRng, seededShuffle, stringSeed } from "../../utils/rng";
-
-// ── Tile constants ────────────────────────────────────────────────────────────
-
-const TILE_WALL = 0;
-const TILE_PATH = 1;
-const TILE_EXIT = 2;
-const TILE_START = 3;
-
-// ── Maze dimensions ───────────────────────────────────────────────────────────
-
-/** Maze grid width (in cells — actual tile map is 2*W+1 wide). */
-const MAZE_CELLS_W = 14;
-/** Maze grid height (in cells — actual tile map is 2*H+1 tall). */
-const MAZE_CELLS_H = 10;
-
-/**
- * Fraction of interior walls to remove after DFS generation (0–1).
- * This creates loops / multiple routes through the maze, making it
- * feel less linear. ~0.15 gives noticeable alternative paths without
- * making the maze trivially open.
- */
-const WALL_REMOVAL_RATIO = 0.15;
-
-/** Actual tile dimensions. */
-const MAP_W = MAZE_CELLS_W * 2 + 1;
-const MAP_H = MAZE_CELLS_H * 2 + 1;
+import { seededShuffle, stringSeed } from "../../utils/rng";
+import {
+  TILE_EXIT,
+  TILE_WALL,
+  distancesTo,
+  generateMaze,
+  mazeParams,
+  roundDifficulty,
+  type TilePoint,
+} from "./mazeGen";
 
 // ── Timing ────────────────────────────────────────────────────────────────────
 
-/** Round duration in seconds. */
-const ROUND_DURATION_SECS = 60;
+/** Default round length (s); the lobby's time limit (10–300 s) overrides it. */
+export const DEFAULT_TIME_LIMIT_SECS = 60;
+const MIN_TIME_LIMIT_SECS = 10;
+const MAX_TIME_LIMIT_SECS = 300;
 
 /** Minimum time between accepted moves from one player/team (ms). */
-const MOVE_DEBOUNCE_MS = 100;
+export const MOVE_DEBOUNCE_MS = 100;
 
-/** How often to evaluate position sync broadcasts (ms). */
-const SYNC_TICK_MS = 200;
+/** How often to evaluate position sync broadcasts (ms) — one move's worth. */
+const SYNC_TICK_MS = 100;
 
 /** Periodic full-sync heartbeat for idle position updates (ms). */
 const POSITION_HEARTBEAT_MS = 1000;
 
-/** How often to check for shake input in team mode (ms). */
-const SHAKE_TICK_MS = 150;
+/** Timer broadcast cadence (ms). */
+const TIMER_TICK_MS = 250;
 
 /** Minimum interval between accepted shakes (ms). */
 const SHAKE_DEBOUNCE_MS = 300;
 
+/** How long the end-of-round recap (trails, fastest, "N tiles away") shows. */
+export const RECAP_MS = 3500;
+
+/**
+ * A runner whose phone has been gone this long no longer keeps the round
+ * open for everyone who already escaped (a refresh takes a second or two).
+ */
+const ABANDON_MS = 8000;
+
+/** Trail entries kept per runner (one per move; far more than a round needs). */
+const TRAIL_MAX = 2000;
+
+/** Distinct runner colours (the client palette has the same count). */
+const COLOR_SLOTS = 16;
+
 // ── Scoring ───────────────────────────────────────────────────────────────────
+
+/** Flat bonus for escaping: keeps every escaper above every non-escaper. */
+const ESCAPE_POINTS = 100;
 
 /** Points for finishing (decreasing by finish order). */
 const FINISH_POINTS = [1000, 700, 500, 350, 250, 200, 150, 120, 100, 80, 60, 50, 40, 30, 20, 10];
@@ -103,8 +106,29 @@ const FINISH_POINTS = [1000, 700, 500, 350, 250, 200, 150, 120, 100, 80, 60, 50,
 /** Bonus per second remaining on the clock when you escape. */
 const TIME_BONUS_PER_SEC = 5;
 
-/** Participation points (didn't escape but played). */
+/** Didn't escape but played. */
 const PARTICIPATION_POINTS = 25;
+
+/** Up to this much more for how far along the shortest route you got (P15). */
+const PROGRESS_POINTS = 75;
+
+/** Points for an escape: bonus + finish order + 5 per second left. */
+export function escapePoints(order: number, timeMs: number, roundSecs: number): number {
+  const orderPoints = FINISH_POINTS[order - 1] ?? FINISH_POINTS[FINISH_POINTS.length - 1];
+  const secsRemaining = Math.max(0, roundSecs - timeMs / 1000);
+  return ESCAPE_POINTS + orderPoints + Math.floor(secsRemaining * TIME_BONUS_PER_SEC);
+}
+
+/**
+ * Points for a runner that didn't escape: participation + a share of
+ * PROGRESS_POINTS for how much of the start→exit distance they covered
+ * (maze distance, not straight line). Always below the smallest escape.
+ */
+export function stuckPoints(tilesFromExit: number, startTiles: number): number {
+  if (!(startTiles > 0) || !(tilesFromExit >= 0)) return PARTICIPATION_POINTS;
+  const progress = Math.min(1, Math.max(0, 1 - tilesFromExit / startTiles));
+  return PARTICIPATION_POINTS + Math.min(PROGRESS_POINTS - 1, Math.floor(PROGRESS_POINTS * progress));
+}
 
 // ── Direction enum ────────────────────────────────────────────────────────────
 
@@ -126,11 +150,13 @@ interface PlayerPos {
   escapeOrder: number;
   escapeTimeMs: number;
   lastMoveAt: number;
+  /** Every tile visited, as flat indices (for the recap trails). */
+  trail: number[];
 }
 
 interface TeamState {
   teamId: number;
-  memberIds: string[]; // 4 session IDs
+  memberIds: string[]; // 4 session IDs (more when leftovers double up)
   roles: Map<string, Direction>; // sessionId → assigned direction
   pos: PlayerPos;
   lastShakeAt: Map<string, number>; // per-member debounce
@@ -141,31 +167,66 @@ function isDirection(value: unknown): value is Direction {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(DIR_OFFSETS, value);
 }
 
-interface TilePoint {
-  x: number;
-  y: number;
+type EndReason = "escaped" | "time";
+
+/** One runner (player or team) in the TV recap. */
+interface RecapRunner {
+  id: string;
+  name: string;
+  /** Colour slot: player slot in individual mode, team id in team mode. */
+  color: number;
+  team: boolean;
+  escaped: boolean;
+  order: number;
+  timeMs: number;
+  tilesFromExit: number;
+  trail: number[];
+}
+
+interface DisplayRecap {
+  mode: "individual" | "team";
+  practice: boolean;
+  reason: EndReason;
+  startTiles: number;
+  runners: RecapRunner[];
+  fastest: { name: string; color: number; team: boolean; timeMs: number } | null;
+  closest: { name: string; color: number; team: boolean; tilesFromExit: number } | null;
+}
+
+interface PhoneRecap {
+  mode: "individual" | "team";
+  practice: boolean;
+  reason: EndReason;
+  spectator: boolean;
+  escaped: boolean;
+  order: number;
+  timeMs: number;
+  tilesFromExit: number;
+  startTiles: number;
+  points: number;
+  fastest: { name: string; timeMs: number } | null;
 }
 
 // ── Game class ────────────────────────────────────────────────────────────────
 
 export default class EscapeMazeGame extends BaseGame {
-  static override requiresTV = false;
-  static override supportsBracket = true;
-  static override bracketCapable = true;
-  /** Advertised 1–16 players; solo play is supported in normal mode, and the
-   * 1v1 bracket path self-guards at ≥2 entrants (onLoad). */
+  /** P2: the maze only exists in full on the TV. */
+  static override requiresTV = true;
+  /** P9: the unreachable 1v1 bracket path was removed. */
+  static override supportsBracket = false;
   static override minPlayers = 1;
   static override maxPlayers = 16;
   static override defaultRoundCount = 2;
   static override minRounds = 1;
   static override maxRounds = 5;
+  static override defaultTimeLimitSecs = DEFAULT_TIME_LIMIT_SECS;
   static override hasInstructionsPhase = true;
   static override instructionsDelivery = "broadcast" as const;
 
   static override activityLevel: "none" | "some" | "full" = "some";
   static override requiresSameRoom = false;
 
-  /** "individual" or "team" — determined by player count. */
+  /** "individual" or "team" — the host's pick, if the room can play it. */
   private gameMode: "individual" | "team" = "individual";
 
   /** Per-player positions (individual mode). Key = sessionId. */
@@ -176,18 +237,38 @@ export default class EscapeMazeGame extends BaseGame {
 
   /** Current maze tile data. */
   private mazeTiles: number[] = [];
+  private mapW = 0;
+  private mapH = 0;
+
+  /** Moves from each tile to the exit (BFS over the maze). */
+  private distToExit: Int32Array = new Int32Array(0);
 
   /** Start position (tile space). */
-  private startPos = { x: 1, y: 1 };
+  private startPos: TilePoint = { x: 1, y: 1 };
 
   /** Exit position (tile space). */
-  private exitPos = { x: MAP_W - 2, y: MAP_H - 2 };
+  private exitPos: TilePoint = { x: 1, y: 1 };
 
   /** Finish counter for scoring order. */
   private finishCount = 0;
 
   /** Round start timestamp. */
   private roundStartMs = 0;
+
+  /** This round's length (the lobby time limit, clamped). */
+  private roundSecs = DEFAULT_TIME_LIMIT_SECS;
+
+  /** True from the maze broadcast until the round ends (moves accepted). */
+  private roundLive = false;
+
+  /** The recap shown between the race and round_end (null otherwise). */
+  private recap: { display: DisplayRecap; phones: Map<string, PhoneRecap> } | null = null;
+
+  /** Points each player earned this round (computed once when it ends). */
+  private roundPoints: Map<string, number> = new Map();
+
+  /** Stable runner colour per player for the whole game (P1). */
+  private colorSlots: Map<string, number> = new Map();
 
   /** Position sync interval. */
   private syncInterval: ReturnType<typeof setInterval> | null = null;
@@ -213,9 +294,6 @@ export default class EscapeMazeGame extends BaseGame {
   /** Seed for maze generation. */
   private mazeSeed = 0;
 
-  /** Seed for bracket randomization. */
-  private bracketSeed = 0;
-
   /** Seed for per-round randomness (maze layout, team shuffle). */
   private roundSeed = 0;
 
@@ -237,99 +315,34 @@ export default class EscapeMazeGame extends BaseGame {
     }
 
     this.mazeSeed = stringSeed(`${this.seedPrefix}:maze`);
-    this.bracketSeed = stringSeed(`${this.seedPrefix}:bracket`);
 
-    const isBracket = this.room.state.gameConfig.matchMode === "1v1_bracket";
+    // P1: one colour per player for the whole game, in join order, kept
+    // across reconnects (onPlayerReconnected migrates it to the new id).
+    this.colorSlots.clear();
+    for (const id of this.room.state.players.keys()) this._colorSlot(id);
+
+    // 2.8: team mode requires EVERY active player to have motion. When any
+    // player lacks it, building teams only from `_motionReadyPlayers()` left
+    // the rest staring at an empty team + disabled SHAKE for the whole
+    // round. Fall back to individual (dpad) mode so everyone can play.
     const desiredMode = this.configuredMode();
-
-    // Bracket mode forces individual mode (no teams)
-    if (isBracket) {
-      this.gameMode = "individual";
-      // M14: expose the resolved mode so instructions match what actually runs.
-      this.room.state.resolvedGameMode = this.gameMode;
-
-      const playerIds = this._activePlayers().map((p) => p.id);
-      if (playerIds.length >= 2) {
-        const bracket = buildFixedBracket(playerIds, this.bracketSeed);
-        this.room.state.bracket = bracket;
-      }
+    const activeCount = this._activePlayers().length;
+    const motionReadyCount = this._motionReadyPlayers().length;
+    if (
+      desiredMode === "team" &&
+      motionReadyCount >= 4 &&
+      motionReadyCount === activeCount &&
+      motionReadyCount % 4 === 0
+    ) {
+      this.gameMode = "team";
     } else {
-      // 2.8: team mode requires EVERY active player to have motion. When any
-      // player lacks it, building teams only from `_motionReadyPlayers()` left
-      // the rest staring at an empty team + disabled SHAKE for the whole
-      // round. Fall back to individual (dpad) mode so everyone can play.
-      const activeCount = this._activePlayers().length;
-      const motionReadyCount = this._motionReadyPlayers().length;
-      if (
-        desiredMode === "team" &&
-        motionReadyCount >= 4 &&
-        motionReadyCount === activeCount &&
-        motionReadyCount % 4 === 0
-      ) {
-        this.gameMode = "team";
-      } else {
-        this.gameMode = "individual";
-      }
-      // M14: expose the resolved mode so instructions match what actually runs
-      // (a team→individual fallback must not show team instructions). The TV
-      // also derives its mode from this (G04-1) — the old one-shot `maze_mode`
-      // broadcast fired here, before any game component was mounted (GX-11).
-      this.room.state.resolvedGameMode = this.gameMode;
+      this.gameMode = "individual";
     }
-  }
-
-  /**
-   * Override runRounds for bracket mode: drive the fixed-tree wave runner.
-   * Each wave plays a maze round; escape order / distance determines heat
-   * ranking via `resolveHeatFixed` (deterministic tiebreak — S11).
-   */
-  protected override async runRounds(): Promise<void> {
-    if (this.room.state.gameConfig.matchMode !== "1v1_bracket") {
-      return super.runRounds();
-    }
-
-    const bracket = this.room.state.bracket;
-    if (!bracket || bracket.totalWaves <= 0) return;
-
-    if (this.hasPracticeRound()) {
-      await this._runBracketPracticeRound();
-      if (this.isCancelled()) return;
-    }
-
-    await this.runBracketWaves({
-      runWave: async (waveIndex, heats) => {
-        const waveRoundNum = waveIndex + 1;
-        await this.runRound(waveRoundNum);
-        this.scoreRound(waveRoundNum);
-
-        const finishersByHeat = new Map<string, Finisher[]>();
-        for (const h of heats) {
-          const heatPlayerIds = [...h.playerIds].filter((id): id is string => !!id);
-          // Composite score folds the multi-key ordering (escaped→escapeOrder
-          // →distance-to-exit) into one numeric key so `resolveHeatFixed`
-          // reproduces `_pickHeatAdvancers`. Higher score is better.
-          const finishers: Finisher[] = heatPlayerIds.map((pid) => {
-            const pos = this.playerPositions.get(pid);
-            const escaped = pos?.escaped ?? false;
-            const escapeOrder = pos?.escapeOrder ?? Infinity;
-            const dx = (pos?.x ?? 0) - this.exitPos.x;
-            const dy = (pos?.y ?? 0) - this.exitPos.y;
-            const distToExit = Math.sqrt(dx * dx + dy * dy);
-            const score = escaped
-              ? 1e15 - escapeOrder       // earlier escape ranks higher
-              : 1e8 - distToExit;        // closer to exit ranks higher
-            return { playerId: pid, score };
-          });
-          finishersByHeat.set(h.id, finishers);
-        }
-        return finishersByHeat;
-      },
-    });
-
-    if (this.isCancelled()) return;
-    this.room.state.isPracticeRound = false;
-    this.setPhase("scoreboard");
-    await this.delay(6000);
+    // M14: expose the resolved mode so instructions match what actually runs
+    // (a team→individual fallback must not show team instructions). The TV
+    // also derives its mode from this (G04-1) — the old one-shot `maze_mode`
+    // broadcast fired here, before any game component was mounted (GX-11).
+    this.room.state.resolvedGameMode = this.gameMode;
   }
 
   protected override async runRound(round: number): Promise<void> {
@@ -343,64 +356,51 @@ export default class EscapeMazeGame extends BaseGame {
       this.room.state.resolvedGameMode = "individual";
     }
 
-    // Generate a new maze for this round
-    this._generateMaze(this.roundSeed);
+    // P13: honour the lobby time limit; P3/P6: the maze grows each round and
+    // its shortest route always fits the clock.
+    this.roundSecs = this._timeLimitSecs();
+    const difficulty = roundDifficulty(
+      round,
+      this.room.state.gameConfig.roundCount,
+      this.isPracticeRoundNow(),
+    );
+    this._generateMaze(difficulty);
 
     // Set map data on room state (for TV rendering)
     this.room.state.mapTiles = JSON.stringify(this.mazeTiles);
-    this.room.state.mapWidth = MAP_W;
-    this.room.state.mapHeight = MAP_H;
-    this.room.state.roundDurationSecs = ROUND_DURATION_SECS;
+    this.room.state.mapWidth = this.mapW;
+    this.room.state.mapHeight = this.mapH;
+    this.room.state.roundDurationSecs = this.roundSecs;
+    this.roundLive = true;
 
     if (this.gameMode === "individual") {
-      await this._runIndividualRound(round, roundToken);
+      await this._runIndividualRound(roundToken);
     } else {
-      await this._runTeamRound(round, roundToken);
+      await this._runTeamRound(roundToken);
     }
 
     // Clean up intervals
     this._clearRoundLifecycle(roundToken);
+
+    await this._runRecap(roundToken);
   }
 
   protected override scoreRound(_round: number): void {
-    if (this.gameMode === "individual") {
-      this._scoreIndividual();
-    } else {
-      this._scoreTeam();
+    for (const [sessionId, points] of this.roundPoints) {
+      const player = this.room.state.players.get(sessionId);
+      if (player) player.score += points;
     }
-  }
-
-  private async _runBracketPracticeRound(): Promise<void> {
-    this.room.state.currentRound = 0;
-    this.room.state.isPracticeRound = true;
-
-    this.setPhase("countdown");
-    await this.delay(3000);
-    if (this.isCancelled()) return;
-
-    this.setPhase("in_round");
-    this.room.state.phaseStartedAt = Date.now();
-    await this.delay(500);
-    if (this.isCancelled()) return;
-
-    await this.runRound(1);
-    if (this.isCancelled()) return;
-
-    this.setPhase("round_end");
-    await this.delay(4000);
-
-    this.room.state.isPracticeRound = false;
   }
 
   override handleInput(client: Client, data: unknown): void {
     if (!data || typeof data !== "object") return;
     const input = data as Record<string, unknown>;
 
-    // Phase gate: only accept movement while the round is live. A phone that
+    // Phase gate: only accept movement while the race is live. A phone that
     // missed the countdown→in_round transition (or a stale handler firing at
-    // round_end) would otherwise keep moving the avatar after the round was
-    // scored — producing spurious "ESCAPED!" broadcasts and late score reads.
-    if (this.room.state.phase !== "in_round") return;
+    // round_end / during the recap) would otherwise keep moving the runner
+    // after the round was scored — spurious "ESCAPED!" broadcasts.
+    if (this.room.state.phase !== "in_round" || !this.roundLive) return;
 
     if (this.gameMode === "individual" && input.action === "move") {
       if (isDirection(input.direction)) this._handleIndividualMove(client.sessionId, input.direction);
@@ -413,23 +413,27 @@ export default class EscapeMazeGame extends BaseGame {
     super.teardown();
     this.activeRoundToken++;
     this._clearRoundLifecycle();
+    this.roundLive = false;
+    this.recap = null;
     this.positionSyncDirty = false;
     this.lastPositionBroadcastAt = 0;
     this.playerPositions.clear();
+    this.roundPoints.clear();
     this.teams = [];
     this.roundResolve = null;
   }
 
   /**
    * S52 (theme #1): re-send the full round state so a phone/TV that refreshed
-   * mid-round resumes the live maze instead of sitting on "Generating maze..."
-   * (the pre-sync phone had no recovery until the next maze_generated, which
-   * only fires on a fresh round).
+   * mid-round resumes the live maze instead of sitting on "Building the
+   * maze…" (the pre-sync phone had no recovery until the next maze_generated,
+   * which only fires on a fresh round).
    *
    * GX-02: displays get the same shared snapshot (maze, timer, positions)
    * plus the team roster and the escape log; phones get their role and, if
-   * they already escaped, their escape result. Every message is an idempotent
-   * snapshot (`maze_generated` clears the TV's escape log before the replay).
+   * they already escaped, their escape result. During the recap both get
+   * the recap instead. Every message is an idempotent snapshot
+   * (`maze_generated` clears the TV's escape log before the replay).
    */
   override sendRoundStateSync(client: Client): void {
     if (this.room.state.phase !== "in_round") return;
@@ -451,9 +455,8 @@ export default class EscapeMazeGame extends BaseGame {
     }
 
     // Timer + positions so both screens render immediately.
-    const elapsed = Date.now() - this.roundStartMs;
     client.send("maze_timer", {
-      timeRemaining: Math.max(0, ROUND_DURATION_SECS * 1000 - elapsed),
+      timeRemaining: this.roundLive ? this._timeRemainingMs() : 0,
       finishCount: this.finishCount,
     });
 
@@ -470,26 +473,22 @@ export default class EscapeMazeGame extends BaseGame {
           .filter(([, pos]) => pos.escaped)
           .sort(([, a], [, b]) => a.escapeOrder - b.escapeOrder);
         for (const [id, pos] of escaped) {
-          client.send("maze_player_escaped", {
-            playerId: id,
-            playerName: this.room.state.players.get(id)?.name ?? "Unknown",
-            order: pos.escapeOrder,
-            timeMs: pos.escapeTimeMs,
-          });
+          client.send("maze_player_escaped", this._playerEscapedPayload(id, pos));
         }
       } else {
         const escaped = this.teams
           .filter((t) => t.pos.escaped)
           .sort((a, b) => a.pos.escapeOrder - b.pos.escapeOrder);
         for (const team of escaped) {
-          client.send("maze_team_escaped", {
-            teamId: team.teamId,
-            memberNames: team.memberIds.map((id) => this.room.state.players.get(id)?.name ?? "Unknown"),
-            order: team.pos.escapeOrder,
-            timeMs: team.pos.escapeTimeMs,
-          });
+          client.send("maze_team_escaped", this._teamEscapedPayload(team));
         }
       }
+      if (this.recap) client.send("maze_round_over", this.recap.display);
+      return;
+    }
+
+    if (this.recap) {
+      client.send("maze_round_over", this.recap.phones.get(client.sessionId) ?? this._spectatorRecap());
       return;
     }
 
@@ -504,8 +503,8 @@ export default class EscapeMazeGame extends BaseGame {
 
   private _mazePayload() {
     return {
-      width: MAP_W,
-      height: MAP_H,
+      width: this.mapW,
+      height: this.mapH,
       startX: this.startPos.x,
       startY: this.startPos.y,
       exitX: this.exitPos.x,
@@ -549,318 +548,127 @@ export default class EscapeMazeGame extends BaseGame {
   }
 
   /**
-   * Clean up a permanently-dropped player's avatar/team/roles so the round
+   * Clean up a permanently-dropped player's runner/team/roles so the round
    * keeps running with the remaining players (their stale position would
-   * otherwise keep the avatar frozen at its last spot for the whole round).
+   * otherwise keep the runner frozen at its last spot for the whole round).
    */
   override onPlayerDropped(sessionId: string): void {
     this.playerPositions.delete(sessionId);
+    this.colorSlots.delete(sessionId); // free the colour for a newcomer
     for (const team of this.teams) {
       const idx = team.memberIds.indexOf(sessionId);
       if (idx !== -1) team.memberIds.splice(idx, 1);
       team.roles.delete(sessionId);
       team.lastShakeAt.delete(sessionId);
     }
+    this._markPositionSyncDirty();
+    // The dropped runner may have been the last one still racing.
+    if (this.roundLive) this._endRoundIfNobodyRacing();
   }
 
   override onPlayerReconnected(oldId: string, newId: string): void {
-    // Migrate per-player position and team membership/roles so a page refresh
-    // mid-round lets the player keep moving instead of
-    // playerPositions.get(sessionId) returning undefined for the rest of the
-    // round (S52). The replicated bracket tree is migrated by GammaRoom
-    // (SRV-18) before this hook runs.
-    if (this.playerPositions.has(oldId)) {
-      const pos = this.playerPositions.get(oldId)!;
-      this.playerPositions.delete(oldId);
-      this.playerPositions.set(newId, pos);
-    }
+    // Migrate per-player position, colour, points, recap and team
+    // membership/roles so a page refresh mid-round lets the player keep
+    // moving in the same colour (S52, P1).
+    const moveKey = <V>(map: Map<string, V>) => {
+      if (!map.has(oldId)) return;
+      const value = map.get(oldId)!;
+      map.delete(oldId);
+      map.set(newId, value);
+    };
+    moveKey(this.playerPositions);
+    moveKey(this.colorSlots);
+    moveKey(this.roundPoints);
+    if (this.recap) moveKey(this.recap.phones);
     for (const team of this.teams) {
       for (let i = 0; i < team.memberIds.length; i++) {
         if (team.memberIds[i] === oldId) team.memberIds[i] = newId;
       }
-      if (team.roles.has(oldId)) {
-        const role = team.roles.get(oldId)!;
-        team.roles.delete(oldId);
-        team.roles.set(newId, role);
-      }
-      if (team.lastShakeAt.has(oldId)) {
-        const t = team.lastShakeAt.get(oldId)!;
-        team.lastShakeAt.delete(oldId);
-        team.lastShakeAt.set(newId, t);
-      }
+      moveKey(team.roles);
+      moveKey(team.lastShakeAt);
     }
   }
 
   // ── Maze generation ───────────────────────────────────────────────────────
 
-  /**
-   * Generate a maze using recursive backtracker (DFS) algorithm.
-   * The maze grid is MAZE_CELLS_W x MAZE_CELLS_H cells.
-   * Each cell maps to a 2x2 block in tile space plus walls between them,
-   * giving a (2*W+1) x (2*H+1) tile map.
-   */
-  private _generateMaze(seed: number): void {
-    const rng = seededRng(seed);
-    const w = MAZE_CELLS_W;
-    const h = MAZE_CELLS_H;
-    const totalTiles = MAP_W * MAP_H;
+  private _generateMaze(difficulty: number): void {
+    const params = mazeParams(difficulty, this.roundSecs, this.gameMode);
+    const maze = generateMaze(params, this.roundSeed);
+    this.mazeTiles = maze.tiles;
+    this.mapW = maze.width;
+    this.mapH = maze.height;
+    this.startPos = maze.start;
+    this.exitPos = maze.exit;
+    this.distToExit = distancesTo(maze.tiles, maze.width, maze.height, maze.exit);
 
-    // Initialize all tiles as walls
-    this.mazeTiles = new Array(totalTiles).fill(TILE_WALL);
-
-    // visited[row][col] for the cell grid
-    const visited: boolean[][] = Array.from({ length: h }, () =>
-      new Array(w).fill(false),
-    );
-
-    // Stack-based DFS (non-recursive to avoid stack overflow)
-    const stack: [number, number][] = [];
-    const startCellX = 0;
-    const startCellY = 0;
-
-    visited[startCellY][startCellX] = true;
-    this._carveCell(startCellX, startCellY);
-    stack.push([startCellX, startCellY]);
-
-    while (stack.length > 0) {
-      const [cx, cy] = stack[stack.length - 1];
-
-      // Get unvisited neighbors
-      const neighbors: [number, number, number, number][] = []; // nx, ny, wallTileX, wallTileY
-      // Up
-      if (cy > 0 && !visited[cy - 1][cx]) {
-        neighbors.push([cx, cy - 1, cx * 2 + 1, (cy - 1) * 2 + 2]);
-      }
-      // Down
-      if (cy < h - 1 && !visited[cy + 1][cx]) {
-        neighbors.push([cx, cy + 1, cx * 2 + 1, cy * 2 + 2]);
-      }
-      // Left
-      if (cx > 0 && !visited[cy][cx - 1]) {
-        neighbors.push([cx - 1, cy, (cx - 1) * 2 + 2, cy * 2 + 1]);
-      }
-      // Right
-      if (cx < w - 1 && !visited[cy][cx + 1]) {
-        neighbors.push([cx + 1, cy, cx * 2 + 2, cy * 2 + 1]);
-      }
-
-      if (neighbors.length > 0) {
-        // Pick a random neighbor
-        const idx = Math.floor(rng() * neighbors.length);
-        const [nx, ny, wallX, wallY] = neighbors[idx];
-
-        // Remove wall between current and neighbor
-        this.mazeTiles[wallY * MAP_W + wallX] = TILE_PATH;
-
-        // Mark neighbor as visited and carve it
-        visited[ny][nx] = true;
-        this._carveCell(nx, ny);
-        stack.push([nx, ny]);
-      } else {
-        // Backtrack
-        stack.pop();
-      }
-    }
-
-    // Set start position (top-left cell center)
-    this.startPos = { x: 1, y: 1 };
-
-    // Set exit position (bottom-right cell center)
-    this.exitPos = { x: (w - 1) * 2 + 1, y: (h - 1) * 2 + 1 };
-
-    // ── Create loops by removing interior walls ──────────────────
-    // A perfect DFS maze has exactly one path between any two cells.
-    // Removing some interior walls creates loops / alternative routes,
-    // making the maze feel more complex and giving players choices.
-    const baselinePath = this._findMazePath(this.startPos, this.exitPos);
-    this._removeExtraWalls(rng, w, h);
-    this._ensureAlternateRoute(baselinePath, rng);
-
-    this.mazeTiles[this.startPos.y * MAP_W + this.startPos.x] = TILE_START;
-    this.mazeTiles[this.exitPos.y * MAP_W + this.exitPos.x] = TILE_EXIT;
-
-    // Broadcast maze info
     this.broadcast("maze_generated", this._mazePayload());
   }
 
-  /** Carve a cell in the tile map (set its center tile to PATH). */
-  private _carveCell(cellX: number, cellY: number): void {
-    const tileX = cellX * 2 + 1;
-    const tileY = cellY * 2 + 1;
-    this.mazeTiles[tileY * MAP_W + tileX] = TILE_PATH;
+  private _tileIndex(x: number, y: number): number {
+    return y * this.mapW + x;
+  }
+
+  /** Moves from (x, y) to the exit along the maze. */
+  private _tilesFromExit(pos: { x: number; y: number }): number {
+    const d = this.distToExit[this._tileIndex(pos.x, pos.y)];
+    return typeof d === "number" && d >= 0 ? d : this._startTiles();
+  }
+
+  private _startTiles(): number {
+    const d = this.distToExit[this._tileIndex(this.startPos.x, this.startPos.y)];
+    return typeof d === "number" && d > 0 ? d : 1;
+  }
+
+  private _newPos(): PlayerPos {
+    return {
+      x: this.startPos.x,
+      y: this.startPos.y,
+      escaped: false,
+      escapeOrder: 0,
+      escapeTimeMs: 0,
+      lastMoveAt: 0,
+      trail: [this._tileIndex(this.startPos.x, this.startPos.y)],
+    };
   }
 
   /**
-   * Remove a fraction of interior walls to create loops.
-   *
-   * We identify all interior wall tiles that sit between two path cells
-   * (horizontally or vertically). These are candidate walls whose removal
-   * creates an alternative route. We shuffle them and remove
-   * WALL_REMOVAL_RATIO of them, converting them to TILE_PATH.
+   * Try to step a runner one tile. Returns the tile it moved onto, or
+   * "wall" / "blocked" (debounced or off the map).
    */
-  private _removeExtraWalls(rng: () => number, w: number, h: number): void {
-    // Collect candidate walls: interior wall tiles between two carved cells.
-    // In the tile map, cell centers are at odd coordinates (2*cx+1, 2*cy+1).
-    // Walls between horizontally adjacent cells are at (2*cx+2, 2*cy+1).
-    // Walls between vertically adjacent cells are at (2*cx+1, 2*cy+2).
-    const candidates: number[] = []; // flat indices into mazeTiles
-
-    // Horizontal walls: between cell (cx, cy) and (cx+1, cy)
-    for (let cy = 0; cy < h; cy++) {
-      for (let cx = 0; cx < w - 1; cx++) {
-        const wallTileX = cx * 2 + 2;
-        const wallTileY = cy * 2 + 1;
-        const idx = wallTileY * MAP_W + wallTileX;
-        if (this.mazeTiles[idx] === TILE_WALL) {
-          candidates.push(idx);
-        }
-      }
-    }
-
-    // Vertical walls: between cell (cx, cy) and (cx, cy+1)
-    for (let cy = 0; cy < h - 1; cy++) {
-      for (let cx = 0; cx < w; cx++) {
-        const wallTileX = cx * 2 + 1;
-        const wallTileY = cy * 2 + 2;
-        const idx = wallTileY * MAP_W + wallTileX;
-        if (this.mazeTiles[idx] === TILE_WALL) {
-          candidates.push(idx);
-        }
-      }
-    }
-
-    // Fisher-Yates shuffle using the seeded RNG
-    for (let i = candidates.length - 1; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
-    }
-
-    // Remove a fraction of the candidate walls
-    const removeCount = Math.floor(candidates.length * WALL_REMOVAL_RATIO);
-    for (let i = 0; i < removeCount; i++) {
-      this.mazeTiles[candidates[i]] = TILE_PATH;
-    }
-  }
-
-  private _ensureAlternateRoute(path: TilePoint[], rng: () => number): void {
-    if (path.length < 12) return;
-
-    let bestPair: { from: TilePoint; to: TilePoint } | null = null;
-    let bestScore = -Infinity;
-
-    for (let i = 2; i < path.length - 6; i++) {
-      for (let j = i + 6; j < path.length - 2; j++) {
-        const from = path[i];
-        const to = path[j];
-        const manhattan = Math.abs(from.x - to.x) + Math.abs(from.y - to.y);
-        if (manhattan < 2 || manhattan > 8) continue;
-
-        const score = (j - i) - manhattan;
-        if (score > bestScore) {
-          bestScore = score;
-          bestPair = { from, to };
-        }
-      }
-    }
-
-    if (bestPair) {
-      this._carveShortcut(bestPair.from, bestPair.to, rng);
-      return;
-    }
-
-    const startIndex = Math.max(1, Math.floor(path.length * 0.2));
-    const endIndex = Math.min(path.length - 2, Math.floor(path.length * 0.75));
-    this._carveShortcut(path[startIndex], path[endIndex], rng);
-  }
-
-  private _carveShortcut(from: TilePoint, to: TilePoint, rng: () => number): void {
-    const horizontalFirst = rng() >= 0.5;
-    if (horizontalFirst) {
-      this._carveLine(from.x, from.y, to.x, from.y);
-      this._carveLine(to.x, from.y, to.x, to.y);
-    } else {
-      this._carveLine(from.x, from.y, from.x, to.y);
-      this._carveLine(from.x, to.y, to.x, to.y);
-    }
-  }
-
-  private _carveLine(fromX: number, fromY: number, toX: number, toY: number): void {
-    const stepX = Math.sign(toX - fromX);
-    const stepY = Math.sign(toY - fromY);
-    let x = fromX;
-    let y = fromY;
-
-    this._setWalkableTile(x, y);
-    while (x !== toX || y !== toY) {
-      if (x !== toX) x += stepX;
-      else if (y !== toY) y += stepY;
-      this._setWalkableTile(x, y);
-    }
-  }
-
-  private _setWalkableTile(x: number, y: number): void {
-    if (x <= 0 || y <= 0 || x >= MAP_W - 1 || y >= MAP_H - 1) return;
-    this.mazeTiles[y * MAP_W + x] = TILE_PATH;
-  }
-
-  private _findMazePath(start: TilePoint, goal: TilePoint): TilePoint[] {
-    const queue: TilePoint[] = [start];
-    const visited = new Set<string>([`${start.x},${start.y}`]);
-    const parent = new Map<string, string>();
-
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      if (current.x === goal.x && current.y === goal.y) {
-        const path: TilePoint[] = [];
-        let key = `${goal.x},${goal.y}`;
-        while (key) {
-          const [x, y] = key.split(",").map(Number);
-          path.push({ x, y });
-          key = parent.get(key) ?? "";
-        }
-        return path.reverse();
-      }
-
-      for (const { dx, dy } of Object.values(DIR_OFFSETS)) {
-        const nx = current.x + dx;
-        const ny = current.y + dy;
-        if (nx < 0 || ny < 0 || nx >= MAP_W || ny >= MAP_H) continue;
-        if (this.mazeTiles[ny * MAP_W + nx] === TILE_WALL) continue;
-
-        const key = `${nx},${ny}`;
-        if (visited.has(key)) continue;
-        visited.add(key);
-        parent.set(key, `${current.x},${current.y}`);
-        queue.push({ x: nx, y: ny });
-      }
-    }
-
-    return [];
+  private _step(pos: PlayerPos, direction: Direction, now: number): number | "wall" | "blocked" {
+    if (now - pos.lastMoveAt < MOVE_DEBOUNCE_MS) return "blocked";
+    const { dx, dy } = DIR_OFFSETS[direction];
+    const newX = pos.x + dx;
+    const newY = pos.y + dy;
+    if (newX < 0 || newX >= this.mapW || newY < 0 || newY >= this.mapH) return "blocked";
+    const idx = this._tileIndex(newX, newY);
+    const tile = this.mazeTiles[idx];
+    if (tile === TILE_WALL) return "wall";
+    pos.x = newX;
+    pos.y = newY;
+    pos.lastMoveAt = now;
+    if (pos.trail.length < TRAIL_MAX) pos.trail.push(idx);
+    this._markPositionSyncDirty();
+    return tile;
   }
 
   // ── Individual mode ───────────────────────────────────────────────────────
 
-  private async _runIndividualRound(_round: number, roundToken: number): Promise<void> {
+  private async _runIndividualRound(roundToken: number): Promise<void> {
     const players = this._activePlayers();
 
     // Initialize player positions at start
     this.playerPositions.clear();
     for (const p of players) {
-      this.playerPositions.set(p.id, {
-        x: this.startPos.x,
-        y: this.startPos.y,
-        escaped: false,
-        escapeOrder: 0,
-        escapeTimeMs: 0,
-        lastMoveAt: 0,
-      });
+      this._colorSlot(p.id);
+      this.playerPositions.set(p.id, this._newPos());
     }
 
     // Send each player their role info
     for (const p of players) {
       this.send(p.id, "maze_role", {
         mode: "individual",
-        controlType: "dpad", // phone shows a D-pad
+        controlType: "dpad", // phone shows the wedge pad
       });
     }
 
@@ -869,7 +677,7 @@ export default class EscapeMazeGame extends BaseGame {
 
     // Start sync and timer intervals
     this.syncInterval = setInterval(() => this._broadcastPositionSync(), SYNC_TICK_MS);
-    this.timerInterval = setInterval(() => this._timerTick(), 250);
+    this.timerInterval = setInterval(() => this._timerTick(), TIMER_TICK_MS);
 
     // Wait for round to end (all escaped or time runs out)
     await new Promise<void>((resolve) => {
@@ -879,39 +687,26 @@ export default class EscapeMazeGame extends BaseGame {
   }
 
   private _handleIndividualMove(sessionId: string, direction: Direction): void {
-    if (!isDirection(direction)) return;
-
     const pos = this.playerPositions.get(sessionId);
     if (!pos || pos.escaped) return;
 
-    const now = Date.now();
-    if (now - pos.lastMoveAt < MOVE_DEBOUNCE_MS) return;
-
-    const { dx, dy } = DIR_OFFSETS[direction];
-    const newX = pos.x + dx;
-    const newY = pos.y + dy;
-
-    // Bounds check
-    if (newX < 0 || newX >= MAP_W || newY < 0 || newY >= MAP_H) return;
-
-    // Wall check
-    const tile = this.mazeTiles[newY * MAP_W + newX];
-    if (tile === TILE_WALL) {
+    const result = this._step(pos, direction, Date.now());
+    if (result === "blocked") return;
+    if (result === "wall") {
       this.send(sessionId, "maze_wall_bump", { direction });
       return;
     }
+    if (result === TILE_EXIT) this._playerEscaped(sessionId);
+  }
 
-    // Apply movement
-    pos.x = newX;
-    pos.y = newY;
-    pos.lastMoveAt = now;
-
-    this._markPositionSyncDirty();
-
-    // Check for exit
-    if (tile === TILE_EXIT) {
-      this._playerEscaped(sessionId);
-    }
+  private _playerEscapedPayload(sessionId: string, pos: PlayerPos) {
+    return {
+      playerId: sessionId,
+      playerName: this.room.state.players.get(sessionId)?.name ?? "Unknown",
+      order: pos.escapeOrder,
+      timeMs: pos.escapeTimeMs,
+      color: this._colorSlot(sessionId),
+    };
   }
 
   private _playerEscaped(sessionId: string): void {
@@ -924,48 +719,19 @@ export default class EscapeMazeGame extends BaseGame {
     pos.escapeTimeMs = Date.now() - this.roundStartMs;
     this._markPositionSyncDirty();
 
-    const player = this.room.state.players.get(sessionId);
-    this.broadcast("maze_player_escaped", {
-      playerId: sessionId,
-      playerName: player?.name ?? "Unknown",
-      order: this.finishCount,
-      timeMs: pos.escapeTimeMs,
-    });
+    this.broadcast("maze_player_escaped", this._playerEscapedPayload(sessionId, pos));
 
     this.send(sessionId, "maze_you_escaped", {
       order: this.finishCount,
       timeMs: pos.escapeTimeMs,
     });
 
-    // Check if all players have escaped
-    const allEscaped = [...this.playerPositions.values()].every((p) => p.escaped);
-    if (allEscaped) {
-      this._endRound();
-    }
-  }
-
-  private _scoreIndividual(): void {
-    for (const [sessionId, pos] of this.playerPositions.entries()) {
-      const player = this.room.state.players.get(sessionId);
-      if (!player) continue;
-
-      if (pos.escaped) {
-        // Points by finish order
-        const orderPoints = FINISH_POINTS[pos.escapeOrder - 1] ?? 10;
-        // Time bonus
-        const secsRemaining = Math.max(0, ROUND_DURATION_SECS - pos.escapeTimeMs / 1000);
-        const timeBonus = Math.floor(secsRemaining * TIME_BONUS_PER_SEC);
-        player.score += orderPoints + timeBonus;
-      } else {
-        // Participation points
-        player.score += PARTICIPATION_POINTS;
-      }
-    }
+    this._endRoundIfNobodyRacing();
   }
 
   // ── Team mode ─────────────────────────────────────────────────────────────
 
-  private async _runTeamRound(_round: number, roundToken: number): Promise<void> {
+  private async _runTeamRound(roundToken: number): Promise<void> {
     // G04-2: full teams of 4 come from motion-ready players; everyone else
     // still active (a leftover after a drop, or a player whose motion
     // permission lapsed) joins a team doubling up a direction instead of
@@ -1001,14 +767,7 @@ export default class EscapeMazeGame extends BaseGame {
         teamId: t,
         memberIds: members.map((m) => m.id),
         roles,
-        pos: {
-          x: this.startPos.x,
-          y: this.startPos.y,
-          escaped: false,
-          escapeOrder: 0,
-          escapeTimeMs: 0,
-          lastMoveAt: 0,
-        },
+        pos: this._newPos(),
         lastShakeAt,
       });
     }
@@ -1028,7 +787,7 @@ export default class EscapeMazeGame extends BaseGame {
 
     // Start sync interval
     this.syncInterval = setInterval(() => this._broadcastPositionSync(), SYNC_TICK_MS);
-    this.timerInterval = setInterval(() => this._timerTick(), 250);
+    this.timerInterval = setInterval(() => this._timerTick(), TIMER_TICK_MS);
 
     // Wait for round to end
     await new Promise<void>((resolve) => {
@@ -1038,8 +797,9 @@ export default class EscapeMazeGame extends BaseGame {
   }
 
   private _handleTeamShake(sessionId: string): void {
-    const player = this.room.state.players.get(sessionId);
-    if (!this.hasMotionPermission(player)) return;
+    // Any team member may push: a phone with a sensor sends a shake, one
+    // without (or a G04-2 leftover who never granted motion) gets the tap
+    // fallback button after 2 s with no motion (P7).
 
     // Find which team this player belongs to
     const team = this.teams.find((t) => t.memberIds.includes(sessionId));
@@ -1054,34 +814,22 @@ export default class EscapeMazeGame extends BaseGame {
     const direction = team.roles.get(sessionId);
     if (!direction) return;
 
-    // Debounce team movement
-    if (now - team.pos.lastMoveAt < MOVE_DEBOUNCE_MS) return;
-
-    const { dx, dy } = DIR_OFFSETS[direction];
-    const newX = team.pos.x + dx;
-    const newY = team.pos.y + dy;
-
-    // Bounds check
-    if (newX < 0 || newX >= MAP_W || newY < 0 || newY >= MAP_H) return;
-
-    // Wall check
-    const tile = this.mazeTiles[newY * MAP_W + newX];
-    if (tile === TILE_WALL) {
-      // Send feedback: wall bump
+    const result = this._step(team.pos, direction, now);
+    if (result === "blocked") return;
+    if (result === "wall") {
       this.send(sessionId, "maze_wall_bump", { direction });
       return;
     }
+    if (result === TILE_EXIT) this._teamEscaped(team);
+  }
 
-    // Apply movement (the TV picks it up on the next position sync tick)
-    team.pos.x = newX;
-    team.pos.y = newY;
-    team.pos.lastMoveAt = now;
-    this._markPositionSyncDirty();
-
-    // Check for exit
-    if (tile === TILE_EXIT) {
-      this._teamEscaped(team);
-    }
+  private _teamEscapedPayload(team: TeamState) {
+    return {
+      teamId: team.teamId,
+      memberNames: team.memberIds.map((id) => this.room.state.players.get(id)?.name ?? "Unknown"),
+      order: team.pos.escapeOrder,
+      timeMs: team.pos.escapeTimeMs,
+    };
   }
 
   private _teamEscaped(team: TeamState): void {
@@ -1093,17 +841,7 @@ export default class EscapeMazeGame extends BaseGame {
     team.pos.escapeTimeMs = Date.now() - this.roundStartMs;
     this._markPositionSyncDirty();
 
-    const memberNames = team.memberIds.map((id) => {
-      const p = this.room.state.players.get(id);
-      return p?.name ?? "Unknown";
-    });
-
-    this.broadcast("maze_team_escaped", {
-      teamId: team.teamId,
-      memberNames,
-      order: this.finishCount,
-      timeMs: team.pos.escapeTimeMs,
-    });
+    this.broadcast("maze_team_escaped", this._teamEscapedPayload(team));
 
     // Notify each team member
     for (const mid of team.memberIds) {
@@ -1113,29 +851,156 @@ export default class EscapeMazeGame extends BaseGame {
       });
     }
 
-    // Check if all teams escaped
-    const allEscaped = this.teams.every((t) => t.pos.escaped);
-    if (allEscaped) {
-      this._endRound();
-    }
+    this._endRoundIfNobodyRacing();
   }
 
-  private _scoreTeam(): void {
-    for (const team of this.teams) {
-      for (const memberId of team.memberIds) {
-        const player = this.room.state.players.get(memberId);
-        if (!player) continue;
+  // ── Round end: points and recap ───────────────────────────────────────────
 
-        if (team.pos.escaped) {
-          const orderPoints = FINISH_POINTS[team.pos.escapeOrder - 1] ?? 10;
-          const secsRemaining = Math.max(0, ROUND_DURATION_SECS - team.pos.escapeTimeMs / 1000);
-          const timeBonus = Math.floor(secsRemaining * TIME_BONUS_PER_SEC);
-          player.score += orderPoints + timeBonus;
-        } else {
-          player.score += PARTICIPATION_POINTS;
-        }
+  /**
+   * End the race once nobody who could still finish is racing: every runner
+   * escaped, or the ones left have been gone for ABANDON_MS (a quiet,
+   * disconnected player used to hold everyone for the full clock).
+   */
+  private _endRoundIfNobodyRacing(): void {
+    if (!this.roundLive) return;
+    const now = Date.now();
+    const present = (id: string) => {
+      const p = this.room.state.players.get(id);
+      if (!p) return false;
+      if (p.isConnected) return true;
+      return p.disconnectedAt > 0 && now - p.disconnectedAt < ABANDON_MS;
+    };
+    const racing = this.gameMode === "individual"
+      ? [...this.playerPositions.entries()].some(([id, pos]) => !pos.escaped && present(id))
+      : this.teams.some((t) => !t.pos.escaped && t.memberIds.some(present));
+    if (!racing) this._endRound();
+  }
+
+  /** This round's points per player (escape points or progress points). */
+  private _computeRoundPoints(): Map<string, number> {
+    const points = new Map<string, number>();
+    const startTiles = this._startTiles();
+    const award = (id: string, pos: PlayerPos) => {
+      points.set(
+        id,
+        pos.escaped
+          ? escapePoints(pos.escapeOrder, pos.escapeTimeMs, this.roundSecs)
+          : stuckPoints(this._tilesFromExit(pos), startTiles),
+      );
+    };
+    if (this.gameMode === "individual") {
+      for (const [id, pos] of this.playerPositions) award(id, pos);
+    } else {
+      for (const team of this.teams) for (const id of team.memberIds) award(id, team.pos);
+    }
+    return points;
+  }
+
+  /**
+   * Hold the round open for a short recap (P12/V6): input is closed, the TV
+   * draws every runner's trail and names the fastest escape, and each phone
+   * shows how it went ("you were N tiles from the exit") before round_end
+   * unmounts the game.
+   */
+  private async _runRecap(roundToken: number): Promise<void> {
+    if (roundToken !== this.activeRoundToken || this.isCancelled()) return;
+    this.roundLive = false;
+    this.roundPoints = this._computeRoundPoints();
+    this.recap = this._buildRecap();
+
+    this.sendToViewScreens("maze_round_over", this.recap.display);
+    const viewScreens = this.viewScreenSessionIds();
+    for (const client of this.room.clients as Iterable<Client>) {
+      if (viewScreens.has(client.sessionId)) continue;
+      client.send("maze_round_over", this.recap.phones.get(client.sessionId) ?? this._spectatorRecap());
+    }
+
+    await this.delay(RECAP_MS);
+    if (roundToken === this.activeRoundToken) this.recap = null;
+  }
+
+  private _buildRecap(): { display: DisplayRecap; phones: Map<string, PhoneRecap> } {
+    const practice = this.isPracticeRoundNow();
+    const startTiles = this._startTiles();
+    const runners: RecapRunner[] = [];
+    const runnerFor = (id: string, name: string, color: number, team: boolean, pos: PlayerPos): RecapRunner => ({
+      id,
+      name,
+      color,
+      team,
+      escaped: pos.escaped,
+      order: pos.escapeOrder,
+      timeMs: pos.escapeTimeMs,
+      tilesFromExit: pos.escaped ? 0 : this._tilesFromExit(pos),
+      trail: [...pos.trail],
+    });
+
+    const phones = new Map<string, PhoneRecap>();
+    const phoneFor = (id: string, pos: PlayerPos): PhoneRecap => ({
+      mode: this.gameMode,
+      practice,
+      reason: "time",
+      spectator: false,
+      escaped: pos.escaped,
+      order: pos.escapeOrder,
+      timeMs: pos.escapeTimeMs,
+      tilesFromExit: pos.escaped ? 0 : this._tilesFromExit(pos),
+      startTiles,
+      points: practice ? 0 : this.roundPoints.get(id) ?? 0,
+      fastest: null,
+    });
+
+    if (this.gameMode === "individual") {
+      for (const [id, pos] of this.playerPositions) {
+        const name = this.room.state.players.get(id)?.name ?? "Unknown";
+        runners.push(runnerFor(id, name, this._colorSlot(id), false, pos));
+        phones.set(id, phoneFor(id, pos));
+      }
+    } else {
+      for (const team of this.teams) {
+        runners.push(runnerFor(`team-${team.teamId}`, `Team ${team.teamId + 1}`, team.teamId, true, team.pos));
+        for (const id of team.memberIds) phones.set(id, phoneFor(id, team.pos));
       }
     }
+
+    const escapedRunners = runners.filter((r) => r.escaped).sort((a, b) => a.order - b.order);
+    const stuck = runners.filter((r) => !r.escaped).sort((a, b) => a.tilesFromExit - b.tilesFromExit);
+    const reason: EndReason = runners.length > 0 && stuck.length === 0 ? "escaped" : "time";
+    const first = escapedRunners[0];
+    const fastest = first
+      ? { name: first.name, color: first.color, team: first.team, timeMs: first.timeMs }
+      : null;
+    const nearest = stuck[0];
+    const closest = !first && nearest && nearest.tilesFromExit < startTiles
+      ? { name: nearest.name, color: nearest.color, team: nearest.team, tilesFromExit: nearest.tilesFromExit }
+      : null;
+
+    for (const recap of phones.values()) {
+      recap.reason = reason;
+      recap.fastest = fastest ? { name: fastest.name, timeMs: fastest.timeMs } : null;
+    }
+
+    return {
+      display: { mode: this.gameMode, practice, reason, startTiles, runners, fastest, closest },
+      phones,
+    };
+  }
+
+  private _spectatorRecap(): PhoneRecap {
+    const fastest = this.recap?.display.fastest ?? null;
+    return {
+      mode: this.gameMode,
+      practice: this.isPracticeRoundNow(),
+      reason: this.recap?.display.reason ?? "time",
+      spectator: true,
+      escaped: false,
+      order: 0,
+      timeMs: 0,
+      tilesFromExit: 0,
+      startTiles: this._startTiles(),
+      points: 0,
+      fastest: fastest ? { name: fastest.name, timeMs: fastest.timeMs } : null,
+    };
   }
 
   // ── Broadcasting ──────────────────────────────────────────────────────────
@@ -1151,9 +1016,9 @@ export default class EscapeMazeGame extends BaseGame {
     }
 
     if (this.gameMode === "individual") {
-      this._broadcastPositions();
+      this.broadcast("maze_positions", this._positionsPayload());
     } else {
-      this._broadcastTeamPositions();
+      this.broadcast("maze_team_positions", this._teamPositionsPayload());
     }
 
     this.positionSyncDirty = false;
@@ -1168,6 +1033,7 @@ export default class EscapeMazeGame extends BaseGame {
         x: pos.x,
         y: pos.y,
         escaped: pos.escaped,
+        color: this._colorSlot(id),
       })),
     };
   }
@@ -1183,22 +1049,17 @@ export default class EscapeMazeGame extends BaseGame {
     };
   }
 
-  private _broadcastPositions(): void {
-    this.broadcast("maze_positions", this._positionsPayload());
-  }
-
-  private _broadcastTeamPositions(): void {
-    this.broadcast("maze_team_positions", this._teamPositionsPayload());
+  private _timeRemainingMs(): number {
+    return Math.max(0, this.roundSecs * 1000 - (Date.now() - this.roundStartMs));
   }
 
   private _timerTick(): void {
-    const elapsed = Date.now() - this.roundStartMs;
-    const remaining = Math.max(0, ROUND_DURATION_SECS * 1000 - elapsed);
-
     this.broadcast("maze_timer", {
-      timeRemaining: remaining,
+      timeRemaining: this._timeRemainingMs(),
       finishCount: this.finishCount,
     });
+    // A runner who left mid-race shouldn't hold everyone else for the clock.
+    this._endRoundIfNobodyRacing();
   }
 
   // ── Round end ─────────────────────────────────────────────────────────────
@@ -1213,6 +1074,7 @@ export default class EscapeMazeGame extends BaseGame {
       this._broadcastPositionSync(true);
     }
 
+    this.roundLive = false;
     this._clearIntervals();
     if (this.roundTimeout) {
       clearTimeout(this.roundTimeout);
@@ -1232,45 +1094,23 @@ export default class EscapeMazeGame extends BaseGame {
     );
   }
 
-  /**
-   * Pick exactly `advanceCount` advancers from a heat by maze performance
-   * (escaped first by escape order, then non-escaped by distance to exit),
-   * breaking ties at the cut deterministically with the bracket seed (S11).
-   */
-  private _pickHeatAdvancers(
-    heatId: string,
-    playerIds: string[],
-    advanceCount: number,
-  ): string[] {
-    const results = playerIds.map((pid) => {
-      const pos = this.playerPositions.get(pid);
-      const dx = (pos?.x ?? 0) - this.exitPos.x;
-      const dy = (pos?.y ?? 0) - this.exitPos.y;
-      return {
-        playerId: pid,
-        escaped: pos?.escaped ?? false,
-        escapeOrder: pos?.escapeOrder ?? Infinity,
-        distToExit: Math.sqrt(dx * dx + dy * dy),
-      };
-    });
+  /** The lobby time limit, clamped to the room's 10–300 s range. */
+  private _timeLimitSecs(): number {
+    const n = Number(this.room.state.gameConfig.timeLimitSecs);
+    if (!Number.isFinite(n) || n <= 0) return DEFAULT_TIME_LIMIT_SECS;
+    return Math.min(MAX_TIME_LIMIT_SECS, Math.max(MIN_TIME_LIMIT_SECS, Math.round(n)));
+  }
 
-    results.sort((a, b) => {
-      // Escaped players first, by escape order
-      if (a.escaped !== b.escaped) return a.escaped ? -1 : 1;
-      if (a.escaped && b.escaped) return a.escapeOrder - b.escapeOrder;
-      // Non-escaped: closer to exit is better
-      return a.distToExit - b.distToExit;
-    });
-
-    const samePerformance = (
-      a: (typeof results)[number],
-      b: (typeof results)[number],
-    ): boolean =>
-      a.escaped === b.escaped && a.escapeOrder === b.escapeOrder && a.distToExit === b.distToExit;
-
-    const seed = this.bracketSeed + stringSeed(heatId);
-    const picked = pickTopNSorted(results, samePerformance, advanceCount, seed);
-    return picked.map((r) => r.playerId);
+  /** A player's runner colour: kept for the game, lowest free slot for newcomers. */
+  private _colorSlot(sessionId: string): number {
+    const existing = this.colorSlots.get(sessionId);
+    if (existing !== undefined) return existing;
+    const used = new Set(this.colorSlots.values());
+    let slot = 0;
+    while (slot < COLOR_SLOTS && used.has(slot)) slot++;
+    if (slot >= COLOR_SLOTS) slot = this.colorSlots.size % COLOR_SLOTS;
+    this.colorSlots.set(sessionId, slot);
+    return slot;
   }
 
   private _clearIntervals(): void {
@@ -1290,13 +1130,16 @@ export default class EscapeMazeGame extends BaseGame {
     this.finishCount = 0;
     this.roundStartMs = Date.now();
     this.roundResolve = null;
+    this.roundLive = false;
+    this.recap = null;
+    this.roundPoints = new Map();
     this.positionSyncDirty = false;
     this.lastPositionBroadcastAt = 0;
     this.playerPositions.clear();
     this.teams = [];
     // GX-05: the practice round runs as round 1 too — give it its own maze so
     // it doesn't reveal round 1's layout.
-    this.roundSeed = this.mazeSeed + round * 7919 + (this.isPracticeRoundNow() ? 104_729 : 0);
+    this.roundSeed = (this.mazeSeed + round * 7919 + (this.isPracticeRoundNow() ? 104_729 : 0)) >>> 0;
     return this.activeRoundToken;
   }
 
@@ -1307,7 +1150,7 @@ export default class EscapeMazeGame extends BaseGame {
 
     this.roundTimeout = setTimeout(() => {
       this._endRound(roundToken);
-    }, ROUND_DURATION_SECS * 1000);
+    }, this.roundSecs * 1000);
   }
 
   private _clearRoundLifecycle(roundToken?: number): void {

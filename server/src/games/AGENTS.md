@@ -78,20 +78,20 @@ All available in game plugin via `this.*`:
 | registry-04-escape-maze | EscapeMazeGame | Maze gen, team-shake mode |
 | registry-06-sound-replication | SoundReplicationGame | Server-side audio analysis |
 | registry-07-hot-potato | HotPotatoGame | Pass/vote timer flow |
-| registry-10-grid-tap-colors | GridTapColorsGame | Speed-tap + memory modes; helper: `gridTapLogic.ts` |
+| registry-10-grid-tap-colors | GridTapColorsGame | Speed-tap races (2/4-racer colour lanes, 10 taps, place points + 3 prizes); helper: `gridTapLogic.ts` |
 | registry-11-tier-ranking | TierRankingGame | Helper: `tierRankingLogic.ts` |
-| registry-14-dont-get-caught | DontGetCaughtGame | Guard AI + LOS + static frozen tilemap (shared by all rooms) |
+| registry-14-dont-get-caught | DontGetCaughtGame | Guard AI (patrol/alert/chase) + LOS + static frozen tilemap; seeded coins via `dgc_coins`; round-over beat `dgc_round_over`; client helpers `games/shared/dontGetCaught.ts` |
 | registry-17-fire-match-blow-shake | FireMatchBlowShakeGame | Staged mini-game + bracket |
 | registry-19-shave-the-yak | ShaveYakGame | Per-player pixel mask; exports `YAK_W`, `YAK_H` |
-| registry-20-odd-one-out | OddOneOutGame | |
-| registry-25-lowball-marketplace | LowballMarketplaceGame | Large item catalogue |
-| registry-26-audio-overlay | AudioOverlayGame | Klipy GIF API; helper: `audioOverlayLogic.ts` |
+| registry-20-odd-one-out | OddOneOutGame | Paired prompts, hold-to-peek card, self-report windows; client helper: `client/app/src/games/shared/oddOneOut.ts` |
+| registry-25-lowball-marketplace | LowballMarketplaceGame | Large item catalogue; classic (lobby time limit = bidding time, 10–60 s) + Funny Messages (1–3 rounds); results frozen at reveal; client helpers in `client/app/src/games/shared/lowballMarketplace.ts` |
+| registry-26-audio-overlay | AudioOverlayGame | Klipy GIF API (optional: built-in stock clips without it); helpers: `audioOverlayLogic.ts`, `stockClips.ts` (client renderer `games/shared/stockClips/`) |
 | registry-27-word-build | WordBuildGame | Helper: `wordBuildLogic.ts` |
-| registry-28-wanted-ad | WantedAdGame | Helper: `wantedAdLogic.ts` |
-| registry-40-paint-match | PaintMatchGame | Color math; helper: `colorUtils.ts` |
-| registry-43-medical-story | MedicalStoryGame | Role voting, multi-phase; helper: `medicalStoryLogic.ts` |
+| registry-28-wanted-ad | WantedAdGame | Outlaws invented once, re-dealt each round (`dealOutlaws`); helper: `wantedAdLogic.ts`; client helpers `games/shared/wantedAd.ts` |
+| registry-40-paint-match | PaintMatchGame | Color math; helper: `colorUtils.ts` (mixer mirrored in `client/app/src/games/shared/paintMix.ts`, parity-tested) |
+| registry-43-medical-story | MedicalStoryGame | Role vote (double votes per phase), 4 write+vote phases whose winners form one story; helper: `medicalStoryLogic.ts`, client helpers `games/shared/medicalStory.ts` |
 | registry-44-western-standoff | WesternStandoffGame | Motion-pose duels, bracket; helper: `westernStandoffLogic.ts` |
-| registry-45-news-broadcast | NewsBroadcastGame | Script writing + TTS jobs (`tts/`); helper: `newsBroadcastLogic.ts` |
+| registry-45-news-broadcast | NewsBroadcastGame | Script writing + optional TTS jobs (`tts/`); visuals from Klipy or Audio Overlay's stock clips; helper: `newsBroadcastLogic.ts` |
 
 ## ANTI-PATTERNS
 - Do not store raw WebSocket client objects across async awaits — use `sessionId` and `room.clients` lookup.

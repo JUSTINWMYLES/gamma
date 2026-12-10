@@ -34,14 +34,16 @@ const REFERENCED_AUDIO = new Set([
   "le_grand_chase.mp3", "thinking_music.mp3", "the_entertainer.mp3",
   "ouroboros.mp3", "two_finger_johnny.mp3", "pinball_spring_160.mp3",
   "hyperfun.mp3", "celebration.mp3",
-  // SFX: SoundReplicationTV (viewer), WesternStandoff player (phone), LowballMarketplaceTV (viewer)
-  "whoosh.flac", "whip_crack.wav", "disco_clap.wav",
+  // SFX: SoundReplication targets (phone + TV), WesternStandoff player + TV, LowballMarketplaceTV + PaintMatchTV (viewer)
+  "whoosh.flac", "whip_crack.wav", "disco_clap.wav", "men_shouting_hey.wav",
+  // LowballMarketplaceTV: the SOLD! results sting (viewer only)
+  "cash_register.mp3",
   // CC BY 4.0 attribution — required with the Kevin MacLeod tracks
   "ATTRIBUTION.txt",
 ]);
 
-/** §8.8: audio that actually plays on a phone (Western Standoff draw). */
-const MOBILE_ONLY_AUDIO = new Set(["whip_crack.wav"]);
+/** §8.8: audio that actually plays on a phone (Western Standoff draw; Sound Replication targets, played by the phones when there's no TV and on "Hear it"). */
+const MOBILE_ONLY_AUDIO = new Set(["whip_crack.wav", "whoosh.flac", "disco_clap.wav", "men_shouting_hey.wav"]);
 
 /** Build-profile switch: mobile release builds ship only phone-played SFX. */
 const MOBILE_BUILD = process.env.VITE_MOBILE_BUILD === "1";

@@ -13,7 +13,7 @@
       },
       {
         "heading": "Pass It!",
-        "body": "One phone is the potato. Your screen shows who to pass it to, so hand them the phone fast.",
+        "body": "One phone is the potato. It shows who gets it next, and so does the TV. Hand it over fast!",
         "bgClass": "bg-gradient-to-br from-orange-900 via-amber-900 to-yellow-900",
         "headingColor": "text-orange-300",
         "bodyColor": "text-orange-100",
@@ -21,9 +21,9 @@
         "icon": "pass"
       },
       {
-        "heading": "Accept It!",
-        "body": "When the potato reaches you, tap Accept on the phone. Don't delay!",
-        "bgClass": "bg-gradient-to-br from-yellow-900 via-lime-900 to-green-900",
+        "heading": "Take It!",
+        "body": "Got the phone? Tap \"I'm you — I have it!\" on it and a new name appears. Named but never got it? Tap \"Not me\" on your own phone.",
+        "bgClass": "bg-gradient-to-br from-yellow-900 via-amber-900 to-orange-900",
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
         "fontClass": "font-bold",
@@ -31,7 +31,7 @@
       },
       {
         "heading": "Boom!",
-        "body": "When the hidden timer hits zero, the holder explodes and the round gets judged.",
+        "body": "The fuse is hidden, but the potato heats up: it wobbles, ticks and glows faster. Then it blows!",
         "bgClass": "bg-gradient-to-br from-red-950 via-rose-900 to-red-900",
         "headingColor": "text-red-400",
         "bodyColor": "text-red-100",
@@ -39,13 +39,22 @@
         "icon": "boom"
       },
       {
-        "heading": "Vote on Delays",
-        "body": "After the boom, vote on who slowed the chain down. Slow accepters get penalized!",
+        "heading": "The Verdict",
+        "body": "Everyone else votes on their own phone: the holder's fault or the receiver's? The two on trial don't vote. Potato phone owner: take yours back first.",
         "bgClass": "bg-gradient-to-br from-violet-900 via-purple-900 to-indigo-900",
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-100",
         "fontClass": "font-bold",
         "icon": "vote"
+      },
+      {
+        "heading": "Scoring",
+        "body": "Most votes loses 50 and everyone else gets 50. A tie, or nobody left to vote, burns the holder. Fastest average hand-off: +25.",
+        "bgClass": "bg-gradient-to-br from-green-900 via-lime-900 to-yellow-900",
+        "headingColor": "text-lime-300",
+        "bodyColor": "text-lime-100",
+        "fontClass": "font-bold",
+        "icon": "bolt"
       }
     ]
   }

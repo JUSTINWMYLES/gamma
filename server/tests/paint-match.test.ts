@@ -6,10 +6,20 @@ import {
   rgbToLab,
   computeScore,
   rankResults,
+  generateTarget,
   generateTargetColor,
-  randomMix,
+  randomTargetMix,
+  HALF_SCORE_DELTA_E,
   MIN_TARGET_DISTANCE,
 } from "../src/games/registry-40-paint-match/colorUtils";
+import { seededRng } from "../src/utils/rng";
+// The phone's copy of the mixer (the client build can't import server code).
+import {
+  mixToRGB as clientMixToRGB,
+  matchPercent,
+  colourName,
+  BUCKETS,
+} from "../../client/app/src/games/shared/paintMix";
 import type {
   PaintMix,
   RGB,
@@ -41,7 +51,7 @@ describe("mixToRGB", () => {
   it("pure blue paint produces blue-ish colour", () => {
     const rgb = mixToRGB({ red: 0, yellow: 0, blue: 1, white: 0, black: 0 });
     expect(rgb[0]).toBeLessThan(50);     // low R
-    expect(rgb[1]).toBeLessThan(50);     // low G
+    expect(rgb[1]).toBeLessThan(110);    // some G (paint ultramarine, not RGB blue)
     expect(rgb[2]).toBeGreaterThan(200); // high B
   });
 
@@ -55,25 +65,47 @@ describe("mixToRGB", () => {
     expect(rgb).toEqual([0, 0, 0]);
   });
 
-  it("red + yellow produces orange-ish colour", () => {
+  // P2: the mixer normalised by the SUM of red/yellow/blue, so yellow + blue
+  // came out grey-sage (128,178,128) and red + yellow a pale (255,160,64).
+  // Paint-like mixing: equal parts land on the secondary colour.
+  it("red + yellow mixes orange", () => {
     const rgb = mixToRGB({ red: 1, yellow: 1, blue: 0, white: 0, black: 0 });
-    expect(rgb[0]).toBeGreaterThan(200); // high R
-    expect(rgb[1]).toBeGreaterThan(50);  // moderate G
-    expect(rgb[1]).toBeLessThan(200);    // not full G
-    expect(rgb[2]).toBeLessThan(100);    // low-moderate B (trilinear interp artifact)
+    expect(rgb).toEqual([255, 130, 0]);
+    // Any equal amount gives the same hue (only strength changes).
+    const half = mixToRGB({ red: 0.5, yellow: 0.5, blue: 0, white: 0, black: 0 });
+    expect(half[0]).toBeGreaterThan(half[1]);
+    expect(half[1]).toBeGreaterThan(half[2]);
   });
 
-  it("red + blue produces purple-ish colour", () => {
+  it("red + blue mixes purple", () => {
     const rgb = mixToRGB({ red: 1, yellow: 0, blue: 1, white: 0, black: 0 });
-    expect(rgb[0]).toBeGreaterThan(50);  // moderate R
-    expect(rgb[1]).toBeLessThan(100);    // low-moderate G (trilinear interp artifact)
-    expect(rgb[2]).toBeGreaterThan(50);  // moderate B
+    expect(rgb).toEqual([120, 30, 140]);
   });
 
-  it("yellow + blue produces green-ish colour", () => {
-    const rgb = mixToRGB({ red: 0, yellow: 1, blue: 1, white: 0, black: 0 });
-    expect(rgb[1]).toBeGreaterThan(50);   // notable G
-    expect(rgb[0]).toBeLessThanOrEqual(rgb[1]); // G dominates or equal
+  it("yellow + blue mixes green, not grey", () => {
+    const [r, g, b] = mixToRGB({ red: 0, yellow: 1, blue: 1, white: 0, black: 0 });
+    expect(g).toBeGreaterThan(r + 100);
+    expect(g).toBeGreaterThan(b + 60);
+    const lab = rgbToLab([r, g, b]);
+    expect(lab[1]).toBeLessThan(-40); // clearly on the green side of a*
+    // Even a 60/40 split at half strength still reads green.
+    const [r2, g2, b2] = mixToRGB({ red: 0, yellow: 0.3, blue: 0.2, white: 0, black: 0 });
+    expect(g2).toBeGreaterThan(r2);
+    expect(g2).toBeGreaterThan(b2);
+  });
+
+  it("more yellow pushes green towards lime, more blue towards teal", () => {
+    const lime = mixToRGB({ red: 0, yellow: 1, blue: 0.4, white: 0, black: 0 });
+    const teal = mixToRGB({ red: 0, yellow: 0.4, blue: 1, white: 0, black: 0 });
+    expect(lime[0]).toBeGreaterThan(teal[0]);
+    expect(teal[2]).toBeGreaterThan(lime[2]);
+  });
+
+  it("white tints red to pink", () => {
+    const [r, g, b] = mixToRGB({ red: 1, yellow: 0, blue: 0, white: 1, black: 0 });
+    expect(r).toBeGreaterThan(230);
+    expect(g).toBeGreaterThan(120);
+    expect(b).toBeGreaterThan(120);
   });
 
   it("adding white lightens a colour", () => {
@@ -91,16 +123,20 @@ describe("mixToRGB", () => {
     expect(darkened[0]).toBeLessThan(bright[0]);
   });
 
-  it("all channels at 1 produces a muddy/dark colour", () => {
+  it("all three primaries at full strength mix a near-black", () => {
     const rgb = mixToRGB({ red: 1, yellow: 1, blue: 1, white: 0, black: 0 });
-    // RYB all mixed = muddy brown/grey (subtractive mixing doesn't reach pure black
-    // with the trilinear interpolation model — it's a brownish colour)
-    const brightness = rgb[0] + rgb[1] + rgb[2];
-    expect(brightness).toBeLessThan(500);
-    // Each channel should be in the mid-range (not bright, not pure black)
-    for (const ch of rgb) {
-      expect(ch).toBeLessThan(200);
-    }
+    for (const ch of rgb) expect(ch).toBeLessThan(60);
+    // Half of each is a mid grey: no colour cast to hide behind.
+    const lazy = mixToRGB({ red: 0.5, yellow: 0.5, blue: 0.5, white: 0, black: 0 });
+    const [, a, bStar] = rgbToLab(lazy);
+    expect(Math.hypot(a, bStar)).toBeLessThan(8);
+  });
+
+  it("a little paint on its own stays pastel; more paint is stronger", () => {
+    const pale = mixToRGB({ red: 0.2, yellow: 0, blue: 0, white: 0, black: 0 });
+    const strong = mixToRGB({ red: 0.9, yellow: 0, blue: 0, white: 0, black: 0 });
+    expect(pale[1]).toBeGreaterThan(strong[1]);
+    expect(pale[0]).toBeGreaterThan(220);
   });
 
   it("returns integers in [0, 255]", () => {
@@ -200,17 +236,23 @@ describe("computeScore", () => {
     expect(computeScore(0)).toBe(1000);
   });
 
-  it("maximum distance gives 0", () => {
-    expect(computeScore(150)).toBe(0);
+  it("half marks at HALF_SCORE_DELTA_E", () => {
+    expect(computeScore(HALF_SCORE_DELTA_E)).toBe(500);
   });
 
-  it("distance beyond max still gives 0", () => {
-    expect(computeScore(200)).toBe(0);
+  it("is forgiving at the top and steep through the usual misses (P1)", () => {
+    expect(computeScore(2)).toBeGreaterThan(990);
+    expect(computeScore(5)).toBeGreaterThan(940);
+    expect(computeScore(40)).toBeLessThan(250);
+    expect(computeScore(60)).toBeLessThan(130);
+    // The old linear curve still gave 600 points at ΔE 60.
   });
 
-  it("mid-range distance gives proportional score", () => {
-    const score = computeScore(75);
-    expect(score).toBe(500);
+  it("very far mixes score next to nothing, never negative", () => {
+    expect(computeScore(150)).toBeLessThan(30);
+    expect(computeScore(1000)).toBe(0);
+    expect(computeScore(Number.NaN)).toBe(0);
+    expect(computeScore(-5)).toBe(1000);
   });
 
   it("returns non-negative integer", () => {
@@ -277,8 +319,10 @@ describe("rankResults", () => {
 // ── generateTargetColor ──────────────────────────────────────────────────────
 
 describe("generateTargetColor", () => {
+  const rngFor = (seed: number) => seededRng(seed);
+
   it("returns an RGB triplet with values in [0, 255]", () => {
-    const rgb = generateTargetColor();
+    const rgb = generateTargetColor([], rngFor(1));
     expect(rgb.length).toBe(3);
     for (const ch of rgb) {
       expect(ch).toBeGreaterThanOrEqual(0);
@@ -287,80 +331,186 @@ describe("generateTargetColor", () => {
     }
   });
 
-  it("returns different colours on repeated calls (not deterministic)", () => {
+  it("is reproducible per seed and varies across seeds", () => {
+    expect(generateTargetColor([], rngFor(7))).toEqual(generateTargetColor([], rngFor(7)));
     const colours = new Set<string>();
-    for (let i = 0; i < 20; i++) {
-      colours.add(generateTargetColor().join(","));
-    }
-    // Very unlikely all 20 are the same
-    expect(colours.size).toBeGreaterThan(1);
+    for (let i = 0; i < 20; i++) colours.add(generateTargetColor([], rngFor(i + 1)).join(","));
+    expect(colours.size).toBeGreaterThan(15);
   });
 
-  it("generates colour distinct from previous targets", () => {
-    const previous: RGB[] = [[255, 0, 0], [0, 255, 0], [0, 0, 255]];
-    const target = generateTargetColor(previous);
-
-    // The target should be at some distance from each previous target
-    // (at least best-effort — may not always reach MIN_TARGET_DISTANCE
-    // with pathological inputs, but usually should)
-    for (const prev of previous) {
-      const d = deltaE(target, prev);
-      // Just verify it's not identical
-      expect(d).toBeGreaterThan(0);
+  it("keeps consecutive targets at least MIN_TARGET_DISTANCE apart", () => {
+    for (let seed = 1; seed <= 25; seed++) {
+      const rng = rngFor(seed);
+      const targets: RGB[] = [];
+      for (let i = 0; i < 5; i++) targets.push(generateTargetColor(targets, rng));
+      for (let i = 1; i < targets.length; i++) {
+        for (let j = 0; j < i; j++) {
+          expect(deltaE(targets[i], targets[j])).toBeGreaterThanOrEqual(MIN_TARGET_DISTANCE);
+        }
+      }
     }
   });
 
-  it("handles empty previous targets array", () => {
-    const rgb = generateTargetColor([]);
-    expect(rgb.length).toBe(3);
-  });
-
-  it("produces sufficiently distinct consecutive targets in typical usage", () => {
-    const targets: RGB[] = [];
-    for (let i = 0; i < 5; i++) {
-      const target = generateTargetColor(targets);
-      targets.push(target);
-    }
-
-    // Check that consecutive targets are not identical
-    for (let i = 1; i < targets.length; i++) {
-      const d = deltaE(targets[i], targets[i - 1]);
-      expect(d).toBeGreaterThan(0);
+  it("only generates exactly mixable targets on the sliders' 1 % steps (C8)", () => {
+    const rng = rngFor(99);
+    for (let i = 0; i < 300; i++) {
+      const { mix, rgb } = generateTarget([], rng);
+      expect(rgb).toEqual(mixToRGB(mix));
+      for (const v of Object.values(mix)) {
+        expect(v).toBeGreaterThanOrEqual(0);
+        expect(v).toBeLessThanOrEqual(1);
+        expect(Math.abs(v * 100 - Math.round(v * 100))).toBeLessThan(1e-9);
+      }
     }
   });
 
-  it("only generates mixer-reachable (in-gamut) targets — never pure neon green/cyan (C8)", () => {
-    // The subtractive RYB model cannot produce pure green (0,255,0) or cyan
-    // (0,255,255); the old random-RGB generator could request them, making the
-    // round unwinnable. Every target now comes from mixToRGB(randomMix), so
-    // these unreachable colours must never appear.
-    for (let i = 0; i < 200; i++) {
-      const target = generateTargetColor([]);
-      expect(target.join(",")).not.toBe("0,255,0");
-      expect(target.join(",")).not.toBe("0,255,255");
+  it("targets are saturated colours, not beige and grey (P1)", () => {
+    const rng = rngFor(2024);
+    let chromaSum = 0;
+    let nearGrey = 0;
+    const N = 1000;
+    for (let i = 0; i < N; i++) {
+      const [, a, b] = rgbToLab(mixToRGB(randomTargetMix(rng)));
+      const chroma = Math.hypot(a, b);
+      chromaSum += chroma;
+      if (chroma < 20) nearGrey++;
+    }
+    // The old uniform generator averaged chroma 32 with 26 % near-grey.
+    expect(chromaSum / N).toBeGreaterThan(50);
+    expect(nearGrey / N).toBeLessThan(0.03);
+  });
+});
+
+// ── Scoring rewards matching (P1) ────────────────────────────────────────────
+
+describe("scoring rewards matching skill over many seeded targets (P1)", () => {
+  const N = 1500;
+  const BUCKET_KEYS = ["red", "yellow", "blue", "white", "black"] as const;
+  const scoreOf = (mix: PaintMix, target: RGB) => computeScore(deltaE(mixToRGB(mix), target));
+  /** A player who lands each slider within ±spread of the answer (1 % steps). */
+  const near = (answer: PaintMix, spread: number, rng: () => number): PaintMix => {
+    const out = { ...answer };
+    for (const k of BUCKET_KEYS) {
+      const v = answer[k] + (rng() * 2 - 1) * spread;
+      out[k] = Math.round(Math.min(1, Math.max(0, v)) * 100) / 100;
+    }
+    return out;
+  };
+
+  function averages() {
+    const targetRng = seededRng(424242);
+    const playRng = seededRng(17);
+    const totals = { lazy: 0, whiteOnly: 0, random: 0, skilled: 0, sharp: 0 };
+    const targets: Array<{ mix: PaintMix; rgb: RGB }> = [];
+    for (let i = 0; i < N; i++) {
+      const { mix, rgb } = generateTarget([], targetRng);
+      targets.push({ mix, rgb });
+      totals.lazy += scoreOf({ red: 0.5, yellow: 0.5, blue: 0.5, white: 0, black: 0 }, rgb);
+      totals.whiteOnly += scoreOf({ red: 0, yellow: 0, blue: 0, white: 0.5, black: 0 }, rgb);
+      totals.random += scoreOf(
+        { red: playRng(), yellow: playRng(), blue: playRng(), white: playRng() * 0.5, black: playRng() * 0.3 },
+        rgb,
+      );
+      totals.skilled += scoreOf(near(mix, 0.15, playRng), rgb);
+      totals.sharp += scoreOf(near(mix, 0.05, playRng), rgb);
+    }
+    const avg = Object.fromEntries(Object.entries(totals).map(([k, v]) => [k, v / N])) as typeof totals;
+    return { avg, targets };
+  }
+
+  const { avg, targets } = averages();
+
+  it("a lazy 50/50/50 mix averages well below a skilled match", () => {
+    // Before: lazy 802 vs skilled 936 — near enough to not bother looking.
+    expect(avg.lazy).toBeLessThan(300);
+    expect(avg.skilled).toBeGreaterThan(700);
+    expect(avg.lazy).toBeLessThan(avg.skilled * 0.35);
+  });
+
+  it("near-perfect play scores above 90 % and beats skilled play", () => {
+    expect(avg.sharp).toBeGreaterThan(900);
+    expect(avg.sharp).toBeGreaterThan(avg.skilled);
+  });
+
+  it("ignoring the TV (white only, random sliders) scores poorly", () => {
+    expect(avg.whiteOnly).toBeLessThan(250);
+    expect(avg.random).toBeLessThan(300);
+  });
+
+  it("no single fixed mix is a safe bet", () => {
+    // Coarse search over every "always play this" mix.
+    const steps = [0, 0.25, 0.5, 0.75, 1];
+    const sample = targets.slice(0, 300);
+    let best = 0;
+    for (const red of steps) for (const yellow of steps) for (const blue of steps) {
+      for (const white of [0, 0.25, 0.5]) for (const black of [0, 0.15, 0.3]) {
+        const rgb = mixToRGB({ red, yellow, blue, white, black });
+        let total = 0;
+        for (const t of sample) total += computeScore(deltaE(rgb, t.rgb));
+        best = Math.max(best, total / sample.length);
+      }
+    }
+    expect(best).toBeLessThan(350);
+  });
+});
+
+// ── Phone/server mixer parity (P2) ───────────────────────────────────────────
+
+describe("phone preview mixes exactly like the server (paintMix.ts parity)", () => {
+  it("agrees on a grid of slider positions", () => {
+    const steps = [0, 0.01, 0.1, 0.25, 0.33, 0.5, 0.67, 0.99, 1];
+    let checked = 0;
+    for (const red of steps) for (const yellow of steps) for (const blue of steps) {
+      for (const white of steps) for (const black of steps) {
+        const mix = { red, yellow, blue, white, black };
+        const server = mixToRGB(mix);
+        const client = clientMixToRGB(mix);
+        if (server[0] !== client[0] || server[1] !== client[1] || server[2] !== client[2]) {
+          throw new Error(`mixers disagree on ${JSON.stringify(mix)}: server ${server} vs phone ${client}`);
+        }
+        checked++;
+      }
+    }
+    expect(checked).toBe(9 ** 5);
+  });
+
+  it("agrees on random slider values (1 % steps and raw floats)", () => {
+    const rng = seededRng(31337);
+    for (let i = 0; i < 5000; i++) {
+      const raw = { red: rng(), yellow: rng(), blue: rng(), white: rng(), black: rng() };
+      const step = (v: number) => Math.round(v * 100) / 100;
+      const stepped: PaintMix = {
+        red: step(raw.red), yellow: step(raw.yellow), blue: step(raw.blue), white: step(raw.white), black: step(raw.black),
+      };
+      expect(clientMixToRGB(raw)).toEqual(mixToRGB(raw));
+      expect(clientMixToRGB(stepped)).toEqual(mixToRGB(stepped));
     }
   });
 
-  it("generates targets from the mixer (in-gamut by construction) (C8)", () => {
-    // With empty previous targets, generateTargetColor short-circuits to
-    // mixToRGB(randomMix(rng)). Replay the first 5 raw rng() draws through
-    // randomMix to prove the returned target is exactly a mixed colour.
-    const captured: number[] = [];
-    let idx = 0;
-    const rng = (): number => {
-      const v = ((idx + 1) * 0.123456789) % 1;
-      idx += 1;
-      captured.push(v);
-      return v;
-    };
-    const target = generateTargetColor([], rng);
+  it("agrees on hostile values (NaN, negatives, > 1)", () => {
+    const odd = [Number.NaN, -1, 5, Number.POSITIVE_INFINITY];
+    for (const v of odd) {
+      const mix = { red: v, yellow: 0.4, blue: v, white: 0.2, black: v };
+      expect(clientMixToRGB(mix)).toEqual(mixToRGB(mix));
+    }
+  });
 
-    const replay: number[] = captured.slice(0, 5);
-    let j = 0;
-    const replayRng = (): number => replay[j++];
-    const expected = mixToRGB(randomMix(replayRng));
+  it("bucket swatches show what each paint mixes to on its own", () => {
+    for (const b of BUCKETS) {
+      expect(b.rgb).toEqual(mixToRGB({ red: 0, yellow: 0, blue: 0, white: 0, black: 0, [b.key]: 1 }));
+    }
+  });
 
-    expect(target).toEqual(expected);
+  it("matchPercent and colourName are sane", () => {
+    expect(matchPercent(1000)).toBe(100);
+    expect(matchPercent(0)).toBe(0);
+    expect(matchPercent(504)).toBe(50);
+    expect(matchPercent(Number.NaN)).toBe(0);
+    expect(colourName(mixToRGB({ red: 0, yellow: 1, blue: 1, white: 0, black: 0 }))).toMatch(/green/);
+    expect(colourName(mixToRGB({ red: 1, yellow: 1, blue: 0, white: 0, black: 0 }))).toMatch(/orange/);
+    expect(colourName(mixToRGB({ red: 1, yellow: 0, blue: 1, white: 0, black: 0 }))).toMatch(/purple|violet|magenta/);
+    expect(colourName([128, 128, 128])).toBe("a grey");
+    expect(colourName(mixToRGB({ red: 1, yellow: 0, blue: 0, white: 1.0, black: 0 }))).toMatch(/pink/);
   });
 });
 
@@ -424,17 +574,11 @@ describe("integration: mix → RGB → distance → score → rank", () => {
     }
   });
 
-  it("submitting the exact target colour via paint mix gives a high score", () => {
-    // Target is pure red [255, 0, 0]; pure red paint should produce close to [255, 0, 0]
-    const target: RGB = [255, 0, 0];
-    const mix: PaintMix = { red: 1, yellow: 0, blue: 0, white: 0, black: 0 };
-    const rgb = mixToRGB(mix);
-    const distance = deltaE(rgb, target);
-    const score = computeScore(distance);
-
-    // Should be very close (small distance, high score)
-    expect(distance).toBeLessThan(10);
-    expect(score).toBeGreaterThan(900);
+  it("re-mixing a generated target's own recipe scores a perfect 1000", () => {
+    const { mix, rgb: target } = generateTarget([], seededRng(5));
+    const distance = deltaE(mixToRGB(mix), target);
+    expect(distance).toBe(0);
+    expect(computeScore(distance)).toBe(1000);
   });
 });
 
@@ -482,7 +626,7 @@ describe("PaintMatchGame audit fixes", () => {
     game.requestRoundStateSync(tv);
     expect(types(tv)).toEqual(["color_target", "submit_count"]);
     expect(tv.send.mock.calls[0][1].targetRGB).toEqual(game.roundData.targetRGB);
-    expect(tv.send.mock.calls[1][1]).toEqual({ submitted: 0, total: 3 });
+    expect(tv.send.mock.calls[1][1]).toEqual({ submitted: 0, total: 3, submittedIds: [], playerIds: ["p1", "p2", "p3"] });
     game.teardown();
   });
 
@@ -499,7 +643,7 @@ describe("PaintMatchGame audit fixes", () => {
     expect(sync.submitted).toBe(true);
     expect(sync.mix).toEqual(MIX);
     expect(sync.mixRGB).toHaveLength(3);
-    expect(p1.send.mock.calls[2][1]).toEqual({ submitted: 1, total: 3 });
+    expect(p1.send.mock.calls[2][1]).toEqual({ submitted: 1, total: 3, submittedIds: ["p1"], playerIds: ["p1", "p2", "p3"] });
     game.teardown();
   });
 
@@ -526,7 +670,7 @@ describe("PaintMatchGame audit fixes", () => {
 
     game.onPlayerDropped("p3");
     expect(game.roundData.submissions.has("p3")).toBe(false);
-    expect(room.broadcast).toHaveBeenCalledWith("submit_count", { submitted: 0, total: 2 });
+    expect(room.broadcast).toHaveBeenCalledWith("submit_count", { submitted: 0, total: 2, submittedIds: [], playerIds: ["p1", "p2"] });
     game.teardown();
   });
 
@@ -538,7 +682,7 @@ describe("PaintMatchGame audit fixes", () => {
 
     // GammaRoom notifies the game before it deletes the slot.
     game.onPlayerDropped("p3");
-    expect(room.broadcast).toHaveBeenCalledWith("submit_count", { submitted: 1, total: 2 });
+    expect(room.broadcast).toHaveBeenCalledWith("submit_count", { submitted: 1, total: 2, submittedIds: ["p1"], playerIds: ["p1", "p2"] });
     game.teardown();
   });
 
@@ -618,6 +762,81 @@ describe("PaintMatchGame audit fixes", () => {
     game.handleInput(client(room, "p1"), { action: "mix_update", mix: { ...MIX, red: 1 } });
     expect(game.roundData.currentMixes.get("p1")).not.toEqual({ ...MIX, red: 1 });
     expect(() => game.handleInput(client(room, "p1"), { action: 7 })).not.toThrow();
+    game.teardown();
+  });
+
+  it("defaults to a 45 s mixing time (P9)", () => {
+    expect(PaintMatchGame.defaultTimeLimitSecs).toBe(45);
+  });
+
+  it("sends the time left with the target so screens count down on their own clock (P12)", async () => {
+    const room = createRoom(["p1", "p2"]);
+    const { game } = await startRound(room);
+    const target = room.broadcast.mock.calls.find(([type]: [string]) => type === "color_target")[1];
+    expect(target.endsInMs).toBe(30_000);
+    expect(target).not.toHaveProperty("mix"); // the recipe never leaves the server
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    const p1 = client(room, "p1");
+    game.requestRoundStateSync(p1);
+    const resent = p1.send.mock.calls.find(([type]: [string]) => type === "color_target")[1];
+    expect(resent.endsInMs).toBeGreaterThan(19_000);
+    expect(resent.endsInMs).toBeLessThanOrEqual(20_000);
+    game.teardown();
+  });
+
+  it("tells the TV who has locked in, without leaking anyone's colour (P4)", async () => {
+    const room = createRoom(["p1", "p2", "p3"]);
+    const { game } = await startRound(room);
+    room.broadcast.mockClear();
+    game.handleInput(client(room, "p2"), { action: "mix_submit", mix: MIX });
+    const [type, payload] = room.broadcast.mock.calls.at(-1);
+    expect(type).toBe("submit_count");
+    expect(payload).toEqual({ submitted: 1, total: 3, submittedIds: ["p2"], playerIds: ["p1", "p2", "p3"] });
+    expect(JSON.stringify(payload)).not.toMatch(/mix|rgb/i);
+    game.teardown();
+  });
+
+  it("holds the results for 8 s so the TV reveal can play out (V1)", async () => {
+    const room = createRoom(["p1", "p2"]);
+    const { game, round } = await startRound(room);
+    let done = false;
+    void round.then(() => { done = true; });
+    game.handleInput(client(room, "p1"), { action: "mix_submit", mix: MIX });
+    game.handleInput(client(room, "p2"), { action: "mix_submit", mix: MIX });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(room.broadcast).toHaveBeenCalledWith("round_results", expect.anything());
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(done).toBe(true);
+  });
+
+  it("uses a seeded target per room, game and round", async () => {
+    const a = await startRound(createRoom(["p1", "p2"]));
+    const b = await startRound(createRoom(["p1", "p2"]));
+    expect(a.game.roundData.targetRGB).toEqual(b.game.roundData.targetRGB);
+    a.game.teardown();
+    b.game.teardown();
+  });
+
+  it("re-sends the sticker ids when a player reconnects with a new session id", async () => {
+    const room = createRoom(["p1", "p2"]);
+    const { game } = await startRound(room);
+    game.handleInput(client(room, "p1"), { action: "mix_submit", mix: MIX });
+    const player = room.state.players.get("p1");
+    room.state.players.delete("p1");
+    player.id = "p1b";
+    room.state.players.set("p1b", player);
+    room.broadcast.mockClear();
+
+    game.onPlayerReconnected("p1", "p1b");
+    expect(room.broadcast).toHaveBeenCalledWith("submit_count", {
+      submitted: 1,
+      total: 2,
+      submittedIds: ["p1b"],
+      playerIds: ["p2", "p1b"],
+    });
     game.teardown();
   });
 });

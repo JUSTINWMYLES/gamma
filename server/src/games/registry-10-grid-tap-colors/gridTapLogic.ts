@@ -5,8 +5,6 @@
  * Extracted for unit testing — no Colyseus/room dependencies.
  */
 
-import { seededRng, stringSeed } from "../../utils/rng";
-
 // ── Grid colors ──────────────────────────────────────────────────────────────
 
 /** The palette of colors available to assign to phones in the grid. */
@@ -58,7 +56,7 @@ export interface PhoneAssignment {
   phoneId: string;
   /** 1-based display number shown on the physical device. */
   displayNumber: number;
-  /** Color assigned to this phone (used in Mode 2). */
+  /** Colour of this phone's placement tile (its lane colour head-to-head). */
   color: GridColor;
   /** Which player group this phone belongs to (0-indexed). */
   groupIndex: number;
@@ -124,12 +122,7 @@ export function getPhonesForGroup(
   return assignments.filter((a) => a.groupIndex === groupIndex);
 }
 
-// ── Mode 1: Speed Tap ────────────────────────────────────────────────────────
-
-export interface SpeedTapRoundConfig {
-  /** Total number of taps required to complete a round. */
-  totalTaps: number;
-}
+// ── Speed Tap ─────────────────────────────────────────────────────────────────
 
 export interface SpeedTapPlayerResult {
   playerId: string;
@@ -166,168 +159,127 @@ export function getSpeedTapMetrics(result: SpeedTapPlayerResult): SpeedTapMetric
   };
 }
 
-/**
- * Score a Mode 1 (Speed Tap) round.
- *
- * Points breakdown:
- *   - Fastest overall completion: +100
- *   - Fastest average tap time:   +100
- *   - Fastest individual tap:     +100
- *
- * Ties share the category win and each tied player receives the full category
- * bonus. Average and overall time only consider fully completed turns.
- *
- * @param results All player results for the round.
- * @returns Map of playerId → points earned.
- */
-export function scoreSpeedTapRound(results: SpeedTapPlayerResult[]): Map<string, number> {
-  const scores = new Map<string, number>();
-  if (results.length === 0) return scores;
-
-  for (const r of results) {
-    scores.set(r.playerId, 0);
-  }
-
-  awardCategory(scores, results.filter((result) => result.completed), (result) => result.completionTimeMs);
-  awardCategory(
-    scores,
-    results.filter((result) => result.completed && result.tapTimesMs.length > 0),
-    (result) => getSpeedTapMetrics(result).averageTapTimeMs,
-  );
-  awardCategory(
-    scores,
-    results.filter((result) => result.tapTimesMs.length > 0),
-    (result) => getSpeedTapMetrics(result).fastestTapTimeMs,
-  );
-
-  return scores;
-}
-
-function awardCategory(
-  scores: Map<string, number>,
-  candidates: SpeedTapPlayerResult[],
-  metric: (result: SpeedTapPlayerResult) => number | null,
-): void {
-  if (candidates.length === 0) return;
-
-  let bestValue: number | null = null;
-  for (const candidate of candidates) {
-    const value = metric(candidate);
-    if (value === null) continue;
-    if (bestValue === null || value < bestValue) {
-      bestValue = value;
-    }
-  }
-
-  if (bestValue === null) return;
-
-  for (const candidate of candidates) {
-    if (metric(candidate) !== bestValue) continue;
-    scores.set(candidate.playerId, (scores.get(candidate.playerId) ?? 0) + 100);
-  }
-}
-
-// ── Mode 2: Color Sequence Memory ────────────────────────────────────────────
-
-export interface ColorSequenceStep {
-  /** Index into the phone assignments for the target phone. */
-  phoneIndex: number;
-  /** Color to display. */
-  color: GridColor;
-}
+// ── Scoring: place points + three category prizes (P8) ─────────────────────
 
 /**
- * Generate a random color sequence for Mode 2.
- *
- * @param phoneCount  Number of phones in the grid.
- * @param length      How many steps in the sequence.
- * @param rngFn       Optional RNG function returning [0,1). Defaults to a
- *                    seeded RNG (convention: never `Math.random`).
- * @returns Array of sequence steps.
+ * Place points, best first. Everyone who landed at least one tap is ranked:
+ * finishers by their own (server-observed) completion time, then the runs
+ * that hit the 20 s cap by how many taps they landed. Places past the table
+ * keep earning the last entry, so nobody who played ends a round on 0.
  */
-export function generateColorSequence(
-  phoneCount: number,
-  length: number,
-  rngFn: () => number = seededRng(stringSeed(`color-seq:${phoneCount}:${length}`)),
-): ColorSequenceStep[] {
-  const sequence: ColorSequenceStep[] = [];
-  for (let i = 0; i < length; i++) {
-    const phoneIndex = Math.floor(rngFn() * phoneCount);
-    const color = GRID_COLORS[phoneIndex % GRID_COLORS.length];
-    sequence.push({ phoneIndex, color });
-  }
-  return sequence;
-}
+export const RANK_POINTS: readonly number[] = [100, 80, 65, 50, 40, 30, 25, 20, 15, 10];
 
-export interface ColorSequencePlayerResult {
+/** Bonus for each of the three category prizes (ties each get it). */
+export const CATEGORY_BONUS = 50;
+
+/** The three ways to win a round. */
+export type SpeedTapCategory = "fastest_run" | "best_average" | "fastest_press";
+
+export const SPEED_TAP_CATEGORIES: readonly SpeedTapCategory[] = [
+  "fastest_run",
+  "best_average",
+  "fastest_press",
+];
+
+export interface CategoryWinner {
+  category: SpeedTapCategory;
   playerId: string;
-  /** Taps in order — each entry is the phone index tapped. */
-  taps: number[];
-  /** The correct sequence for comparison. */
-  correctSequence: ColorSequenceStep[];
-  /** Time to complete from sequence shown (ms). */
-  completionTimeMs: number;
-  /** Whether the player submitted their answer. */
-  submitted: boolean;
+  /** The winning value: run time, average press or single press (ms). */
+  valueMs: number;
+}
+
+export interface SpeedTapPlacement {
+  playerId: string;
+  /** 1-based place (ties share a place); null = no taps, unranked. */
+  place: number | null;
+  rankPoints: number;
+  bonusPoints: number;
+  /** rankPoints + bonusPoints. */
+  points: number;
+}
+
+export interface SpeedTapRoundOutcome {
+  /** playerId → points for the round (place points + prizes). */
+  scores: Map<string, number>;
+  /** Every racer, best place first (unranked last). */
+  placements: SpeedTapPlacement[];
+  /** One entry per category winner (a tie adds one entry per tied player). */
+  categoryWinners: CategoryWinner[];
+}
+
+/** Points for a 1-based place. */
+export function rankPointsFor(place: number): number {
+  if (place < 1) return 0;
+  return RANK_POINTS[place - 1] ?? RANK_POINTS[RANK_POINTS.length - 1];
+}
+
+/** Sort key: finishers by time, then capped runs by taps landed. */
+function compareRuns(a: SpeedTapPlayerResult, b: SpeedTapPlayerResult): number {
+  if (a.completed !== b.completed) return a.completed ? -1 : 1;
+  if (a.completed) return a.completionTimeMs - b.completionTimeMs;
+  return b.tapTimesMs.length - a.tapTimesMs.length;
 }
 
 /**
- * Evaluate correctness of a player's color sequence taps.
+ * Score a Speed Tap round.
  *
- * @returns Number of errors (wrong taps).
+ *   - Place points (RANK_POINTS) for everyone who landed a tap.
+ *   - +CATEGORY_BONUS for the fastest run, the best average press (both among
+ *     finishers) and the quickest single press (any run). Ties share a place
+ *     and each tied player gets the full prize.
  */
-export function countSequenceErrors(
-  taps: number[],
-  correct: ColorSequenceStep[],
-): number {
-  let errors = 0;
-  for (let i = 0; i < correct.length; i++) {
-    if (i >= taps.length || taps[i] !== correct[i].phoneIndex) {
-      errors++;
-    }
-  }
-  return errors;
-}
-
-/**
- * Score a Mode 2 (Color Sequence) round.
- *
- * Points breakdown:
- *   - Perfect sequence (0 errors): +500
- *   - Per correct tap:              +20
- *   - Per error:                    -30
- *   - Fastest completion bonus:    +200
- *   - Second fastest:              +100
- *
- * @param results All player results for the round.
- * @returns Map of playerId → points earned.
- */
-export function scoreColorSequenceRound(
-  results: ColorSequencePlayerResult[],
-): Map<string, number> {
+export function scoreSpeedTapRoundDetailed(results: SpeedTapPlayerResult[]): SpeedTapRoundOutcome {
   const scores = new Map<string, number>();
-  if (results.length === 0) return scores;
+  const placements: SpeedTapPlacement[] = [];
+  const categoryWinners: CategoryWinner[] = [];
+  if (results.length === 0) return { scores, placements, categoryWinners };
+
+  const ranked = results.filter((r) => r.tapTimesMs.length > 0).sort(compareRuns);
+  const placeOf = new Map<string, number>();
+  ranked.forEach((r, i) => {
+    const prev = ranked[i - 1];
+    const place = prev && compareRuns(prev, r) === 0 ? placeOf.get(prev.playerId)! : i + 1;
+    placeOf.set(r.playerId, place);
+  });
+
+  const bonus = new Map<string, number>();
+  const award = (
+    category: SpeedTapCategory,
+    candidates: SpeedTapPlayerResult[],
+    metric: (r: SpeedTapPlayerResult) => number | null,
+  ) => {
+    let best: number | null = null;
+    for (const c of candidates) {
+      const v = metric(c);
+      if (v !== null && (best === null || v < best)) best = v;
+    }
+    if (best === null) return;
+    for (const c of candidates) {
+      if (metric(c) !== best) continue;
+      categoryWinners.push({ category, playerId: c.playerId, valueMs: best });
+      bonus.set(c.playerId, (bonus.get(c.playerId) ?? 0) + CATEGORY_BONUS);
+    }
+  };
+  const finishers = results.filter((r) => r.completed && r.tapTimesMs.length > 0);
+  award("fastest_run", finishers, (r) => r.completionTimeMs);
+  award("best_average", finishers, (r) => getSpeedTapMetrics(r).averageTapTimeMs);
+  award("fastest_press", results.filter((r) => r.tapTimesMs.length > 0), (r) => getSpeedTapMetrics(r).fastestTapTimeMs);
 
   for (const r of results) {
-    const errors = countSequenceErrors(r.taps, r.correctSequence);
-    const correctCount = r.correctSequence.length - errors;
-    let points = correctCount * 20 - errors * 30;
-    if (errors === 0 && r.submitted) points += 500;
-    scores.set(r.playerId, Math.max(0, points));
+    const place = placeOf.get(r.playerId) ?? null;
+    const rankPoints = place === null ? 0 : rankPointsFor(place);
+    const bonusPoints = bonus.get(r.playerId) ?? 0;
+    scores.set(r.playerId, rankPoints + bonusPoints);
+    placements.push({ playerId: r.playerId, place, rankPoints, bonusPoints, points: rankPoints + bonusPoints });
   }
+  placements.sort((a, b) => (a.place ?? Infinity) - (b.place ?? Infinity) || b.points - a.points);
 
-  // Completion order bonus (only submitted, sorted by time)
-  const submitted = results
-    .filter((r) => r.submitted)
-    .sort((a, b) => a.completionTimeMs - b.completionTimeMs);
+  return { scores, placements, categoryWinners };
+}
 
-  const bonuses = [200, 100];
-  for (let i = 0; i < submitted.length && i < bonuses.length; i++) {
-    const prev = scores.get(submitted[i].playerId) ?? 0;
-    scores.set(submitted[i].playerId, prev + bonuses[i]);
-  }
-
-  return scores;
+/** playerId → points for the round (see scoreSpeedTapRoundDetailed). */
+export function scoreSpeedTapRound(results: SpeedTapPlayerResult[]): Map<string, number> {
+  return scoreSpeedTapRoundDetailed(results).scores;
 }
 
 // ── Player grouping for rounds ───────────────────────────────────────────────

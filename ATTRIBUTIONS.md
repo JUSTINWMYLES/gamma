@@ -100,21 +100,21 @@ License CC0: https://creativecommons.org/publicdomain/zero/1.0/
   - Source: https://freesound.org/s/93100/
   - License: CC BY 4.0
   - License URL: https://creativecommons.org/licenses/by/4.0/
-  - Used in: staged asset (not yet wired to a game)
+  - Used in: `registry-44-western-standoff` (draw signal, phone + TV) and `registry-06-sound-replication` (target sound, phone + TV)
   - Changes: none
 
 - Men Shouting Hey — Jace + UncleSigmund
   - Sources: https://freesound.org/s/57204/ (Jace, CC0) and https://freesound.org/s/30989/ (UncleSigmund, CC BY 4.0)
   - License: CC0 (Jace portion) + CC BY 4.0 (UncleSigmund portion)
   - License URLs: https://creativecommons.org/publicdomain/zero/1.0/ and https://creativecommons.org/licenses/by/4.0/
-  - Used in: staged asset (not yet wired to a game)
+  - Used in: `registry-06-sound-replication` target sound (phone + TV)
   - Changes: files combined into men_shouting_hey.wav
 
 - Disco Clap — NenadSimic
   - Source: https://freesound.org/s/169085/
   - License: CC0
   - License URL: https://creativecommons.org/publicdomain/zero/1.0/
-  - Used in: TV viewer during `registry-25-lowball-marketplace` Funny Messages sub-phase (plays on each player submission)
+  - Used in: TV viewer during `registry-25-lowball-marketplace` Funny Messages sub-phase (plays on each player submission); `registry-06-sound-replication` target sound (phone + TV)
   - Changes: none
 
 - Car Crash — squareal
@@ -128,7 +128,7 @@ License CC0: https://creativecommons.org/publicdomain/zero/1.0/
   - Source: https://freesound.org/s/60013/
   - License: CC0
   - License URL: https://creativecommons.org/publicdomain/zero/1.0/
-  - Used in: TV viewer during `registry-06-sound-replication` as the target reference sound players must replicate
+  - Used in: `registry-06-sound-replication` target sound players must replicate (phone + TV)
   - Changes: none
 
 ## Models

@@ -5,12 +5,30 @@
   import { requestRoundState } from "../roundStateSync";
   import IconDesignEditor from "../../components/IconDesignEditor.svelte";
   import WantedPosterCard, { type WantedPosterViewData } from "../../components/WantedPosterCard.svelte";
+  import Modal from "../../components/Modal.svelte";
+  import Icon from "../../components/Icon.svelte";
+  import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import Confetti from "../../components/Confetti.svelte";
+  import WantedMiniPoster from "../shared/WantedMiniPoster.svelte";
+  import WantedStamp from "../shared/WantedStamp.svelte";
   import {
     createEmptyIconDesign,
+    iconDesignHasVisibleContent,
     parseIconDesign,
     serializeIconDesign,
     type IconDesign,
   } from "../../../../shared/playerIconDesign";
+  import { errorHaptic, selectionHaptic, successHaptic, warningHaptic } from "../../lib/haptics";
+  import {
+    joinNames,
+    myRoundPoints,
+    outlawPortrait,
+    phaseEndsAtLocal,
+    posterNumber,
+    shareLeft,
+    sharedTheWin,
+    timerLabel,
+  } from "../shared/wantedAd";
 
   export let room: Room;
   export let state: RoomState;
@@ -46,6 +64,8 @@
   let totalPlayers = 0;
   let submittedCount = 0;
   let maxBountyLength = 40;
+  /** Rounds 2+: the creation round's outlaws, dealt out again. */
+  let redeal = false;
 
   let characterNameInput = "";
   let characterDescriptionInput = "";
@@ -62,11 +82,15 @@
   let posterError = "";
   /** G28-2: why this player has no poster to write this round. */
   let sittingOutReason = "";
+  /** Bumped on a rejected submit so the error shakes again. */
+  let errorKey = 0;
+  let previewOpen = false;
 
   let revealPoster: PosterData | null = null;
   let revealIndex = 0;
   let revealTotal = 0;
 
+  /** The full ballot as broadcast (wall order, numbered); your own is left off your tiles. */
   let votingPosters: PosterData[] = [];
   let voteSubmitted = false;
   let myVote = "";
@@ -74,19 +98,31 @@
   let voteError = "";
   let votesIn = 0;
   let totalVoters = 0;
+  let sheetPoster: PosterData | null = null;
 
   let resultPosters: PosterData[] = [];
-  let winnerAuthorIds: string[] = [];
   let roundScores: Record<string, number> = {};
+  let outlawPoints: Record<string, number> = {};
   let totalVotes = 0;
+  let celebrate = false;
 
   let timeLeft = 0;
+  let phaseTotalSecs = 0;
+  let warned = false;
   let timerInterval: ReturnType<typeof setInterval> | null = null;
 
-  function startTimerFromEnd(endTimeMs: number) {
+  /** Skew-safe: the server timestamp is only trusted while it agrees with this phone's clock. */
+  function startTimer(serverTimestamp: number, durationMs: number) {
     clearTimer();
+    const endsAt = phaseEndsAtLocal(Date.now(), serverTimestamp, durationMs);
+    phaseTotalSecs = Math.max(0, durationMs) / 1000;
+    warned = false;
     const tick = () => {
-      timeLeft = Math.max(0, (endTimeMs - Date.now()) / 1000);
+      timeLeft = Math.max(0, (endsAt - Date.now()) / 1000);
+      if (!warned && timeLeft > 0 && timeLeft <= 10 && needsMyAction()) {
+        warned = true;
+        warningHaptic();
+      }
     };
     tick();
     timerInterval = setInterval(tick, 100);
@@ -97,6 +133,10 @@
       clearInterval(timerInterval);
       timerInterval = null;
     }
+  }
+
+  function needsMyAction(): boolean {
+    return subPhase === "character_creation" || subPhase === "submission" || (subPhase === "voting" && !voteSubmitted && ballot.length > 0);
   }
 
   function resetCharacterForm() {
@@ -116,10 +156,37 @@
     posterError = "";
   }
 
+  function resetRoundViews() {
+    votingPosters = [];
+    revealPoster = null;
+    resultPosters = [];
+    roundScores = {};
+    outlawPoints = {};
+    totalVotes = 0;
+    celebrate = false;
+    sheetPoster = null;
+    previewOpen = false;
+  }
+
+  function rejectWith(message: string) {
+    errorKey += 1;
+    errorHaptic();
+    return message;
+  }
+
   function submitCharacter() {
     if (characterSubmitted) return;
+    // Blank entries used to slip through: an empty drawing still serialises
+    // to a non-empty string. Check what would actually show on the poster.
+    if (!characterNameInput.trim()) {
+      characterError = rejectWith("Give your outlaw a name.");
+      return;
+    }
+    if (!iconDesignHasVisibleContent({ ...characterDesign, text: null })) {
+      characterError = rejectWith("Draw their portrait first — even a squiggle counts.");
+      return;
+    }
     characterError = "";
-
     room.send("game_input", {
       action: "wa_submit_character",
       characterName: characterNameInput,
@@ -130,8 +197,11 @@
 
   function submitPoster() {
     if (posterSubmitted) return;
+    if (![conditionInput, bountyInput, reasonInput].some((line) => line.trim())) {
+      posterError = rejectWith("Fill in at least one line: the condition, the bounty or why they're wanted.");
+      return;
+    }
     posterError = "";
-
     room.send("game_input", {
       action: "wa_submit_poster",
       condition: conditionInput,
@@ -140,39 +210,40 @@
     });
   }
 
-  function selectVote(authorId: string) {
-    if (voteSubmitted || !authorId || authorId === me?.id) return;
-    selectedVoteAuthorId = authorId;
+  function openVoteSheet(poster: PosterData) {
+    if (voteSubmitted || !poster.authorId || poster.authorId === me?.id) return;
+    selectedVoteAuthorId = poster.authorId;
     voteError = "";
+    sheetPoster = poster;
+    selectionHaptic();
   }
 
-  function submitVote() {
-    if (voteSubmitted || !selectedVoteAuthorId || selectedVoteAuthorId === me?.id) return;
+  function confirmVote() {
+    const target = sheetPoster?.authorId ?? "";
+    sheetPoster = null;
+    if (voteSubmitted || !target || target === me?.id) return;
+    selectedVoteAuthorId = target;
     voteError = "";
-    room.send("game_input", { action: "wa_vote", targetAuthorId: selectedVoteAuthorId });
+    room.send("game_input", { action: "wa_vote", targetAuthorId: target });
   }
 
   function onCharacterCreationStart(data: { totalPlayers: number; durationMs: number; serverTimestamp: number }) {
     roundSkipped = false;
     skipReason = "";
+    redeal = false;
     totalPlayers = data.totalPlayers;
     submittedCount = 0;
     assignedCharacter = null;
     resetCharacterForm();
     resetPosterForm();
-    votingPosters = [];
-    revealPoster = null;
-    resultPosters = [];
-    winnerAuthorIds = [];
-    roundScores = {};
-    totalVotes = 0;
+    resetRoundViews();
     subPhase = "character_creation";
-    startTimerFromEnd(data.serverTimestamp + data.durationMs);
+    startTimer(data.serverTimestamp, data.durationMs);
   }
 
   function onCharacterAck(data: { accepted: boolean; character?: CharacterData; reason?: string; alreadySubmitted?: boolean }) {
     if (!data.accepted) {
-      characterError = data.reason ?? "Character submission failed";
+      characterError = rejectWith(data.reason ?? "Character submission failed");
       return;
     }
 
@@ -184,6 +255,8 @@
       characterNameInput = data.character.name;
       characterDescriptionInput = data.character.description;
       characterDesign = parseIconDesign(data.character.portraitDesign) ?? characterDesign;
+    } else {
+      successHaptic();
     }
     subPhase = "character_submitted";
   }
@@ -193,15 +266,18 @@
     totalPlayers = data.totalPlayers;
   }
 
-  function onSubmissionStart(data: { totalPlayers: number; durationMs: number; serverTimestamp: number; maxBountyLength: number }) {
+  function onSubmissionStart(data: { totalPlayers: number; durationMs: number; serverTimestamp: number; maxBountyLength: number; redeal?: boolean }) {
     roundSkipped = false;
     skipReason = "";
     submittedCount = 0;
     totalPlayers = data.totalPlayers;
     maxBountyLength = data.maxBountyLength;
+    redeal = data.redeal === true;
+    // Rounds 2+ open here (no creation phase), so clear last round's views.
+    resetRoundViews();
     resetPosterForm();
-    subPhase = posterSubmitted ? "submitted" : "waiting";
-    startTimerFromEnd(data.serverTimestamp + data.durationMs);
+    subPhase = "waiting";
+    startTimer(data.serverTimestamp, data.durationMs);
   }
 
   function onNoAssignment(data: { reason?: string }) {
@@ -215,12 +291,12 @@
     maxBountyLength = data.maxBountyLength;
     resetPosterForm();
     subPhase = "submission";
-    startTimerFromEnd(data.serverTimestamp + data.durationMs);
+    startTimer(data.serverTimestamp, data.durationMs);
   }
 
   function onSubmitAck(data: { accepted: boolean; reason?: string; poster?: PosterData; alreadySubmitted?: boolean }) {
     if (!data.accepted) {
-      posterError = data.reason ?? "Poster submission failed";
+      posterError = rejectWith(data.reason ?? "Poster submission failed");
       return;
     }
 
@@ -231,6 +307,8 @@
       conditionInput = data.poster.condition;
       bountyInput = data.poster.bounty;
       reasonInput = data.poster.reason;
+    } else {
+      successHaptic();
     }
     subPhase = "submitted";
   }
@@ -242,6 +320,7 @@
 
   function onRevealStart(data: { totalPosters: number }) {
     clearTimer();
+    previewOpen = false;
     subPhase = "reveal";
     revealPoster = null;
     revealIndex = 0;
@@ -253,31 +332,34 @@
     revealPoster = data.poster;
     revealIndex = data.index + 1;
     revealTotal = data.totalPosters;
-    startTimerFromEnd(data.serverTimestamp + data.displayMs);
+    startTimer(data.serverTimestamp, data.displayMs);
   }
 
   function onVotingStart(data: { posters: PosterData[]; durationMs: number; serverTimestamp: number; totalVoters: number }) {
     subPhase = "voting";
-    votingPosters = data.posters.filter((poster) => poster.authorId !== me?.id);
+    votingPosters = data.posters;
     totalVoters = data.totalVoters;
     votesIn = 0;
     myVote = "";
     selectedVoteAuthorId = "";
     voteSubmitted = false;
     voteError = "";
-    startTimerFromEnd(data.serverTimestamp + data.durationMs);
+    sheetPoster = null;
+    startTimer(data.serverTimestamp, data.durationMs);
   }
 
-  function onVoteAck(data: { accepted: boolean; reason?: string; targetAuthorId?: string }) {
+  function onVoteAck(data: { accepted: boolean; reason?: string; targetAuthorId?: string; alreadyVoted?: boolean }) {
     if (data.accepted) {
       voteSubmitted = true;
       myVote = data.targetAuthorId ?? myVote;
       selectedVoteAuthorId = data.targetAuthorId ?? selectedVoteAuthorId;
+      sheetPoster = null;
+      if (!data.alreadyVoted) successHaptic();
       return;
     }
 
     selectedVoteAuthorId = "";
-    voteError = data.reason ?? "Vote failed";
+    voteError = rejectWith(data.reason ?? "Vote failed");
   }
 
   function onVoteUpdate(data: { votesIn: number; totalVoters: number }) {
@@ -285,13 +367,17 @@
     totalVoters = data.totalVoters;
   }
 
-  function onRoundResult(data: { posters: PosterData[]; winnerAuthorIds: string[]; scores: Record<string, number>; totalVotes: number }) {
+  function onRoundResult(data: { posters: PosterData[]; winnerAuthorIds: string[]; scores: Record<string, number>; outlawPoints?: Record<string, number>; totalVotes: number }) {
     clearTimer();
     subPhase = "result";
+    sheetPoster = null;
     resultPosters = data.posters;
-    winnerAuthorIds = data.winnerAuthorIds;
     roundScores = data.scores;
+    outlawPoints = data.outlawPoints ?? {};
     totalVotes = data.totalVotes;
+    const won = sharedTheWin(me?.id, data.posters);
+    if (won && !celebrate) successHaptic();
+    celebrate = won;
   }
 
   function onRoundSkipped(data: { reason: string }) {
@@ -332,7 +418,15 @@
     unsubs = [];
   });
 
-  $: timerDisplay = String(Math.max(0, Math.ceil(timeLeft))).padStart(2, "0");
+  function nameOf(id: string): string {
+    return state.players.get(id)?.name ?? "a departed deputy";
+  }
+
+  $: timerDisplay = timerLabel(timeLeft);
+  $: timeShare = shareLeft(timeLeft, phaseTotalSecs);
+  $: progressShare = totalPlayers > 0 ? Math.min(1, submittedCount / totalPlayers) : 0;
+  $: stillWorking = Math.max(0, totalPlayers - submittedCount);
+  $: practice = state.isPracticeRound;
   $: characterPreview = {
     authorId: me?.id ?? "",
     characterCreatorId: me?.id ?? "",
@@ -353,268 +447,592 @@
     bounty: bountyInput,
     reason: reasonInput,
   } satisfies WantedPosterViewData;
-  $: myRoundScore = me ? roundScores[me.id] ?? 0 : 0;
-  $: myPosterResult = me ? resultPosters.find((poster) => poster.authorId === me.id) ?? null : null;
+  $: assignedPortrait = assignedCharacter
+    ? outlawPortrait(assignedCharacter.name, assignedCharacter.creatorId, assignedCharacter.portraitDesign)
+    : null;
+
+  $: revealNumber = revealPoster ? posterNumber(revealPoster, revealIndex - 1) : revealIndex;
+  $: revealIsMine = !!revealPoster && !!me && revealPoster.authorId === me.id;
+  $: revealIsMyOutlaw = !!revealPoster && !!me && revealPoster.characterCreatorId === me.id;
+
+  $: numbered = votingPosters.map((poster, index) => ({ poster, number: posterNumber(poster, index) }));
+  $: ballot = numbered.filter((entry) => entry.poster.authorId !== me?.id);
+  $: myPosterNumber = numbered.find((entry) => entry.poster.authorId === me?.id)?.number ?? null;
+  $: sheetNumber = sheetPoster ? numbered.find((entry) => entry.poster.authorId === sheetPoster?.authorId)?.number ?? 0 : 0;
+  $: votesStillOut = Math.max(0, totalVoters - votesIn);
+
+  $: myPoints = myRoundPoints(me?.id, roundScores, outlawPoints);
+  $: winners = resultPosters.filter((poster) => poster.isWinner);
+  $: topPoster = resultPosters[0] ?? null;
+  $: topNumber = topPoster ? posterNumber(topPoster, 0) : 0;
+  $: capturedWin = !!topPoster && topPoster.isWinner === true && (topPoster.voteCount ?? 0) > 0;
+  $: otherResults = resultPosters.slice(1).map((poster, index) => ({ poster, number: posterNumber(poster, index + 1) }));
+  $: resultHeadline = winners.length === 0
+    ? "No votes this round"
+    : winners.length > 1
+      ? `Tie: posters ${joinNames(winners.map((poster, index) => `#${posterNumber(poster, index)}`))}`
+      : resultPosters.length === 1
+        ? `Poster #${topNumber} takes it unopposed`
+        : `Poster #${topNumber} wins!`;
 </script>
 
-<div class="flex-1 flex flex-col gap-4 p-4 overflow-y-auto rounded-[28px] border border-amber-900/40 bg-app-base" style="--game-accent: #d97706; --game-accent-strong: #b45309;" data-testid="wanted-ad-player">
+<div class="flex-1 flex flex-col gap-4 p-4 overflow-y-auto rounded-[28px] border border-app bg-app-base" style="--game-accent: #d97706; --game-accent-strong: #b45309;" data-testid="wanted-ad-player">
+  {#if celebrate && subPhase === "result"}
+    <Confetti count={60} />
+  {/if}
+
   {#if roundSkipped}
     <div class="text-center space-y-3 mt-8">
-      <h2 class="text-xl font-black text-yellow-400">Round Skipped</h2>
+      <h2 class="text-xl font-black text-app-primary">Round skipped</h2>
       <p class="text-app-secondary">{skipReason}</p>
     </div>
 
   {:else if subPhase === "waiting"}
     <div class="text-center space-y-4 mt-8">
-      <h2 class="text-3xl font-black text-amber-300 tracking-[0.2em]">WANTED AD</h2>
-      <p class="text-app-secondary">Waiting for the sheriff to hand out the next assignment...</p>
+      <h2 class="display-title">Wanted <span class="pop">Ad</span></h2>
+      <p class="text-app-secondary">Waiting for the sheriff to hand out the next assignment…</p>
+      <span class="dots-loader" aria-hidden="true"><span></span><span></span><span></span></span>
     </div>
 
   {:else if subPhase === "sitting_out"}
-    <div class="text-center space-y-4 mt-8" data-testid="wanted-ad-sitting-out">
-      <h2 class="text-3xl font-black text-amber-300 tracking-[0.2em]">WANTED AD</h2>
-      <p class="text-lg font-bold text-app-primary">No poster for you this round</p>
+    <section class="wa-phase tone-amber text-center space-y-3" data-testid="wanted-ad-sitting-out">
+      <p class="wa-eyebrow justify-center"><Icon name="timer" /> Sitting this one out</p>
+      <h2 class="wa-title">No poster for you this round</h2>
       <p class="text-app-secondary">{sittingOutReason || "You didn't turn in an outlaw in time. Sit tight for the reveal and the vote."}</p>
       {#if totalPlayers > 0}
         <p class="text-sm text-app-muted">Posters turned in: {submittedCount} / {totalPlayers}</p>
       {/if}
-    </div>
+    </section>
 
   {:else if subPhase === "character_creation" || subPhase === "character_submitted"}
-    <div class="space-y-4 pb-6">
-      <div class="rounded-3xl border border-red-500/30 bg-red-950/30 p-4 space-y-2">
-        <div class="flex items-center justify-between gap-3">
-          <div>
-            <p class="text-xs uppercase tracking-[0.3em] text-red-200/80">Create An Outlaw</p>
-            <h2 class="text-2xl font-black text-red-100">Invent a western menace</h2>
-          </div>
-          <p class:animate-pulse={timeLeft < 10} class="min-w-[2.5ch] text-right text-3xl font-black font-mono tabular-nums text-app-primary">{timerDisplay}</p>
+    <section class="wa-phase tone-red" data-testid="wa-character-phase">
+      <div class="wa-head">
+        <div class="min-w-0">
+          <p class="wa-eyebrow"><Icon name="pencil" /> Create an outlaw</p>
+          <h2 class="wa-title">Invent a western menace</h2>
         </div>
-        <p class="text-sm text-red-50/80">Name them, sketch them, and give the next player enough detail to write a ridiculous bounty poster.</p>
-        <div class="space-y-2">
-          <div class="flex items-center justify-between text-sm text-red-100/80">
-            <span>Characters turned in</span>
-            <span>{submittedCount} / {totalPlayers}</span>
-          </div>
-          <div class="h-3 rounded-full bg-black/30 overflow-hidden">
-            <div class="h-full bg-red-400 transition-all duration-500" style="width:{totalPlayers > 0 ? (submittedCount / totalPlayers) * 100 : 0}%"></div>
-          </div>
-        </div>
+        <p class="wa-timer" class:low={timeLeft < 10 && !characterSubmitted} role="timer">{timerDisplay}</p>
       </div>
+      <div class="wa-progress"><span>Outlaws turned in</span><span class="tabular-nums">{submittedCount} / {totalPlayers}</span></div>
+      <div class="wa-bar" aria-hidden="true"><span style="transform:scaleX({progressShare})"></span></div>
+    </section>
 
-      <WantedPosterCard poster={characterPreview} />
+    {#if !characterSubmitted}
+      <p class="text-sm text-app-secondary -mt-1">Somebody else writes this outlaw's wanted poster, so give them something to work with. You'll keep this outlaw all game.</p>
 
-      <div class="rounded-3xl border border-white/10 bg-app-overlay p-4 space-y-4">
-        <label class="block space-y-2">
-          <span class="text-sm font-bold uppercase tracking-[0.2em] text-app-secondary">Outlaw name</span>
-          <input
-            bind:value={characterNameInput}
-            maxlength="28"
-            class="w-full rounded-2xl border border-red-600/40 bg-red-50/95 px-4 py-3 text-lg font-semibold text-red-950 outline-none"
-            placeholder="Dusty Biscuit"
-            disabled={characterSubmitted}
-          />
-        </label>
+      <label class="block">
+        <span class="field-label">Outlaw name</span>
+        <input
+          bind:value={characterNameInput}
+          maxlength="28"
+          class="field"
+          placeholder="Dusty Biscuit"
+          data-testid="wa-character-name"
+        />
+      </label>
 
-        <label class="block space-y-2">
-          <span class="text-sm font-bold uppercase tracking-[0.2em] text-app-secondary">Short description</span>
-          <textarea
-            bind:value={characterDescriptionInput}
-            maxlength="120"
-            rows="3"
-            class="w-full rounded-2xl border border-red-600/40 bg-red-50/95 px-4 py-3 text-base font-semibold text-red-950 outline-none"
-            placeholder="Pie thief, train whisperer, and undefeated saloon karaoke champion."
-            disabled={characterSubmitted}
-          ></textarea>
-        </label>
+      <IconDesignEditor bind:design={characterDesign} previewName={characterNameInput || me?.name || "Outlaw"} previewSize={56} canvasClass="w-64 h-64" />
 
-        <IconDesignEditor bind:design={characterDesign} previewName={characterNameInput || me?.name || "Outlaw"} previewSize={112} disabled={characterSubmitted} />
+      <label class="block">
+        <span class="field-label">Short description <span class="font-normal text-app-faint">(optional)</span></span>
+        <textarea
+          bind:value={characterDescriptionInput}
+          maxlength="120"
+          rows="2"
+          class="field"
+          placeholder="Pie thief, train whisperer, and undefeated saloon karaoke champion."
+        ></textarea>
+      </label>
 
-        {#if characterError}
-          <p class="text-sm font-semibold text-red-300">{characterError}</p>
-        {/if}
+      {#if characterError}
+        {#key errorKey}
+          <p class="form-error animate-shake" role="alert">{characterError}</p>
+        {/key}
+      {/if}
 
-        {#if acceptedCharacter}
-          <p class="text-sm text-red-100/80">Submitted as <span class="font-black text-app-primary">{acceptedCharacter.name}</span>. The sheriff is now shuffling outlaws between players.</p>
-        {/if}
-
-        <button
-          class="btn btn-lg btn-block rounded-2xl bg-red-500 font-black text-red-950"
-          on:click={submitCharacter}
-          disabled={characterSubmitted}
-        >{characterSubmitted ? "Character Submitted" : "Send Outlaw To Sheriff"}</button>
+      <div class="grid grid-cols-[auto_1fr] gap-2 pb-2">
+        <button type="button" class="btn btn-secondary btn-lg" on:click={() => (previewOpen = true)} data-testid="wa-preview-open">
+          <Icon name="eye" /> Preview
+        </button>
+        <button type="button" class="btn btn-warning btn-lg" on:click={submitCharacter} data-testid="wa-submit-character">Send Outlaw To Sheriff</button>
       </div>
-    </div>
+    {:else}
+      <div class="wa-filed relative flex justify-center" data-testid="wa-character-filed">
+        <WantedPosterCard poster={characterPreview} />
+        <WantedStamp text="FILED" size="2.6rem" testId="wa-stamp-filed" />
+      </div>
+      {#if acceptedCharacter}
+        <p class="text-sm text-app-secondary text-center">
+          <span class="font-black text-app-primary">{acceptedCharacter.name}</span> is on file. The sheriff will hand them to another deputy.
+        </p>
+      {/if}
+      <div class="wa-waiting" aria-live="polite">
+        {#if stillWorking > 0}
+          <span class="dots-loader" aria-hidden="true"><span></span><span></span><span></span></span>
+          <span>Waiting for {stillWorking} more {stillWorking === 1 ? "deputy" : "deputies"}…</span>
+        {:else}
+          <span>Everyone's in — shuffling the outlaws…</span>
+        {/if}
+      </div>
+    {/if}
 
   {:else if subPhase === "submission" || subPhase === "submitted"}
-    <div class="space-y-4 pb-6">
-      <div class="rounded-3xl border border-amber-500/30 bg-amber-950/30 p-4 space-y-2">
-        <div class="flex items-center justify-between gap-3">
-          <div>
-            <p class="text-xs uppercase tracking-[0.3em] text-amber-200/80">Poster Assignment</p>
-            <h2 class="text-2xl font-black text-amber-100">Write the bounty for {assignedCharacter?.name ?? "your assigned outlaw"}</h2>
-          </div>
-          <p class:animate-pulse={timeLeft < 10} class="min-w-[2.5ch] text-right text-3xl font-black font-mono tabular-nums text-app-primary">{timerDisplay}</p>
+    <section class="wa-phase tone-amber" data-testid="wa-poster-phase">
+      <div class="wa-head">
+        <div class="min-w-0">
+          <p class="wa-eyebrow"><Icon name="poster" /> {redeal ? "Same outlaws, new deal" : "Poster assignment"}</p>
+          <h2 class="wa-title">Write the bounty for {assignedCharacter?.name ?? "your outlaw"}</h2>
         </div>
-        <p class="text-sm text-amber-50/80">Keep the portrait, description, and name. You control the condition, bounty text, and accusation.</p>
-        <div class="space-y-2">
-          <div class="flex items-center justify-between text-sm text-amber-100/80">
-            <span>Posters turned in</span>
-            <span>{submittedCount} / {totalPlayers}</span>
-          </div>
-          <div class="h-3 rounded-full bg-black/30 overflow-hidden">
-            <div class="h-full bg-amber-400 transition-all duration-500" style="width:{totalPlayers > 0 ? (submittedCount / totalPlayers) * 100 : 0}%"></div>
-          </div>
-        </div>
+        <p class="wa-timer" class:low={timeLeft < 10 && !posterSubmitted} role="timer">{timerDisplay}</p>
       </div>
+      <div class="wa-progress"><span>Posters turned in</span><span class="tabular-nums">{submittedCount} / {totalPlayers}</span></div>
+      <div class="wa-bar" aria-hidden="true"><span style="transform:scaleX({progressShare})"></span></div>
+    </section>
 
-      <WantedPosterCard poster={draftPoster} />
+    {#if !posterSubmitted}
+      {#if assignedCharacter && assignedPortrait}
+        <div class="wa-brief" data-testid="wa-outlaw-brief">
+          <PlayerIcon player={assignedPortrait} size={72} />
+          <div class="min-w-0">
+            <p class="text-xs font-bold uppercase tracking-[0.2em] text-app-muted">Your outlaw</p>
+            <p class="text-lg font-black uppercase tracking-wide text-app-primary leading-tight break-words">{assignedCharacter.name}</p>
+            {#if assignedCharacter.description}
+              <p class="text-sm text-app-secondary leading-snug break-words">{assignedCharacter.description}</p>
+            {/if}
+          </div>
+        </div>
+      {/if}
+      <p class="text-sm text-app-secondary -mt-1">Every line is optional — fill in at least one. Keep it funny; the town votes.</p>
 
-      <div class="rounded-3xl border border-white/10 bg-app-overlay p-4 space-y-4">
-        <label class="block space-y-2">
-          <span class="text-sm font-bold uppercase tracking-[0.2em] text-app-secondary">Condition</span>
-          <input
-            bind:value={conditionInput}
-            maxlength="28"
-            class="w-full rounded-2xl border border-amber-600/40 bg-amber-50/95 px-4 py-3 text-lg font-semibold text-amber-950 outline-none"
-            placeholder="Dead or Alive"
-            disabled={posterSubmitted}
-          />
-        </label>
+      <label class="block">
+        <span class="field-label">Condition</span>
+        <input bind:value={conditionInput} maxlength="28" class="field" placeholder="Dead or Alive" />
+      </label>
 
-        <label class="block space-y-2">
-          <span class="text-sm font-bold uppercase tracking-[0.2em] text-app-secondary">Bounty text</span>
-          <input
-            bind:value={bountyInput}
-            maxlength={maxBountyLength}
-            class="w-full rounded-2xl border border-amber-600/40 bg-amber-50/95 px-4 py-3 text-lg font-semibold text-amber-950 outline-none"
-            placeholder="Three horses, $4,500, and a warm pie"
-            disabled={posterSubmitted}
-          />
-          <p class="text-xs text-app-muted">Free-form. Use money, trade offers, threats, or whatever the town would pay.</p>
-        </label>
+      <label class="block">
+        <span class="field-label">Bounty</span>
+        <input bind:value={bountyInput} maxlength={maxBountyLength} class="field" placeholder="Three horses, $4,500, and a warm pie" />
+        <span class="mt-1 block text-xs text-app-muted">Money, trade goods, threats — whatever the town would pay.</span>
+      </label>
 
-        <label class="block space-y-2">
-          <span class="text-sm font-bold uppercase tracking-[0.2em] text-app-secondary">Why are they wanted?</span>
-          <textarea
-            bind:value={reasonInput}
-            maxlength="120"
-            rows="4"
-            class="w-full rounded-2xl border border-amber-600/40 bg-amber-50/95 px-4 py-3 text-base font-semibold text-amber-950 outline-none"
-            placeholder="Hijacked the town tuba parade and declared themselves mayor of every cactus in sight."
-            disabled={posterSubmitted}
-          ></textarea>
-        </label>
+      <label class="block">
+        <span class="field-label">Why are they wanted?</span>
+        <textarea
+          bind:value={reasonInput}
+          maxlength="120"
+          rows="3"
+          class="field"
+          placeholder="Hijacked the town tuba parade and declared themselves mayor of every cactus in sight."
+        ></textarea>
+      </label>
 
-        {#if posterError}
-          <p class="text-sm font-semibold text-red-300">{posterError}</p>
+      {#if posterError}
+        {#key errorKey}
+          <p class="form-error animate-shake" role="alert">{posterError}</p>
+        {/key}
+      {/if}
+
+      <div class="grid grid-cols-[auto_1fr] gap-2 pb-2">
+        <button type="button" class="btn btn-secondary btn-lg" on:click={() => (previewOpen = true)} data-testid="wa-preview-open">
+          <Icon name="eye" /> Preview
+        </button>
+        <button type="button" class="btn btn-warning btn-lg" on:click={submitPoster} disabled={!assignedCharacter} data-testid="wa-submit-poster">Pin Poster To Wall</button>
+      </div>
+    {:else}
+      <div class="wa-filed relative flex justify-center" data-testid="wa-poster-filed">
+        <WantedPosterCard poster={draftPoster} />
+        <WantedStamp text="POSTED" size="2.6rem" testId="wa-stamp-posted" />
+      </div>
+      <div class="wa-waiting" aria-live="polite">
+        {#if stillWorking > 0}
+          <span class="dots-loader" aria-hidden="true"><span></span><span></span><span></span></span>
+          <span>Waiting for {stillWorking} more {stillWorking === 1 ? "deputy" : "deputies"}…</span>
+        {:else}
+          <span>Every poster's in — to the wanted wall!</span>
         {/if}
-
-        <button
-          class="btn btn-lg btn-block rounded-2xl bg-amber-500 font-black text-amber-950"
-          on:click={submitPoster}
-          disabled={posterSubmitted || !assignedCharacter}
-        >{posterSubmitted ? "Poster Submitted" : "Pin Poster To Wall"}</button>
       </div>
-    </div>
+    {/if}
 
   {:else if subPhase === "reveal"}
-    <div class="space-y-4">
-      <div class="rounded-3xl border border-amber-500/30 bg-amber-950/30 p-4 text-center space-y-2">
-        <p class="text-xs uppercase tracking-[0.3em] text-amber-200/80">Sheriff Showcase</p>
-        <h2 class="text-2xl font-black text-amber-100">Poster {revealIndex} of {revealTotal}</h2>
-        <p class:animate-pulse={timeLeft < 4} class="min-w-[2.5ch] text-center text-4xl font-black font-mono tabular-nums text-app-primary">{timerDisplay}</p>
+    <section class="wa-phase tone-amber" data-testid="wa-reveal">
+      <div class="wa-head">
+        <div class="min-w-0">
+          <p class="wa-eyebrow"><Icon name="poster" /> Wanted wall</p>
+          <h2 class="wa-title" data-testid="wa-reveal-number">Poster #{revealNumber}</h2>
+        </div>
+        <p class="text-sm font-bold text-app-muted tabular-nums shrink-0">{revealIndex} of {revealTotal}</p>
       </div>
+      <div class="wa-bar wa-bar-thin" aria-hidden="true"><span class="drain" style="transform:scaleX({timeShare})"></span></div>
+    </section>
 
-      {#if revealPoster}
-        <WantedPosterCard
-          poster={revealPoster}
-          showAuthor
-          authorName={state.players.get(revealPoster.authorId)?.name ?? "Unknown Deputy"}
-          featuredLabel="On Display"
-          emphasis="showcase"
-        />
-      {/if}
-    </div>
+    {#if revealIsMine}
+      <p class="chip chip-accent self-center">Your poster — keep a straight face</p>
+    {:else if revealIsMyOutlaw}
+      <p class="chip chip-accent self-center">Your outlaw!</p>
+    {/if}
+
+    {#if revealPoster}
+      {#key revealIndex}
+        <div class="pin-drop" data-testid="wa-reveal-poster">
+          <span class="tack" aria-hidden="true"></span>
+          <WantedPosterCard poster={revealPoster} featuredLabel={`#${revealNumber}`} emphasis="showcase" />
+        </div>
+      {/key}
+    {/if}
 
   {:else if subPhase === "voting"}
-    <div class="space-y-4">
-      <div class="rounded-3xl border border-purple-500/30 bg-purple-950/30 p-4 space-y-2">
-        <div class="flex items-center justify-between gap-3">
-          <div>
-            <p class="text-xs uppercase tracking-[0.3em] text-purple-200/80">Vote</p>
-            <h2 class="text-2xl font-black text-purple-100">Pick the best poster</h2>
-          </div>
-          <p class:animate-pulse={timeLeft < 10} class="min-w-[2.5ch] text-right text-3xl font-black font-mono tabular-nums text-app-primary">{timerDisplay}</p>
+    <section class="wa-phase tone-purple" data-testid="wa-voting">
+      <div class="wa-head">
+        <div class="min-w-0">
+          <p class="wa-eyebrow"><Icon name="vote" /> Vote</p>
+          <h2 class="wa-title">Pick the best poster</h2>
         </div>
-        <div class="flex items-center justify-between text-sm text-purple-100/80">
-          <span>Votes in</span>
-          <span>{votesIn} / {totalVoters}</span>
-        </div>
-        {#if voteError}
-          <p class="text-sm font-semibold text-red-300">{voteError}</p>
+        <p class="wa-timer" class:low={timeLeft < 10 && !voteSubmitted} role="timer">{timerDisplay}</p>
+      </div>
+      <div class="wa-progress"><span>Votes in</span><span class="tabular-nums">{votesIn} / {totalVoters}</span></div>
+    </section>
+
+    {#if voteError}
+      {#key errorKey}
+        <p class="form-error animate-shake" role="alert">{voteError}</p>
+      {/key}
+    {/if}
+
+    <p class="text-sm text-app-secondary -mt-1">
+      {voteSubmitted ? "Vote locked in." : "Tap a poster to read it, then vote."}
+      {#if myPosterNumber !== null}Yours (#{myPosterNumber}) isn't on your ballot.{/if}
+    </p>
+
+    <div class="grid grid-cols-2 gap-3 pt-1" data-testid="wa-vote-grid">
+      {#each ballot as entry (entry.poster.authorId)}
+        {@const chosen = selectedVoteAuthorId === entry.poster.authorId}
+        <button
+          type="button"
+          class="vote-tile"
+          class:chosen
+          class:faded={voteSubmitted && myVote !== entry.poster.authorId}
+          on:click={() => openVoteSheet(entry.poster)}
+          disabled={voteSubmitted}
+          aria-label={`Poster ${entry.number}: ${entry.poster.characterName || "Unknown Outlaw"}`}
+          data-testid="wa-vote-tile"
+          data-number={entry.number}
+        >
+          <WantedMiniPoster poster={entry.poster} number={entry.number} />
+          {#if voteSubmitted && myVote === entry.poster.authorId}
+            <WantedStamp text="VOTED" tone="blue" size="1.6rem" testId="wa-stamp-voted" />
+          {/if}
+        </button>
+      {/each}
+    </div>
+
+    {#if voteSubmitted}
+      <div class="wa-waiting" aria-live="polite">
+        {#if votesStillOut > 0}
+          <span class="dots-loader" aria-hidden="true"><span></span><span></span><span></span></span>
+          <span>Waiting for {votesStillOut} more {votesStillOut === 1 ? "vote" : "votes"}…</span>
+        {:else}
+          <span>All votes in — counting…</span>
         {/if}
       </div>
-
-      <div class="grid gap-4 justify-items-center">
-        {#each votingPosters as poster}
-          <button
-            class:selected={selectedVoteAuthorId === poster.authorId}
-            class="w-full max-w-[340px] rounded-[28px] border border-white/10 bg-transparent p-0 text-left transition-transform hover:-translate-y-1 disabled:opacity-70"
-            on:click={() => selectVote(poster.authorId)}
-            disabled={voteSubmitted}
-          >
-            <WantedPosterCard
-              poster={poster}
-              compact
-              showAuthor
-              authorName={state.players.get(poster.authorId)?.name ?? "Unknown Deputy"}
-            />
-          </button>
-        {/each}
-      </div>
-
-      <button
-        class="btn btn-lg btn-block rounded-2xl bg-purple-500 font-black text-purple-950"
-        on:click={submitVote}
-        disabled={voteSubmitted || !selectedVoteAuthorId}
-      >{voteSubmitted ? "Vote Submitted" : selectedVoteAuthorId ? "Submit Vote" : "Choose A Poster To Vote"}</button>
-    </div>
+    {/if}
 
   {:else if subPhase === "result"}
-    <div class="space-y-4 pb-6">
-      <div class="rounded-3xl border border-emerald-500/30 bg-emerald-950/30 p-4 space-y-2">
-        <p class="text-xs uppercase tracking-[0.3em] text-emerald-200/80">Results</p>
-        <h2 class="text-2xl font-black text-emerald-100">
-          {winnerAuthorIds.length > 0
-            ? `${winnerAuthorIds.map((id) => state.players.get(id)?.name ?? "Unknown Deputy").join(" & ")} won the vote`
-            : "No winning poster this round"}
-        </h2>
-        <p class="text-sm text-emerald-50/80">You earned <span class="font-black text-app-primary">{myRoundScore}</span> points this round. Total votes cast: {totalVotes}.</p>
-        {#if myPosterResult}
-          <p class="text-sm text-emerald-50/70">Your poster pulled in {myPosterResult.voteCount ?? 0} vote{(myPosterResult.voteCount ?? 0) === 1 ? "" : "s"}.</p>
+    <section class="wa-phase tone-green space-y-2" data-testid="wa-result">
+      <p class="wa-eyebrow"><Icon name="trophy" /> Results</p>
+      <h2 class="wa-title">{resultHeadline}</h2>
+      {#if topPoster && winners.length > 0}
+        <p class="text-sm text-app-secondary">
+          {#if winners.length > 1}<span class="font-bold text-app-primary">#{topNumber}</span> · {/if}Poster by <span class="font-bold text-app-primary">{nameOf(topPoster.authorId)}</span>
+          · Outlaw by <span class="font-bold text-app-primary">{nameOf(topPoster.characterCreatorId)}</span>
+        </p>
+      {/if}
+      {#if practice}
+        <p class="text-sm text-app-muted" data-testid="wa-my-points">Practice round — points don't count.</p>
+      {:else}
+        <p class="text-app-secondary" data-testid="wa-my-points">
+          You earned <span class="font-black text-app-primary tabular-nums">{myPoints.total}</span> points this round.
+        </p>
+        {#if myPoints.poster > 0 || myPoints.outlaw > 0}
+          <div class="flex flex-wrap gap-2">
+            {#if myPoints.poster > 0}
+              <span class="chip animate-pop-in"><Icon name="poster" class="chip-icon" /> Your poster +{myPoints.poster}</span>
+            {/if}
+            {#if myPoints.outlaw > 0}
+              <span class="chip animate-pop-in" style="animation-delay:120ms"><Icon name="villain" class="chip-icon" /> Your outlaw +{myPoints.outlaw}</span>
+            {/if}
+          </div>
+        {/if}
+      {/if}
+      <p class="text-xs text-app-muted">Total votes cast: {totalVotes}</p>
+    </section>
+
+    {#if topPoster}
+      <div class="wa-filed relative flex justify-center" data-testid="wa-result-winner">
+        <WantedPosterCard
+          poster={topPoster}
+          compact
+          showAuthor
+          authorName={nameOf(topPoster.authorId)}
+          showCreator
+          creatorName={nameOf(topPoster.characterCreatorId)}
+          showVoteCount
+          showWinnerStamp={!capturedWin}
+          featuredLabel={`#${topNumber}`}
+        />
+        {#if capturedWin}
+          <WantedStamp text="CAPTURED" size="2.4rem" testId="wa-stamp-captured" />
         {/if}
       </div>
+    {/if}
 
-      <div class="grid gap-4">
-        {#each resultPosters as poster}
-          <WantedPosterCard
-            poster={poster}
-            compact
-            showAuthor
-            authorName={state.players.get(poster.authorId)?.name ?? "Unknown Deputy"}
-            showVoteCount
-            featuredLabel={poster.isWinner ? "Winner" : "Finalist"}
-          />
+    {#if otherResults.length > 0}
+      <ul class="space-y-2 pb-4" data-testid="wa-result-list">
+        {#each otherResults as entry, i (entry.poster.authorId)}
+          <li class="wa-result-row animate-rise-in" style="animation-delay:{Math.min(i, 10) * 60}ms">
+            <span class="wa-num">{entry.number}</span>
+            <PlayerIcon player={outlawPortrait(entry.poster.characterName, entry.poster.characterCreatorId, entry.poster.portraitDesign)} size={40} />
+            <div class="min-w-0 flex-1">
+              <p class="truncate font-black uppercase tracking-wide text-app-primary">{entry.poster.characterName || "Unknown Outlaw"}</p>
+              <p class="truncate text-xs text-app-muted">Poster by {nameOf(entry.poster.authorId)} · Outlaw by {nameOf(entry.poster.characterCreatorId)}</p>
+            </div>
+            <span class="chip tabular-nums shrink-0" class:chip-success={entry.poster.isWinner}>
+              {entry.poster.voteCount ?? 0} vote{(entry.poster.voteCount ?? 0) === 1 ? "" : "s"}
+            </span>
+          </li>
         {/each}
-      </div>
-    </div>
+      </ul>
+    {/if}
   {/if}
 </div>
 
+{#if previewOpen && (subPhase === "character_creation" || subPhase === "submission")}
+  <Modal title="Poster preview" size="md" testId="wa-preview-sheet" on:close={() => (previewOpen = false)}>
+    <div class="flex justify-center">
+      <WantedPosterCard poster={subPhase === "character_creation" ? characterPreview : draftPoster} />
+    </div>
+  </Modal>
+{/if}
+
+{#if sheetPoster && subPhase === "voting" && !voteSubmitted}
+  <Modal title={`Poster #${sheetNumber}`} size="md" testId="wa-vote-sheet" on:close={() => { sheetPoster = null; selectedVoteAuthorId = ""; }}>
+    <div class="flex justify-center">
+      <WantedPosterCard poster={sheetPoster} compact />
+    </div>
+    <div class="vote-sheet-actions">
+      <button type="button" class="btn btn-primary btn-lg btn-block" on:click={confirmVote} data-testid="wa-vote-confirm" data-autofocus>
+        <Icon name="vote" mono /> Submit vote for #{sheetNumber}
+      </button>
+    </div>
+  </Modal>
+{/if}
+
 <style>
-  button.selected :global(.poster-shell) {
-    transform: translateY(-4px);
-    box-shadow: 0 0 0 2px rgba(196, 181, 253, 0.6), 0 22px 40px rgba(0,0,0,0.35);
+  /* Phase header panels: tinted from one tone, text from the app tokens, so
+     both themes stay legible (the old *-200/80 text washed out in light). */
+  .wa-phase {
+    --tone: #f59e0b;
+    border-radius: 1.5rem;
+    padding: 1rem;
+    background: color-mix(in srgb, var(--tone) 12%, var(--bg-surface));
+    border: 1px solid color-mix(in srgb, var(--tone) 40%, transparent);
+  }
+  .tone-red { --tone: #ef4444; }
+  .tone-amber { --tone: #f59e0b; }
+  .tone-purple { --tone: #a855f7; }
+  .tone-green { --tone: #10b981; }
+
+  .wa-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+  .wa-eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin: 0 0 0.2rem;
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: color-mix(in srgb, var(--tone) 55%, var(--text-primary));
+  }
+  .wa-eyebrow :global(.ic) {
+    font-size: 1.35em;
+  }
+  .wa-title {
+    margin: 0;
+    font-size: 1.5rem;
+    font-weight: 900;
+    line-height: 1.15;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+  .wa-timer {
+    flex: none;
+    min-width: 2.5ch;
+    margin: 0;
+    text-align: right;
+    font-size: 2rem;
+    font-weight: 900;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+  }
+  .wa-timer.low {
+    color: color-mix(in srgb, #ef4444 70%, var(--text-primary));
+    animation: timer-pulse 1s ease-in-out infinite;
+  }
+  @keyframes timer-pulse {
+    50% { opacity: 0.55; }
+  }
+  .wa-progress {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 0.75rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+  .wa-bar {
+    height: 0.6rem;
+    margin-top: 0.4rem;
+    border-radius: 999px;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--tone) 18%, transparent);
+  }
+  .wa-bar > span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--tone);
+    transform-origin: left center;
+    transition: transform 500ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .wa-bar-thin {
+    height: 0.35rem;
+    margin-top: 0.75rem;
+  }
+  .wa-bar > span.drain {
+    transition: transform 120ms linear;
+  }
+
+  .wa-brief {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    padding: 0.8rem 0.9rem;
+    border-radius: 1.25rem;
+    background: var(--bg-surface-alt);
+    border: 1px solid var(--border-default);
+  }
+
+  .wa-waiting {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    min-height: 2.75rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+    text-align: center;
+  }
+
+  /* Reveal: each poster is pinned to the wall — it drops in with a tilt,
+     then a red thumbtack pops on. */
+  .pin-drop {
+    position: relative;
+    display: flex;
+    justify-content: center;
+    padding-top: 0.5rem;
+    animation: pin-drop 420ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+  }
+  @keyframes pin-drop {
+    from { opacity: 0; transform: translateY(-6vh) rotate(-4deg); }
+    to { opacity: 1; transform: translateY(0) rotate(-1deg); }
+  }
+  .tack {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    z-index: 5;
+    width: 1.2rem;
+    height: 1.2rem;
+    margin-left: -0.6rem;
+    border-radius: 999px;
+    background: radial-gradient(circle at 35% 30%, #ff9b8f, #d32f2f 55%, #7f1010);
+    box-shadow: 0 3px 5px rgba(0, 0, 0, 0.45);
+    animation: tack-pop 220ms 320ms cubic-bezier(0.2, 0.9, 0.3, 1.5) both;
+  }
+  @keyframes tack-pop {
+    from { transform: scale(0); }
+    to { transform: scale(1); }
+  }
+
+  /* Vote tiles: tap feedback, a lift + ring on the chosen one. */
+  .vote-tile {
+    position: relative;
+    display: block;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: 1rem;
+    background: transparent;
+    text-align: center;
+    transition: transform 160ms ease, opacity 200ms ease;
+  }
+  .vote-tile:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+  .vote-tile:focus-visible {
+    outline: 3px solid var(--game-accent);
+    outline-offset: 3px;
+  }
+  .vote-tile.chosen {
+    animation: tile-bump 260ms cubic-bezier(0.2, 0.9, 0.3, 1.3) both;
+  }
+  .vote-tile.chosen :global(.mini) {
+    box-shadow: 0 0 0 3px var(--game-accent), 0 12px 26px -12px rgba(0, 0, 0, 0.55);
+  }
+  .vote-tile.faded {
+    opacity: 0.55;
+  }
+  .vote-tile:disabled {
+    cursor: default;
+  }
+  @keyframes tile-bump {
+    0% { transform: scale(0.96); }
+    100% { transform: scale(1); }
+  }
+  .vote-sheet-actions {
+    position: sticky;
+    bottom: 0;
+    margin-top: 1rem;
+    padding-top: 0.75rem;
+    background: linear-gradient(to top, var(--bg-surface) 75%, transparent);
+  }
+
+  .wa-result-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.6rem 0.75rem;
+    border-radius: 1rem;
+    background: var(--bg-surface-alt);
+    border: 1px solid var(--border-default);
+  }
+  .wa-num {
+    display: grid;
+    place-items: center;
+    flex: none;
+    min-width: 2rem;
+    height: 2rem;
+    border-radius: 999px;
+    font-family: var(--font-display);
+    font-size: 1.15rem;
+    line-height: 1;
+    color: #fff8ea;
+    background: #8a2a10;
   }
 </style>

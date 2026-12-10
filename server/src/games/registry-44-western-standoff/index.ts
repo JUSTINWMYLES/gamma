@@ -7,24 +7,40 @@ import {
   getMatchPlayers,
   resolveHeat1v1,
 } from "../../utils/bracket";
-import { Heat } from "../../schema/BracketState";
+import { BracketState, Heat } from "../../schema/BracketState";
 import { seededShuffle, stringSeed } from "../../utils/rng";
 import {
   OrientationSnapshot,
+  isCalibrationPose,
   normalizeOrientation,
   pickDeterministicWinner,
+  pickSteadyHoldMs,
   validateShotPose,
 } from "./westernStandoffLogic";
 
 const MATCH_PREVIEW_MS = 10_000;
 const CALIBRATION_TIMEOUT_MS = 20_000;
 const PACE_COUNTDOWN_SECONDS = 3;
+/**
+ * After the three paces a seeded "Steady…" hold of 1–3.5 s keeps the draw
+ * from landing on a beat players can pre-empt. Clients are never told how
+ * long it is.
+ */
+export const STEADY_MIN_MS = 1_000;
+export const STEADY_MAX_MS = 3_500;
 const LIVE_DUEL_TIMEOUT_MS = 12_000;
 const LIVE_TICK_MS = 200;
 const INTER_MATCH_DELAY_MS = 3_000;
 const BRACKET_ROUND_DELAY_MS = 4_000;
 const MATCH_RESULT_DELAY_MS = 4_000;
-const MATCH_WIN_POINTS = 1;
+/** Points on the same scale as Tap Speed's bracket so the game counts in a playlist. */
+export const MATCH_WIN_POINTS = 100;
+export const BYE_POINTS = 50;
+export const CHAMPION_BONUS = 200;
+export const RUNNER_UP_BONUS = 100;
+/** The champion screen stays up this long before the scoreboard. */
+export const CHAMPION_REVEAL_MS = 6_000;
+const SKIP_NOTICE_MS = 4_000;
 const ROUND_COUNTDOWN_MS = 3_000;
 const INITIAL_CLIENT_MOUNT_BUFFER_MS = 1_200;
 const BRACKET_INIT_DELAY_MS = 1_000;
@@ -41,7 +57,7 @@ const NO_MOTION_BASELINE: OrientationSnapshot = { alpha: 0, beta: 0, gamma: 90 }
  */
 export const DUEL_DISCONNECT_GRACE_MS = 6_000;
 
-type MatchStage = "preview" | "calibrating" | "countdown" | "live" | "resolved";
+type MatchStage = "preview" | "calibrating" | "countdown" | "steady" | "live" | "resolved";
 type MatchResolutionReason = "shot" | "disconnect" | "timeout";
 
 interface MatchState {
@@ -179,6 +195,10 @@ export default class WesternStandoffGame extends BaseGame {
     if (activePlayers.length < 2) {
       this._broadcastTail("round_skipped", { reason: "Not enough connected players (need 2+)" });
       this.room.state.isPracticeRound = false;
+      // Let the "Round Skipped" notice be read before the scoreboard
+      // replaces the game screen (it used to vanish in the same tick).
+      await this.delay(SKIP_NOTICE_MS);
+      if (this.isCancelled()) return;
       this.setPhase("scoreboard");
       await this.delay(6000);
       return;
@@ -229,6 +249,7 @@ export default class WesternStandoffGame extends BaseGame {
         }
 
         advanceBracket(bracket, this.bracketSeed);
+        this._rebalanceByes(bracket);
         this.lastAdvancePayload = {
           newRound: bracket.currentRound + 1,
           remainingPlayers: advancers.length,
@@ -295,12 +316,21 @@ export default class WesternStandoffGame extends BaseGame {
 
     const { championId, runnerUpId } = this._findChampion();
     if (championId) {
+      this._addScore(championId, CHAMPION_BONUS);
+      if (runnerUpId) this._addScore(runnerUpId, RUNNER_UP_BONUS);
       this._broadcastTail("standoff_tournament_complete", {
         championId,
         championName: this.room.state.players.get(championId)?.name ?? "Unknown",
         runnerUpId,
         runnerUpName: runnerUpId ? this.room.state.players.get(runnerUpId)?.name ?? "" : "",
+        championBonus: CHAMPION_BONUS,
+        runnerUpBonus: runnerUpId ? RUNNER_UP_BONUS : 0,
       });
+      // The broadcast lands at once but the phase patch ~50 ms later, which
+      // unmounted the champion screens before anyone saw them. Hold the reveal.
+      this.room.state.isPracticeRound = false;
+      await this.delay(CHAMPION_REVEAL_MS);
+      if (this.isCancelled()) return;
     }
 
     this.room.state.isPracticeRound = false;
@@ -456,6 +486,7 @@ export default class WesternStandoffGame extends BaseGame {
           readyCount: match.readyPlayerIds.size,
           totalCount: 2,
           readyPlayerId: "",
+          readyPlayerIds: [...match.readyPlayerIds],
         });
         sendCalibrationSaved();
         break;
@@ -466,6 +497,10 @@ export default class WesternStandoffGame extends BaseGame {
           seconds: Math.max(1, Math.ceil(remaining(PACE_COUNTDOWN_SECONDS * 1000) / 1000)),
           isPractice: match.isPractice,
         });
+        break;
+      case "steady":
+        sendCalibrationSaved();
+        client.send("standoff_steady", { matchId: match.matchId, isPractice: match.isPractice });
         break;
       case "live":
         sendCalibrationSaved();
@@ -632,6 +667,22 @@ export default class WesternStandoffGame extends BaseGame {
       return this._matchOutcome(this.currentMatch);
     }
 
+    // Seeded suspense: hold "Steady…" for 1–3.5 s so the draw never lands
+    // on a beat players can count. The length is not sent to anyone.
+    const steadyMs = this._steadyHoldMs(options.matchId);
+    this.currentMatch.stage = "steady";
+    this.currentMatch.stageEndsAt = Date.now() + steadyMs;
+    this.broadcast("standoff_steady", { matchId: options.matchId, isPractice: options.isPractice });
+    await this.delay(steadyMs);
+
+    if (!this.currentMatch) {
+      return this._fallbackOutcome(options);
+    }
+
+    if (this.currentMatch.ended) {
+      return this._matchOutcome(this.currentMatch);
+    }
+
     this.currentMatch.stage = "live";
     this.currentMatch.drawAt = Date.now();
     this.currentMatch.stageEndsAt = this.currentMatch.drawAt + LIVE_DUEL_TIMEOUT_MS;
@@ -737,6 +788,15 @@ export default class WesternStandoffGame extends BaseGame {
       });
       return;
     }
+    // A phone lying face down has no readable facing to turn away from.
+    if (!noMotion && !isCalibrationPose(orientation)) {
+      this.send(client.sessionId, "standoff_invalid_shot", {
+        matchId: match.matchId,
+        reason: "bad_calibration",
+        message: "Hold your phone up in front of you, screen facing you, then lock again.",
+      });
+      return;
+    }
 
     match.stage = "calibrating";
     match.calibrations.set(client.sessionId, orientation);
@@ -758,6 +818,7 @@ export default class WesternStandoffGame extends BaseGame {
       readyCount: match.readyPlayerIds.size,
       totalCount: 2,
       readyPlayerId: client.sessionId,
+      readyPlayerIds: [...match.readyPlayerIds],
     });
 
     if (match.calibrations.size >= 2 && this.calibrationResolve) {
@@ -821,12 +882,16 @@ export default class WesternStandoffGame extends BaseGame {
 
     const validation = validateShotPose(calibration, orientation);
     if (!validation.valid) {
+      const turnDeg = validation.turnDeg === null ? null : Math.round(validation.turnDeg);
       this.send(client.sessionId, "standoff_invalid_shot", {
         matchId: match.matchId,
         reason: !validation.turnedAround ? "not_turned" : "not_aimed",
         message: !validation.turnedAround
-          ? "Turn all the way around first."
-          : "Raise your phone into a landscape draw pose.",
+          ? turnDeg === null
+            ? "Raise your phone, then turn all the way around to face your rival."
+            : `You've turned ${turnDeg}° — turn all the way around to face your rival.`
+          : "Raise your phone up in front of you, screen facing you.",
+        turnDeg,
       });
       return;
     }
@@ -1011,10 +1076,10 @@ export default class WesternStandoffGame extends BaseGame {
   }
 
   /**
-   * G44-2 / G44-4: award MATCH_WIN_POINTS to every advancer of each newly
-   * completed heat — duel wins, byes and forfeits alike — applied to the
-   * live score so standings are visible during the tournament. Each heat is
-   * scored exactly once.
+   * G44-2 / G44-4: award every advancer of each newly completed heat —
+   * MATCH_WIN_POINTS for a duel win or walkover, BYE_POINTS for a bye —
+   * applied to the live score so standings are visible during the
+   * tournament. Each heat is scored exactly once.
    */
   private _scoreCompletedHeats(): void {
     const bracket = this.room.state.bracket;
@@ -1023,11 +1088,61 @@ export default class WesternStandoffGame extends BaseGame {
       for (const heat of round.heats) {
         if (heat.status !== "complete" || this.scoredHeatIds.has(heat.id)) continue;
         this.scoredHeatIds.add(heat.id);
+        const points = heat.playerIds.length === 1 ? BYE_POINTS : MATCH_WIN_POINTS;
         for (const playerId of heat.advancingIds) {
-          if (playerId) this._addScore(playerId, MATCH_WIN_POINTS);
+          if (playerId) this._addScore(playerId, points);
         }
       }
     }
+  }
+
+  /**
+   * `advanceBracket` reshuffles every round with no memory of byes, so the
+   * same duelist could sit out twice. If the new round's bye went to someone
+   * who already had more byes than another advancer, swap it to the first
+   * advancer (in the seeded draw order) with the fewest byes.
+   */
+  private _rebalanceByes(bracket: BracketState): void {
+    const round = bracket.rounds[bracket.currentRound];
+    if (!round) return;
+    const byeHeat = round.heats.find((heat: Heat) => heat.playerIds.length === 1);
+    const byeId = byeHeat?.playerIds[0];
+    if (!byeHeat || !byeId) return;
+
+    const byes = new Map<string, number>();
+    for (let index = 0; index < bracket.currentRound; index++) {
+      for (const heat of bracket.rounds[index]?.heats ?? []) {
+        const id = heat.playerIds.length === 1 ? heat.playerIds[0] : undefined;
+        if (id) byes.set(id, (byes.get(id) ?? 0) + 1);
+      }
+    }
+    const byeCount = (id: string) => byes.get(id) ?? 0;
+
+    let fewest = byeCount(byeId);
+    for (const heat of round.heats) {
+      for (const id of heat.playerIds) fewest = Math.min(fewest, byeCount(id));
+    }
+    if (byeCount(byeId) <= fewest) return;
+
+    for (const heat of round.heats) {
+      if (heat === byeHeat) continue;
+      for (let slot = 0; slot < heat.playerIds.length; slot++) {
+        const candidate = heat.playerIds[slot];
+        if (!candidate || byeCount(candidate) !== fewest) continue;
+        heat.playerIds[slot] = byeId;
+        byeHeat.playerIds[0] = candidate;
+        byeHeat.advancingIds[0] = candidate;
+        return;
+      }
+    }
+  }
+
+  private _steadyHoldMs(matchId: string): number {
+    return pickSteadyHoldMs(
+      stringSeed(`${this.bracketSeed}:${matchId}:steady`),
+      STEADY_MIN_MS,
+      STEADY_MAX_MS,
+    );
   }
 
   private _addScore(playerId: string, points: number): void {
