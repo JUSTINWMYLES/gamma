@@ -43,6 +43,16 @@ spec:
   #   secretRef:
   #     name: gamma-tts
 
+  # Optional public access through a Cloudflare Tunnel (the default mode once
+  # a host is set; see production.yaml). Without networking the instance is
+  # reached with kubectl port-forward.
+  # networking:
+  #   host: gamma.example.com
+  #   tunnel:
+  #     tunnelId: <TUNNEL-UUID from `cloudflared tunnel create`>
+  #     credentialsSecretRef:
+  #       name: gamma-tunnel
+
   # Optional Audio Overlay clip storage in the shared object store. The
   # operator then runs SeaweedFS in the cluster (spec.objectStore; set
   # objectStore.external to use a bucket service such as Cloudflare R2

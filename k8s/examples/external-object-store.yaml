@@ -90,11 +90,11 @@ spec:
       secretRef:
         name: r2-credentials # keys accessKey and secretKey
 
+  # Cloudflare Tunnel (production.yaml explains the setup); the tunnel's
+  # credentials Secret is created from `cloudflared tunnel create` output.
   networking:
-    ingress:
-      enabled: true
-      className: nginx
-      host: gamma.example.com
-      tls:
-        enabled: true
-        secretName: gamma-tls
+    host: gamma.example.com # tunnel mode, the default once host is set
+    tunnel:
+      tunnelId: 00000000-0000-0000-0000-000000000000 # <TUNNEL-UUID>
+      credentialsSecretRef:
+        name: gamma-tunnel

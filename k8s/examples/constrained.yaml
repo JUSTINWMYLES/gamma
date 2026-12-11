@@ -56,7 +56,6 @@ spec:
   autoscaling:
     enabled: false
 
-  # No ingress — use kubectl port-forward for access
+  # No public routing — use kubectl port-forward for access
   networking:
-    ingress:
-      enabled: false
+    mode: none
