@@ -70,10 +70,15 @@ Namespace: <gammainstance-name>
 │   └── Pod: gamma-redis
 │       └── Container: redis    (port 6379)
 │
+├── Deployment: <name>-object-store   (SeaweedFS, only when clip storage is on
+│   │                                  and spec.objectStore.external is unset)
+│   └── PVC: <name>-object-store-data
+│
 ├── Service: <name>-server       (ClusterIP, port 2567, sticky sessions)
 ├── Service: <name>-server-<n>   (one per server pod, with 2+ replicas)
 ├── Service: <name>-client       (ClusterIP, port 80)
 ├── Service: <name>-redis        (ClusterIP + headless, port 6379)
+├── Service: <name>-object-store (ClusterIP, S3 API port 8333, with the store)
 │
 └── Ingress: <name>              (optional, nginx ingress controller)
 ```
@@ -103,6 +108,8 @@ Internet
 | Path | Upstream Service | Port | Protocol |
 |---|---|---|---|
 | `/ws/p/<n>` (prefix, 2+ server replicas) | `<name>-server-<n>` | 2567 | WebSocket to one pod |
+| `/api/audio-overlay` (prefix) | `<name>-server` | 2567 | HTTP: Audio Overlay clips |
+| `/api/tts` (prefix) | `<name>-server` | 2567 | HTTP: News Broadcast speech clips (`/api/tts/audio/<id>`) |
 | `/ws` (prefix) | `<name>-server` | 2567 | WebSocket, matchmaking HTTP |
 | `/` (prefix, catch-all) | `<name>-client` | 80 | HTTP |
 
@@ -158,6 +165,37 @@ The operator sets these server variables; set them yourself outside it:
 | `GAMMA_PUBLIC_ADDRESS` | The address this pod advertises to clients, without scheme, e.g. `gamma.example.com/ws/p/{ordinal}`. |
 | `POD_NAME` | Fills `{ordinal}` from its trailing `-<n>` (StatefulSet pod name). |
 | `STATE_BACKEND=redis`, `REDIS_URL` | Required for more than one server process. |
+
+### News Broadcast speech and clip storage
+
+News Broadcast speech runs inside the game server. There is no TTS
+Deployment, queue or worker. The server sends each line to a cloud speech
+API, keeps the clip in memory, and serves it to browsers at
+`/api/tts/audio/<id>` (also `/ws/api/tts/audio/<id>` and, per pod,
+`/ws/p/<n>/...`). Browsers never talk to the speech API or a bucket.
+
+| `spec.tts` | Effect |
+|---|---|
+| `engine: none` (default) | No speech, captions only. No TTS env is injected. |
+| `engine: azure` + `azure.region` + `secretRef` | Azure AI Speech. The F0 (free) tier includes 0.5M characters a month. |
+| `engine: google` + `secretRef` | Google Cloud Text-to-Speech. Needs a project with billing enabled. About 1M characters a month are free for WaveNet, Neural2 and Chirp 3 HD voices, and 4M for Standard voices. |
+| `dailyCharLimit` | Caps the characters each server process sends per day. With N server pods the total can reach N times the limit. |
+| `objectStore.enabled` | Also writes clips to the shared object store, so any server pod can serve them. |
+
+The API key reaches the server only through a `secretKeyRef` to `spec.tts.secretRef`,
+never as a plain value. The default key names are `AZURE_SPEECH_KEY` and
+`GOOGLE_TTS_API_KEY`.
+
+`spec.objectStore` is the S3-compatible store shared by Audio Overlay and TTS
+clip storage. It is used only when one of them is enabled. By default the operator
+runs a single SeaweedFS pod with a PVC (`<name>-object-store`). With
+`spec.objectStore.external` (endpoint, `useSSL`, `region`, and a Secret with
+`accessKey`/`secretKey`), for example a Cloudflare R2 bucket, nothing is
+deployed and both features use that service. See
+[`k8s/examples/production.yaml`](../k8s/examples/production.yaml) (Azure with
+in-cluster SeaweedFS) and
+[`k8s/examples/external-object-store.yaml`](../k8s/examples/external-object-store.yaml)
+(Google with R2).
 
 ### Ingress is optional
 

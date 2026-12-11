@@ -112,10 +112,11 @@ Only three things:
 | `Service` (server) | Exposes the WebSocket server with session affinity |
 | `Deployment` (client) | Runs nginx pods serving the Svelte SPA |
 | `Service` (client) | Exposes the client deployment |
-| `StatefulSet` (Redis) | Runs Redis for the Colyseus room directory/presence and the TTS job queue |
+| `StatefulSet` (Redis) | Runs Redis for the Colyseus room directory/presence, draining flags and room hand-off snapshots |
 | `Service` (Redis) | Headless service for Redis DNS |
 | `PersistentVolumeClaim` (Redis) | Data persistence for Redis |
 | `ConfigMap` (Redis) | Redis configuration |
+| `Deployment` + `Service` + `PVC` (object store, optional) | SeaweedFS S3 store for Audio Overlay and News Broadcast clips. Created only when one of them stores clips and `spec.objectStore.external` is unset. |
 | `Ingress` (optional) | External access with WebSocket sticky sessions |
 | `HorizontalPodAutoscaler` (optional) | Autoscaling for server pods |
 
@@ -203,6 +204,28 @@ spec:
     # Custom metrics support (future):
     # targetWebSocketConnections: 100
 
+  # ── News Broadcast speech (optional) ──────────────────────────────
+  # The game server calls the cloud speech API itself; the operator only
+  # injects env. Nothing is deployed for TTS.
+  tts:
+    engine: azure                               # none (default) | azure | google
+    azure:
+      region: eastus                            # Required for azure
+    secretRef:
+      name: gamma-tts                           # Key AZURE_SPEECH_KEY / GOOGLE_TTS_API_KEY (secretKeyRef only)
+    dailyCharLimit: 15000                       # Per server process and day; 0 = no cap
+    objectStore:
+      enabled: false                            # Also keep clips in spec.objectStore
+
+  # ── Object store (Audio Overlay + TTS clips) ──────────────────────
+  objectStore:
+    # Unset → in-cluster SeaweedFS (image, storage, credentials fields).
+    external:                                   # e.g. Cloudflare R2; no SeaweedFS deployed
+      endpoint: <account-id>.r2.cloudflarestorage.com
+      region: auto
+      secretRef:
+        name: r2-credentials                    # Keys accessKey + secretKey
+
 status:
   phase: Running                                # Pending | Deploying | Running | Degraded | Failed
   serverReadyReplicas: 2
@@ -236,6 +259,12 @@ status:
 | `autoscaling.minReplicas` | Min: 1 |
 | `autoscaling.maxReplicas` | Must be >= `minReplicas` |
 | `redis.storage.size` | Valid Kubernetes quantity |
+| `tts.engine` | `none`, `azure` or `google`; Default: `none` |
+| `tts.secretRef.name` | Required when `tts.engine` is `azure` or `google` (CEL) |
+| `tts.azure.region` | Required when `tts.engine` is `azure` (CEL) |
+| `tts.dailyCharLimit` | Min: 0 (0 = no cap) |
+| `objectStore.external.endpoint` | Required, host[:port] without scheme or path |
+| `objectStore.external.secretRef.name` | Required when `objectStore.external` is set (CEL) |
 
 ### Status Phases
 
@@ -675,7 +704,8 @@ process. Concretely, Redis holds:
   matchmaking can find rooms across pods.
 - **Presence**: Colyseus' presence API state (seat reservations, room counts).
 - **Pub/Sub**: inter-pod communication for room events.
-- **TTS job queue**: News Broadcast TTS job metadata (`gamma:tts:*` keys).
+- **Room hand-off (ADR-009)**: `gamma:draining:<processId>` flags and the
+  snapshots a draining pod passes to the pod that takes over a room.
 
 Critically, **in-room game state is not in Redis**. Room state (scores, phase,
 round data) lives in the memory of the Colyseus room process and is pod-local;
@@ -985,7 +1015,7 @@ For the initial implementation:
 1. **No cross-region replication** — each region is self-contained.
 2. **Redis persistence** within each region via AOF (append-only file) on PVC.
    This persists only what Redis actually holds — the Colyseus room directory /
-   presence and TTS queue metadata. In-room game state is pod-local (server
+   presence and hand-off state. In-room game state is pod-local (server
    replicas are capped at 1) and is **not** in Redis, so Redis provides no
    in-game HA durability.
 3. **Pod-level redundancy** — multiple server replicas per region. If one pod

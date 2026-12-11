@@ -18,6 +18,9 @@ This document walks a new developer through setting up the project locally, runn
 | Secret | Used by | How to get |
 |--------|---------|-----------|
 | `KLIPY_API_KEY` | Audio Overlay GIF search (optional: without it the game uses built-in stock clips) | https://klipy.com |
+| `TTS_ENGINE` + `AZURE_SPEECH_KEY` / `AZURE_SPEECH_REGION`, or `GOOGLE_TTS_API_KEY` | News Broadcast speech (optional: with `TTS_ENGINE` empty the game shows captions only). `TTS_ENGINE` is `azure` or `google`. | Azure: a Speech resource on the F0 (free) tier, 0.5M characters a month. Google: enable the Cloud Text-to-Speech API on a project with billing enabled, then create an API key restricted to it. About 1M characters a month are free for WaveNet/Neural2/Chirp 3 HD voices and 4M for Standard. |
+
+News Broadcast speech runs inside the game server, which calls Azure or Google directly. There is no separate TTS service to run. `TTS_DAILY_CHAR_LIMIT` caps the characters one server process sends per day, which is useful when you test with your own key.
 
 ---
 
@@ -141,7 +144,7 @@ docker compose up --build
 docker compose down
 ```
 
-The compose file wires the server and client together for local development. Kubernetes deployments use runtime client config instead of baking the public server URL into the image.
+The compose file runs the server, the client and a SeaweedFS object store (`object-store`, S3 API on `127.0.0.1:8333`), which keeps Audio Overlay and News Broadcast clips. There is no Redis or TTS container. News Broadcast speech stays off until you export `TTS_ENGINE` and the matching key (see the table above) before `docker compose up`. Kubernetes deployments use runtime client config instead of baking the public server URL into the image.
 
 ---
 
