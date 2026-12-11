@@ -549,6 +549,11 @@ export default class SoundReplicationGame extends BaseGame {
       if (this.isCancelled()) return;
     }
 
+    // Perf: the takes were only for the TV's reveal playback. Free them (up
+    // to 12 × 500 KB) instead of holding them through the leaderboard and,
+    // after the last round, game_over.
+    for (const attempt of this.attempts.values()) attempt.audioBase64 = "";
+
     // Final leaderboard
     this.stage = "leaderboard";
     this.lastLeaderboard = {

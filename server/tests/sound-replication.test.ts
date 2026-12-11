@@ -1153,6 +1153,9 @@ describe("runRound", () => {
     expect(reveal.playToMs).toBeLessThanOrEqual(2_500);
     expect(reveal.revealMs).toBeGreaterThanOrEqual(5_000);
     expect(reveal.countUpAtMs).toBeGreaterThan(reveal.playToMs);
+    // Perf: once the reveal is over the takes are freed.
+    expect(game.attempts.size).toBe(2);
+    for (const attempt of game.attempts.values()) expect(attempt.audioBase64).toBe("");
     game.teardown();
   });
 
