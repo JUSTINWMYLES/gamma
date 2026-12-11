@@ -234,13 +234,6 @@
     hostBusy = false;
   }
 
-  function wait(ms: number, signal: AbortSignal): Promise<void> {
-    return new Promise((resolve) => {
-      const t = setTimeout(resolve, ms);
-      signal.addEventListener("abort", () => { clearTimeout(t); resolve(); }, { once: true });
-    });
-  }
-
   /**
    * Wire a freshly joined room and wait for its first real state (CLI-01).
    * Returns false (and leaves the room) when the attempt was cancelled.
