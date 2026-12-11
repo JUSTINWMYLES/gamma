@@ -81,17 +81,21 @@ Without a bucket, Audio Overlay sends recordings inline and speech is made
 just in time. With one, speech is made as soon as scripts are filed (more
 time to ride out a slow provider) and recordings travel through the bucket.
 
-1. Cloudflare dashboard → R2 → create a bucket (e.g. `gamma-clips`). Free up
-   to 10 GB, no egress fees.
-2. R2 → Manage API tokens → **Object Read & Write** for that bucket. Note the
-   access key ID, secret, and the S3 endpoint
+1. Cloudflare dashboard → R2 → create the two buckets the production
+   example names: `gamma-tts-clips` and `gamma-audio-overlay-clips` (or change
+   the names in the manifest). Free up to 10 GB, no egress fees. Create them
+   yourself: the server only tries to create a missing bucket, and an
+   object-only token is not allowed to.
+2. R2 → Manage API tokens → **Object Read & Write** for those buckets. Note
+   the access key ID, the secret, and the S3 endpoint
    `<account-id>.r2.cloudflarestorage.com`.
-3. Bucket → Settings → **Object lifecycle rules**: delete objects after 1 day
-   under the prefixes `tts/rooms/` and `audio-overlay-clips/` (a backstop for a
-   crashed pod; normally the server deletes them itself).
-4. Put the keys in a Secret and fill in `spec.objectStore.external` as in
-   `k8s/examples/production.yaml`, then turn on `tts.objectStore.enabled`
-   and/or `audioOverlay.objectStore.enabled`.
+3. Each bucket → Settings → **Object lifecycle rules**: delete objects after
+   1 day (a backstop for a crashed pod; normally the server deletes them
+   itself).
+4. Put the keys in the `r2-credentials` Secret and fill in
+   `spec.objectStore.external` as in `k8s/examples/production.yaml`. Leave
+   out `tts.objectStore` / `audioOverlay.objectStore` (or set `enabled:
+   false`) for any feature you want without a bucket.
 
 ## 4. Uptime alerts
 
