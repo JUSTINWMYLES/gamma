@@ -4,7 +4,7 @@
 # upgrading.
 numpy==1.26.4
 onnxruntime==1.20.1
-sentencepiece==0.2.0
+sentencepiece==0.2.1
 redis==5.2.1
 minio==7.2.9
 huggingface_hub==0.27.1

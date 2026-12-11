@@ -1,10 +1,14 @@
 # D5: base image pinned to a registry digest — refresh digest when bumping the tag.
-FROM python:3.12-slim@sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
+# CI-01: `apt-get upgrade` applies Debian security fixes the pinned base has
+# not picked up yet, so the CI Trivy gate (fixable HIGH/CRITICAL) holds
+# between digest refreshes.
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends ca-certificates ffmpeg libgomp1 libsndfile1 \
     && rm -rf /var/lib/apt/lists/*
 
