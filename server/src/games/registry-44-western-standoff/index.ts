@@ -959,6 +959,7 @@ export default class WesternStandoffGame extends BaseGame {
 
     match.stage = "calibrating";
     match.calibrations.set(client.sessionId, orientation);
+    const wasReady = match.readyPlayerIds.has(client.sessionId);
     match.readyPlayerIds.add(client.sessionId);
     if (noMotion) match.noMotionPlayerIds.add(client.sessionId);
     else match.noMotionPlayerIds.delete(client.sessionId);
@@ -972,13 +973,17 @@ export default class WesternStandoffGame extends BaseGame {
       handicapMs: noMotion ? NO_MOTION_HANDICAP_MS : 0,
     });
 
-    this.broadcast("standoff_ready", {
-      matchId: match.matchId,
-      readyCount: match.readyPlayerIds.size,
-      totalCount: 2,
-      readyPlayerId: client.sessionId,
-      readyPlayerIds: [...match.readyPlayerIds],
-    });
+    // Perf: a re-calibration only updates this player's baseline; the ready
+    // count every screen shows is unchanged, so don't re-broadcast it.
+    if (!wasReady) {
+      this.broadcast("standoff_ready", {
+        matchId: match.matchId,
+        readyCount: match.readyPlayerIds.size,
+        totalCount: 2,
+        readyPlayerId: client.sessionId,
+        readyPlayerIds: [...match.readyPlayerIds],
+      });
+    }
 
     if (match.calibrations.size >= 2 && this.calibrationResolve) {
       const resolve = this.calibrationResolve;

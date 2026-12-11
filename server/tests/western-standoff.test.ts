@@ -1414,3 +1414,22 @@ describe("Western Standoff false starts (server-enforced)", () => {
     expect(game.preDrawAbort).toBeNull();
   });
 });
+
+describe("Western Standoff perf: re-calibration", () => {
+  it("re-saves the baseline privately but broadcasts standoff_ready once per player", () => {
+    const room = createRoomStub();
+    const game = new WesternStandoffGame(room) as any;
+    const p1 = getClient(room, "p1");
+    game.currentMatch = createMatch({ stage: "calibrating", calibrations: new Map(), readyPlayerIds: new Set() });
+
+    for (let i = 0; i < 15; i++) {
+      game.handleInput(p1, { action: "standoff_calibrate_done", alpha: i * 10, beta: 0, gamma: 0 });
+    }
+    const saved = p1.send.mock.calls.filter(([t]: [string]) => t === "standoff_calibration_saved");
+    expect(saved).toHaveLength(15);
+    expect(saved.at(-1)[1].baseline).toEqual(expect.objectContaining({ alpha: 140 }));
+    const ready = room.broadcast.mock.calls.filter(([t]: [string]) => t === "standoff_ready");
+    expect(ready).toHaveLength(1);
+    expect(ready[0][1]).toEqual(expect.objectContaining({ readyCount: 1, readyPlayerId: "p1" }));
+  });
+});
