@@ -333,17 +333,25 @@ body {
 .divide-app > :not([hidden]) ~ :not([hidden]) { border-color: var(--border-default); }
 .ring-app           { --tw-ring-color: var(--border-default); }
 .placeholder-app::placeholder { color: var(--text-faint); }
-.hover\:bg-app-alt:hover  { background-color: var(--bg-surface-alt); }
-.hover\:bg-app-dim:hover  { background-color: var(--bg-surface-dim); }
+/* Every :hover rule sits behind the same media query Tailwind's `hover:` uses
+ * (`future.hoverOnlyWhenSupported` in tailwind.config.cjs). A tap on a phone
+ * fires :hover and it sticks until the next tap, so ungated hover styles leave
+ * tapped buttons looking highlighted. Touch feedback comes from :active. */
+@media (hover: hover) and (pointer: fine) {
+  .hover\:bg-app-alt:hover  { background-color: var(--bg-surface-alt); }
+  .hover\:bg-app-dim:hover  { background-color: var(--bg-surface-dim); }
+  .hover\:text-app-primary:hover { color: var(--text-primary); }
+}
 .active\:bg-app-dim:active { background-color: var(--bg-surface-dim); }
-.hover\:text-app-primary:hover { color: var(--text-primary); }
 
 /* Per-game accent — value comes from --game-accent set on the game root */
 .text-game-accent   { color: var(--game-accent); }
 .bg-game-accent     { background-color: var(--game-accent); color: var(--game-accent-contrast); }
 .border-game-accent { border-color: var(--game-accent); }
 .ring-game-accent   { --tw-ring-color: var(--game-accent); }
-.hover\:bg-game-accent-strong:hover { background-color: var(--game-accent-strong); color: var(--game-accent-contrast); }
+@media (hover: hover) and (pointer: fine) {
+  .hover\:bg-game-accent-strong:hover { background-color: var(--game-accent-strong); color: var(--game-accent-contrast); }
+}
 
 /* ── Components ───────────────────────────────────────────────────────────────
  * The shared building blocks for app chrome (role select, landing, join/host,
@@ -409,8 +417,6 @@ body {
     background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0) 52%), linear-gradient(120deg, #7656ff 0%, #6a45f5 45%, #9b3ff0 100%);
     background-color: var(--accent-strong);
   }
-  .btn-primary:hover:not(:disabled) { filter: brightness(1.07); }
-
   .btn-secondary {
     --btn-depth: 3px;
     --btn-edge: var(--edge-secondary);
@@ -418,14 +424,10 @@ body {
     background-color: var(--bg-surface-alt);
     border-color: var(--border-default);
   }
-  .btn-secondary:hover:not(:disabled) { background-color: var(--bg-surface-dim); }
-
   .btn-ghost {
     color: var(--text-muted);
     background-color: transparent;
   }
-  .btn-ghost:hover:not(:disabled) { color: var(--text-primary); background-color: var(--bg-surface-alt); }
-
   .btn-danger {
     --btn-depth: 4px;
     --btn-edge: var(--edge-danger);
@@ -433,8 +435,6 @@ body {
     background-color: #dc2626;
     background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0) 55%);
   }
-  .btn-danger:hover:not(:disabled) { background-color: #c81e1e; }
-
   .btn-warning {
     --btn-depth: 4px;
     --btn-edge: var(--edge-warning);
@@ -442,8 +442,6 @@ body {
     background-color: #f59e0b;
     background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0) 55%);
   }
-  .btn-warning:hover:not(:disabled) { background-color: #fbbf24; }
-
   .btn-success {
     --btn-depth: 4px;
     --btn-edge: var(--edge-success);
@@ -451,7 +449,16 @@ body {
     background-color: #22c55e;
     background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0) 55%);
   }
-  .btn-success:hover:not(:disabled) { background-color: #34d399; }
+
+  /* Mouse hover only (see the note above the `*-app-*` hover utilities). */
+  @media (hover: hover) and (pointer: fine) {
+    .btn-primary:hover:not(:disabled) { filter: brightness(1.07); }
+    .btn-secondary:hover:not(:disabled) { background-color: var(--bg-surface-dim); }
+    .btn-ghost:hover:not(:disabled) { color: var(--text-primary); background-color: var(--bg-surface-alt); }
+    .btn-danger:hover:not(:disabled) { background-color: #c81e1e; }
+    .btn-warning:hover:not(:disabled) { background-color: #fbbf24; }
+    .btn-success:hover:not(:disabled) { background-color: #34d399; }
+  }
 
   .btn-lg { min-height: 3.75rem; padding: 1rem 1.5rem; font-size: 1.125rem; border-radius: 1.25rem; }
   .btn-sm { min-height: 2.5rem; padding: 0.5rem 0.875rem; font-size: 0.875rem; border-radius: var(--radius-sm); }
@@ -473,13 +480,15 @@ body {
     -webkit-backdrop-filter: blur(12px);
     transition: color 160ms ease, background-color 160ms ease, transform 120ms ease;
   }
-  .icon-btn:hover { color: var(--text-primary); background-color: var(--bg-surface-alt); }
   .icon-btn:active { transform: scale(0.94); }
   .icon-btn:focus-visible { outline: none; box-shadow: var(--ring-focus); }
   .icon-btn-sm { position: relative; width: 2.25rem; height: 2.25rem; border-radius: 0.7rem; }
   /* 36px visual, 44px touch target (CLI-16). */
   .icon-btn-sm::after { content: ""; position: absolute; inset: -4px; }
-  .icon-btn-danger:hover { color: #ffffff; background-color: #dc2626; border-color: #dc2626; }
+  @media (hover: hover) and (pointer: fine) {
+    .icon-btn:hover { color: var(--text-primary); background-color: var(--bg-surface-alt); }
+    .icon-btn-danger:hover { color: #ffffff; background-color: #dc2626; border-color: #dc2626; }
+  }
 
   /* Inline error/notice text with an icon-friendly layout. */
   .form-error {
@@ -688,7 +697,9 @@ body {
   user-select: none;
   transition: transform 90ms ease, box-shadow 90ms ease, filter 160ms ease;
 }
-.tile-btn:hover { filter: brightness(1.05); }
+@media (hover: hover) and (pointer: fine) {
+  .tile-btn:hover { filter: brightness(1.05); }
+}
 .tile-btn:active { transform: translateY(4px) scale(0.99); box-shadow: 0 1px 0 0 var(--tile-edge); }
 .tile-btn:focus-visible { outline: none; box-shadow: 0 5px 0 0 var(--tile-edge), var(--ring-focus); }
 .tile-btn .tile-icon {
@@ -705,7 +716,9 @@ body {
 .tile-btn .tile-title { display: block; font-size: 1.3rem; font-weight: 800; letter-spacing: -0.015em; line-height: 1.15; }
 .tile-btn .tile-sub { display: block; margin-top: 0.2rem; font-size: 0.875rem; font-weight: 600; line-height: 1.35; }
 .tile-btn .tile-chevron { flex: none; width: 1.5rem; height: 1.5rem; margin-left: auto; opacity: 0.8; transition: transform 160ms ease; }
-.tile-btn:hover .tile-chevron { transform: translateX(3px); }
+@media (hover: hover) and (pointer: fine) {
+  .tile-btn:hover .tile-chevron { transform: translateX(3px); }
+}
 
 /* Hero tile: the brand gradient with white text and a glossy top light. */
 .tile-btn.tile-pop {
@@ -1074,7 +1087,6 @@ body {
 .light .bg-indigo-900\/40 { background-color: rgba(233,227,255,0.6) !important; }
 .light .bg-indigo-900\/90 { background-color: rgba(233,227,255,0.92) !important; }
 .light .bg-indigo-600\/30 { background-color: rgba(106,69,245,0.15) !important; }
-.light .hover\:bg-indigo-900\/90:hover { background-color: rgba(233,227,255,0.92) !important; }
 .light .active\:bg-indigo-900:active { background-color: #e9e3ff !important; }
 
 /* Black overlays → gray overlays in light mode */

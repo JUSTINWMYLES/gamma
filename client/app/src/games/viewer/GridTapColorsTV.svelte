@@ -1188,8 +1188,10 @@
     transition: opacity 160ms ease, transform 120ms ease;
   }
   .tv-sound::after { content: ""; position: absolute; inset: -5px; }
-  .tv-sound:hover,
   .tv-sound:focus-visible { opacity: 1; }
+  @media (hover: hover) and (pointer: fine) {
+    .tv-sound:hover { opacity: 1; }
+  }
   .tv-sound:focus-visible { outline: none; box-shadow: var(--ring-focus); }
   .tv-sound:active { transform: scale(0.94); }
   .tv-sound[aria-pressed="false"] { opacity: 0.8; }

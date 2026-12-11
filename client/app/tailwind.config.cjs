@@ -21,6 +21,14 @@ const brand = {
 };
 
 module.exports = {
+  // `hover:` utilities only apply on devices with a real hover pointer
+  // (`@media (hover: hover) and (pointer: fine)`). On a phone a tap fires
+  // :hover and it sticks until the next tap elsewhere, which leaves tapped
+  // buttons looking highlighted. Hand-written :hover rules in global.css and
+  // component styles use the same media query; touch feedback is `active:`.
+  future: {
+    hoverOnlyWhenSupported: true,
+  },
   // `relative: true` resolves globs against THIS file, so the config behaves
   // the same whether Vite/PostCSS runs from client/app or the repo root.
   content: {

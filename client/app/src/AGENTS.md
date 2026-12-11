@@ -43,7 +43,7 @@ Session persistence: `App.svelte` saves the session (incl. the Colyseus reconnec
 | `lib/deviceLockdown.ts` | Installed at startup via `main.ts`; blocks pinch-zoom only during gameplay (`setZoomLock`), pull-to-refresh and shake-to-undo; keeps the screen awake |
 | `lib/roomConnector.ts` | Join/host/reconnect wiring, `waitForFirstState`, close-code handling |
 | `lib/joinUrl.ts` | Join link / QR (`?join=CODE`); inside the native app the public URL is derived from the game server, never the WebView's `localhost` origin |
-| `lib/native.ts` | Capacitor shell integration, all no-ops on the web: `isNativeApp`, Android back-button stack (`pushBackHandler`: newest handler first, return `true` to consume), join deep links (`onJoinLink`), `onAppResume`, `hideSplash`, `syncSystemBars`, `setPortraitLock`, `shareInvite`, `getAppVersion`. See `docs/mobile/README.md` |
+| `lib/native.ts` | Capacitor shell integration, all no-ops on the web: `isNativeApp`, Android back-button stack (`pushBackHandler`: newest handler first, return `true` to consume), join deep links (`onJoinLink`), `onAppResume`, `hideSplash`, `syncSystemBars` (status bar + iOS keyboard colour), `setPortraitLock`, `shareInvite`, `getAppVersion`. See `docs/mobile/README.md` |
 | `lib/haptics.ts` | `vibrate(pattern)` for games (full on/off patterns natively) + semantic `tapHaptic` / `successHaptic` / `errorHaptic` / `impactHaptic`. `main.ts` adds a native tap tick to every `.btn`, `.icon-btn`, `.tile-btn`, `[data-haptic]` (opt out with `data-no-haptic`) |
 | `lib/icons.ts` | The custom icon set that replaces interface emoji: one shared sticker palette, each icon drawn as SVG shapes on a 24-unit grid. Render with `components/Icon.svelte` (`mono` for one colour on a coloured button, `onLight` on a surface that stays light) or `components/IconTile.svelte` (pastel tile). `icons.test.ts` checks every slide icon and game mark |
 | `lib/gameMarks.ts` | `gameMark(gameId)`: each game's icon, `mark-<slug>` in `icons.ts` (start-screen ribbon, first instruction slide) |
@@ -79,6 +79,9 @@ for every overlay/confirm), `StatusPanel.svelte`, `ToastHost.svelte` +
 `Confetti.svelte` (one-shot win burst), `GameMarquee.svelte` (start screen).
 TV screens size type/spacing in `vh`/`clamp()` so they fit 1280×720.
 Interactive targets are ≥ 44 px; text meets WCAG AA in both themes.
+Put every hand-written `:hover` rule inside `@media (hover: hover) and (pointer: fine)`
+(Tailwind's `hover:` already is, via `future.hoverOnlyWhenSupported`). A tap on a
+phone triggers :hover and it stays on, so give touch feedback with `:active`.
 Menus, lobby, setup, results and instruction slides use `Icon` / `IconTile`
 from `lib/icons.ts`, not emoji; add a new icon there rather than an emoji.
 Each slide's `icon` in `*.instructions.json` is an icon name (unknown values

@@ -916,7 +916,9 @@
     color: var(--text-primary);
     transition: border-color 150ms ease, background-color 150ms ease, transform 120ms ease, box-shadow 150ms ease;
   }
-  .setup-option:hover { border-color: var(--accent); }
+  @media (hover: hover) and (pointer: fine) {
+    .setup-option:hover { border-color: var(--accent); }
+  }
   .setup-option:focus-visible { outline: none; box-shadow: var(--ring-focus); }
   .setup-option:active,
   .setup-option.is-pending {

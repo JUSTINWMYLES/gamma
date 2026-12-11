@@ -186,9 +186,11 @@
     backdrop-filter: blur(8px);
   }
 
-  .back-btn:hover {
-    background: rgba(0, 0, 0, 0.8);
-    color: white;
+  @media (hover: hover) and (pointer: fine) {
+    .back-btn:hover {
+      background: rgba(0, 0, 0, 0.8);
+      color: white;
+    }
   }
 
   .detail-art {
@@ -386,9 +388,11 @@
     color: rgba(0, 0, 0, 0.6);
   }
 
-  :global(.light) .back-btn:hover {
-    background: white;
-    color: black;
+  @media (hover: hover) and (pointer: fine) {
+    :global(.light) .back-btn:hover {
+      background: white;
+      color: black;
+    }
   }
 
   :global(.light) .detail-meta {

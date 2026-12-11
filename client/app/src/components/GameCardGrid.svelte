@@ -142,7 +142,7 @@
   }
   .card-main:focus-visible { outline: none; box-shadow: inset 0 0 0 3px var(--accent); border-radius: inherit; }
 
-  @media (hover: hover) {
+  @media (hover: hover) and (pointer: fine) {
     .card:not(.unavailable):hover {
       transform: translateY(-4px);
       box-shadow: 0 14px 30px -12px var(--glow);
@@ -213,7 +213,9 @@
     z-index: -1;
     transition: background 0.15s;
   }
-  .card-info-btn:hover::before { background: rgba(0, 0, 0, 0.72); }
+  @media (hover: hover) and (pointer: fine) {
+    .card-info-btn:hover::before { background: rgba(0, 0, 0, 0.72); }
+  }
   .card-info-btn:focus-visible { outline: none; }
   .card-info-btn:focus-visible::before { box-shadow: 0 0 0 3px var(--accent); }
 

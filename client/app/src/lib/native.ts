@@ -9,13 +9,15 @@
  *                            app's own navigation); unhandled → minimise.
  *   • Deep links           — gammaparty://join/ABCD and https://…/?join=ABCD.
  *   • App resume           — native `resume` / web `visibilitychange`.
- *   • System bars          — status-bar icon colour follows the app theme.
+ *   • System bars          — status-bar icon colour (and the iOS keyboard)
+ *                            follows the app theme.
  *   • Splash screen        — hidden as soon as the app has rendered.
  *   • Orientation          — players are kept in portrait (tilt games!).
  *   • Share                — native share sheet / Web Share / clipboard.
  */
 import { Capacitor, SystemBars, SystemBarsStyle } from "@capacitor/core";
 import { App } from "@capacitor/app";
+import { Keyboard, KeyboardStyle } from "@capacitor/keyboard";
 import { SplashScreen } from "@capacitor/splash-screen";
 import { Share } from "@capacitor/share";
 import { ScreenOrientation } from "@capacitor/screen-orientation";
@@ -149,10 +151,18 @@ export function hideSplash(): void {
   void SplashScreen.hide({ fadeOutDuration: 250 }).catch(() => {});
 }
 
-/** Status-bar / navigation-bar icons: light on the dark theme, dark on light. */
+/**
+ * Status-bar / navigation-bar icons: light on the dark theme, dark on light.
+ * On iOS the keyboard follows the app theme too; left alone it follows the
+ * device setting, so a phone in light mode shows a white keyboard over the
+ * dark app.
+ */
 export function syncSystemBars(dark: boolean): void {
   if (!isNativeApp) return;
   void SystemBars.setStyle({ style: dark ? SystemBarsStyle.Dark : SystemBarsStyle.Light }).catch(() => {});
+  if (nativePlatform === "ios") {
+    void Keyboard.setStyle({ style: dark ? KeyboardStyle.Dark : KeyboardStyle.Light }).catch(() => {});
+  }
 }
 
 let portraitLocked: boolean | null = null;

@@ -1004,7 +1004,9 @@
     animation: pop-in 360ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
     transition: transform 120ms ease, box-shadow 120ms ease, border-color 160ms ease;
   }
-  .tr-suggestion:hover:not(:disabled) { border-color: var(--game-accent); }
+  @media (hover: hover) and (pointer: fine) {
+    .tr-suggestion:hover:not(:disabled) { border-color: var(--game-accent); }
+  }
   .tr-suggestion:active:not(:disabled) { transform: translateY(3px); box-shadow: 0 0 0 var(--border-default); }
   .tr-suggestion:disabled { opacity: 0.5; }
 

@@ -1,4 +1,5 @@
 import type { CapacitorConfig } from "@capacitor/cli";
+import { KeyboardResize } from "@capacitor/keyboard";
 
 /**
  * Capacitor config (mobile-app-design §5.1).
@@ -65,6 +66,22 @@ const config: CapacitorConfig = {
       // follows its own light/dark toggle (lib/native.ts → syncSystemBars).
       style: "DARK",
       insetsHandling: "css",
+    },
+    Keyboard: {
+      // iOS. Without the plugin, WKWebView keeps its full height and scrolls
+      // the whole page up under the status bar to reveal the focused field.
+      // "native" shrinks the web view to the space above the keyboard
+      // instead, so full-height screens re-lay out and their bottom controls
+      // sit just above it. The plugin also hides the web-style
+      // ‹ › Done bar above the keyboard by default.
+      // Android needs no setting: SystemBars (insetsHandling "css") already
+      // pads the web view by the keyboard height, and the plugin's
+      // resizeOnFullScreen workaround is skipped when SystemBars is present.
+      resize: KeyboardResize.Native,
+      // iOS: while the keyboard slides in and out, paint the strip behind it
+      // with the page's background (follows the in-app light/dark toggle)
+      // instead of white.
+      autoBackdropColor: "dom",
     },
   },
 };

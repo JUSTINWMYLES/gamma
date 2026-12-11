@@ -24,6 +24,7 @@ All of it lives in `client/app/src/lib/native.ts` and is a no-op on the web.
 | Screen stays awake | `@capacitor-community/keep-awake` while the app is in use (`lib/deviceLockdown.ts`). |
 | Splash screen | Brand-dark launch screen with the app icon; hidden as soon as the app renders. |
 | Edge-to-edge | Content draws under the status and navigation bars and pads with `env(safe-area-inset-*)`. The bar icons follow the in-app light/dark toggle. |
+| Keyboard | `@capacitor/keyboard`. On iOS the web view shrinks to the space above the keyboard instead of the page scrolling up under the status bar, the web-style ‹ › Done bar is hidden, and the keyboard and the strip behind it follow the in-app light/dark toggle (`mobile/capacitor.config.ts`, `syncSystemBars`). Android resizes through SystemBars already. |
 | Back button (Android) | Closes the top sheet, then steps back through the screens. In a room it asks before leaving. On the start screen it minimizes the app. |
 | Join links | `gammaparty://join/ABCD`, `https://gammagames.xyz/?join=ABCD` (see [Deep links](#deep-links)). They open the Join screen with the code filled in. |
 | Invite friends | The **Invite** button in the lobby opens the system share sheet with the join link. |

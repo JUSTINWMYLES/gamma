@@ -1708,7 +1708,9 @@
     background-color: var(--game-accent);
     border-color: var(--game-accent);
   }
-  .nb-preview-on:hover { color: #fff; background-color: var(--game-accent-strong); }
+  @media (hover: hover) and (pointer: fine) {
+    .nb-preview-on:hover { color: #fff; background-color: var(--game-accent-strong); }
+  }
   .nb-preview-ready::after {
     content: "";
     position: absolute;

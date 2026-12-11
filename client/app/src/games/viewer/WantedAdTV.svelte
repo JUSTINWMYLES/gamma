@@ -653,9 +653,13 @@
     opacity: 0.55;
     transition: opacity 160ms ease;
   }
-  .tv-sound:hover,
   .tv-sound:focus-visible {
     opacity: 1;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .tv-sound:hover {
+      opacity: 1;
+    }
   }
   .tv-sound[aria-pressed="false"] {
     opacity: 0.8;
