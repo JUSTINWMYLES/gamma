@@ -2,9 +2,10 @@
 /**
  * scripts/uptime-check.mjs
  *
- * Outside-in check of a deployed Gamma, run on a schedule by
- * .github/workflows/uptime.yml (docs/launch-runbook.md, "Uptime alerts").
- * It goes through the public address exactly as a player does (Cloudflare,
+ * Outside-in check of a deployed Gamma, run by hand after a deploy or when
+ * something looks wrong (docs/launch-runbook.md, "Uptime alerts"; the alerts
+ * themselves come from an external monitor). It goes through the public
+ * address exactly as a player does (Cloudflare,
  * the tunnel or gateway, the Services, matchmaking and the WebSocket):
  *
  *   U1  the game server answers GET /ws/health with {"status":"ok"}

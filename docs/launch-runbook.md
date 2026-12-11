@@ -95,26 +95,20 @@ time to ride out a slow provider) and recordings travel through the bucket.
 
 ## 4. Uptime alerts
 
-Two independent checks, both free:
+Use an external monitor, outside both the cluster and this repository, so it
+still alerts when the cluster is down:
 
 1. **DigitalOcean Uptime** (one check is free each month; alerts by email or
    Slack). Control panel → Monitoring → Uptime → Create check: type HTTPS,
    URL `https://<your host>/ws/health`, all regions. Add a "Down" alert to your
-   email. This answers within a minute or two of an outage.
-2. **The repository's uptime workflow** (`.github/workflows/uptime.yml`). It
-   goes further than the health URL: every 10 minutes it loads the web app and
-   creates a room over the WebSocket, as a player would. To turn it on, add a
-   repository variable (Settings → Secrets and variables → Actions →
-   Variables) `GAMMA_PUBLIC_URL` = `https://<your host>`. When the site is down
-   it opens an issue labelled `uptime` (GitHub emails you), and closes it when
-   the site is back. GitHub runs schedules from the default branch only and
-   sometimes starts them late, which is why it is the second check, not the
-   only one.
+   email. It notices an outage within a minute or two.
+2. Optionally a second check on `https://<your host>/` (the web app), or use
+   UptimeRobot's free plan (5-minute checks, commercial use allowed) as an
+   independent second opinion.
 
-Run either by hand: `node scripts/uptime-check.mjs https://<your host>`.
-
-(UptimeRobot's free plan, 5-minute checks with commercial use allowed, is a
-good alternative to the DigitalOcean check.)
+For a deeper check by hand, after a deploy or when players report trouble:
+`node scripts/uptime-check.mjs https://<your host>`. It loads the web app and
+creates a room over the WebSocket, as a player would, and prints what failed.
 
 ## 5. Privacy policy and store forms
 
