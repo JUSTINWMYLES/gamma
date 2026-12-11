@@ -26,6 +26,15 @@ export class PlayerState extends Schema {
   /** Epoch ms when the current disconnect window started. Zero while connected. */
   @type("number") disconnectedAt: number = 0;
 
+  /**
+   * RES-02: the player dropped for longer than the reconnect grace while a
+   * game was running and has since come back. Their slot (score, icon) is
+   * theirs again, but the round in progress was already settled without them,
+   * so they sit it out and join in from the next round. Cleared by BaseGame
+   * at the start of every round and when the room returns to the lobby.
+   */
+  @type("boolean") sittingOut: boolean = false;
+
   /** True once the player has been eliminated in the current game. */
   @type("boolean") isEliminated: boolean = false;
 

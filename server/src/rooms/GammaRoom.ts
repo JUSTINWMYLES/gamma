@@ -37,7 +37,13 @@ import {
   playerNamesMatch,
 } from "./playerNameUtils";
 import { sanitizeIconDesignForStorage } from "../utils/playerIconDesign";
-import { RECONNECT_GRACE_MS, RECONNECT_GRACE_SECONDS, isOriginAllowed } from "../config";
+import {
+  RECONNECT_GRACE_MS,
+  RECONNECT_GRACE_SECONDS,
+  ROOM_EMPTY_KEEPALIVE_MS,
+  HEARTBEAT_INTERVAL_MS,
+  isOriginAllowed,
+} from "../config";
 import { normalizePlayerNameForComparison } from "./playerNameUtils";
 import {
   CLOSE_CODE_ROOM_MOVED,
@@ -145,6 +151,25 @@ interface PendingReconnect {
   reconnection?: { reject: (reason?: unknown) => unknown };
 }
 
+/**
+ * RES-01: what the room remembers about a player who dropped out after a
+ * game started, so they can come back (see `GammaRoom._parkedPlayers`).
+ */
+interface ParkedPlayer {
+  reclaimKey: string;
+  parkedAt: number;
+  name: string;
+  score: number;
+  isEliminated: boolean;
+  teamName: string;
+  iconEmoji: string;
+  iconText: string;
+  iconBgColor: string;
+  iconDesign: string;
+  micPermission: PlayerState["micPermission"];
+  motionPermission: PlayerState["motionPermission"];
+}
+
 function getDefaultGameMode(gameId: string): string {
   if (gameId === "registry-25-lowball-marketplace") return "classic";
   if (gameId === "registry-26-audio-overlay") return "randomized";
@@ -227,6 +252,11 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     return this.viewScreenSessionIds;
   }
 
+  /** RES-03: dropped players the room still remembers (BaseGame pauses for them). */
+  getParkedPlayerCount(): number {
+    return this._parkedPlayers.size;
+  }
+
   /** OTEL span tracking the entire game session (from start_game to game_over/dispose). */
   private gameSessionSpan: Span | null = null;
 
@@ -257,6 +287,24 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
    * `onDispose` clears them and they cannot fire against a torn-down room.
    */
   private _slotCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  /**
+   * RES-01: players whose reconnect grace ran out after a game started. Their
+   * slot leaves `state.players` exactly as before (the game is told through
+   * `onPlayerDropped` and never sees them again), but name, score, icon and
+   * device key are parked here, keyed by normalised name, so the owner can
+   * come back later by name + device key instead of being turned away with
+   * "Game already in progress". Server-only, never replicated.
+   */
+  private _parkedPlayers = new Map<string, ParkedPlayer>();
+
+  /**
+   * RES-03: set while a running game's room has no clients at all; keeps the
+   * room from auto-disposing for ROOM_EMPTY_KEEPALIVE_MS.
+   */
+  private _emptyRoomHold: { clear(): void } | null = null;
+  /** INF-10: a moved-in room keeps itself open while its players come back. */
+  private _handoffRestoreHold = false;
 
   // ── OTEL metrics ──────────────────────────────────────────────────────────
   private static roomsCreated = meter.createCounter("gamma.rooms.created", {
@@ -316,6 +364,11 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     this.setMetadata({ roomCode: this.state.roomCode });
 
     this._registerMessages();
+    // RES-04: a tiny periodic message lets phones and TVs notice a connection
+    // that died without a close event (their watchdog reconnects).
+    this.clock.setInterval(() => {
+      if (this.clients.length > 0 && !this._movedTo) this.broadcast("hb");
+    }, HEARTBEAT_INTERVAL_MS);
     if (snapshot) this._restoreSnapshot(snapshot);
     trackRoom(this);
 
@@ -385,6 +438,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
 
   onJoin(client: Client, rawOptions: JoinOptions): void {
     const options: JoinOptions = isPlainObject(rawOptions) ? rawOptions : {};
+    this._releaseEmptyRoomHold();
     if (VIEW_SCREEN_ROLES.has(options.role ?? "")) {
       this._onViewScreenJoin(client);
       return;
@@ -453,13 +507,25 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     const existing = this._findPlayerByName(incomingName);
     if (existing) {
       if (!this._mayReclaim(existing, reclaimKey)) {
-        throw new ServerError(4002, `The name "${incomingName}" is already taken in this lobby.`);
+        throw new ServerError(4002, this._nameTakenMessage(existing, incomingName));
       }
       return true;
     }
 
-    // Fresh players can only join from the lobby (reclaims are handled above).
-    if (this.state.phase !== "lobby") {
+    // RES-01: a player parked after dropping out of a game comes back.
+    const parked = this._parkedPlayers.get(normalizePlayerNameForComparison(incomingName));
+    if (parked) {
+      if (reclaimKey !== null && reclaimKey === parked.reclaimKey) return true;
+      // Another device wants the name: while a game runs it stays kept for
+      // its owner; between games it is free again (see _onPlayerJoin).
+      if (!this._acceptsFreshPlayers()) {
+        throw new ServerError(4002, this._keptNameMessage(incomingName));
+      }
+    }
+
+    // Fresh players can only join from the lobby or the results screen
+    // (reclaims are handled above).
+    if (!this._acceptsFreshPlayers()) {
       throw new ServerError(
         4004,
         "Game already in progress. Rejoin using your previous name or wait for the next lobby.",
@@ -524,12 +590,14 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
           client,
         };
         this.pendingReconnects.set(client.sessionId, pending);
+        this._maybeHoldEmptyRoom();
         try {
           const reconnection = this.allowReconnection(client, RECONNECT_GRACE_SECONDS);
           pending.reconnection = {
             reject: (reason?: unknown) => (reconnection.reject as (r?: unknown) => void)(reason),
           };
           await reconnection;
+          this._releaseEmptyRoomHold();
           player.isConnected = true;
           player.disconnectedAt = 0;
           this.pendingReconnects.delete(client.sessionId);
@@ -567,6 +635,9 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     this.controlRateMap.delete(client.sessionId);
     this.roundStateRequestAt.delete(client.sessionId);
     this.customizeLastAt.delete(client.sessionId);
+
+    // RES-03: the last phone or TV just left a running game.
+    this._maybeHoldEmptyRoom();
   }
 
   onDispose(): void {
@@ -655,7 +726,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     const slot = this._findPlayerByName(incomingName);
     if (slot) {
       if (!this._mayReclaim(slot, reclaimKey)) {
-        throw new ServerError(4002, `The name "${incomingName}" is already taken in this lobby.`);
+        throw new ServerError(4002, this._nameTakenMessage(slot, incomingName));
       }
       const oldId = slot.id;
       // Cancel the old session's Colyseus reconnection for real (SRV-12).
@@ -686,9 +757,25 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
       return;
     }
 
+    // ── Back after dropping out of a game (RES-01) ─────────────────────────
+    const parkedKey = normalizePlayerNameForComparison(incomingName);
+    const parked = this._parkedPlayers.get(parkedKey);
+    if (parked) {
+      if (reclaimKey !== null && reclaimKey === parked.reclaimKey) {
+        this._parkedPlayers.delete(parkedKey);
+        this._restoreParkedPlayer(client, parked);
+        return;
+      }
+      if (!this._acceptsFreshPlayers()) {
+        throw new ServerError(4002, this._keptNameMessage(incomingName));
+      }
+      // Between games the name is free for anyone again.
+      this._parkedPlayers.delete(parkedKey);
+    }
+
     // ── Fresh join ───────────────────────────────────────────────────────────
-    // Block fresh player joins after the room leaves lobby.
-    if (this.state.phase !== "lobby") {
+    // Block fresh player joins while a game is being played.
+    if (!this._acceptsFreshPlayers()) {
       throw new ServerError(
         4004,
         "Game already in progress. Rejoin using your previous name or wait for the next lobby.",
@@ -805,6 +892,52 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
   }
 
   /**
+   * Brand-new players may join in the lobby and on the results screen (no
+   * game logic runs there; they are in from the next game). Everywhere else
+   * a game is being played and only reclaims are accepted.
+   */
+  private _acceptsFreshPlayers(): boolean {
+    return this.state.phase === "lobby" || this.state.phase === "game_over";
+  }
+
+  /** RES-06: say *why* a name is unavailable when its slot is held for a dropped player. */
+  private _nameTakenMessage(slot: PlayerState, name: string): string {
+    if (!slot.isConnected) return this._keptNameMessage(name);
+    return `The name "${name}" is already taken in this lobby.`;
+  }
+
+  private _keptNameMessage(name: string): string {
+    return `The name "${name}" is already taken: it's being kept for a player who lost connection. ` +
+      "Rejoin from that phone, or pick a different name.";
+  }
+
+  /**
+   * RES-03: when the last client of a running game leaves, keep the room
+   * from auto-disposing for ROOM_EMPTY_KEEPALIVE_MS so people can come back
+   * (their slots are kept, RES-01). Idempotent; released by any join.
+   */
+  private _maybeHoldEmptyRoom(): void {
+    if (this._emptyRoomHold || this._movedTo) return;
+    if (!this.clients || this.clients.length > 0) return;
+    if (this.state.phase === "lobby") return;
+    if (this.state.players.size === 0 && this._parkedPlayers.size === 0) return;
+    this.autoDispose = false;
+    this._emptyRoomHold = this.clock.setTimeout(() => {
+      this._emptyRoomHold = null;
+      console.log(`[GammaRoom] empty for ${ROOM_EMPTY_KEEPALIVE_MS / 1000}s — letting it close (code=${this.state.roomCode})`);
+      if (!this._handoffRestoreHold) this.autoDispose = true;
+    }, ROOM_EMPTY_KEEPALIVE_MS);
+    console.log(`[GammaRoom] everyone dropped mid-game — holding room open (code=${this.state.roomCode})`);
+  }
+
+  private _releaseEmptyRoomHold(): void {
+    if (!this._emptyRoomHold) return;
+    this._emptyRoomHold.clear();
+    this._emptyRoomHold = null;
+    if (!this._handoffRestoreHold) this.autoDispose = true;
+  }
+
+  /**
    * Schedule removal of a disconnected player's slot if they don't
    * reconnect within the grace window. This keeps state.players accurate
    * and prevents stale entries from accumulating. The timer is tracked so
@@ -873,7 +1006,95 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     // Double-check: still past grace?
     if (player.disconnectedAt > 0 && Date.now() - player.disconnectedAt < RECONNECT_GRACE_MS) return;
 
+    // RES-01: once a game has started, park what the player needs to come
+    // back (by name + device key); either way the slot goes exactly as before.
+    if (this.state.phase !== "lobby") this._parkPlayerSlot(player);
     this._removePlayerSlot(sessionId);
+  }
+
+  /**
+   * RES-01: remember a dropped player's name, score, icon and device key so
+   * they can come back by name + device key at any later point (they used
+   * to be turned away with "Game already in progress" and lose their score).
+   * Only slots with a device key are parked: a keyless (legacy) slot could
+   * otherwise be taken over by anyone typing the name. Records expire after
+   * PARKED_PLAYER_TTL_MS and the oldest go first past MAX_PARKED_PLAYERS.
+   */
+  private _parkPlayerSlot(player: PlayerState): void {
+    const reclaimKey = this._reclaimKeys.get(player.id);
+    if (!reclaimKey) return;
+    const now = Date.now();
+    for (const [name, rec] of this._parkedPlayers) {
+      if (now - rec.parkedAt > GammaRoom.PARKED_PLAYER_TTL_MS) this._parkedPlayers.delete(name);
+    }
+    const key = normalizePlayerNameForComparison(player.name);
+    this._parkedPlayers.delete(key); // re-insert so iteration order = age
+    this._parkedPlayers.set(key, {
+      reclaimKey,
+      parkedAt: now,
+      name: player.name,
+      score: player.score,
+      isEliminated: player.isEliminated,
+      teamName: player.teamName,
+      iconEmoji: player.iconEmoji,
+      iconText: player.iconText,
+      iconBgColor: player.iconBgColor,
+      iconDesign: player.iconDesign,
+      micPermission: player.micPermission,
+      motionPermission: player.motionPermission,
+    });
+    while (this._parkedPlayers.size > GammaRoom.MAX_PARKED_PLAYERS) {
+      const oldest = this._parkedPlayers.keys().next().value;
+      if (oldest === undefined) break;
+      this._parkedPlayers.delete(oldest);
+    }
+    console.log(`[GammaRoom] player parked — name=${player.name} phase=${this.state.phase}`);
+  }
+
+  /**
+   * RES-01 / RES-02: bring a parked player back under their new session.
+   * The game forgot them when they dropped (`onPlayerDropped`), so to the
+   * game this is a new player; while a game is running they sit out until
+   * its next round starts (BaseGame clears `sittingOut`) and the room ignores
+   * their game input until then. Score, icon and permissions come back.
+   */
+  private _restoreParkedPlayer(client: Client, parked: ParkedPlayer): void {
+    const inGame = this.state.phase !== "lobby" && this.state.phase !== "game_over";
+    const player = new PlayerState();
+    player.id = client.sessionId;
+    player.name = parked.name;
+    player.score = parked.score;
+    player.isEliminated = this.state.phase === "lobby" ? false : parked.isEliminated;
+    player.teamName = this.state.phase === "lobby" ? "" : parked.teamName;
+    player.iconEmoji = parked.iconEmoji;
+    player.iconText = parked.iconText;
+    player.iconBgColor = parked.iconBgColor;
+    player.iconDesign = parked.iconDesign;
+    player.micPermission = parked.micPermission;
+    player.motionPermission = parked.motionPermission;
+    player.isConnected = true;
+    player.disconnectedAt = 0;
+    player.sittingOut = inGame;
+    this.state.players.set(client.sessionId, player);
+    this._reclaimKeys.set(client.sessionId, parked.reclaimKey);
+    this._ensureHost(client.sessionId);
+    GammaRoom.playerReconnects.add(1);
+    console.log(
+      `[GammaRoom] parked player came back — id=${client.sessionId} name=${player.name} sittingOut=${inGame}`,
+    );
+  }
+
+  /**
+   * Back in the lobby: nobody sits out any more, players who never came back
+   * are forgotten (anyone may join with their name), and an empty room may
+   * close.
+   */
+  private _onBackToLobby(): void {
+    this._parkedPlayers.clear();
+    for (const p of this.state.players.values()) {
+      if (p.sittingOut) p.sittingOut = false;
+    }
+    if (this.clients && this.clients.length === 0) this._releaseEmptyRoomHold();
   }
 
   /**
@@ -1124,7 +1345,8 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
      * Routed to the active game plugin.
      */
     this.onMessage("game_input", (client: Client, data: unknown) => {
-      if (!this._requirePlayer(client)) return;
+      const sender = this._requirePlayer(client);
+      if (!sender) return;
       if (!this._requirePhase(client, ["game_loading", "instructions", "countdown", "in_round", "round_end", "scoreboard"])) return;
       // SRV-01 / GX-01: every game expects an object payload; anything else
       // (null, numbers, arrays, binary) is dropped before it reaches a plugin.
@@ -1138,6 +1360,10 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
         this.game?.requestRoundStateSync(client);
         return;
       }
+
+      // RES-02: back after dropping out — this round was settled without
+      // them; their input waits for the next round.
+      if (sender.sittingOut) return;
 
       if (this._isRateLimited(client.sessionId)) return;
       if (this.game) this.game.handleInput(client, data);
@@ -1396,6 +1622,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     // Reset all players' isReady so instructions phase waitForAllReady() works
     for (const p of this.state.players.values()) {
       p.isReady = false;
+      p.sittingOut = false;
     }
 
     // ── OTEL: start game session span + counter ────────────────────
@@ -1669,9 +1896,11 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
 
     // Nobody is connected yet: keep the room open while its players come
     // back (auto-dispose would close an empty room within seconds).
+    this._handoffRestoreHold = true;
     this.autoDispose = false;
     this.clock.setTimeout(() => {
-      this.autoDispose = true;
+      this._handoffRestoreHold = false;
+      if (!this._emptyRoomHold) this.autoDispose = true;
     }, RECONNECT_GRACE_MS);
   }
 
@@ -1732,6 +1961,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
 
       // Return to lobby briefly so host can confirm / adjust config
       this.state.phase = "lobby";
+      this._onBackToLobby();
       // SRV-17: apply the next game's defaults and mode validation.
       if (nextGame) {
         this._applyGameSelection(nextGame).catch((err) =>
@@ -1809,6 +2039,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
 
     // Return to lobby phase — setup is preserved so they skip the wizard
     this.state.phase = "lobby";
+    this._onBackToLobby();
 
     console.log(`[GammaRoom] reset to lobby — code=${this.state.roomCode}`);
   }
@@ -1865,6 +2096,10 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
 
   /** SRV-16: minimum interval between honoured `request_round_state` calls. */
   private static readonly ROUND_STATE_MIN_INTERVAL_MS = 1000;
+
+  /** RES-01: how long a dropped player's parked slot can be reclaimed, and how many are kept. */
+  private static readonly PARKED_PLAYER_TTL_MS = 60 * 60 * 1000;
+  private static readonly MAX_PARKED_PLAYERS = 32;
 
   /** SRV-21: displays (TV/projector) per room. */
   private static readonly MAX_VIEW_SCREENS = 4;

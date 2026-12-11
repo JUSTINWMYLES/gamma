@@ -32,7 +32,7 @@ import {
   selectProcessIdToCreateRoom,
   stripPerPodPrefix,
 } from "./drain";
-import { isOriginAllowed, isProduction } from "./config";
+import { isOriginAllowed, isProduction, WS_PING_INTERVAL_MS, WS_PING_MAX_RETRIES } from "./config";
 import { ttsService } from "./tts";
 import { handleTTSAudio } from "./tts/audioRoute";
 import {
@@ -175,12 +175,13 @@ async function main() {
     transport: new WebSocketTransport({
       server: httpServer,
       maxPayload: 4 * 1024 * 1024, // 4 MB – accommodates large game state payloads
-      // §7.4: mobile tolerance. Defaults are pingInterval 3000ms / pingMaxRetries
-      // 2 → a backgrounded iOS app (pongs suspended) is dropped in ~6–9s. Raising
-      // both gives the app time to survive screen-lock / brief backgrounding
-      // without spurious drops; RECONNECT_GRACE_MS (30s) still covers reconnect.
-      pingInterval: 12_000,
-      pingMaxRetries: 4,
+      // §7.4 / RES-05: the defaults (3 s × 2) dropped a phone after a 6–9 s
+      // screen lock; 12 s × 4 kept a phone that had really vanished looking
+      // "connected" for up to a minute, and everyone waited on it. 6 s × 3
+      // notices a dead socket in ~18–24 s. A phone dropped while locked just
+      // reconnects on resume (token, or name + device key).
+      pingInterval: WS_PING_INTERVAL_MS,
+      pingMaxRetries: WS_PING_MAX_RETRIES,
     }),
   };
 

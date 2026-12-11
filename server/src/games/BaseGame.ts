@@ -32,7 +32,7 @@ import { PlayerState } from "../schema/PlayerState";
 import { BracketState, Heat } from "../schema/BracketState";
 import { resolveHeatFixed, advanceWave, isWaveComplete, type Finisher } from "../utils/bracket";
 import { meter, tracer } from "../telemetry";
-import { RECONNECT_GRACE_MS, ACTIVE_WAIT_TOLERANCE_MS } from "../config";
+import { RECONNECT_GRACE_MS, ACTIVE_WAIT_TOLERANCE_MS, ROOM_EMPTY_KEEPALIVE_MS } from "../config";
 
 // ── OTEL metrics (shared across all game plugin instances) ────────────────────
 /** Games constructed per room, held weakly so it goes away with the room. */
@@ -359,6 +359,14 @@ export abstract class BaseGame {
     const total = this.room.state.gameConfig.roundCount;
     const gameId = this.room.state.selectedGame ?? "unknown";
 
+    // RES-03: if every player has dropped (venue Wi-Fi blip, all phones
+    // locked), hold here instead of playing rounds to an empty room. The room
+    // keeps itself alive meanwhile; anyone coming back resumes the game.
+    await this.waitWhileNobodyConnected();
+    if (this.isCancelled()) return;
+    // RES-02: players who came back after dropping out join in again now.
+    this.clearSittingOut();
+
     this.room.state.currentRound = displayRound;
     this.room.state.isPracticeRound = !shouldScore;
     this.room.state.roundDurationSecs = this.room.state.gameConfig.timeLimitSecs;
@@ -447,6 +455,9 @@ export abstract class BaseGame {
       if (this.isCancelled()) return;
       const round = bracket.rounds[w];
       if (!round) break;
+      // RES-03: don't play heats out to an empty room.
+      await this.waitWhileNobodyConnected();
+      if (this.isCancelled()) return;
 
       const heats = [...round.heats].filter((h): h is Heat => !!h);
       if (heats.length === 0) {
@@ -584,7 +595,7 @@ export abstract class BaseGame {
   }
 
   protected isPlayerActive(player: PlayerState | null | undefined): boolean {
-    if (!player || player.isEliminated) return false;
+    if (!player || player.isEliminated || player.sittingOut) return false;
     if (player.isConnected) return true;
     return player.disconnectedAt > 0 && Date.now() - player.disconnectedAt < RECONNECT_GRACE_MS;
   }
@@ -604,7 +615,7 @@ export abstract class BaseGame {
    * Used by waitForAllReady and similar blocking waits.
    */
   protected isPlayerBlockingWait(player: PlayerState | null | undefined): boolean {
-    if (!player || player.isEliminated) return false;
+    if (!player || player.isEliminated || player.sittingOut) return false;
     if (player.isConnected) return true;
     return player.disconnectedAt > 0 && Date.now() - player.disconnectedAt < ACTIVE_WAIT_TOLERANCE_MS;
   }
@@ -631,6 +642,57 @@ export abstract class BaseGame {
       if (this.isPlayerReconnectEligible(p)) result.push(p);
     }
     return result;
+  }
+
+  /**
+   * RES-02: should a player who comes back after being dropped join in again
+   * at the next round? Games that fix their teams or groups once per game
+   * (in `onLoad`) return false, so the returner watches until the game ends
+   * instead of being "active" without a team.
+   */
+  protected readmitsReturningPlayers(): boolean {
+    return true;
+  }
+
+  /**
+   * RES-02: a player who dropped out for longer than the reconnect grace
+   * (the game ran `onPlayerDropped` for them and GammaRoom parked their
+   * slot) comes back under a new session with `sittingOut = true`:
+   * `isPlayerActive` / `isPlayerBlockingWait` are false for them and
+   * GammaRoom ignores their game input. They join in again when the next
+   * round starts, unless `readmitsReturningPlayers()` says otherwise.
+   */
+  protected clearSittingOut(): void {
+    if (!this.readmitsReturningPlayers()) return;
+    for (const p of this.room.state.players.values()) {
+      if (p.sittingOut) p.sittingOut = false;
+    }
+  }
+
+  /**
+   * RES-03: resolve once at least one player is connected (immediately in
+   * the normal case). Used between rounds so a game whose every player has
+   * dropped waits for them rather than playing on to an empty room. Bounded
+   * by the room's empty keep-alive; teardown cancels it.
+   */
+  protected async waitWhileNobodyConnected(maxMs: number = ROOM_EMPTY_KEEPALIVE_MS): Promise<void> {
+    const deadline = Date.now() + maxMs;
+    while (!this.isCancelled() && Date.now() < deadline && this._nobodyConnected()) {
+      await this.delay(500);
+    }
+  }
+
+  private _nobodyConnected(): boolean {
+    let any = false;
+    for (const p of this.room.state.players.values()) {
+      any = true;
+      if (p.isConnected) return false;
+    }
+    if (any) return true;
+    // Every slot is gone: "away" only if the room still remembers dropped
+    // players who may come back (RES-01). A bare harness has none.
+    const room = this.room as unknown as { getParkedPlayerCount?: () => number };
+    return (room.getParkedPlayerCount?.() ?? 0) > 0;
   }
 
   protected hasMicPermission(player: PlayerState | null | undefined): boolean {
