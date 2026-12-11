@@ -73,6 +73,8 @@ export interface PlayerState {
   isReady: boolean;
   isConnected: boolean;
   disconnectedAt: number;
+  /** RES-02: back after dropping out mid-game; joins in from the next round. */
+  sittingOut?: boolean;
   isEliminated: boolean;
   bracketSeed: number;
   currentMatchOpponentId: string;

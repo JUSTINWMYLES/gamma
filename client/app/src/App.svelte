@@ -21,6 +21,7 @@
   import {
     saveSession,
     loadSession,
+    loadLastRoomHint,
     clearSession,
     describeError,
     wireRoom,
@@ -93,9 +94,16 @@
   type PlayerView = "landing" | "join" | "host" | "room";
   type ViewerView = "join_code" | "room";
 
-  /** How long to keep trying to get back into a room after a drop. Kept
-   *  under the server's 30 s reconnect grace (RECONNECT_GRACE_SECONDS). */
-  const RECONNECT_WINDOW_MS = 25_000;
+  /** RES-09: how long a phone keeps trying to get back in after a drop.
+   *  Past the server's 30 s reconnect grace the slot is parked, so a return
+   *  by name + device key still works; the first 25 s also try the token.
+   *  A TV keeps trying until it is told the room is gone. */
+  const PLAYER_RECONNECT_WINDOW_MS = 180_000;
+  const VIEWER_RECONNECT_WINDOW_MS = Number.POSITIVE_INFINITY;
+  /** Back online / in the foreground while reconnecting: allow at least this long more. */
+  const RECONNECT_NUDGE_MS = 30_000;
+  /** "Room not found" only ends the reconnect after this many in a row (restart, pod move). */
+  const NOT_FOUND_LIMIT = 2;
   /** Fatal errors return to the start screen after this long (C14). */
   const ERROR_AUTO_RETURN_MS = 6_000;
 
@@ -123,6 +131,14 @@
   /** "moved": following a room to another server rather than recovering a drop. */
   let reconnectReason: "dropped" | "moved" = "dropped";
   let reconnectAttempt = 0;
+  /** RES-09: the device is offline; the reconnect waits for the network. */
+  let reconnectOffline = false;
+  /** RES-09: reconnecting gave up for now — "Try again" / "Leave", session kept. */
+  let reconnectFailed = "";
+  let reconnectDeadline = 0;
+  let reconnectWake: (() => void) | null = null;
+  /** Why the last reconnect stopped for good (room gone, name taken…), if it did. */
+  let reconnectFatal: unknown = null;
   let reconnectionToken = "";
   let viewerRoomCode = "";
   let errorReturnTimer: ReturnType<typeof setTimeout> | undefined;
@@ -244,7 +260,9 @@
       first = await waitForFirstState(r);
     } catch (e) {
       cleanup();
-      void r.leave(true);
+      // RES-07: not consented — mid-game a consented leave deletes the slot
+      // and the next attempt is refused ("Game already in progress").
+      void r.leave(false);
       throw e;
     }
     if (signal.aborted) {
@@ -259,6 +277,7 @@
     myId = r.sessionId;
     reconnectionToken = r.reconnectionToken ?? "";
     error = "";
+    reconnectFailed = "";
     handleRoomState(first, first.phase);
     return true;
   }
@@ -457,6 +476,7 @@
   }
 
   function resetToRoleSelect() {
+    reconnectFailed = "";
     cleanupConnectedRoom();
     role = "none";
     playerView = "landing";
@@ -494,11 +514,7 @@
       // The server is shutting down and has already moved the room to another
       // server under the same code: drop the old connection and rejoin there.
       void previous?.leave(true);
-      const recovered = await runReconnectLoop("moved");
-      if (recovered && message) showToast(message, "info", 7000);
-      if (!recovered && !leavingVoluntarily && !error) {
-        showFatalError("The game server restarted and we couldn't get you back into the room.");
-      }
+      await recoverConnection("moved", message);
       return;
     }
 
@@ -512,16 +528,78 @@
       return;
     }
 
+    await recoverConnection("dropped", message);
+  }
+
+  /**
+   * Run the reconnect loop and settle the outcome: back in, a definite end
+   * (room gone, kicked, name taken) on the error panel, or "Couldn't get back
+   * in" with Try again / Leave — keeping the session and room code (RES-09).
+   */
+  async function recoverConnection(reason: "dropped" | "moved", message = "") {
+    reconnectFailed = "";
+    if (reason === "moved") {
+      const recovered = await runReconnectLoop("moved");
+      if (recovered && message) showToast(message, "info", 7000);
+      if (!recovered && !leavingVoluntarily && !error) {
+        if (reconnectFatal) showFatalError("The game server restarted and we couldn't get you back into the room.");
+        else reconnectFailed = "The game server restarted and we couldn't get you back into the room yet.";
+      }
+      return;
+    }
     const recovered = await runReconnectLoop();
     if (!recovered && !leavingVoluntarily && !error) {
-      showFatalError(`${message} We couldn't get you back into the room.`);
+      if (reconnectFatal) showFatalError(describeReconnectEnd(reconnectFatal));
+      else reconnectFailed = message ? `${message} We couldn't get you back in yet.` : "We couldn't get you back in yet.";
     }
+  }
+
+  function describeReconnectEnd(e: unknown): string {
+    if (isRoomNotFound(e)) return "This room has closed. The game may have ended, or the server restarted.";
+    return describeError(e);
+  }
+
+  function isRoomNotFound(e: unknown): boolean {
+    return /not found/i.test(describeError(e));
+  }
+
+  function isOffline(): boolean {
+    return typeof navigator !== "undefined" && navigator.onLine === false;
+  }
+
+  /** Wait `ms`, or less if aborted or nudged (back online / foreground). */
+  function waitOrWake(ms: number, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", done);
+        if (reconnectWake === done) reconnectWake = null;
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      signal.addEventListener("abort", done, { once: true });
+      reconnectWake = done;
+    });
+  }
+
+  /** RES-09: the network or the app came back: retry now, with more time. */
+  function nudgeReconnect() {
+    reconnectDeadline = Math.max(reconnectDeadline, Date.now() + RECONNECT_NUDGE_MS);
+    reconnectWake?.();
+  }
+
+  /** "Try again" on the Couldn't-get-back-in panel (also on resume / back online). */
+  function retryReconnect() {
+    if (reconnecting || error) return;
+    void recoverConnection("dropped");
   }
 
   /**
    * Get back into the room: after a drop (token first, then name + device
    * key), or after the room moved to another server ("moved": by code only —
-   * the token belongs to the old server's copy of the room).
+   * the token belongs to the old server's copy of the room). RES-09: waits
+   * for the network while offline, retries at once when nudged, and treats
+   * "room not found" as final only when it repeats.
    */
   async function runReconnectLoop(reason: "dropped" | "moved" = "dropped"): Promise<boolean> {
     const isPlayer = role === "player";
@@ -533,12 +611,20 @@
     const signal = beginConnection();
     const token = reason === "moved" ? "" : reconnectionToken;
     const startedAt = Date.now();
-    const deadline = startedAt + RECONNECT_WINDOW_MS;
+    reconnectDeadline = startedAt + (isPlayer ? PLAYER_RECONNECT_WINDOW_MS : VIEWER_RECONNECT_WINDOW_MS);
     reconnecting = true;
     reconnectReason = reason;
     reconnectAttempt = 0;
+    reconnectFatal = null;
+    let notFoundInARow = 0;
     try {
-      while (!signal.aborted && Date.now() < deadline) {
+      while (!signal.aborted && Date.now() < reconnectDeadline) {
+        if (isOffline()) {
+          reconnectOffline = true;
+          await waitOrWake(5000, signal);
+          continue;
+        }
+        reconnectOffline = false;
         reconnectAttempt += 1;
         try {
           const r = isPlayer
@@ -550,16 +636,27 @@
           if (reason === "dropped") showToast("Reconnected", "success", 2500);
           return true;
         } catch (e) {
-          // A moving room is briefly in neither place; "not found" is only
-          // final once it has had a few seconds to appear.
+          if (signal.aborted) return false;
+          // A moving room is briefly in neither place, and a restarting
+          // server briefly knows no rooms: "not found" is only final once it
+          // repeats (and, for a move, after a few seconds to appear).
           const settling = reason === "moved" && Date.now() - startedAt < 6000;
-          if (signal.aborted || (isFatalJoinError(e) && !settling)) return false;
-          await wait(Math.min((reason === "moved" ? 400 : 1000) * reconnectAttempt, 4000), signal);
+          if (isFatalJoinError(e) && !settling) {
+            notFoundInARow = isRoomNotFound(e) ? notFoundInARow + 1 : NOT_FOUND_LIMIT;
+            if (notFoundInARow >= NOT_FOUND_LIMIT) {
+              reconnectFatal = e;
+              return false;
+            }
+          } else {
+            notFoundInARow = 0;
+          }
+          await waitOrWake(Math.min((reason === "moved" ? 400 : 1000) * reconnectAttempt, 5000), signal);
         }
       }
       return false;
     } finally {
       reconnecting = false;
+      reconnectOffline = false;
     }
   }
 
@@ -595,7 +692,7 @@
   function handleAppBack(): boolean {
     if (showServerSettings) { showServerSettings = false; return true; }
     if (showLeaveConfirm) { showLeaveConfirm = false; return true; }
-    if (serverVersionError || error) { resetToRoleSelect(); return true; }
+    if (serverVersionError || error || reconnectFailed) { resetToRoleSelect(); return true; }
     if (reconnecting) return true; // the panel's own "Give up" button decides
     if (role === "player") {
       if (inRoom) { showLeaveConfirm = true; return true; }
@@ -639,7 +736,12 @@
    * now instead of waiting for the next message to fail.
    */
   function handleAppResume() {
-    if (!room || leavingVoluntarily || reconnecting) return;
+    if (leavingVoluntarily) return;
+    // RES-09: mid-reconnect, retry now instead of finishing a long backoff
+    // (and don't let time spent asleep use up the window).
+    if (reconnecting) { nudgeReconnect(); return; }
+    if (reconnectFailed) { retryReconnect(); return; }
+    if (!room) return;
     if (room.connection && !room.connection.isOpen) {
       void handleRoomLeave("Connection lost.", "dropped");
     }
@@ -655,6 +757,8 @@
     window.addEventListener("pointerdown", handleMusicInteraction);
     window.addEventListener("keydown", handleMusicInteraction);
     window.addEventListener("touchstart", handleMusicInteraction, { passive: true });
+    // RES-09: back online is as good a moment to retry as back in the foreground.
+    window.addEventListener("online", handleAppResume);
 
     refreshSavedPlayerProfile();
 
@@ -675,6 +779,14 @@
       // shows "Connecting…" instead of flashing the manual join form.
       connecting = true;
       void viewerJoinRoom(saved.roomCode);
+    } else if (!saved) {
+      // RES-08: the tab was closed (sessionStorage gone) — offer "Back to CODE".
+      const hint = loadLastRoomHint();
+      if (hint) {
+        cachedPlayerRoomCode = hint.roomCode.toUpperCase();
+        joinRoomCodePrefill = cachedPlayerRoomCode;
+        rememberSavedPlayerProfile(hint.name);
+      }
     }
   });
 
@@ -686,6 +798,7 @@
     window.removeEventListener("pointerdown", handleMusicInteraction);
     window.removeEventListener("keydown", handleMusicInteraction);
     window.removeEventListener("touchstart", handleMusicInteraction);
+    window.removeEventListener("online", handleAppResume);
     clearTimeout(errorReturnTimer);
     music.cleanup();
     leavingVoluntarily = true;
@@ -704,7 +817,7 @@
     : [];
   $: isPlayerHost = role === "player" && !!me && me.id === state?.hostSessionId;
   $: showHostEndToLobby = isPlayerHost && phase !== "lobby";
-  $: inRoom = !!room && !!state && !error && !reconnecting;
+  $: inRoom = !!room && !!state && !error && !reconnecting && !reconnectFailed;
   $: inViewerRoom = role === "viewer" && viewerView === "room" && inRoom;
 
   $: if (viewerTrackOverride !== undefined && !gamesWithViewerMusicOverrides.has(state?.selectedGame ?? "")) {
@@ -916,12 +1029,28 @@
       title={reconnectReason === "moved" ? "Switching servers…" : "Reconnecting…"}
       message={reconnectReason === "moved"
         ? "The game server is restarting — moving your room. One moment."
-        : role === "viewer" ? "Connection lost — reconnecting this display." : "Connection lost — getting your spot back."}
+        : reconnectOffline
+          ? "This device is offline. We'll reconnect as soon as it's back on Wi-Fi or mobile data."
+          : role === "viewer" ? "Connection lost — reconnecting this display." : "Connection lost — getting your spot back."}
       testId="reconnecting-panel"
     >
-      {#if reconnectAttempt > 1}<p class="mt-3 text-xs font-semibold text-app-faint">Attempt {reconnectAttempt}</p>{/if}
+      {#if reconnectAttempt > 1 && !reconnectOffline}<p class="mt-3 text-xs font-semibold text-app-faint">Attempt {reconnectAttempt}</p>{/if}
       <svelte:fragment slot="actions">
         <button type="button" class="btn btn-ghost btn-sm" on:click={resetToRoleSelect}>Give up and leave</button>
+      </svelte:fragment>
+    </StatusPanel>
+
+  <!-- ── Couldn't reconnect yet (RES-09): no auto-return, session kept ── -->
+  {:else if reconnectFailed}
+    <StatusPanel tone="error" title="Couldn't get back in" message={reconnectFailed} testId="reconnect-failed-panel">
+      <p class="mt-2 text-sm text-app-muted">
+        {role === "viewer"
+          ? "Check this display's connection, then try again."
+          : "Your spot and score are kept. Check your Wi-Fi or mobile data, then try again."}
+      </p>
+      <svelte:fragment slot="actions">
+        <button type="button" class="btn btn-primary" on:click={retryReconnect} data-testid="reconnect-retry-btn">Try again</button>
+        <button type="button" class="btn btn-secondary" on:click={resetToRoleSelect}>Leave</button>
       </svelte:fragment>
     </StatusPanel>
 

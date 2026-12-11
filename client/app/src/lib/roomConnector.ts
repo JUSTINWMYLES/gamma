@@ -5,6 +5,7 @@
  * Extracted from App.svelte (M1).
  */
 import type { Room } from "colyseus.js";
+import { createConnectionWatchdog, type WatchdogOptions } from "./connectionWatchdog";
 import { Capacitor } from "@capacitor/core";
 import { Preferences } from "@capacitor/preferences";
 import type { RoomState, ClientRole } from "../../../shared/types";
@@ -22,6 +23,15 @@ import {
 } from "../../../shared/playerIconDesign";
 
 const SESSION_KEY = "gamma-session";
+/**
+ * RES-08: web sessions live in sessionStorage, which dies with the tab. A
+ * player who closed the tab by accident used to land on a blank start
+ * screen with no way back but retyping the code. This hint (no token: the
+ * slot is reclaimed by name + device key) brings back the "Back to CODE"
+ * tile for a while.
+ */
+const LAST_ROOM_KEY = "gamma-last-room";
+const LAST_ROOM_TTL_MS = 3 * 60 * 60 * 1000;
 const PLAYER_NAME_KEY = "gamma-player-name";
 const PLAYER_DRAWING_KEY = "gamma-player-drawing";
 const MAX_PLAYER_NAME_LENGTH = 20;
@@ -87,6 +97,25 @@ export async function saveSession(info: SessionInfo): Promise<void> {
   try {
     sessionStorage.setItem(SESSION_KEY, raw);
   } catch { /* quota exceeded or private browsing — non-critical */ }
+  if (info.role !== "player") return;
+  try {
+    localStorage.setItem(LAST_ROOM_KEY, JSON.stringify({ roomCode: info.roomCode, name: info.name, savedAt: Date.now() }));
+  } catch { /* non-critical */ }
+}
+
+/** RES-08: the room this browser was last playing in, if recent (web only). */
+export function loadLastRoomHint(now = Date.now()): { roomCode: string; name: string } | null {
+  if (Capacitor.isNativePlatform()) return null;
+  try {
+    const raw = localStorage.getItem(LAST_ROOM_KEY);
+    if (!raw) return null;
+    const hint = JSON.parse(raw) as { roomCode?: unknown; name?: unknown; savedAt?: unknown };
+    if (typeof hint.roomCode !== "string" || typeof hint.name !== "string" || typeof hint.savedAt !== "number") return null;
+    if (!hint.roomCode || !hint.name || now - hint.savedAt > LAST_ROOM_TTL_MS) return null;
+    return { roomCode: hint.roomCode, name: hint.name };
+  } catch {
+    return null;
+  }
 }
 
 export async function loadSession(): Promise<SessionInfo | null> {
@@ -110,6 +139,7 @@ export async function clearSession(): Promise<void> {
     return;
   }
   try { sessionStorage.removeItem(SESSION_KEY); } catch { /* non-critical */ }
+  try { localStorage.removeItem(LAST_ROOM_KEY); } catch { /* non-critical */ }
 }
 
 export function saveSavedPlayerName(name: string): void {
@@ -218,8 +248,26 @@ export function wireRoom(
     onServerMessage: (message: string) => void;
     onLeave: (message: string, reason: LeaveReason) => void;
   },
+  watchdogOptions?: WatchdogOptions,
 ): () => void {
+  // RES-04: a socket that died without a close event (Wi-Fi ↔ cellular,
+  // phone slept with the app open) is noticed within ~12 s of silence while
+  // the page is visible, instead of whenever the OS gives up on it.
+  const watchdog = createConnectionWatchdog(() => {
+    console.warn("[gamma] no heartbeat from the game server — treating the connection as lost");
+    r.removeAllListeners();
+    try {
+      // Not consented: the server keeps the slot for the reconnect.
+      void r.leave(false);
+    } catch {
+      /* already closed */
+    }
+    callbacks.onLeave("Lost connection to the game server.", "dropped");
+  }, watchdogOptions);
+  r.onMessage("hb", () => watchdog.heard());
+
   r.onStateChange((s) => {
+    watchdog.heard();
     callbacks.onStateChange(s, s.phase);
   });
 
@@ -246,6 +294,7 @@ export function wireRoom(
   });
 
   r.onLeave((code: number) => {
+    watchdog.stop();
     if (code === CLOSE_CODE_KICKED) {
       callbacks.onLeave("You were removed from the room by the host.", "kicked");
     } else if (code === CLOSE_CODE_SESSION_REPLACED) {
@@ -258,6 +307,7 @@ export function wireRoom(
   });
 
   return () => {
+    watchdog.stop();
     r.removeAllListeners();
   };
 }

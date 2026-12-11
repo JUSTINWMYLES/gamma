@@ -64,7 +64,18 @@
   }
 </script>
 
-{#if hasComponent}
+{#if player?.sittingOut}
+  <!-- RES-02: back after a drop. The server ignores this phone's game input
+       until the next round, so show that instead of controls that do nothing. -->
+  <div class="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center" data-testid="game-sitting-out" aria-live="polite">
+    <PlayerIcon {player} size={56} />
+    <p class="text-lg font-bold text-app-primary">You're back!</p>
+    <p class="text-sm text-app-muted max-w-xs">
+      Your score is safe. You'll jump in when the next round starts — watch the TV until then.
+    </p>
+    <p class="text-xs text-app-faint max-w-xs">Games with fixed teams or a knockout bracket bring you back for the next game.</p>
+  </div>
+{:else if hasComponent}
   {#if ActiveComponent && loadedGameId === selectedGameId}
     <svelte:component this={ActiveComponent} {room} {state} {me} />
   {:else if loadFailed}

@@ -397,20 +397,27 @@ export class JoinAbortedError extends Error {
  * CLI-05 / CLI-04: if the join is abandoned but later succeeds anyway, the
  * late room is left immediately so it can't linger as a ghost player that
  * holds the name.
+ *
+ * RES-07: only a cancelled join leaves "for good" (consented). A join that
+ * merely timed out on a slow network leaves as a drop, so the server keeps
+ * the slot and the next attempt reclaims it by name + device key — a
+ * consented leave mid-game deleted the slot, and the retry was then turned
+ * away with "Game already in progress".
  */
-async function withConnectionTimeout<T extends Colyseus.Room>(
+export async function withConnectionTimeout<T extends Colyseus.Room>(
   operation: Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let settled = false;
+  let timedOut = false;
   let onAbort: (() => void) | undefined;
 
   operation.then(
     (room) => {
       if (settled) {
         try {
-          void room.leave(true);
+          void room.leave(!timedOut);
         } catch {
           /* already closed */
         }
@@ -426,6 +433,7 @@ async function withConnectionTimeout<T extends Colyseus.Room>(
       operation,
       new Promise<T>((_, reject) => {
         timer = setTimeout(() => {
+          timedOut = true;
           reject(new JoinAbortedError("Timed out connecting to the room. Check your connection and try again."));
         }, ROOM_CONNECT_TIMEOUT_MS);
       }),

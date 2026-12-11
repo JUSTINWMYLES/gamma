@@ -8,6 +8,7 @@ import {
   loadSavedPlayerDrawing,
   loadSavedPlayerProfile,
   loadSession,
+  loadLastRoomHint,
   saveSavedPlayerDrawing,
   saveSavedPlayerName,
   saveSession,
@@ -117,6 +118,33 @@ describe("roomConnector drawing sync", () => {
 
     expect(sendPlayerDrawingToRoom(room, "bad-data")).toBe(false);
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("RES-08: last-room hint", () => {
+  beforeEach(() => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    vi.stubGlobal("sessionStorage", createStorageMock());
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("survives the tab's session storage and expires", async () => {
+    await saveSession({ roomCode: "ABCD", name: "Monica", role: "player", reconnectionToken: "x:y" });
+    sessionStorage.clear(); // the tab was closed
+    expect(await loadSession()).toBeNull();
+    expect(loadLastRoomHint()).toEqual({ roomCode: "ABCD", name: "Monica" });
+    expect(localStorage.getItem("gamma-last-room")).not.toContain("x:y");
+    expect(loadLastRoomHint(Date.now() + 4 * 60 * 60 * 1000)).toBeNull();
+  });
+
+  it("is cleared with the session and never set for a TV", async () => {
+    await saveSession({ roomCode: "ABCD", name: "Monica", role: "player" });
+    await clearSession();
+    expect(loadLastRoomHint()).toBeNull();
+    await saveSession({ roomCode: "WXYZ", name: "", role: "viewer" });
+    expect(loadLastRoomHint()).toBeNull();
   });
 });
 
