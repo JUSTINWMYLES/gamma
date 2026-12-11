@@ -10,8 +10,13 @@ here; everything game-specific lives in the game plugins (`../games`).
 - `roomHandoff.ts` — the snapshot a room moves with (format, parsing, keys)
 - `playerNameUtils.ts` — `sanitizePlayerName` (NFKC, invisible-char stripping,
   20 code points) + comparison helpers
-- `../drain.ts` — SIGTERM drain, room placement across processes, per-pod
-  public address
+- `../drain.ts` — SIGTERM drain, room placement across processes (incl. the
+  per-process room cap), per-pod public address
+- `../matchmakeGuards.ts` — checks on every `/matchmake/*` request (minimum
+  app version, per-address room-creation limit); see "Launch guards" below
+- `../clientAddress.ts` — real client address behind trusted proxies, CIDR
+  matcher
+- `../matchmakeRefusals.ts` — refusal codes 4013–4015, messages, OTEL counter
 
 ## GAMMAROOM INTERNALS
 
@@ -54,7 +59,12 @@ pushes `game.requestRoundStateSync(tv)` at +1.5 s and +4 s.
   `viewScreenSessionIds` (capped).
 - Close / ServerError codes: 4001 origin rejected, 4002 name taken, 4004 game in
   progress, 4006 bad role, 4008 session replaced (opened elsewhere), 4009 room
-  full, 4010 kicked, 4011 too many displays, 4012 room moved to another server.
+  full, 4010 kicked, 4011 too many displays, 4012 room moved to another server,
+  4013 app update required, 4014 too many rooms created from this address,
+  4015 servers busy (every process at its room cap). 4013–4015 come from the
+  launch guards (below); the client treats them as final, never retried.
+- `onAuth` also stores the client's real address in `client.userData.address`
+  (server-only) and refuses a player build below `MIN_CLIENT_VERSION` (4013).
 
 ### Reconnect flow
 1. Colyseus `allowReconnection` with the client's reconnection token.
@@ -99,6 +109,34 @@ calls `tryHandoff({ force })` on every room each second:
   maps) is not moved. Keep `_snapshot`/`_restoreSnapshot` in step with new
   lobby-level `RoomState`/`PlayerState` fields, and bump
   `ROOM_SNAPSHOT_VERSION` when the format changes incompatibly.
+
+### Launch guards (LAUNCH-01…04)
+All off unless configured; env contract in README / `.env.example`.
+
+| Guard | Env | Enforced at | Refusal |
+|---|---|---|---|
+| Real client address | `CLIENT_IP_HEADER`, `TRUSTED_PROXY_CIDRS` | `clientAddress.ts` `resolveClientAddress`, used by the guards and `onAuth` | — (bad config stops the boot) |
+| Per-address creation limit | `ROOM_CREATE_PER_ADDRESS_LIMIT`, `ROOM_CREATE_WINDOW_SECONDS` | `matchmakeGuards.ts` `guardMatchmakeRequest` (`create`, `joinOrCreate`) | 4014 |
+| Room cap per process | `MAX_ROOMS_PER_PROCESS` | `drain.ts` `pickProcess` / `selectProcessIdToCreateRoom` | 4015 |
+| Minimum app version | `MIN_CLIENT_VERSION` (+ `APP_STORE_URL`, `PLAY_STORE_URL` at `GET /api/client-config`) | `matchmakeGuards.ts` (every method, incl. `reconnect`) and `onAuth` | 4013 |
+
+- Colyseus answers `/matchmake/*` before Express, so the guards wrap
+  `matchMaker.controller.invokeMethod` — the one call that sees the method,
+  the client's options and the HTTP request. Don't move them into Express
+  middleware (never runs) or a static `onAuth` (runs before the create/join
+  decision, and returning data from it skips the instance `onAuth`).
+- Hand-offs call `matchMaker.createRoom()` in-process: never counted, never
+  refused by the cap (a draining pod moves its rooms even when the others
+  are full). Joins and reconnects are never counted or capped.
+- A failed creation gives its count back. Counts live in Redis
+  (`gamma:roomcreate:<address>`, expiring with the window, via
+  `GammaRedisPresence`) with Redis, else in a swept in-memory map. IPv6
+  addresses count per /64.
+- The cap is soft: other pods' room counts are persisted about once a
+  second, so concurrent creation can overshoot by a room or two.
+- No version = compatible (builds from before the check, raw clients); view
+  screens are never version-checked.
+- Refusals are counted on `gamma.matchmake.refused` (`reason` attribute).
 
 ### Host selection
 - First player to join becomes host (`hostSessionId`).

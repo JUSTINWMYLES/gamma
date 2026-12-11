@@ -22,10 +22,11 @@ gamma/
 │   ├── schema/         Colyseus Schema definitions (RoomState, PlayerState, …)
 │   ├── utils/          rng.ts, helpers
 │   ├── tts/            News Broadcast speech: Azure/Google engines, job queue, clips (ADR-010)
+│   ├── matchmakeGuards.ts  launch guards on /matchmake/*: min app version, per-address room limit (+ clientAddress.ts, roomCreationLimit.ts)
 │   └── telemetry.ts    OTEL meter/tracer exports
 ├── client/
 │   ├── app/src/        Svelte SPA — screens/, games/, lib/, stores/
-│   └── shared/         colyseusClient.ts, types.ts, playerIconDesign.ts
+│   └── shared/         colyseusClient.ts, types.ts, version.ts, playerIconDesign.ts
 ├── operator/           Go k8s operator — GammaInstance CRD
 ├── k8s/                CRDs + example GammaInstance manifests
 ├── helm/gamma-operator/ Helm chart for the operator (CRD, RBAC, Deployment)
@@ -41,6 +42,7 @@ gamma/
 - Game plugins live in `server/src/games/registry-NN-slug/index.ts` and are **auto-discovered** — no central registration required.
 - Always use `server/src/utils/rng.ts` seeded RNG — never `Math.random()`.
 - Do not store raw WebSocket client objects across async awaits — use `sessionId` and `room.clients` lookup.
+- A client's address comes from `clientAddress.ts` `resolveClientAddress` (proxy header only from `TRUSTED_PROXY_CIDRS`) — never read `X-Forwarded-For` / `CF-Connecting-IP` directly. Matchmaking refusals use the 4xxx codes in `matchmakeRefusals.ts` (see `server/src/rooms/AGENTS.md`).
 
 ### Client
 - Single Vite build for phone AND TV — do not split into two apps.

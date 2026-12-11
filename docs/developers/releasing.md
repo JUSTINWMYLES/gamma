@@ -60,6 +60,12 @@ Configured in `release-please-config.json` (the current version lives in
 If you add a file that carries the release version, add it to `extra-files`.
 `release.yml` fails a release whose `server/package.json` does not match.
 
+`client/app/package.json` is also the app's own version: Vite bakes it in as
+`__APP_VERSION__` and the app sends it with every join as `clientVersion`.
+To make old store builds update, set the server's `MIN_CLIENT_VERSION` to the
+new release (and `APP_STORE_URL` / `PLAY_STORE_URL`) — only once that build
+is live in both stores, or players are told to update before they can.
+
 ## One-time repository setup
 
 - **Settings → Actions → General → Workflow permissions:** allow GitHub

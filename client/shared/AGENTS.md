@@ -1,7 +1,7 @@
 # CLIENT SHARED
 
 ## OVERVIEW
-Shared code used by `client/app` but living outside the Vite build root. Three files — all critical.
+Shared code used by `client/app` but living outside the Vite build root. All critical.
 
 ## FILES
 
@@ -27,7 +27,14 @@ reconnectRoom(reconnectionToken, signal?): Promise<Room>
 getReclaimKey(): Promise<string>                      // per-device secret sent as `reclaimKey`
 testServerConnection(url, timeoutMs?): Promise<boolean> // GET /health
 peekResolvedServerUrl(): string | null                // sync; null until resolved (native invite links)
+fetchClientConfig(signal?): Promise<ClientConfigInfo | null> // GET /api/client-config (min app version, store links); null on any failure
+withClientVersion(options)                            // adds `clientVersion` (LAUNCH-04)
 ```
+Every create, join (player and display) and reconnect carries `clientVersion`
+(`CLIENT_VERSION` from `version.ts`) so the server can refuse builds below
+`MIN_CLIENT_VERSION` (4013). colyseus.js' `reconnect()` sends only the token,
+so `reconnectRoom` makes the same `reconnect` matchmaking request through a
+small `Client` subclass with the version added.
 Joins are wrapped in `withConnectionTimeout` and accept an `AbortSignal`; a
 join that succeeds after a timeout/cancel is left immediately (no ghost
 players) and the caller gets `JoinAbortedError`. RES-07: after a *cancel* the
@@ -37,6 +44,12 @@ name + device key (a consented leave mid-game used to lock the player out).
 
 ### `types.ts` — shared TypeScript types
 `RoomState`, `PlayerState`, `Phase`, and other types shared between client and server. **Edit here first** when adding new state fields; ensure server Schema stays in sync. `server/tests/client-shared-mirror.types.ts` type-checks that every mirrored field exists on the server Schema (Q9) — a drift fails `tsc -p server/tsconfig.test.json`. Also exports the shared join-role types: `Role` (wire: `"player" | "view_screen"`), `ClientRole` (UI/session: `"player" | "viewer"`), and `toWireRole()` (Q7).
+
+### `version.ts` — app ↔ server version checks
+`MIN_SERVER_VERSION` / `isServerVersionCompatible` (the app refuses a server
+that is too old, §14.7) and the reverse: `CLIENT_VERSION` (this build, from
+the `__APP_VERSION__` define = `client/app/package.json`, which release-please
+keeps equal to the release tag) and `isClientUpdateRequired(min)`.
 
 ### `playerIconDesign.ts` — player icon serialization
 Parsing, sanitization, and serialization of player icon designs. Used by `components/PlayerIcon.svelte` and `components/IconDesignEditor.svelte`.

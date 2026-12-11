@@ -198,6 +198,13 @@ See `.env.example` for full documentation.
 | `TTS_OBJECT_STORE_ENDPOINT` (+ `_USE_SSL`, `_ACCESS_KEY`, `_SECRET_KEY`, `_BUCKET`, `_PREFIX`, `_REGION`) | _(empty)_ | Optional S3-compatible bucket (R2: region `auto`). With one, clips are made as soon as scripts are filed and wait there until they air; without one they are made just in time in memory |
 | `RECONNECT_GRACE_SECONDS` | `30` | How long to hold disconnected player slots |
 | `REDIS_URL` | _(empty)_ | Redis for the multi-pod room directory (ADR-009); not needed for one server |
+| `CLIENT_IP_HEADER` | _(empty)_ | Where the real client address comes from behind proxies: `cf-connecting-ip` (Cloudflare) or `x-forwarded-for` (right-most hop that is not a trusted proxy). Empty = the socket address. Honoured only from a trusted peer |
+| `TRUSTED_PROXY_CIDRS` | private ranges + loopback | Comma list of IPv4/IPv6 CIDRs whose proxy header is believed (and, for `x-forwarded-for`, which hops are skipped). Only read when `CLIENT_IP_HEADER` is set |
+| `ROOM_CREATE_PER_ADDRESS_LIMIT` | `0` (off) | Rooms one client address may create per window; refused with 4014. Joins, reconnects and pod hand-offs never count. Shared across pods through Redis; IPv6 counts per /64. Set `CLIENT_IP_HEADER` with it behind a proxy |
+| `ROOM_CREATE_WINDOW_SECONDS` | `600` | The window for `ROOM_CREATE_PER_ADDRESS_LIMIT` |
+| `MAX_ROOMS_PER_PROCESS` | `0` (no cap) | New rooms skip a server process hosting this many; with every process full they are refused with 4015. Joins, reconnects and hand-offs are never refused |
+| `MIN_CLIENT_VERSION` | _(empty)_ | Oldest app build allowed to create, join or reconnect (semver); older builds are refused with 4013 and shown "Please update Gamma". Clients that send no version and TV/display screens are always let in |
+| `APP_STORE_URL` / `PLAY_STORE_URL` | _(empty)_ | Store pages the update screen opens on iOS / Android (https). Served with the minimum at `GET /api/client-config` |
 | `AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT` | _(empty)_ | Enable SeaweedFS / S3 storage for Audio Overlay recordings; leave unset locally to keep base64 playback |
 | `AUDIO_OVERLAY_OBJECT_STORE_USE_SSL` | `false` | Use HTTPS for Audio Overlay object-store connections |
 | `AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY` | `gamma` | Audio Overlay object-store access key |
@@ -286,6 +293,7 @@ No registration step — the loader finds games automatically by directory name.
 - Anti-cheat: player positions validated server-side on every move input
 - Seeded RNG for all random game outcomes (bracket draws, patrol generation)
 - Reconnect tokens prevent session hijacking
+- Room creation can be limited per client address and per server process; a proxy's client-address header is only believed from `TRUSTED_PROXY_CIDRS`
 
 See `docs/security.md` for the full threat model and mitigation details.
 
