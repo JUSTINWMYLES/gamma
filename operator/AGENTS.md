@@ -1,7 +1,7 @@
 # KUBERNETES OPERATOR
 
 ## OVERVIEW
-Go operator (controller-runtime) managing the `GammaInstance` CRD. Declaratively provisions all infra for a Gamma deployment: game server, client, Redis, the optional in-cluster SeaweedFS object store (Audio Overlay and News Broadcast clip storage), Ingress, and HPA. News Broadcast speech runs in the game server, which calls Azure AI Speech or Google Cloud Text-to-Speech itself; the operator only injects its env.
+Go operator (controller-runtime) managing the `GammaInstance` CRD. Declaratively provisions all infra for a Gamma deployment: game server, client, Redis, the optional in-cluster SeaweedFS object store (Audio Overlay and News Broadcast clip storage), public routing (Cloudflare Tunnel, Gateway API HTTPRoutes, or the deprecated Ingress), and HPA. News Broadcast speech runs in the game server, which calls Azure AI Speech or Google Cloud Text-to-Speech itself; the operator only injects its env.
 
 ## KEY FILES
 | File | Purpose |
@@ -20,7 +20,9 @@ Go operator (controller-runtime) managing the `GammaInstance` CRD. Declaratively
 | `internal/controller/security.go` | Restricted pod/container security contexts (D8) |
 | `internal/controller/resources.go` | Guaranteed-QoS default resources (D9) |
 | `internal/controller/pdb.go` | PodDisruptionBudgets: single-replica stateful workloads (D18), the per-pod server (`maxUnavailable: 1`) |
-| `internal/controller/networking.go` | Ingress (WebSocket-aware nginx) |
+| `internal/controller/networking.go` | Networking modes: dispatch, cleanup on mode switch, `NetworkingReady` status, the deprecated Ingress |
+| `internal/controller/tunnel.go` | Tunnel mode: cloudflared Deployment + PDB, the generated `config.yaml` ConfigMap, topology spread helper |
+| `internal/controller/gateway.go` | Gateway mode: unstructured `gateway.networking.k8s.io/v1` HTTPRoutes, route status → condition, missing-CRD handling |
 | `internal/controller/autoscaling.go` | HPA for server |
 | `cmd/main.go` | Operator entrypoint (manager, label-filtered Secret/RoleBinding cache) |
 | `hack/sync_helm_crd.py` | Derives the Helm CRD copy from the controller-gen output |
@@ -33,18 +35,26 @@ spec:
   region: ""                         # informational only
   server:
     image: ghcr.io/justinwmyles/gamma-server:<tag>   # required
-    replicas: 1                      # 1..100; >1 needs Redis + a public URL (ingress host or client.serverUrl) → per-pod routing, or the gamma.io/colyseus-proxy annotation (CEL)
+    replicas: 1                      # 1..100; >1 needs Redis + a public URL (networking.host, ingress host in ingress mode, or client.serverUrl) → per-pod routing, or the gamma.io/colyseus-proxy annotation (CEL)
     port: 2567
     resources: {}                    # empty → Guaranteed defaults (D9)
     allowedOrigins: []               # joined into ALLOWED_ORIGINS; empty = browsers rejected (fail-closed)
     annotations: {}                  # copied to the Deployment + pod template (INF-02 merge)
     env: []                          # extra container env
     secretEnvVars: []                # [{name, secretName, secretKey}] → env via secretKeyRef
+    maxRoomsPerPod: null             # → MAX_ROOMS_PER_PROCESS (only when set; 0 = no cap)
+    roomCreateLimit:                 # each only when set
+      perAddress: null               # → ROOM_CREATE_PER_ADDRESS_LIMIT (min 0)
+      windowSeconds: null            # → ROOM_CREATE_WINDOW_SECONDS (min 1)
+    clientUpdate:                    # each only when non-empty
+      minVersion: ""                 # → MIN_CLIENT_VERSION (pattern X.Y.Z)
+      appStoreUrl: ""                # → APP_STORE_URL
+      playStoreUrl: ""               # → PLAY_STORE_URL
   client:
     image: ghcr.io/justinwmyles/gamma-client:<tag>   # required
     replicas: 1
     resources: {}
-    serverUrl: ""                    # empty + ingress host → derived ws(s)://<host>/ws
+    serverUrl: ""                    # empty + public host → derived ws(s)://<host>/ws (PublicHost())
   redis:
     enabled: true                    # needed for >1 server pod (room directory, draining flags, hand-off snapshots)
     image: redis:7-alpine
@@ -54,10 +64,22 @@ spec:
       storageClassName: ""
     resources: {}
   networking:
-    ingress:
+    mode: ""                         # tunnel | gateway | ingress | none; empty → ingress if ingress.enabled, tunnel if host/tunnel set, else none (EffectiveMode())
+    host: ""                         # public host (lowercase DNS name); tunnel + gateway need it (CEL)
+    tunnel:                          # tunnel mode (CEL: needs host); locally managed Cloudflare Tunnel
+      tunnelId: ""                   # required, UUID
+      credentialsSecretRef: {name: "", key: credentials.json}   # user Secret, mounted, never read by the operator
+      image: cloudflare/cloudflared:2026.12.0
+      replicas: 2                    # 1..10
+      resources: {}                  # empty → 100m/128Mi Guaranteed
+    gateway:                         # gateway mode (CEL: needs host)
+      parentRef: {name: "", namespace: "", sectionName: ""}   # name required; namespace empty = instance's
+      tls: true                      # only picks wss:// vs ws:// for clients
+      behindCloudflare: false        # true → CLIENT_IP_HEADER=cf-connecting-ip
+    ingress:                         # DEPRECATED (ingress-nginx); enabled only valid in ingress mode (CEL)
       enabled: false
       className: ""
-      host: ""
+      host: ""                       # empty → networking.host
       annotations: {}
       tls:
         enabled: false
@@ -106,16 +128,16 @@ spec:
 ```
 
 ## RECONCILE ORDER
-`Operator RoleBinding → Redis (auth Secret, ConfigMap, StatefulSet, Service, PDB) → Object store, only when Audio Overlay or TTS clip storage uses it and it is not external (auth Secret, PVC, Service, Deployment, NetworkPolicy, PDB) → Server (Deployment or StatefulSet, Service, per-pod Services, PDB) → Client → Ingress → HPA → status`
+`Operator RoleBinding → Redis (auth Secret, ConfigMap, StatefulSet, Service, PDB) → Object store, only when Audio Overlay or TTS clip storage uses it and it is not external (auth Secret, PVC, Service, Deployment, NetworkPolicy, PDB) → Server (Deployment or StatefulSet, Service, per-pod Services, PDB) → Client → Networking (tunnel: cloudflared ConfigMap, Deployment, PDB · gateway: HTTPRoutes · ingress: Ingress; the other modes' objects deleted) → HPA → status`
 
 Disabled features are cleaned up in the same pass (only objects controlled by the instance — INF-15).
 
-Status phases: `Deploying` → `Running` | `Degraded` | `Failed`
+Status phases: `Deploying` → `Running` | `Degraded` | `Failed`. All pods ready but `NetworkingReady=False` (tunnel not connected, route not accepted, no Gateway API) → `Degraded`. `status.networkingMode` records the applied mode (printcolumn `Network`).
 
 ## CRITICAL IMPLEMENTATION DETAILS
 - **RBAC model (M10, INF-01)**: the chart grants a cluster role that is read-mostly (get/list/watch on everything managed) plus `bind` on exactly the `<fullname>-resources` ClusterRole (resourceNames-scoped). Reconcile step 0 creates a RoleBinding `<instance>-operator-rbac` in the instance's namespace binding the operator SA to `-resources` (all write verbs). Without `bind`, Kubernetes escalation prevention rejects that RoleBinding and every reconcile fails Forbidden.
 - **RoleBinding lifecycle (INF-18)**: the RoleBinding is NOT owner-referenced (foreground cascading deletion would remove it before the finalizer runs, leaving the finalizer unable to delete PVCs). The finalizer deletes it as its last step; owner refs from older operator versions are migrated away.
-- **Error semantics (D11)**: permanent spec/validation errors (replicas>1 without per-pod routing or a proxy) go through `setFailedStatus` → Phase=`Failed`, no error returned (no requeue — a spec edit retriggers reconcile). Child-resource reconcile failures go through `transientError` → phase untouched, condition `<Step>Ready` with Reason `ReconcileError`, error returned for rate-limited requeue. INF-11: those error conditions are removed again by the next successful status update, along with conditions only the removed TTS API/worker stack wrote (`TTSReady`, `TTSDependenciesReady`, ...).
+- **Error semantics (D11)**: permanent spec/validation errors (replicas>1 without per-pod routing or a proxy; a networking mode without its host/tunnel/gateway settings, which CEL normally rejects) go through `setFailedStatus` → Phase=`Failed`, no error returned (no requeue — a spec edit retriggers reconcile). Child-resource reconcile failures go through `transientError` → phase untouched, condition `<Step>Ready` with Reason `ReconcileError`, error returned for rate-limited requeue. INF-11: those error conditions are removed again by the next successful status update, along with conditions only the removed TTS API/worker stack wrote (`TTSReady`, `TTSDependenciesReady`, ...).
 - **Status writes (D12)**: never write status on the object held across reconcile steps — use `updateStatusWithRetry` (re-fetch + `RetryOnConflict`).
 - **Finalizer (D13)**: `gamma.io/gammainstance-finalizer` deletes the Redis StatefulSet's VolumeClaimTemplate PVCs (`data-<instance>-redis-*`) on instance deletion (they have no owner reference and are not garbage-collected), then the operator RoleBinding.
 - **Annotations (INF-02)**: never assign `ObjectMeta.Annotations` wholesale. Use `mergeAnnotations` / `podTemplateAnnotations` so annotations written by others (`deployment.kubernetes.io/revision`, `kubectl.kubernetes.io/restartedAt`) survive; keys from `spec.server.annotations` are tracked in `gamma.io/managed-annotations` so removed keys are deleted.
@@ -128,11 +150,15 @@ Status phases: `Deploying` → `Running` | `Degraded` | `Failed`
 - **PodDisruptionBudgets (D18)**: single-replica Redis and SeaweedFS get a PDB with `maxUnavailable: 0` so voluntary disruption (node drain) blocks instead of evicting the only replica ungracefully. The per-pod-routed server gets `maxUnavailable: 1`: one pod drains at a time and hands its rooms to the others. Rolling updates are unaffected (they bypass the eviction API).
 - **Origin allowlist (D19)**: `spec.server.allowedOrigins` is joined with commas into the server container's `ALLOWED_ORIGINS` env; empty/absent leaves it unset so the server rejects every browser origin.
 - **Graceful drain (INF-10, ADR-009)**: the server drains itself on SIGTERM (`GAMMA_DRAIN_MAX_SECONDS`, 540): it stops taking new rooms (a `gamma:draining:<processId>` presence flag; `selectProcessIdToCreateRoom` skips draining processes), moves each room to another server process at its next lobby or results screen (snapshot in presence → new room on another pod → code re-pointed → `room_moved`, close 4012 → clients rejoin by code with their device keys), and exits once it hosts none. At the limit, games still running end early (scores kept) and move. The preStop hook only sleeps 5 s (endpoint removal); `terminationGracePeriodSeconds` is 575 (under the cluster autoscaler's 600 s cap). With no other server pod, rooms finish where they are until the limit.
-- **Server replicas (D15, ADR-009)**: Colyseus rooms live in local memory, so a client must reach the pod hosting its room. 1 replica → a Deployment (`maxSurge: 1`; a rollout's new pod receives the old pod's rooms as they reach the lobby/results). More than 1 replica (or an HPA max > 1) with Redis enabled and a public server URL (`networking.ingress.host` or `client.serverUrl`) → **per-pod routing**: a StatefulSet (Parallel, RollingUpdate, ≥ 2 pods), one Service per pod (`<name>-server-<n>`, `publishNotReadyAddresses` so a draining pod stays reachable), Ingress paths `/ws/p/<n>`, and `POD_NAME` + `GAMMA_PUBLIC_ADDRESS=<host>/ws/p/{ordinal}` so each pod advertises its own path (Colyseus `publicAddress`). Switching modes keeps the old workload until the new one has a ready pod (its pods drain into the new ones); per-pod routes stay until the StatefulSet is gone. Without Redis or a public URL, >1 replica is a CEL/Failed error (HPA bounds are capped at 1) unless the `gamma.io/colyseus-proxy` annotation says you run your own proxy (Deployment, no cap). A custom edge (explicit `client.serverUrl`) must route `<path>/p/<n>` to `<name>-server-<n>` itself.
+- **Server replicas (D15, ADR-009)**: Colyseus rooms live in local memory, so a client must reach the pod hosting its room. 1 replica → a Deployment (`maxSurge: 1`; a rollout's new pod receives the old pod's rooms as they reach the lobby/results). More than 1 replica (or an HPA max > 1) with Redis enabled and a public server URL (`networking.host` in tunnel/gateway mode, the ingress host in ingress mode, or `client.serverUrl`) → **per-pod routing**: a StatefulSet (Parallel, RollingUpdate, ≥ 2 pods), one Service per pod (`<name>-server-<n>`, `publishNotReadyAddresses` so a draining pod stays reachable), per-pod routes `/ws/p/<n>` (cloudflared rule, HTTPRoute or Ingress path), and `POD_NAME` + `GAMMA_PUBLIC_ADDRESS=<host>/ws/p/{ordinal}` so each pod advertises its own path (Colyseus `publicAddress`). Switching modes keeps the old workload until the new one has a ready pod (its pods drain into the new ones); per-pod routes stay until the StatefulSet is gone. Without Redis or a public URL, >1 replica is a CEL/Failed error (HPA bounds are capped at 1) unless the `gamma.io/colyseus-proxy` annotation says you run your own proxy (Deployment, no cap). A custom edge (explicit `client.serverUrl`) must route `<path>/p/<n>` to `<name>-server-<n>` itself.
 - **HPA replicas (INF-06)**: when autoscaling is enabled the operator preserves the live `spec.replicas` the HPA chose instead of writing nil (which the apiserver would default to 1). In per-pod mode the HPA targets the StatefulSet, never below 2, with a per-pod route for every pod up to its max.
-- **Sticky sessions**: Server Service uses `SessionAffinity: ClientIP` (3600s timeout) — a secondary safety net, NOT sufficient for multi-replica Colyseus.
-- **WebSocket ingress**: `/ws` → server port, `/` → client port; in per-pod mode also `/ws/p/<n>` → `<name>-server-<n>`. Nginx annotations for proxy-http-version 1.1 and connection upgrade are auto-added.
-- **Client server URL**: if ingress is enabled, the operator derives and injects `GAMMA_SERVER_URL` into the client container automatically.
+- **Routes (all modes)**: `/ws/p/<n>` → `<name>-server-<n>` (per-pod mode), then `/api/audio-overlay`, `/api/tts`, `/ws` → `<name>-server`, then `/` → `<name>-client:80` (`sharedServerPaths`). Prefixes match whole segments (cloudflared regex `^<prefix>(/|$)`).
+- **Tunnel mode**: cloudflared (`--no-autoupdate`, metrics + `/ready` on 2000, readiness/liveness on `/ready`) reads `config.yaml` from the ConfigMap `<name>-cloudflared` and the credentials file from the user Secret. Every rule carries `hostname: <host>`; the last is `http_status:404`. The pod template's `gamma.io/config-hash` rolls cloudflared when the rules change (replica count). Rolling update `maxUnavailable: 0`, PDB `maxUnavailable: 1`. `NetworkingReady=True` (`TunnelConnected`) when ≥ 1 replica is ready. Dashboard (remotely managed) tunnels and tunnel tokens are not supported.
+- **Gateway mode**: HTTPRoute `<name>` (shared paths + client) and one `<name>-server-<n>` per pod (HTTPRoute max 16 rules); server rules get `timeouts.request: "0s"`. Defaults (parentRef group/kind, backendRef group/kind/weight) are written explicitly so updates don't churn. Built as `unstructured.Unstructured` (no gateway-api module). The operator touches HTTPRoutes ONLY in gateway mode, or when `status.networkingMode` says it was in gateway mode (cleanup) — envtest and most clusters have no such CRD. Missing CRDs (`meta.IsNoMatchError`/NotFound) → `NetworkingReady=False` `GatewayAPINotInstalled`, no error, no crash loop. `Owns(HTTPRoute)` is registered only if the RESTMapper knows the kind at startup.
+- **Public address (`PublicHost()`)**: the single source for `GAMMA_SERVER_URL` (client) and `GAMMA_PUBLIC_ADDRESS` (server pods): tunnel → `wss://<host>/ws`; gateway → `wss`/`ws` per `gateway.tls` (default true); ingress → ingress host (or `networking.host`) with `ingress.tls.enabled`. An explicit `client.serverUrl` wins for the client.
+- **Client address env**: tunnel → `CLIENT_IP_HEADER=cf-connecting-ip`; gateway → `x-forwarded-for` (`cf-connecting-ip` if `behindCloudflare`); both with `TRUSTED_PROXY_CIDRS` = the RFC 1918 ranges + `fc00::/7`. Ingress/none set neither. A user `env`/`secretEnvVars` entry with either name replaces the operator's.
+- **Session affinity**: none needed — matchmaking is pod-agnostic (Redis presence/driver), room WebSockets and speech clips use per-pod paths, Audio Overlay clips are in the object store. The server Service has `sessionAffinity: None` in tunnel/gateway mode (`ClientIP` behind a proxy would pin per proxy pod) and keeps `ClientIP` (3600 s) in ingress/none mode; the deprecated Ingress keeps its cookie/hash annotations.
+- **Topology spread**: server pods and cloudflared use `hostnameSpread`: `kubernetes.io/hostname`, `maxSkew: 1`, `DoNotSchedule`, `nodeTaintsPolicy: Honor` (cordoned/dead nodes don't block), `matchLabelKeys: [pod-template-hash]` for Deployments (not the StatefulSet). No required anti-affinity: 4 pods on 2 nodes must schedule. The old preferred anti-affinity is gone (redundant).
 - **Redis env injection**: when `redis.enabled: true`, the operator sets `REDIS_URL` (from the auth Secret) and `STATE_BACKEND=redis` on the server deployment.
 
 ## HELM CHART (`helm/gamma-operator/`)
@@ -151,19 +177,22 @@ RBAC lives in two places: the `+kubebuilder:rbac` markers in `gammainstance_cont
 | File | Use case |
 |------|---------|
 | `k8s/examples/basic.yaml` | Minimal dev deployment |
-| `k8s/examples/constrained.yaml` | Tight resource limits (explicit Redis `maxMemory`), no ingress/HPA |
-| `k8s/examples/production.yaml` | Two server pods (per-pod routing + room hand-off), ingress + TLS, `allowedOrigins`, persistent Redis, Azure speech + in-cluster clip store |
-| `k8s/examples/external-object-store.yaml` | Google speech, Audio Overlay + TTS clips in a Cloudflare R2 bucket (`objectStore.external`) |
+| `k8s/examples/constrained.yaml` | Tight resource limits (explicit Redis `maxMemory`), `networking.mode: none`, no HPA |
+| `k8s/examples/production.yaml` | DigitalOcean + Cloudflare: tunnel mode, two server pods (per-pod routing + room hand-off), `maxRoomsPerPod`, `roomCreateLimit`, `allowedOrigins`, persistent Redis, Azure speech, clips in R2 |
+| `k8s/examples/gateway.yaml` | Gateway API mode: HTTPRoutes on a user Gateway (Envoy Gateway etc.) |
+| `k8s/examples/external-object-store.yaml` | Google speech, Audio Overlay + TTS clips in a Cloudflare R2 bucket (`objectStore.external`), tunnel mode |
 
 ## TESTING
-- `make test` (or `go test ./...`) — fast suite on the controller-runtime **fake client** (`gammainstance_controller_test.go`, `audit_fixes_test.go`, `tts_test.go`, `helm_rbac_test.go`). No binaries needed. The fake client does NOT enforce RBAC or admission.
-- `make test-envtest` — build tag `envtest`; boots a real kube-apiserver + etcd via `setup-envtest` (Kubernetes 1.32): CRD admission/CEL validation (`envtest_crd_test.go`) and an RBAC-enforced reconcile as the operator ServiceAccount (`envtest_rbac_test.go`).
+- `make test` (or `go test ./...`) — fast suite on the controller-runtime **fake client** (`gammainstance_controller_test.go`, `audit_fixes_test.go`, `tts_test.go`, `helm_rbac_test.go`, `networking_modes_test.go`; missing Gateway API CRDs are simulated with an interceptor). No binaries needed. The fake client does NOT enforce RBAC or admission.
+- `make test-envtest` — build tag `envtest`; boots a real kube-apiserver + etcd via `setup-envtest` (Kubernetes 1.32): CRD admission/CEL validation (`envtest_crd_test.go`) and an RBAC-enforced reconcile as the operator ServiceAccount (`envtest_rbac_test.go`, including tunnel mode, gateway mode without the Gateway API, and with a schemaless stand-in HTTPRoute CRD).
 - `make fmt-check`, `go vet ./...`, `make verify-generated` — all run in CI.
 
 ## ANTI-PATTERNS
 - Never edit `zz_generated.deepcopy.go` or the CRD YAMLs — run `make generate manifests` instead.
 - Never assign annotations/labels maps wholesale on objects other controllers also write (INF-02).
 - Never delete by derived name without checking `metav1.IsControlledBy` (use `getAndDelete`, INF-15).
-- Do not remove `SessionAffinity` from the server Service — WebSocket clients will disconnect on pod changes.
+- Do not put `sessionAffinity: ClientIP` back on the server Service in tunnel/gateway mode — behind a proxy it pins by proxy pod, not player. Room WebSockets rely on per-pod routing, never on affinity.
+- Never read, list or watch HTTPRoutes outside gateway mode (or its cleanup) — clusters without the Gateway API would fail every reconcile.
+- Do not add `sigs.k8s.io/gateway-api` as a dependency — HTTPRoutes are `unstructured.Unstructured`.
 - Do not add game logic to the operator — it only manages infrastructure.
 - Never put an API key or other credential in a plain env value — inject user Secrets with secretKeyRef (`secretKeyEnvVar`).

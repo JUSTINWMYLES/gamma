@@ -15,7 +15,7 @@
 3. [Custom Resource Design — `GammaInstance`](#3-custom-resource-design--gammainstance)
 4. [Operator Implementation (kubebuilder)](#4-operator-implementation-kubebuilder)
 5. [Helm Chart (Operator Bootstrap)](#5-helm-chart-operator-bootstrap)
-6. [WebSocket Sticky Sessions](#6-websocket-sticky-sessions)
+6. [WebSocket Routing (No Sticky Sessions)](#6-websocket-routing-no-sticky-sessions)
 7. [Redis Backend (Room Directory & Presence)](#7-redis-backend-room-directory--presence)
 8. [Autoscaling (Optional)](#8-autoscaling-optional)
 9. [Local Development (`make dev`) Compatibility](#9-local-development-make-dev-compatibility)
@@ -34,7 +34,7 @@
 |---|------|
 | G1 | A single CRD (`GammaInstance`) that drives the full deployment of Gamma (server, clients, Redis, networking). |
 | G2 | A **minimal** Helm chart that installs *only* the operator itself (CRDs, RBAC, Deployment). All game resources are created by the operator. |
-| G3 | WebSocket connections survive pod scheduling — sticky sessions ensure an active game room is not interrupted. |
+| G3 | WebSocket connections survive pod scheduling — each client reaches the pod that hosts its room (per-pod routing), and a stopping pod hands its rooms over instead of ending them. |
 | G4 | Redis is deployed as the game-state backend when running on Kubernetes, managed by the operator. |
 | G5 | Autoscaling is **optional** — when omitted from the CR spec the operator deploys a fixed replica count. |
 | G6 | `make dev` continues to work for local development with in-memory state (no Redis, no Kubernetes). |
@@ -80,12 +80,12 @@
 │  │  ┌───────┴────────┐  ┌──────┴─────────┐  ┌──────┴───────────┐  │ │
 │  │  │ Server Service │  │ Client Service │  │ Redis Service    │  │ │
 │  │  │ (ClusterIP,    │  │ (ClusterIP)    │  │ (ClusterIP,      │  │ │
-│  │  │  sticky sess.) │  │                │  │  headless)       │  │ │
+│  │  │  per-pod Svcs) │  │                │  │  headless)       │  │ │
 │  │  └───────┬────────┘  └──────┬─────────┘  └──────────────────┘  │ │
 │  │          │                  │                                    │ │
 │  │  ┌───────┴──────────────────┴──────────┐                        │ │
-│  │  │ Ingress (optional)                  │                        │ │
-│  │  │ WebSocket-aware, sticky sessions    │                        │ │
+│  │  │ Networking (optional): cloudflared  │                        │ │
+│  │  │ (tunnel), HTTPRoutes or Ingress     │                        │ │
 │  │  └────────────────────────────────────┘                         │ │
 │  │                                                                  │ │
 │  │  ┌────────────────────────────────────┐  (optional)             │ │
@@ -109,7 +109,7 @@ Only three things:
 | Resource | Purpose |
 |----------|---------|
 | `Deployment` (server) | Runs the Gamma Colyseus server pods |
-| `Service` (server) | Exposes the WebSocket server with session affinity |
+| `Service` (server) | Exposes the WebSocket server; with 2+ pods also one Service per pod (`<name>-server-<n>`) |
 | `Deployment` (client) | Runs nginx pods serving the Svelte SPA |
 | `Service` (client) | Exposes the client deployment |
 | `StatefulSet` (Redis) | Runs Redis for the Colyseus room directory/presence, draining flags and room hand-off snapshots |
@@ -117,7 +117,9 @@ Only three things:
 | `PersistentVolumeClaim` (Redis) | Data persistence for Redis |
 | `ConfigMap` (Redis) | Redis configuration |
 | `Deployment` + `Service` + `PVC` (object store, optional) | SeaweedFS S3 store for Audio Overlay and News Broadcast clips. Created only when one of them stores clips and `spec.objectStore.external` is unset. |
-| `Ingress` (optional) | External access with WebSocket sticky sessions |
+| `Deployment` + `ConfigMap` + `PDB` (cloudflared, tunnel mode) | Cloudflare Tunnel connector with operator-generated routing rules |
+| `HTTPRoute` (gateway mode) | Routes on the user's Gateway API Gateway (one per server pod, plus the main route) |
+| `Ingress` (deprecated ingress mode) | External access through ingress-nginx |
 | `HorizontalPodAutoscaler` (optional) | Autoscaling for server pods |
 
 ---
@@ -156,6 +158,12 @@ spec:
         value: "info"
       - name: RECONNECT_GRACE_SECONDS
         value: "30"
+    maxRoomsPerPod: 40                          # → MAX_ROOMS_PER_PROCESS (only when set)
+    roomCreateLimit:                            # → ROOM_CREATE_PER_ADDRESS_LIMIT / _WINDOW_SECONDS
+      perAddress: 10
+      windowSeconds: 600
+    clientUpdate:                               # → MIN_CLIENT_VERSION, APP_STORE_URL, PLAY_STORE_URL
+      minVersion: "1.0.0"
 
   # ── Client Configuration ──────────────────────────────────────────
   client:
@@ -186,14 +194,26 @@ spec:
 
   # ── Networking ────────────────────────────────────────────────────
   networking:
-    ingress:
-      enabled: false                            # Default: false
-      className: nginx                          # Ingress class
-      host: gamma.example.com                   # Required if ingress enabled
-      tls:
-        enabled: false
-        secretName: gamma-tls
-      annotations: {}                           # Extra ingress annotations
+    mode: tunnel                                # tunnel | gateway | ingress | none
+                                                # (unset: ingress if ingress.enabled,
+                                                #  tunnel if host/tunnel set, else none)
+    host: gamma.example.com                     # Public host (tunnel, gateway)
+    tunnel:                                     # Cloudflare Tunnel (locally managed)
+      tunnelId: <TUNNEL-UUID>
+      credentialsSecretRef:
+        name: gamma-tunnel
+        key: credentials.json                   # Default
+      replicas: 2                               # Default: 2, spread across nodes
+    # gateway:                                  # mode: gateway
+    #   parentRef: {name: public, namespace: gateway-system, sectionName: https}
+    #   tls: true                               # Default: true (wss://)
+    #   behindCloudflare: false
+    # ingress:                                  # Deprecated (mode: ingress)
+    #   enabled: true
+    #   className: nginx
+    #   host: gamma.example.com                 # Default: networking.host
+    #   tls: {enabled: true, secretName: gamma-tls}
+    #   annotations: {}
 
   # ── Autoscaling (optional) ────────────────────────────────────────
   autoscaling:
@@ -347,7 +367,11 @@ type RedisStorageSpec struct {
 }
 
 type NetworkingSpec struct {
-    Ingress IngressSpec `json:"ingress,omitempty"`
+    Mode    string       `json:"mode,omitempty"`    // tunnel | gateway | ingress | none
+    Host    string       `json:"host,omitempty"`
+    Tunnel  *TunnelSpec  `json:"tunnel,omitempty"`  // tunnelId, credentialsSecretRef, image, replicas, resources
+    Gateway *GatewaySpec `json:"gateway,omitempty"` // parentRef, tls, behindCloudflare
+    Ingress IngressSpec  `json:"ingress,omitempty"` // deprecated
 }
 
 type IngressSpec struct {
@@ -432,22 +456,23 @@ Reconcile(GammaInstance)
 │   │   ├── Set image, replicas, port, resources
 │   │   ├── Inject REDIS_URL env var (if Redis enabled)
 │   │   ├── Inject user-supplied env vars
-│   │   └── Set pod anti-affinity (prefer spread)
+│   │   └── Spread pods across nodes (topology spread, maxSkew 1)
 │   ├── Create or Update Deployment (using controllerutil.CreateOrUpdate)
-│   └── Ensure Service with sessionAffinity: ClientIP
+│   └── Ensure Service (sessionAffinity None in tunnel/gateway mode)
 │
 ├── 4. Reconcile Client Deployment
 │   ├── Build Deployment spec
 │   │   ├── Set image, replicas, resources
-│   │   └── Inject runtime GAMMA_SERVER_URL or derive it from ingress host
+│   │   └── Inject runtime GAMMA_SERVER_URL or derive it from the public host
 │   ├── Create or Update Deployment
 │   └── Ensure Service (ClusterIP)
 │
-├── 5. Reconcile Ingress (if enabled)
-│   ├── Build Ingress with WebSocket annotations
-│   ├── Configure sticky sessions at ingress level
-│   ├── Route /ws → server Service
-│   └── Route / → client Service
+├── 5. Reconcile networking (effective mode)
+│   ├── tunnel: cloudflared ConfigMap (rules), Deployment, PDB
+│   ├── gateway: HTTPRoutes on the user's Gateway (condition if no Gateway API)
+│   ├── ingress (deprecated): Ingress with WebSocket annotations
+│   ├── Routes: /ws/p/<n> → pod Service, /api/... and /ws → server, / → client
+│   └── Delete the other modes' objects
 │
 ├── 6. Reconcile HPA (if autoscaling enabled)
 │   ├── Create or Update HPA targeting server Deployment
@@ -491,6 +516,8 @@ All child resources use a consistent naming pattern:
 | Redis Service | `{instance.name}-redis` | `my-gamma-redis` |
 | Redis ConfigMap | `{instance.name}-redis-config` | `my-gamma-redis-config` |
 | Redis PVC | `data-{instance.name}-redis-0` | `data-my-gamma-redis-0` |
+| cloudflared Deployment / ConfigMap / PDB | `{instance.name}-cloudflared` | `my-gamma-cloudflared` |
+| HTTPRoutes | `{instance.name}`, `{instance.name}-server-{n}` | `my-gamma`, `my-gamma-server-0` |
 | Ingress | `{instance.name}` | `my-gamma` |
 | HPA | `{instance.name}-server` | `my-gamma-server` |
 
@@ -535,7 +562,8 @@ helm/gamma-operator/
    so `helm install` registers it.
 2. **ServiceAccount**: `gamma-operator` in the release namespace.
 3. **ClusterRole**: Permissions to manage GammaInstance CRs + child resources
-   (Deployments, Services, StatefulSets, PVCs, ConfigMaps, Ingresses, HPAs).
+   (Deployments, Services, StatefulSets, PVCs, ConfigMaps, Ingresses,
+   Gateway API HTTPRoutes, HPAs).
 4. **ClusterRoleBinding**: Binds the ClusterRole to the ServiceAccount.
 5. **Deployment**: Single-replica controller-manager pod.
 
@@ -608,72 +636,44 @@ affinity: {}
 
 ---
 
-## 6. WebSocket Sticky Sessions
+## 6. WebSocket Routing (No Sticky Sessions)
 
-Gamma uses Colyseus over WebSockets. A game session (room) lives in a specific
-server process. If a client's WebSocket connection is routed to a different pod,
-the connection is lost and the player is dropped from the game.
+Gamma uses Colyseus over WebSockets. A game session (room) lives in the memory
+of one server process, so each room's WebSocket must reach that process.
+Session affinity cannot guarantee that with more than one pod, and per-pod
+routing makes it unnecessary.
 
-### Solution: Multi-Layer Session Affinity
+### Per-pod routing
 
-#### Layer 1: Kubernetes Service (always applied)
+With 2+ server pods (Redis enabled and a public host or `client.serverUrl`),
+each pod has its own Service (`<name>-server-<n>`) and public path
+(`/ws/p/<n>`), and advertises `<host>/ws/p/<n>` as its Colyseus
+`publicAddress`. Matchmaking (`/ws/matchmake/...`) can reach any pod: room
+lookup, creation and reconnection go through Redis, and the reply names the
+pod that hosts the room. The client then opens the WebSocket on that pod's
+path. Speech clips are fetched through the same per-pod prefix, and Audio
+Overlay clips come from the shared object store. See
+[deployment-architecture.md](deployment-architecture.md#no-session-affinity-needed).
 
-```yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: my-gamma-server
-spec:
-  type: ClusterIP
-  sessionAffinity: ClientIP
-  sessionAffinityConfig:
-    clientIP:
-      timeoutSeconds: 3600   # 1 hour — covers a full game session
-  ports:
-    - port: 2567
-      targetPort: 2567
-      protocol: TCP
-  selector:
-    app.kubernetes.io/name: gamma
-    app.kubernetes.io/instance: my-gamma
-    app.kubernetes.io/component: server
-```
+### Networking modes
 
-`sessionAffinity: ClientIP` ensures that once a client connects to a pod, all
-subsequent connections from the same IP go to the same pod. The 1-hour timeout
-covers even the longest game sessions.
+| Mode | Routing | Affinity |
+|---|---|---|
+| `tunnel` | cloudflared rules (first match): `^/ws/p/<n>(/\|$)`, then `/api/audio-overlay`, `/api/tts`, `/ws`, then `/` | none; Service `sessionAffinity: None` |
+| `gateway` | HTTPRoutes, `timeouts.request: "0s"` on server rules | none; Service `sessionAffinity: None` |
+| `ingress` (deprecated) | Ingress paths, same order | ingress-nginx cookie + hash annotations and Service `ClientIP` (kept for existing installs) |
+| `none` | — | Service `ClientIP` (kept) |
 
-#### Layer 2: Ingress (when external access is enabled)
+Behind cloudflared or a Gateway, `sessionAffinity: ClientIP` would pin by the
+proxy pod's address, not the player's, sending every player through one proxy
+pod to the same server pod.
 
-The Ingress must also maintain sticky sessions. The operator sets these
-annotations automatically based on the ingress class:
+### Colyseus reconnection (application level)
 
-**nginx ingress controller**:
-```yaml
-annotations:
-  nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
-  nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
-  nginx.ingress.kubernetes.io/upstream-hash-by: "$remote_addr"
-  nginx.ingress.kubernetes.io/affinity: "cookie"
-  nginx.ingress.kubernetes.io/affinity-mode: "persistent"
-  nginx.ingress.kubernetes.io/session-cookie-name: "gamma-sticky"
-  nginx.ingress.kubernetes.io/session-cookie-max-age: "3600"
-  nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
-```
-
-These annotations ensure:
-- WebSocket upgrade requests are properly proxied
-- Timeouts are long enough for game sessions (1 hour)
-- Cookie-based affinity is used for reliable session stickiness (more reliable
-  than IP-based for clients behind NAT)
-
-#### Layer 3: Colyseus Reconnection (application level)
-
-Gamma already implements name-based reconnection in the Colyseus room (see
-`server/src/rooms/GammaRoom.ts`). If a WebSocket disconnects and the client
-reconnects within the grace period (`RECONNECT_GRACE_SECONDS`, default 30s),
-the player is restored to their previous state. This is the last line of
-defense if infrastructure-level stickiness fails.
+Gamma implements name-based reconnection in the Colyseus room (see
+`server/src/rooms/GammaRoom.ts`). If a WebSocket drops (a proxy restart, a
+Cloudflare edge restart, a network change) and the client reconnects within
+`RECONNECT_GRACE_SECONDS`, the player is restored to their previous state.
 
 ### Scale-Down Considerations
 
@@ -687,7 +687,7 @@ ending its games (INF-10, [ADR-009](adr/009-multi-pod-handoff.md)):
 3. The server exits once it hosts no rooms, or after `GAMMA_DRAIN_MAX_SECONDS`
    (540). At that point a game still running ends early (scores kept) and
    its room moves too. `terminationGracePeriodSeconds` is 575.
-4. With per-pod routing (2+ pods), each pod has its own Service and Ingress
+4. With per-pod routing (2+ pods), each pod has its own Service and public
    path, so a draining pod stays reachable for the games it is finishing. A
    PDB (`maxUnavailable: 1`) evicts one pod at a time.
 5. When autoscaling is enabled, the HPA `scaleDown` stabilization window
@@ -871,8 +871,8 @@ The HPA `scaleDown` behavior is conservative:
 - **5-minute stabilization window** prevents rapid scale-down during brief
   traffic dips.
 - **1 pod per minute** scale-down rate gives active sessions time to complete.
-- Combined with sticky sessions, most players finish their game before the pod
-  is removed.
+- Combined with the drain and room hand-off, players keep their game when the
+  pod is removed.
 
 ### Constrained Scenarios
 
@@ -919,7 +919,7 @@ make dev
 | State backend | In-memory (default) | Redis |
 | Server replicas | 1 process | N pods |
 | Client serving | Vite dev server | nginx in pod |
-| Networking | localhost ports | K8s Services + Ingress |
+| Networking | localhost ports | K8s Services + Cloudflare Tunnel (or Gateway API) |
 | Configuration | `.env` file | `GammaInstance` CR spec |
 
 ### Design Principle: Environment-Driven Configuration
@@ -1110,6 +1110,11 @@ on the previous one.
 - [ ] Implement Ingress cleanup when disabled.
 - [ ] Write unit tests for Ingress reconciliation.
 
+Superseded (2026-12): networking now has modes — `tunnel` (cloudflared with
+generated rules, the default once `networking.host` is set), `gateway`
+(HTTPRoutes on the user's Gateway) and the deprecated `ingress`. See
+[deployment-architecture.md](deployment-architecture.md#traffic-routing).
+
 ### Phase 6: Reconciler — Autoscaling
 
 - [ ] Implement HPA reconciliation when `spec.autoscaling.enabled`:
@@ -1209,7 +1214,9 @@ gamma/
 │   │       ├── redis.go                   # Redis reconciliation helpers
 │   │       ├── server.go                  # Server reconciliation helpers
 │   │       ├── client.go                  # Client reconciliation helpers
-│   │       ├── networking.go              # Ingress reconciliation helpers
+│   │       ├── networking.go              # Networking modes, status, Ingress (deprecated)
+│   │       ├── tunnel.go                  # Cloudflare Tunnel: cloudflared + its rules
+│   │       ├── gateway.go                 # Gateway API HTTPRoutes (unstructured)
 │   │       ├── autoscaling.go             # HPA reconciliation helpers
 │   │       └── gammainstance_controller_test.go
 │   └── config/                            # kubebuilder Kustomize config

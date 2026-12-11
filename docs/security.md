@@ -106,12 +106,12 @@ Room codes are 4 uppercase alphanumeric characters (`[A-Z0-9]`), giving a space 
 
 ### Current state
 
-Development runs over plain `ws://`. In production you **must** terminate TLS at the ingress or load balancer and use `wss://`.
+Development runs over plain `ws://`. In production you **must** terminate TLS in front of the cluster (Cloudflare in tunnel mode, or your Gateway or load balancer) and use `wss://`.
 
 ### Checklist for production
 
-- [ ] TLS certificate on the WebSocket endpoint (Let's Encrypt via cert-manager or cloud provider).
-- [ ] HTTP → HTTPS redirect on all ingress routes.
+- [ ] TLS certificate on the WebSocket endpoint (Cloudflare Universal SSL in tunnel mode; cert-manager or the cloud provider behind a Gateway).
+- [ ] HTTP → HTTPS redirect on all public routes (Cloudflare: Always Use HTTPS).
 - [ ] HSTS header on HTTP responses.
 - [ ] `GAMMA_SERVER_URL` injected as the public `wss://your-domain/ws` runtime value for the client container, or equivalent origin-based routing in place.
 
