@@ -26,7 +26,6 @@
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
-  import { isIconName } from "../../lib/icons";
   import Icon from "../../components/Icon.svelte";
   import IconTile from "../../components/IconTile.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
@@ -52,10 +51,6 @@
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
       : false;
-
-  /** Drawn by the `speaker-off` icon once it exists in lib/icons.ts (NEEDS). */
-  const SPEAKER_OFF: string = "speaker-off";
-  $: speakerOffIcon = isIconName(SPEAKER_OFF) ? SPEAKER_OFF : null;
 
   let viewportH = 720;
   $: vh = viewportH / 100;
@@ -681,12 +676,12 @@
 
       {#if audioBlocked}
         <div class="form-error justify-center tv-body" role="alert" data-testid="sound-tv-audio-blocked">
-          {#if speakerOffIcon}<Icon name={speakerOffIcon} size="1.3em" />{:else}<span aria-hidden="true">🔇</span>{/if}
+          <Icon name="speaker-off" size="1.3em" />
           The browser blocked the sound — click or press any key on this screen to play it.
         </div>
       {:else if audioUnavailable}
         <div class="form-error justify-center tv-body" role="alert" data-testid="sound-tv-audio-unavailable">
-          {#if speakerOffIcon}<Icon name={speakerOffIcon} size="1.3em" />{:else}<span aria-hidden="true">🔇</span>{/if}
+          <Icon name="speaker-off" size="1.3em" />
           This screen can't play the sound — players can tap "Hear it on my phone".
         </div>
       {:else}

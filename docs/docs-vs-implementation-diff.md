@@ -270,9 +270,10 @@ This game's `docs/registry-14-design.md` describes a **different game** to what 
 Three games reset cumulative score when they load: **wanted-ad** (`index.ts:73`), **western-standoff** (`index.ts:104`), **news-broadcast** (`index.ts:144`). In a multi-game **queue** this silently wipes each player's running total from prior games. The other 15 games do not reset.
 - **Resolution:** decide the intended semantics (per-game leaderboards vs a session-wide score) and either remove the resets or document them.
 
-### 3.5 Refresh-mid-round resilience is inconsistent (M21/S52 convention)
-The convention — client calls `requestRoundState(room)` on mount; server overrides `sendRoundStateSync` (bypasses the rate limiter) — is implemented in: **shave-yak, paint-match (phone only), medical-story, western-standoff** (added this pass), and the broadcast-based games fixed in the Part A pass. **Not implemented** (server, client, or both): **word-build, wanted-ad** (neither side), **paint-match TV**, **odd-one-out** (server sync omits `voting_open` so a refreshed player can't vote), **hot-potato**, **grid-tap**, **sound-replication** (partial), **dont-get-caught**, **escape-maze** (one-shot broadcasts, no sync), **lowball** (`lastSync` stale during reveal/results), **audio-overlay** (several phases not cached). For one-shot-broadcast games a refresh strands the player for the whole phase.
-- **Resolution:** implement `sendRoundStateSync` + `requestRoundState` everywhere. (Many were fixed in the Part A pass; the remaining list above is what's still outstanding.)
+### 3.5 Refresh-mid-round resilience (M21/S52 convention)
+The convention — client calls `requestRoundState(room)` on mount; server overrides `sendRoundStateSync` (bypasses the rate limiter).
+
+**Status 2026-12: resolved.** All 20 games implement `sendRoundStateSync`, and every phone component calls `requestRoundState` on mount. Displays never send messages (ADR-004), so `GammaRoom` pushes the round state to a TV that (re)joins mid-round (GX-02, `VIEW_SCREEN_SYNC_DELAYS_MS`). The earlier gaps listed here (word-build, wanted-ad, odd-one-out `votingOpen`, hot-potato, grid-tap, sound-replication, dont-get-caught, escape-maze, lowball, audio-overlay, paint-match TV) are all covered.
 
 ### 3.6 paint-match `supportsBracket` without `bracketCapable` (the "lie")
 See §2.15 #1. The flag is declared but no bracket exists; `GammaRoom` routes brackets only via `bracketCapable`, so the flag is inert and misleading.

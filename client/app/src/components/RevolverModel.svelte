@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import Icon from "./Icon.svelte";
-  import { isIconName } from "../lib/icons";
   import type { IconName } from "../lib/icons";
 
   // 2.12: three.js (~1.2 MB) is lazy-loaded only when this component mounts,
@@ -17,12 +16,10 @@
   /** Turntable speed, frame-rate independent (it used to spin 2× on 120 Hz phones). */
   const SPIN_RAD_PER_SEC = 0.6;
   /**
-   * Fallback art when WebGL or the model fails. A dedicated `revolver` icon
-   * is requested; until it lands in lib/icons.ts the game's hat mark stands in
-   * (the platform 🔫 renders as a water pistol on most phones).
+   * Fallback art when WebGL or the model fails (the platform 🔫 emoji
+   * renders as a water pistol on most phones, so it has its own icon).
    */
-  const REVOLVER_ICON: string = "revolver";
-  const FALLBACK_ICON: IconName = isIconName(REVOLVER_ICON) ? REVOLVER_ICON : "mark-western-standoff";
+  const FALLBACK_ICON: IconName = "revolver";
 
   let container: HTMLDivElement;
   let renderer: import("three").WebGLRenderer | null = null;

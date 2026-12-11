@@ -2,8 +2,7 @@
  * Audio Overlay category icons. The server sends an icon id per category
  * (`villain`, `paw`, `car`, `megaphone`, `music`, `trophy`, `dice`). Each
  * maps to the first of its candidate names that exists in `lib/icons.ts`;
- * until the new ones (villain, paw, car, megaphone) are added there, the
- * category keeps its emoji.
+ * the emoji is only shown for an id with no icon.
  */
 import { isIconName } from "../../../lib/icons";
 import type { IconName } from "../../../lib/icons";
