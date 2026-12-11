@@ -87,7 +87,7 @@ func (r *GammaInstanceReconciler) reconcileIngress(ctx context.Context, instance
 					HTTP: &networkingv1.HTTPIngressRuleValue{
 						Paths: append(paths,
 							// Browsers fetch Audio Overlay clips from the Gamma server,
-							// which proxies private SeaweedFS object-store reads.
+							// which proxies private object-store reads.
 							networkingv1.HTTPIngressPath{
 								Path:     "/api/audio-overlay",
 								PathType: &pathTypePrefix,
@@ -100,10 +100,11 @@ func (r *GammaInstanceReconciler) reconcileIngress(ctx context.Context, instance
 									},
 								},
 							},
-							// Browsers fetch News Broadcast audio from the Gamma server,
-							// which proxies private TTS artifact requests upstream.
-							// Keep /api/tts routed to the server service instead of
-							// exposing the TTS API directly at the ingress edge.
+							// Browsers fetch News Broadcast audio from the Gamma server
+							// (/api/tts/audio/<id>), which synthesizes it through the
+							// cloud speech API and serves it from memory or the
+							// object store. (/ws/api/tts and the per-pod
+							// /ws/p/<n>/api/tts forms ride the /ws routes.)
 							networkingv1.HTTPIngressPath{
 								Path:     "/api/tts",
 								PathType: &pathTypePrefix,

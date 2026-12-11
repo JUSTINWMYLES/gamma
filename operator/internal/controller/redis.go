@@ -25,11 +25,12 @@ func (r *GammaInstanceReconciler) reconcileRedisConfigMap(ctx context.Context, i
 	return r.createOrUpdate(ctx, instance, cm, func() error {
 		cm.Labels = labelsForComponent(instance, "redis")
 		// INF-17: `noeviction`, not `allkeys-lru`. Redis here holds Colyseus
-		// presence/room-directory keys, the TTS job queue, worker heartbeats and
-		// leases — an LRU policy silently evicts those under memory pressure
-		// (lost jobs, workers that look dead, stale ZSET members). With
-		// noeviction a full Redis rejects writes loudly instead, and the
-		// TTS retention sweep keeps job data bounded.
+		// presence/room-directory keys, the server pods' draining flags and
+		// the snapshots of rooms moving between pods (ADR-009) — an LRU
+		// policy silently evicts those under memory pressure (rooms that
+		// cannot be found, a hand-off that loses its snapshot). With
+		// noeviction a full Redis rejects writes loudly instead; the
+		// hand-off snapshots are small and short-lived.
 		cm.Data = map[string]string{
 			"redis.conf": fmt.Sprintf(`appendonly yes
 appendfsync everysec

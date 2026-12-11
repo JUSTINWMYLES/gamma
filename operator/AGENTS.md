@@ -1,7 +1,7 @@
 # KUBERNETES OPERATOR
 
 ## OVERVIEW
-Go operator (controller-runtime) managing the `GammaInstance` CRD. Declaratively provisions all infra for a Gamma deployment: game server, client, Redis, the News Broadcast TTS stack (SeaweedFS object store, TTS API, TTS worker), Ingress, and HPA.
+Go operator (controller-runtime) managing the `GammaInstance` CRD. Declaratively provisions all infra for a Gamma deployment: game server, client, Redis, the optional in-cluster SeaweedFS object store (Audio Overlay and News Broadcast clip storage), Ingress, and HPA. News Broadcast speech runs in the game server, which calls Azure AI Speech or Google Cloud Text-to-Speech itself; the operator only injects its env.
 
 ## KEY FILES
 | File | Purpose |
@@ -14,10 +14,9 @@ Go operator (controller-runtime) managing the `GammaInstance` CRD. Declaratively
 | `internal/controller/client.go` | Client Deployment + Service |
 | `internal/controller/redis.go` | Redis StatefulSet + ConfigMap + Service |
 | `internal/controller/redis_auth.go` | Redis auth Secret provisioning (D2) |
-| `internal/controller/object_store.go` | SeaweedFS Deployment/PVC/Service/NetworkPolicy |
+| `internal/controller/object_store.go` | SeaweedFS Deployment/PVC/Service/NetworkPolicy, cleanup, client env for in-cluster or external stores |
 | `internal/controller/object_store_auth.go` | Object-store credential provisioning (D1, INF-05) |
-| `internal/controller/tts.go` | TTS API + worker Deployments, TTS cleanup |
-| `internal/controller/tts_api_auth.go` | TTS API bearer-token Secret provisioning (D3) |
+| `internal/controller/tts.go` | News Broadcast speech env for the server (`TTS_ENGINE`, keys via secretKeyRef, clip store) |
 | `internal/controller/security.go` | Restricted pod/container security contexts (D8) |
 | `internal/controller/resources.go` | Guaranteed-QoS default resources (D9) |
 | `internal/controller/pdb.go` | PodDisruptionBudgets: single-replica stateful workloads (D18), the per-pod server (`maxUnavailable: 1`) |
@@ -47,7 +46,7 @@ spec:
     resources: {}
     serverUrl: ""                    # empty + ingress host → derived ws(s)://<host>/ws
   redis:
-    enabled: true
+    enabled: true                    # needed for >1 server pod (room directory, draining flags, hand-off snapshots)
     image: redis:7-alpine
     maxMemory: ""                    # empty → 200mb clamped to 80% of the memory limit (INF-12)
     storage:
@@ -74,30 +73,39 @@ spec:
     serviceName: ""
   audioOverlay:
     objectStore:
-      enabled: false
+      enabled: false                 # true → uses spec.objectStore
       bucketName: gamma-audio-overlay-clips
       prefix: audio-overlay-clips
-  tts:
-    enabled: false                   # requires redis.enabled
-    api:     {image: ghcr.io/justinwmyles/gamma-tts-api:latest, replicas: 1, port: 8090, resources: {}}
-    worker:  {image: ghcr.io/justinwmyles/gamma-tts-worker:latest, replicas: 1, healthPort: 8091, resources: {}}
+  tts:                               # News Broadcast speech, run by the game server
+    engine: none                     # none | azure | google; none = captions only, no TTS env at all
+    azure:
+      region: ""                     # required for azure (CEL), e.g. eastus
+      endpoint: ""                   # optional override of the regional endpoint
+    secretRef:                       # required for azure/google (CEL); read by the server via secretKeyRef only
+      name: ""
+      azureKey: AZURE_SPEECH_KEY
+      googleKey: GOOGLE_TTS_API_KEY
+    dailyCharLimit: 0                # characters per server process per day; 0 = no cap
     objectStore:
-      image: chrislusf/seaweedfs:4.21
-      ports: {api: 8333, console: 9333}
-      storage: {size: 5Gi, storageClassName: ""}
-      credentials:
-        secretRef: {name: ""}        # optional user Secret; else the operator generates one
-      resources: {}
-    config:
-      bucketName: gamma-tts-artifacts
-      modelVersion: OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX
-      redisKeyPrefix: gamma:tts
-      requireWorkerReady: true
-      requireCustomVoicePack: false
+      enabled: false                 # true (with an engine) → clips also kept in spec.objectStore
+      bucketName: gamma-tts-clips
+      prefix: tts
+  objectStore:                       # shared by audioOverlay + tts clip storage; deployed only when one uses it
+    external:                        # set → no SeaweedFS; both features use this S3-compatible service
+      endpoint: ""                   # host[:port], no scheme (pattern ^[^/]+$), e.g. <account>.r2.cloudflarestorage.com
+      useSSL: true
+      region: ""                     # e.g. auto for R2
+      secretRef: {name: ""}          # required (CEL); keys accessKey + secretKey
+    image: chrislusf/seaweedfs:4.21  # in-cluster fields below are ignored when external is set
+    ports: {api: 8333, console: 9333}
+    storage: {size: 5Gi, storageClassName: ""}
+    credentials:
+      secretRef: {name: ""}          # optional user Secret (accessKey/secretKey); else the operator generates one
+    resources: {}
 ```
 
 ## RECONCILE ORDER
-`Operator RoleBinding → Redis (auth Secret, ConfigMap, StatefulSet, Service, PDB) → Object store (auth Secret, PVC, Service, Deployment, NetworkPolicy, PDB) → TTS API auth Secret → TTS API Service/Deployment + Worker → Server (Deployment or StatefulSet, Service, per-pod Services, PDB) → Client → Ingress → HPA → status`
+`Operator RoleBinding → Redis (auth Secret, ConfigMap, StatefulSet, Service, PDB) → Object store, only when Audio Overlay or TTS clip storage uses it and it is not external (auth Secret, PVC, Service, Deployment, NetworkPolicy, PDB) → Server (Deployment or StatefulSet, Service, per-pod Services, PDB) → Client → Ingress → HPA → status`
 
 Disabled features are cleaned up in the same pass (only objects controlled by the instance — INF-15).
 
@@ -106,17 +114,16 @@ Status phases: `Deploying` → `Running` | `Degraded` | `Failed`
 ## CRITICAL IMPLEMENTATION DETAILS
 - **RBAC model (M10, INF-01)**: the chart grants a cluster role that is read-mostly (get/list/watch on everything managed) plus `bind` on exactly the `<fullname>-resources` ClusterRole (resourceNames-scoped). Reconcile step 0 creates a RoleBinding `<instance>-operator-rbac` in the instance's namespace binding the operator SA to `-resources` (all write verbs). Without `bind`, Kubernetes escalation prevention rejects that RoleBinding and every reconcile fails Forbidden.
 - **RoleBinding lifecycle (INF-18)**: the RoleBinding is NOT owner-referenced (foreground cascading deletion would remove it before the finalizer runs, leaving the finalizer unable to delete PVCs). The finalizer deletes it as its last step; owner refs from older operator versions are migrated away.
-- **Error semantics (D11)**: permanent spec/validation errors (replicas>1 without per-pod routing or a proxy, TTS without Redis) go through `setFailedStatus` → Phase=`Failed`, no error returned (no requeue — a spec edit retriggers reconcile). Child-resource reconcile failures go through `transientError` → phase untouched, condition `<Step>Ready` with Reason `ReconcileError`, error returned for rate-limited requeue. INF-11: those error conditions are removed again by the next successful status update, and `TTSDependenciesReady` is persisted.
+- **Error semantics (D11)**: permanent spec/validation errors (replicas>1 without per-pod routing or a proxy) go through `setFailedStatus` → Phase=`Failed`, no error returned (no requeue — a spec edit retriggers reconcile). Child-resource reconcile failures go through `transientError` → phase untouched, condition `<Step>Ready` with Reason `ReconcileError`, error returned for rate-limited requeue. INF-11: those error conditions are removed again by the next successful status update, along with conditions only the removed TTS API/worker stack wrote (`TTSReady`, `TTSDependenciesReady`, ...).
 - **Status writes (D12)**: never write status on the object held across reconcile steps — use `updateStatusWithRetry` (re-fetch + `RetryOnConflict`).
 - **Finalizer (D13)**: `gamma.io/gammainstance-finalizer` deletes the Redis StatefulSet's VolumeClaimTemplate PVCs (`data-<instance>-redis-*`) on instance deletion (they have no owner reference and are not garbage-collected), then the operator RoleBinding.
 - **Annotations (INF-02)**: never assign `ObjectMeta.Annotations` wholesale. Use `mergeAnnotations` / `podTemplateAnnotations` so annotations written by others (`deployment.kubernetes.io/revision`, `kubectl.kubernetes.io/restartedAt`) survive; keys from `spec.server.annotations` are tracked in `gamma.io/managed-annotations` so removed keys are deleted.
-- **Credential rotation (INF-13)**: pod templates carry `gamma.io/auth-checksum` — a hash of the operator-generated Secrets the pod consumes (Redis auth, TTS token, object-store creds). Rotating a Secret (delete it; the operator regenerates) rolls Redis and every client together. Secrets are owned (`Owns(&corev1.Secret{})`) so edits trigger a reconcile.
+- **Credential rotation (INF-13)**: pod templates carry `gamma.io/auth-checksum` — a hash of the operator-generated Secrets the pod consumes (Redis auth; the in-cluster object store's generated creds when a feature uses it). Rotating a Secret (delete it; the operator regenerates) rolls Redis and every client together. Secrets are owned (`Owns(&corev1.Secret{})`) so edits trigger a reconcile.
 - **Secret cache (INF-09)**: the manager caches Secrets and RoleBindings only with label `app.kubernetes.io/managed-by=gamma-operator` (every operator-created object has it). The operator never reads user Secrets (`secretRef`, `secretEnvVars` are referenced by name only). An unlabeled Secret with an operator-reserved name is invisible to the cache and makes the create fail with AlreadyExists — delete or label it.
-- **TTS API auth (D3)**: when `tts.enabled`, the operator provisions `<instance>-tts-api-auth` (key `token`, generated once) and injects `TTS_API_TOKEN` into the TTS API and game server Deployments. The worker never calls the API and gets no token.
-- **TTS images**: run as uid 10001 (`runAsUser` set explicitly — the kubelet cannot verify `runAsNonRoot` for the images' named user). The worker gets a 150s grace period (120s drain), a 90s lease, a `/models` emptyDir model cache and a 15-minute startupProbe for the first Hugging Face download (INF-14).
-- **Object store (INF-03, INF-05, D7)**: SeaweedFS uses the `Recreate` strategy (RWO volume). Credentials are passed as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` — the only names SeaweedFS 4.x reads to enable S3 auth (the old `WEED_S3_*` names left auth disabled). A NetworkPolicy admits only the instance's own pods on the S3 port. Only the S3 API port is on the Service; `status.ttsObjectStoreConsoleEndpoint` is deprecated and always empty.
-- **Redis (INF-17, INF-12)**: `maxmemory-policy noeviction` (queue/lease/presence keys must never be silently evicted); default maxmemory is clamped below the container limit.
-- **Guaranteed QoS (D9)**: every managed workload gets `requests == limits` via `guaranteedResources(spec, cpu, memory)` — explicit `spec.<component>.resources` pass through untouched; empty specs get fixed defaults (server 250m/512Mi, client 50m/64Mi, redis 100m/256Mi, seaweedfs 250m/512Mi, tts-api 100m/256Mi, tts-worker 1000m/2Gi).
+- **News Broadcast speech**: the game server synthesizes speech itself; there is no TTS Deployment. With `tts.engine` azure or google the server gets `TTS_ENGINE`, the key (`AZURE_SPEECH_KEY` or `GOOGLE_TTS_API_KEY`) only as a secretKeyRef to `tts.secretRef` (key names `azureKey`/`googleKey`), `AZURE_SPEECH_REGION`/`AZURE_SPEECH_ENDPOINT` when set, and `TTS_DAILY_CHAR_LIMIT` when > 0. `tts.objectStore.enabled` adds `TTS_OBJECT_STORE_*` (bucket `gamma-tts-clips`, prefix `tts`). Engine `none` (the default) injects no TTS env at all, whatever else is set. TTS does not need Redis. Free tiers: Azure F0 0.5M characters a month; Google needs billing enabled, then about 1M characters a month free for WaveNet/Neural2/Chirp 3 HD voices and 4M for Standard.
+- **Object store (INF-03, INF-05, D7)**: `spec.objectStore` is shared by Audio Overlay and TTS clip storage and exists only while one of them is enabled. With `objectStore.external` the operator deploys nothing and points `AUDIO_OVERLAY_OBJECT_STORE_*` and `TTS_OBJECT_STORE_*` at the external endpoint (`USE_SSL` from `useSSL`, `REGION` when set, `ACCESS_KEY`/`SECRET_KEY` via secretKeyRef to keys `accessKey`/`secretKey` of `external.secretRef`); switching to external deletes the in-cluster store, PVC included. In-cluster, SeaweedFS (`<instance>-object-store`) uses the `Recreate` strategy (RWO volume). Credentials are passed as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` — the only names SeaweedFS 4.x reads to enable S3 auth (the old `WEED_S3_*` names left auth disabled). A NetworkPolicy admits only the instance's own pods on the S3 port. Only the S3 API port is on the Service. `status.objectStoreEndpoint` is the in-cluster S3 endpoint or the external one.
+- **Redis (INF-17, INF-12)**: Redis is the room directory for multi-pod hand-off (ADR-009): presence, draining flags and hand-off snapshots. `maxmemory-policy noeviction` (those keys must never be silently evicted); default maxmemory is clamped below the container limit.
+- **Guaranteed QoS (D9)**: every managed workload gets `requests == limits` via `guaranteedResources(spec, cpu, memory)` — explicit `spec.<component>.resources` pass through untouched; empty specs get fixed defaults (server 250m/512Mi, client 50m/64Mi, redis 100m/256Mi, seaweedfs 250m/512Mi).
 - **PodDisruptionBudgets (D18)**: single-replica Redis and SeaweedFS get a PDB with `maxUnavailable: 0` so voluntary disruption (node drain) blocks instead of evicting the only replica ungracefully. The per-pod-routed server gets `maxUnavailable: 1`: one pod drains at a time and hands its rooms to the others. Rolling updates are unaffected (they bypass the eviction API).
 - **Origin allowlist (D19)**: `spec.server.allowedOrigins` is joined with commas into the server container's `ALLOWED_ORIGINS` env; empty/absent leaves it unset so the server rejects every browser origin.
 - **Graceful drain (INF-10, ADR-009)**: the server drains itself on SIGTERM (`GAMMA_DRAIN_MAX_SECONDS`, 540): it stops taking new rooms (a `gamma:draining:<processId>` presence flag; `selectProcessIdToCreateRoom` skips draining processes), moves each room to another server process at its next lobby or results screen (snapshot in presence → new room on another pod → code re-pointed → `room_moved`, close 4012 → clients rejoin by code with their device keys), and exits once it hosts none. At the limit, games still running end early (scores kept) and move. The preStop hook only sleeps 5 s (endpoint removal); `terminationGracePeriodSeconds` is 575 (under the cluster autoscaler's 600 s cap). With no other server pod, rooms finish where they are until the limit.
@@ -144,10 +151,11 @@ RBAC lives in two places: the `+kubebuilder:rbac` markers in `gammainstance_cont
 |------|---------|
 | `k8s/examples/basic.yaml` | Minimal dev deployment |
 | `k8s/examples/constrained.yaml` | Tight resource limits (explicit Redis `maxMemory`), no ingress/HPA |
-| `k8s/examples/production.yaml` | Two server pods (per-pod routing + room hand-off), ingress + TLS, `allowedOrigins`, persistent Redis, TTS stack |
+| `k8s/examples/production.yaml` | Two server pods (per-pod routing + room hand-off), ingress + TLS, `allowedOrigins`, persistent Redis, Azure speech + in-cluster clip store |
+| `k8s/examples/external-object-store.yaml` | Google speech, Audio Overlay + TTS clips in a Cloudflare R2 bucket (`objectStore.external`) |
 
 ## TESTING
-- `make test` (or `go test ./...`) — fast suite on the controller-runtime **fake client** (`gammainstance_controller_test.go`, `audit_fixes_test.go`, `helm_rbac_test.go`). No binaries needed. The fake client does NOT enforce RBAC or admission.
+- `make test` (or `go test ./...`) — fast suite on the controller-runtime **fake client** (`gammainstance_controller_test.go`, `audit_fixes_test.go`, `tts_test.go`, `helm_rbac_test.go`). No binaries needed. The fake client does NOT enforce RBAC or admission.
 - `make test-envtest` — build tag `envtest`; boots a real kube-apiserver + etcd via `setup-envtest` (Kubernetes 1.32): CRD admission/CEL validation (`envtest_crd_test.go`) and an RBAC-enforced reconcile as the operator ServiceAccount (`envtest_rbac_test.go`).
 - `make fmt-check`, `go vet ./...`, `make verify-generated` — all run in CI.
 
@@ -157,3 +165,4 @@ RBAC lives in two places: the `+kubebuilder:rbac` markers in `gammainstance_cont
 - Never delete by derived name without checking `metav1.IsControlledBy` (use `getAndDelete`, INF-15).
 - Do not remove `SessionAffinity` from the server Service — WebSocket clients will disconnect on pod changes.
 - Do not add game logic to the operator — it only manages infrastructure.
+- Never put an API key or other credential in a plain env value — inject user Secrets with secretKeyRef (`secretKeyEnvVar`).

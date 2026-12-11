@@ -132,4 +132,60 @@ func TestEnvtest_CRDAdmissionValidations(t *testing.T) {
 	err = cli.Create(ctx, disabledIngress)
 	require.True(t, apierrors.IsInvalid(err) || apierrors.IsForbidden(err),
 		"a disabled Ingress gives no public URL, got: %v", err)
+
+	// 8. TTS: a valid Azure engine is accepted, and the defaults are applied
+	// (secret key names; an omitted engine is "none").
+	azure := validEnvtestInstance("tts-azure", ns)
+	azure.Spec.TTS = gammav1alpha1.TTSSpec{
+		Engine:    "azure",
+		Azure:     gammav1alpha1.TTSAzureSpec{Region: "eastus"},
+		SecretRef: &gammav1alpha1.TTSSecretRef{Name: "gamma-tts"},
+	}
+	require.NoError(t, cli.Create(ctx, azure))
+	require.Equal(t, "AZURE_SPEECH_KEY", azure.Spec.TTS.SecretRef.AzureKey, "default key name")
+	require.Equal(t, "GOOGLE_TTS_API_KEY", azure.Spec.TTS.SecretRef.GoogleKey, "default key name")
+	require.Equal(t, "none", valid.Spec.TTS.Engine, "engine defaults to none")
+
+	rejected := func(name string, mutate func(*gammav1alpha1.GammaInstance)) {
+		t.Helper()
+		gi := validEnvtestInstance(name, ns)
+		mutate(gi)
+		err := cli.Create(ctx, gi)
+		require.True(t, apierrors.IsInvalid(err) || apierrors.IsForbidden(err), "%s should be rejected, got: %v", name, err)
+	}
+	// …an engine needs the key Secret…
+	rejected("tts-no-secret", func(gi *gammav1alpha1.GammaInstance) {
+		gi.Spec.TTS = gammav1alpha1.TTSSpec{Engine: "google"}
+	})
+	// …Azure needs its region…
+	rejected("tts-no-region", func(gi *gammav1alpha1.GammaInstance) {
+		gi.Spec.TTS = gammav1alpha1.TTSSpec{Engine: "azure", SecretRef: &gammav1alpha1.TTSSecretRef{Name: "gamma-tts"}}
+	})
+	// …and unknown engines are refused.
+	rejected("tts-bad-engine", func(gi *gammav1alpha1.GammaInstance) {
+		gi.Spec.TTS = gammav1alpha1.TTSSpec{Engine: "polly", SecretRef: &gammav1alpha1.TTSSecretRef{Name: "gamma-tts"}}
+	})
+
+	// 9. External object store: accepted with an endpoint and a Secret
+	// (useSSL defaults to true)…
+	external := validEnvtestInstance("store-external", ns)
+	external.Spec.ObjectStore.External = &gammav1alpha1.ExternalObjectStoreSpec{
+		Endpoint:  "0123abcd.r2.cloudflarestorage.com",
+		Region:    "auto",
+		SecretRef: corev1.LocalObjectReference{Name: "r2-credentials"},
+	}
+	require.NoError(t, cli.Create(ctx, external))
+	require.NotNil(t, external.Spec.ObjectStore.External.UseSSL)
+	require.True(t, *external.Spec.ObjectStore.External.UseSSL, "useSSL defaults to true")
+
+	// …but not without the Secret, nor with a scheme in the endpoint.
+	rejected("store-no-secret", func(gi *gammav1alpha1.GammaInstance) {
+		gi.Spec.ObjectStore.External = &gammav1alpha1.ExternalObjectStoreSpec{Endpoint: "0123abcd.r2.cloudflarestorage.com"}
+	})
+	rejected("store-url-endpoint", func(gi *gammav1alpha1.GammaInstance) {
+		gi.Spec.ObjectStore.External = &gammav1alpha1.ExternalObjectStoreSpec{
+			Endpoint:  "https://0123abcd.r2.cloudflarestorage.com",
+			SecretRef: corev1.LocalObjectReference{Name: "r2-credentials"},
+		}
+	})
 }

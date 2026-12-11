@@ -52,17 +52,15 @@ func (r *GammaInstanceReconciler) reconcileServerWorkload(ctx context.Context, i
 }
 
 // serverAuthChecksum hashes the operator-generated credentials the server
-// consumes (Redis URL, TTS API token, object-store keys) so the pods roll
-// whenever one is rotated (INF-13).
+// consumes (Redis URL, in-cluster object-store keys) so the pods roll
+// whenever one is rotated (INF-13). User Secrets (the TTS API key, an
+// external object store's keys) are never read, so not hashed (INF-09).
 func (r *GammaInstanceReconciler) serverAuthChecksum(ctx context.Context, instance *gammav1alpha1.GammaInstance) (string, error) {
 	var credentialSecrets []string
 	if instance.Spec.Redis.IsRedisEnabled() {
 		credentialSecrets = append(credentialSecrets, redisAuthSecretName(instance))
 	}
-	if instance.Spec.TTS.IsTTSEnabled() {
-		credentialSecrets = append(credentialSecrets, ttsAPIAuthSecretName(instance))
-	}
-	if instance.Spec.AudioOverlay.UsesObjectStore() {
+	if usesObjectStore(instance) {
 		credentialSecrets = append(credentialSecrets, operatorObjectStoreSecretNames(instance)...)
 	}
 	return r.authChecksum(ctx, instance, credentialSecrets...)
@@ -357,13 +355,6 @@ func buildServerEnv(instance *gammav1alpha1.GammaInstance) []corev1.EnvVar {
 		}
 	}
 
-	if instance.Spec.TTS.IsTTSEnabled() {
-		env = append(env, corev1.EnvVar{Name: "TTS_API_URL", Value: ttsAPIServiceURL(instance)})
-		// D3: shared bearer token for the TTS API, sourced from the
-		// operator-generated auth Secret.
-		env = append(env, ttsAPITokenEnvVar(instance))
-	}
-
 	// D19: explicit browser-origin allowlist. When empty, no ALLOWED_ORIGINS
 	// is injected and the server fails closed to same-origin requests.
 	if len(instance.Spec.Server.AllowedOrigins) > 0 {
@@ -371,19 +362,18 @@ func buildServerEnv(instance *gammav1alpha1.GammaInstance) []corev1.EnvVar {
 	}
 
 	if instance.Spec.AudioOverlay.UsesObjectStore() {
-		env = append(env,
-			corev1.EnvVar{Name: "AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT", Value: objectStoreServiceEndpoint(instance)},
-			corev1.EnvVar{Name: "AUDIO_OVERLAY_OBJECT_STORE_USE_SSL", Value: "false"},
-		)
-		// D1: source object-store creds from the user SecretRef or the
-		// operator-generated auth Secret (never the baked-in defaults).
-		env = append(env, objectStoreCredEnvVars(objectStoreSecretName(instance),
-			"AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY", "AUDIO_OVERLAY_OBJECT_STORE_SECRET_KEY")...)
+		// D1: credentials come from a Secret via secretKeyRef (the in-cluster
+		// store's user SecretRef or generated auth Secret, or the external
+		// store's SecretRef), never the baked-in defaults.
+		env = append(env, objectStoreClientEnv(instance, "AUDIO_OVERLAY_OBJECT_STORE_")...)
 		env = append(env,
 			corev1.EnvVar{Name: "AUDIO_OVERLAY_OBJECT_STORE_BUCKET", Value: instance.Spec.AudioOverlay.ObjectStore.BucketNameValue()},
 			corev1.EnvVar{Name: "AUDIO_OVERLAY_OBJECT_STORE_PREFIX", Value: instance.Spec.AudioOverlay.ObjectStore.PrefixValue()},
 		)
 	}
+
+	// News Broadcast speech: the server calls the cloud speech API itself.
+	env = append(env, buildTTSEnv(instance)...)
 
 	// INF-10: on SIGTERM the server drains — rooms move to another server pod
 	// at their next lobby/results screen, and it exits once it hosts none or

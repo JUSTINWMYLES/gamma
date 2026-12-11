@@ -23,18 +23,29 @@ type GammaInstanceSpec struct {
 	// Client configuration for the nginx SPA frontend.
 	Client ClientSpec `json:"client"`
 	// Redis configuration. Colyseus RedisPresence/RedisDriver share only the
-	// room directory and presence across pods (plus the TTS job queue and the
-	// short-lived snapshot of a room moving between server pods); in-room
-	// game state is pod-local and is NOT persisted in Redis, so a crashed
-	// server pod still loses its rooms.
+	// room directory and presence across pods (plus the short-lived snapshot
+	// of a room moving between server pods, ADR-009); in-room game state is
+	// pod-local and is NOT persisted in Redis, so a crashed server pod still
+	// loses its rooms. More than one server pod needs Redis.
 	// +optional
 	Redis RedisSpec `json:"redis,omitempty"`
-	// TTS provisions News Broadcast speech synthesis infrastructure.
+	// TTS configures News Broadcast speech. The game server calls a cloud
+	// speech API (Azure AI Speech or Google Cloud Text-to-Speech) itself and
+	// keeps the clips in its own memory; the operator deploys nothing for it
+	// and only injects the server's configuration.
 	// +optional
 	TTS TTSSpec `json:"tts,omitempty"`
 	// AudioOverlay configures infrastructure for the Audio Overlay game.
 	// +optional
 	AudioOverlay AudioOverlaySpec `json:"audioOverlay,omitempty"`
+	// ObjectStore configures the S3-compatible object store shared by Audio
+	// Overlay clip storage (audioOverlay.objectStore.enabled) and News
+	// Broadcast clip storage (tts.objectStore.enabled). It is used only when
+	// one of those is on: then the server is pointed at an external bucket
+	// service (objectStore.external, e.g. Cloudflare R2) or, without one, at a
+	// SeaweedFS the operator runs in the cluster.
+	// +optional
+	ObjectStore ObjectStoreSpec `json:"objectStore,omitempty"`
 	// Networking configuration (ingress).
 	// +optional
 	Networking NetworkingSpec `json:"networking,omitempty"`
@@ -135,8 +146,9 @@ type ClientSpec struct {
 
 // RedisSpec defines the desired state for the Redis component.
 type RedisSpec struct {
-	// Whether to deploy a Redis StatefulSet (room directory/presence and TTS
-	// queue metadata only — in-room game state stays pod-local).
+	// Whether to deploy a Redis StatefulSet (room directory/presence and room
+	// hand-off snapshots only — in-room game state stays pod-local). Required
+	// for more than one server pod (per-pod routing, ADR-009).
 	// +kubebuilder:default=true
 	// +optional
 	Enabled *bool `json:"enabled,omitempty"`
@@ -168,95 +180,167 @@ type RedisStorageSpec struct {
 	StorageClassName string `json:"storageClassName,omitempty"`
 }
 
-// TTSSpec defines the desired state for the News Broadcast TTS stack.
+// TTS engines (spec.tts.engine, the server's TTS_ENGINE).
+const (
+	// TTSEngineNone turns speech off: News Broadcast shows captions only.
+	TTSEngineNone = "none"
+	// TTSEngineAzure uses Azure AI Speech.
+	TTSEngineAzure = "azure"
+	// TTSEngineGoogle uses Google Cloud Text-to-Speech.
+	TTSEngineGoogle = "google"
+)
+
+// TTSSpec configures News Broadcast speech. The game server calls the cloud
+// speech API directly and keeps the synthesized clips in its own memory
+// (optionally also in the shared object store); browsers fetch them from the
+// server at /api/tts/audio/<id>. The operator deploys nothing for TTS: it only
+// injects the server env (TTS_ENGINE, the engine's settings, and the API key
+// through a secretKeyRef). Free tiers: Azure F0 includes 0.5M characters a
+// month; Google needs billing enabled and includes about 1M characters a month
+// for WaveNet/Neural2/Chirp 3 HD voices and 4M for Standard voices.
+// +kubebuilder:validation:XValidation:rule="!has(self.engine) || self.engine == 'none' || (has(self.secretRef) && size(self.secretRef.name) > 0)",message="tts.secretRef.name is required when tts.engine is azure or google"
+// +kubebuilder:validation:XValidation:rule="!has(self.engine) || self.engine != 'azure' || (has(self.azure) && has(self.azure.region) && size(self.azure.region) > 0)",message="tts.azure.region is required when tts.engine is azure"
 type TTSSpec struct {
-	// Whether to deploy TTS infrastructure and wire the Gamma server to it.
+	// Engine selects the speech API: "azure" (Azure AI Speech), "google"
+	// (Google Cloud Text-to-Speech) or "none" (no speech; News Broadcast shows
+	// captions only and no TTS env is injected).
+	// +kubebuilder:validation:Enum=none;azure;google
+	// +kubebuilder:default=none
+	// +optional
+	Engine string `json:"engine,omitempty"`
+	// Azure configures the Azure AI Speech engine (engine: azure).
+	// +optional
+	Azure TTSAzureSpec `json:"azure,omitempty"`
+	// SecretRef names the Secret holding the engine's API key. Required when
+	// engine is azure or google.
+	// +optional
+	SecretRef *TTSSecretRef `json:"secretRef,omitempty"`
+	// DailyCharLimit caps how many characters each server process sends to
+	// the speech API per day (TTS_DAILY_CHAR_LIMIT); past it, lines are
+	// captions only. The cap is per process, so with several server pods the
+	// total can reach pods x limit. 0 means no cap.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	DailyCharLimit int64 `json:"dailyCharLimit,omitempty"`
+	// ObjectStore stores synthesized clips in the shared object store
+	// (spec.objectStore) as well as in server memory.
+	// +optional
+	ObjectStore TTSObjectStoreSpec `json:"objectStore,omitempty"`
+}
+
+// TTSAzureSpec configures the Azure AI Speech engine.
+type TTSAzureSpec struct {
+	// Region of the Azure Speech resource, e.g. "eastus"
+	// (AZURE_SPEECH_REGION). Required when engine is azure.
+	// +optional
+	Region string `json:"region,omitempty"`
+	// Endpoint overrides the regional endpoint the server derives from the
+	// region (AZURE_SPEECH_ENDPOINT), e.g. for a custom domain. Leave empty
+	// for the standard regional endpoint.
+	// +optional
+	Endpoint string `json:"endpoint,omitempty"`
+}
+
+// TTSSecretRef names a user-managed Secret, in the GammaInstance's namespace,
+// that holds the speech API key. The operator never reads it: the key reaches
+// the server through a secretKeyRef, never as a plain env value in the pod
+// spec. The default key names match the env names, so a Secret made with
+// `kubectl create secret generic <name> --from-literal=AZURE_SPEECH_KEY=...`
+// needs no key settings.
+type TTSSecretRef struct {
+	// Name of the Secret.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// AzureKey is the key in the Secret holding the Azure Speech resource key
+	// (injected as AZURE_SPEECH_KEY when engine is azure).
+	// +kubebuilder:default="AZURE_SPEECH_KEY"
+	// +optional
+	AzureKey string `json:"azureKey,omitempty"`
+	// GoogleKey is the key in the Secret holding the Google Cloud API key
+	// (injected as GOOGLE_TTS_API_KEY when engine is google).
+	// +kubebuilder:default="GOOGLE_TTS_API_KEY"
+	// +optional
+	GoogleKey string `json:"googleKey,omitempty"`
+}
+
+// TTSObjectStoreSpec defines how News Broadcast uses the shared object store.
+type TTSObjectStoreSpec struct {
+	// Enabled also writes synthesized clips to the shared S3-compatible
+	// object store (spec.objectStore; TTS_OBJECT_STORE_* env), so any server
+	// pod can serve a clip, not only the one that synthesized it. The server
+	// always keeps clips in memory, and browsers still fetch them through the
+	// server, never from the bucket. Ignored when engine is none.
 	// +kubebuilder:default=false
 	// +optional
 	Enabled bool `json:"enabled,omitempty"`
-	// API configures the HTTP service that accepts jobs and exposes artifacts.
+	// BucketName is the bucket used for synthesized clips.
+	// +kubebuilder:default="gamma-tts-clips"
 	// +optional
-	API TTSAPISpec `json:"api,omitempty"`
-	// Worker configures the synthesis worker deployment.
+	BucketName string `json:"bucketName,omitempty"`
+	// Prefix namespaces clip objects within the bucket.
+	// +kubebuilder:default="tts"
 	// +optional
-	Worker TTSWorkerSpec `json:"worker,omitempty"`
-	// ObjectStore configures the self-contained S3-compatible object store (SeaweedFS) used for TTS artifacts.
-	// +optional
-	ObjectStore TTSObjectStoreSpec `json:"objectStore,omitempty"`
-	// Config contains shared runtime settings applied to the TTS API and worker.
-	// +optional
-	Config TTSConfigSpec `json:"config,omitempty"`
+	Prefix string `json:"prefix,omitempty"`
 }
 
-// TTSAPISpec defines the desired state for the TTS API component.
-type TTSAPISpec struct {
-	// Container image for the Go TTS API.
-	// +kubebuilder:default="ghcr.io/justinwmyles/gamma-tts-api:latest"
+// ObjectStoreSpec configures the S3-compatible object store shared by Audio
+// Overlay and News Broadcast clip storage. Nothing is deployed or injected
+// unless audioOverlay.objectStore.enabled or tts.objectStore.enabled (with a
+// TTS engine) uses it. Then, with external set, the server uses that bucket
+// service and no SeaweedFS is deployed; otherwise the operator runs a
+// single-replica SeaweedFS in the cluster, configured by the other fields.
+// +kubebuilder:validation:XValidation:rule="!has(self.external) || (has(self.external.secretRef.name) && size(self.external.secretRef.name) > 0)",message="objectStore.external.secretRef.name is required"
+type ObjectStoreSpec struct {
+	// External points the server at an S3-compatible service outside the
+	// cluster, such as Cloudflare R2 or AWS S3. When set, no SeaweedFS is
+	// deployed and the in-cluster fields below are ignored.
 	// +optional
-	Image string `json:"image,omitempty"`
-	// Number of TTS API pod replicas.
-	// +kubebuilder:default=1
-	// +kubebuilder:validation:Minimum=1
-	// +kubebuilder:validation:Maximum=100
-	// +optional
-	Replicas *int32 `json:"replicas,omitempty"`
-	// Port the TTS API listens on.
-	// +kubebuilder:default=8090
-	// +kubebuilder:validation:Minimum=1024
-	// +kubebuilder:validation:Maximum=65535
-	// +optional
-	Port int32 `json:"port,omitempty"`
-	// Resource requirements for TTS API pods.
-	// +optional
-	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
-}
-
-// TTSWorkerSpec defines the desired state for the TTS worker component.
-type TTSWorkerSpec struct {
-	// Container image for the TTS worker.
-	// +kubebuilder:default="ghcr.io/justinwmyles/gamma-tts-worker:latest"
-	// +optional
-	Image string `json:"image,omitempty"`
-	// Number of worker pod replicas.
-	// The worker runtime still processes one job at a time per worker pod.
-	// +kubebuilder:default=1
-	// +kubebuilder:validation:Minimum=1
-	// +kubebuilder:validation:Maximum=100
-	// +optional
-	Replicas *int32 `json:"replicas,omitempty"`
-	// Resource requirements for worker pods.
-	// +optional
-	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
-	// Port the worker health HTTP server listens on.
-	// +kubebuilder:default=8091
-	// +kubebuilder:validation:Minimum=1024
-	// +kubebuilder:validation:Maximum=65535
-	// +optional
-	HealthPort int32 `json:"healthPort,omitempty"`
-}
-
-// TTSObjectStoreSpec defines the desired state for the S3-compatible object store (SeaweedFS).
-type TTSObjectStoreSpec struct {
-	// Container image for the object store.
+	External *ExternalObjectStoreSpec `json:"external,omitempty"`
+	// Container image for the in-cluster object store (SeaweedFS).
 	// +kubebuilder:default="chrislusf/seaweedfs:4.21"
 	// +optional
 	Image string `json:"image,omitempty"`
-	// Resource requirements for the object store pod.
+	// Resource requirements for the in-cluster object store pod.
 	// +optional
 	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
-	// Persistent storage configuration for TTS artifacts.
+	// Persistent storage configuration for the in-cluster object store.
 	// +optional
-	Storage TTSObjectStoreStorageSpec `json:"storage,omitempty"`
-	// Service ports exposed by the object store.
+	Storage ObjectStoreStorageSpec `json:"storage,omitempty"`
+	// Service ports exposed by the in-cluster object store.
 	// +optional
-	Ports TTSObjectStorePortsSpec `json:"ports,omitempty"`
-	// Bootstrap credentials used by the object store and by the TTS API/worker.
+	Ports ObjectStorePortsSpec `json:"ports,omitempty"`
+	// Bootstrap credentials enforced by the in-cluster object store and used
+	// by the game server.
 	// +optional
-	Credentials TTSObjectStoreCredentialsSpec `json:"credentials,omitempty"`
+	Credentials ObjectStoreCredentialsSpec `json:"credentials,omitempty"`
 }
 
-// TTSObjectStoreStorageSpec defines object store persistent storage settings.
-type TTSObjectStoreStorageSpec struct {
+// ExternalObjectStoreSpec describes an S3-compatible service outside the
+// cluster. Its settings reach the server as AUDIO_OVERLAY_OBJECT_STORE_* and
+// TTS_OBJECT_STORE_* (for whichever features use the store).
+type ExternalObjectStoreSpec struct {
+	// Endpoint is the S3 API host, with an optional port and no scheme or
+	// path, e.g. "<account-id>.r2.cloudflarestorage.com" for Cloudflare R2.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:Pattern=`^[^/]+$`
+	Endpoint string `json:"endpoint"`
+	// UseSSL connects to the endpoint over HTTPS.
+	// +kubebuilder:default=true
+	// +optional
+	UseSSL *bool `json:"useSSL,omitempty"`
+	// Region of the bucket service, e.g. "auto" for Cloudflare R2 or
+	// "eu-west-1" for AWS S3. Empty leaves the server's client default.
+	// +optional
+	Region string `json:"region,omitempty"`
+	// SecretRef references a Secret in the same namespace with keys named
+	// "accessKey" and "secretKey" (for R2: an API token's Access Key ID and
+	// Secret Access Key). The operator never reads it; the keys reach the
+	// server through secretKeyRefs.
+	SecretRef corev1.LocalObjectReference `json:"secretRef"`
+}
+
+// ObjectStoreStorageSpec defines object store persistent storage settings.
+type ObjectStoreStorageSpec struct {
 	// PVC size for object store data.
 	// +kubebuilder:default="5Gi"
 	// +optional
@@ -266,15 +350,16 @@ type TTSObjectStoreStorageSpec struct {
 	StorageClassName string `json:"storageClassName,omitempty"`
 }
 
-// TTSObjectStorePortsSpec defines the service ports exposed by the object store.
-type TTSObjectStorePortsSpec struct {
-	// API is the S3-compatible API port.
+// ObjectStorePortsSpec defines the ports of the in-cluster object store.
+type ObjectStorePortsSpec struct {
+	// API is the S3-compatible API port (the only port on the Service).
 	// +kubebuilder:default=8333
 	// +kubebuilder:validation:Minimum=1024
 	// +kubebuilder:validation:Maximum=65535
 	// +optional
 	API int32 `json:"api,omitempty"`
-	// Console is the web console port.
+	// Console is the SeaweedFS filer port, reachable only inside the pod
+	// (the master listens on Console+1).
 	// +kubebuilder:default=9333
 	// +kubebuilder:validation:Minimum=1024
 	// +kubebuilder:validation:Maximum=65535
@@ -282,43 +367,21 @@ type TTSObjectStorePortsSpec struct {
 	Console int32 `json:"console,omitempty"`
 }
 
-// TTSObjectStoreCredentialsSpec defines the object store bootstrap credentials.
-type TTSObjectStoreCredentialsSpec struct {
-	// SecretRef references a Kubernetes Secret that holds object store credentials.
-	// The secret must contain keys named "accessKey" and "secretKey".
+// ObjectStoreCredentialsSpec defines the in-cluster object store bootstrap
+// credentials.
+type ObjectStoreCredentialsSpec struct {
+	// SecretRef references a Kubernetes Secret that holds object store
+	// credentials. The secret must contain keys named "accessKey" and
+	// "secretKey". When unset, the operator generates random credentials.
 	// +optional
 	SecretRef *corev1.LocalObjectReference `json:"secretRef,omitempty"`
-}
-
-// TTSConfigSpec defines shared TTS runtime configuration.
-type TTSConfigSpec struct {
-	// BucketName is the MinIO bucket used to store synthesized artifacts.
-	// +kubebuilder:default="gamma-tts-artifacts"
-	// +optional
-	BucketName string `json:"bucketName,omitempty"`
-	// ModelVersion is recorded on jobs and shared between the API and worker.
-	// +kubebuilder:default="OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX"
-	// +optional
-	ModelVersion string `json:"modelVersion,omitempty"`
-	// RedisKeyPrefix namespaces TTS queue state inside Redis.
-	// +kubebuilder:default="gamma:tts"
-	// +optional
-	RedisKeyPrefix string `json:"redisKeyPrefix,omitempty"`
-	// RequireWorkerReady keeps the API unready until a healthy worker heartbeat exists.
-	// +kubebuilder:default=true
-	// +optional
-	RequireWorkerReady *bool `json:"requireWorkerReady,omitempty"`
-	// RequireCustomVoicePack keeps the API unready until packaged custom voice packs exist.
-	// +kubebuilder:default=false
-	// +optional
-	RequireCustomVoicePack *bool `json:"requireCustomVoicePack,omitempty"`
 }
 
 // AudioOverlaySpec defines infrastructure options for the Audio Overlay game.
 type AudioOverlaySpec struct {
 	// ObjectStore enables storage of recorded Audio Overlay clips in the shared
-	// SeaweedFS/S3-compatible object store. Browsers still fetch clips through the
-	// Gamma server proxy, never directly from the object store.
+	// S3-compatible object store (spec.objectStore). Browsers still fetch clips
+	// through the Gamma server proxy, never directly from the object store.
 	// +optional
 	ObjectStore AudioOverlayObjectStoreSpec `json:"objectStore,omitempty"`
 }
@@ -442,18 +505,10 @@ type GammaInstanceStatus struct {
 	// Whether Redis is ready.
 	// +optional
 	RedisReady bool `json:"redisReady,omitempty"`
-	// Whether the TTS stack is fully ready.
+	// Whether the in-cluster object store (SeaweedFS) is ready. False when
+	// none is deployed: nothing uses the object store, or it is external.
 	// +optional
-	TTSReady bool `json:"ttsReady,omitempty"`
-	// Number of ready TTS API replicas.
-	// +optional
-	TTSAPIReadyReplicas int32 `json:"ttsApiReadyReplicas,omitempty"`
-	// Number of ready TTS worker replicas.
-	// +optional
-	TTSWorkerReadyReplicas int32 `json:"ttsWorkerReadyReplicas,omitempty"`
-	// Whether the TTS object store is ready.
-	// +optional
-	TTSObjectStoreReady bool `json:"ttsObjectStoreReady,omitempty"`
+	ObjectStoreReady bool `json:"objectStoreReady,omitempty"`
 	// Server service endpoint.
 	// +optional
 	ServerEndpoint string `json:"serverEndpoint,omitempty"`
@@ -463,18 +518,11 @@ type GammaInstanceStatus struct {
 	// Redis service endpoint.
 	// +optional
 	RedisEndpoint string `json:"redisEndpoint,omitempty"`
-	// TTS API service endpoint.
+	// S3 endpoint the game server uses for clip storage: the in-cluster
+	// object store Service or objectStore.external.endpoint. Empty when
+	// nothing uses the object store.
 	// +optional
-	TTSAPIEndpoint string `json:"ttsApiEndpoint,omitempty"`
-	// TTS object store API endpoint.
-	// +optional
-	TTSObjectStoreEndpoint string `json:"ttsObjectStoreEndpoint,omitempty"`
-	// TTS object store console endpoint.
-	// Deprecated: the SeaweedFS filer/console port is no longer exposed on the
-	// object store Service (D7) — it is reachable only on the pod IP. This
-	// field is always empty.
-	// +optional
-	TTSObjectStoreConsoleEndpoint string `json:"ttsObjectStoreConsoleEndpoint,omitempty"`
+	ObjectStoreEndpoint string `json:"objectStoreEndpoint,omitempty"`
 	// Status conditions for each component.
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
@@ -490,7 +538,7 @@ type GammaInstanceStatus struct {
 // +kubebuilder:printcolumn:name="Server",type=integer,JSONPath=`.status.serverReadyReplicas`
 // +kubebuilder:printcolumn:name="Client",type=integer,JSONPath=`.status.clientReadyReplicas`
 // +kubebuilder:printcolumn:name="Redis",type=boolean,JSONPath=`.status.redisReady`
-// +kubebuilder:printcolumn:name="TTS",type=boolean,JSONPath=`.status.ttsReady`
+// +kubebuilder:printcolumn:name="TTS",type=string,JSONPath=`.spec.tts.engine`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // GammaInstance is the Schema for the gammainstances API.
@@ -572,75 +620,81 @@ func (r *RedisSpec) MaxMemoryValue() string {
 	return "200mb"
 }
 
-// IsTTSEnabled returns whether the News Broadcast TTS stack is enabled.
-func (t *TTSSpec) IsTTSEnabled() bool {
-	return t.Enabled
-}
-
-// UsesObjectStore returns whether Audio Overlay clip storage is enabled.
-func (s *AudioOverlaySpec) UsesObjectStore() bool {
-	return s.ObjectStore.Enabled
-}
-
-// APIImage returns the TTS API container image.
-func (s *TTSAPISpec) APIImage() string {
-	if s.Image != "" {
-		return s.Image
+// EngineValue returns the TTS engine, defaulting to "none".
+func (t *TTSSpec) EngineValue() string {
+	if t.Engine != "" {
+		return t.Engine
 	}
-	// INF-08: release.yml publishes to ghcr.io/<repository owner>.
-	return "ghcr.io/justinwmyles/gamma-tts-api:latest"
+	return TTSEngineNone
 }
 
-// APIReplicas returns the desired TTS API replica count.
-func (s *TTSAPISpec) APIReplicas() int32 {
-	if s.Replicas != nil {
-		return *s.Replicas
+// IsEnabled returns whether a speech engine is configured.
+func (t *TTSSpec) IsEnabled() bool {
+	return t.EngineValue() != TTSEngineNone
+}
+
+// UsesObjectStore returns whether News Broadcast clips go to the shared
+// object store: clip storage is on and an engine produces clips.
+func (t *TTSSpec) UsesObjectStore() bool {
+	return t.IsEnabled() && t.ObjectStore.Enabled
+}
+
+// AzureKeyName returns the Secret key holding the Azure Speech key.
+func (r *TTSSecretRef) AzureKeyName() string {
+	if r.AzureKey != "" {
+		return r.AzureKey
 	}
-	return 1
+	return "AZURE_SPEECH_KEY"
 }
 
-// APIPort returns the TTS API service port.
-func (s *TTSAPISpec) APIPort() int32 {
-	if s.Port != 0 {
-		return s.Port
+// GoogleKeyName returns the Secret key holding the Google Cloud API key.
+func (r *TTSSecretRef) GoogleKeyName() string {
+	if r.GoogleKey != "" {
+		return r.GoogleKey
 	}
-	return 8090
+	return "GOOGLE_TTS_API_KEY"
 }
 
-// WorkerImage returns the TTS worker container image.
-func (s *TTSWorkerSpec) WorkerImage() string {
-	if s.Image != "" {
-		return s.Image
+// BucketNameValue returns the object-store bucket used for News Broadcast clips.
+func (s *TTSObjectStoreSpec) BucketNameValue() string {
+	if s.BucketName != "" {
+		return s.BucketName
 	}
-	return "ghcr.io/justinwmyles/gamma-tts-worker:latest"
+	return "gamma-tts-clips"
 }
 
-// WorkerReplicas returns the desired worker replica count.
-func (s *TTSWorkerSpec) WorkerReplicas() int32 {
-	if s.Replicas != nil {
-		return *s.Replicas
+// PrefixValue returns the object prefix used for News Broadcast clips.
+func (s *TTSObjectStoreSpec) PrefixValue() string {
+	if trimmed := strings.Trim(s.Prefix, "/"); trimmed != "" {
+		return trimmed
 	}
-	return 1
+	return "tts"
 }
 
-// WorkerHealthPort returns the worker health server port.
-func (s *TTSWorkerSpec) WorkerHealthPort() int32 {
-	if s.HealthPort != 0 {
-		return s.HealthPort
-	}
-	return 8091
+// IsExternal returns whether the object store is an external service.
+func (s *ObjectStoreSpec) IsExternal() bool {
+	return s.External != nil
 }
 
-// ObjectStoreImage returns the object store container image.
-func (s *TTSObjectStoreSpec) ObjectStoreImage() string {
+// ObjectStoreImage returns the in-cluster object store container image.
+func (s *ObjectStoreSpec) ObjectStoreImage() string {
 	if s.Image != "" {
 		return s.Image
 	}
 	return "chrislusf/seaweedfs:4.21"
 }
 
+// UseSSLValue returns whether to reach the external object store over HTTPS,
+// defaulting to true.
+func (s *ExternalObjectStoreSpec) UseSSLValue() bool {
+	if s.UseSSL != nil {
+		return *s.UseSSL
+	}
+	return true
+}
+
 // StorageSize returns the object store PVC size.
-func (s *TTSObjectStoreStorageSpec) StorageSize() string {
+func (s *ObjectStoreStorageSpec) StorageSize() string {
 	if s.Size != "" {
 		return s.Size
 	}
@@ -648,59 +702,24 @@ func (s *TTSObjectStoreStorageSpec) StorageSize() string {
 }
 
 // APIPort returns the object store S3-compatible API port.
-func (s *TTSObjectStorePortsSpec) APIPort() int32 {
+func (s *ObjectStorePortsSpec) APIPort() int32 {
 	if s.API != 0 {
 		return s.API
 	}
 	return 8333
 }
 
-// ConsolePort returns the object store web console port.
-func (s *TTSObjectStorePortsSpec) ConsolePort() int32 {
+// ConsolePort returns the object store filer port.
+func (s *ObjectStorePortsSpec) ConsolePort() int32 {
 	if s.Console != 0 {
 		return s.Console
 	}
 	return 9333
 }
 
-// BucketNameValue returns the MinIO bucket used for synthesized artifacts.
-func (s *TTSConfigSpec) BucketNameValue() string {
-	if s.BucketName != "" {
-		return s.BucketName
-	}
-	return "gamma-tts-artifacts"
-}
-
-// ModelVersionValue returns the configured TTS model version.
-func (s *TTSConfigSpec) ModelVersionValue() string {
-	if s.ModelVersion != "" {
-		return s.ModelVersion
-	}
-	return "OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX"
-}
-
-// RedisKeyPrefixValue returns the Redis key prefix for TTS state.
-func (s *TTSConfigSpec) RedisKeyPrefixValue() string {
-	if s.RedisKeyPrefix != "" {
-		return s.RedisKeyPrefix
-	}
-	return "gamma:tts"
-}
-
-// RequireWorkerReadyEnabled returns whether API readiness should require a worker heartbeat.
-func (s *TTSConfigSpec) RequireWorkerReadyEnabled() bool {
-	if s.RequireWorkerReady != nil {
-		return *s.RequireWorkerReady
-	}
-	return true
-}
-
-// RequireCustomVoicePackEnabled returns whether API readiness requires packaged custom voice packs.
-func (s *TTSConfigSpec) RequireCustomVoicePackEnabled() bool {
-	if s.RequireCustomVoicePack != nil {
-		return *s.RequireCustomVoicePack
-	}
-	return false
+// UsesObjectStore returns whether Audio Overlay clip storage is enabled.
+func (s *AudioOverlaySpec) UsesObjectStore() bool {
+	return s.ObjectStore.Enabled
 }
 
 // BucketNameValue returns the object-store bucket used for Audio Overlay clips.

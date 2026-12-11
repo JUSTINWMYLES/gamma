@@ -27,7 +27,6 @@ import (
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	gammav1alpha1 "github.com/JUSTINWMYLES/gamma/operator/api/v1alpha1"
@@ -240,195 +239,6 @@ func TestReconcile_DerivesClientServerURLFromIngress(t *testing.T) {
 	assert.True(t, found, "GAMMA_SERVER_URL env var should be derived from ingress")
 }
 
-func TestReconcile_CreatesTTSResourcesWhenEnabled(t *testing.T) {
-	s := newScheme()
-	instance := newTestInstance("my-gamma", "default")
-	instance.Spec.TTS = gammav1alpha1.TTSSpec{
-		Enabled: true,
-		API: gammav1alpha1.TTSAPISpec{
-			Image: "ghcr.io/gamma/gamma-tts-api:latest",
-		},
-		Worker: gammav1alpha1.TTSWorkerSpec{
-			Image: "ghcr.io/gamma/gamma-tts-worker:latest",
-		},
-		ObjectStore: gammav1alpha1.TTSObjectStoreSpec{
-			Image: "chrislusf/seaweedfs:4.21",
-		},
-	}
-
-	client := fake.NewClientBuilder().WithScheme(s).
-		WithObjects(instance).
-		WithStatusSubresource(instance).
-		Build()
-
-	r := &GammaInstanceReconciler{Client: client, Scheme: s}
-
-	_, err := r.Reconcile(context.Background(), reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
-	})
-	require.NoError(t, err)
-
-	// First reconcile creates object store but not API/worker (waiting for readiness).
-	objectStoreDeploy := &appsv1.Deployment{}
-	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-object-store", Namespace: "default"}, objectStoreDeploy)
-	require.NoError(t, err)
-	assert.Equal(t, "chrislusf/seaweedfs:4.21", objectStoreDeploy.Spec.Template.Spec.Containers[0].Image)
-
-	// Simulate object store becoming ready.
-	objectStoreDeploy.Status.ReadyReplicas = 1
-	require.NoError(t, client.Status().Update(context.Background(), objectStoreDeploy))
-
-	_, err = r.Reconcile(context.Background(), reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
-	})
-	require.NoError(t, err)
-
-	apiDeploy := &appsv1.Deployment{}
-	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-api", Namespace: "default"}, apiDeploy)
-	require.NoError(t, err)
-	assert.Equal(t, "ghcr.io/gamma/gamma-tts-api:latest", apiDeploy.Spec.Template.Spec.Containers[0].Image)
-
-	workerDeploy := &appsv1.Deployment{}
-	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-worker", Namespace: "default"}, workerDeploy)
-	require.NoError(t, err)
-	workerContainer := workerDeploy.Spec.Template.Spec.Containers[0]
-	assert.Equal(t, "ghcr.io/gamma/gamma-tts-worker:latest", workerContainer.Image)
-	assert.NotNil(t, workerContainer.ReadinessProbe)
-	assert.NotNil(t, workerContainer.LivenessProbe)
-	workerEnv := map[string]string{}
-	for _, env := range workerContainer.Env {
-		if env.Value != "" {
-			workerEnv[env.Name] = env.Value
-		}
-	}
-	assert.Equal(t, defaultTTSWorkerHealthFile, workerEnv["TTS_WORKER_HEALTH_FILE"])
-
-	apiService := &corev1.Service{}
-	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-api", Namespace: "default"}, apiService)
-	require.NoError(t, err)
-
-	objectStoreService := &corev1.Service{}
-	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-object-store", Namespace: "default"}, objectStoreService)
-	require.NoError(t, err)
-
-	pvc := &corev1.PersistentVolumeClaim{}
-	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-object-store-data", Namespace: "default"}, pvc)
-	require.NoError(t, err)
-}
-
-func TestReconcile_UsesCustomTTSImagesWhenSpecified(t *testing.T) {
-	s := newScheme()
-	instance := newTestInstance("my-gamma", "default")
-	instance.Spec.TTS = gammav1alpha1.TTSSpec{
-		Enabled: true,
-		API: gammav1alpha1.TTSAPISpec{
-			Image: "custom-registry/gamma-tts-api:v2",
-		},
-		Worker: gammav1alpha1.TTSWorkerSpec{
-			Image: "custom-registry/gamma-tts-worker:v2",
-		},
-		ObjectStore: gammav1alpha1.TTSObjectStoreSpec{
-			Image: "custom-registry/seaweedfs:v2",
-		},
-	}
-
-	client := fake.NewClientBuilder().WithScheme(s).
-		WithObjects(instance).
-		WithStatusSubresource(instance).
-		Build()
-
-	r := &GammaInstanceReconciler{Client: client, Scheme: s}
-
-	_, err := r.Reconcile(context.Background(), reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
-	})
-	require.NoError(t, err)
-
-	// First reconcile creates object store but not API/worker (waiting for readiness).
-	objectStoreDeploy := &appsv1.Deployment{}
-	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-object-store", Namespace: "default"}, objectStoreDeploy)
-	require.NoError(t, err)
-	assert.Equal(t, "custom-registry/seaweedfs:v2", objectStoreDeploy.Spec.Template.Spec.Containers[0].Image)
-
-	// Simulate object store becoming ready.
-	objectStoreDeploy.Status.ReadyReplicas = 1
-	require.NoError(t, client.Status().Update(context.Background(), objectStoreDeploy))
-
-	_, err = r.Reconcile(context.Background(), reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
-	})
-	require.NoError(t, err)
-
-	apiDeploy := &appsv1.Deployment{}
-	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-api", Namespace: "default"}, apiDeploy)
-	require.NoError(t, err)
-	assert.Equal(t, "custom-registry/gamma-tts-api:v2", apiDeploy.Spec.Template.Spec.Containers[0].Image)
-
-	workerDeploy := &appsv1.Deployment{}
-	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-worker", Namespace: "default"}, workerDeploy)
-	require.NoError(t, err)
-	assert.Equal(t, "custom-registry/gamma-tts-worker:v2", workerDeploy.Spec.Template.Spec.Containers[0].Image)
-}
-
-func TestReconcile_InjectsTTSAPIURLIntoServerWhenEnabled(t *testing.T) {
-	s := newScheme()
-	instance := newTestInstance("my-gamma", "default")
-	instance.Spec.TTS = gammav1alpha1.TTSSpec{Enabled: true}
-
-	client := fake.NewClientBuilder().WithScheme(s).
-		WithObjects(instance).
-		WithStatusSubresource(instance).
-		Build()
-
-	r := &GammaInstanceReconciler{Client: client, Scheme: s}
-
-	_, err := r.Reconcile(context.Background(), reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
-	})
-	require.NoError(t, err)
-
-	deploy := &appsv1.Deployment{}
-	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-server", Namespace: "default"}, deploy)
-	require.NoError(t, err)
-
-	envMap := map[string]string{}
-	for _, env := range deploy.Spec.Template.Spec.Containers[0].Env {
-		envMap[env.Name] = env.Value
-	}
-	assert.Equal(t, "http://my-gamma-tts-api.default.svc.cluster.local:8090", envMap["TTS_API_URL"])
-}
-
-func TestReconcile_FailsWhenTTSEnabledWithoutRedis(t *testing.T) {
-	s := newScheme()
-	instance := newTestInstance("my-gamma", "default")
-	instance.Spec.Redis.Enabled = boolPtr(false)
-	instance.Spec.TTS = gammav1alpha1.TTSSpec{Enabled: true}
-
-	client := fake.NewClientBuilder().WithScheme(s).
-		WithObjects(instance).
-		WithStatusSubresource(instance).
-		Build()
-
-	r := &GammaInstanceReconciler{Client: client, Scheme: s}
-
-	// D11: a permanent configuration error sets Phase=Failed and does NOT
-	// return an error — requeueing can never fix an invalid spec.
-	result, err := r.Reconcile(context.Background(), reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
-	})
-	require.NoError(t, err)
-	assert.False(t, result.Requeue)
-	assert.Zero(t, result.RequeueAfter)
-
-	updated := &gammav1alpha1.GammaInstance{}
-	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma", Namespace: "default"}, updated))
-	assert.Equal(t, "Failed", updated.Status.Phase)
-	cond := meta.FindStatusCondition(updated.Status.Conditions, "TTSDependenciesReady")
-	require.NotNil(t, cond)
-	assert.Equal(t, metav1.ConditionFalse, cond.Status)
-	assert.Contains(t, cond.Message, "spec.tts.enabled=true requires spec.redis.enabled=true")
-}
-
 func TestReconcile_DoesNotInjectClientServerURLWithoutIngressOrOverride(t *testing.T) {
 	s := newScheme()
 	instance := newTestInstance("my-gamma", "default")
@@ -612,7 +422,7 @@ func TestReconcile_RedisAuthEnforced(t *testing.T) {
 func TestReconcile_ObjectStoreAuthGenerated(t *testing.T) {
 	s := newScheme()
 	instance := newTestInstance("my-gamma", "default")
-	instance.Spec.TTS.Enabled = true
+	instance.Spec.AudioOverlay.ObjectStore.Enabled = true
 	// No user SecretRef → operator must generate random creds (D1).
 
 	client := fake.NewClientBuilder().WithScheme(s).
@@ -629,7 +439,7 @@ func TestReconcile_ObjectStoreAuthGenerated(t *testing.T) {
 
 	// D1: a generated auth Secret with non-empty random creds exists.
 	secret := &corev1.Secret{}
-	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-object-store-auth", Namespace: "default"}, secret))
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-object-store-auth", Namespace: "default"}, secret))
 	accessKey := string(secret.Data[objectStoreAccessKey])
 	secretKey := string(secret.Data[objectStoreSecretKey])
 	assert.NotEmpty(t, accessKey)
@@ -1018,6 +828,31 @@ func TestHelpers_DefaultValues(t *testing.T) {
 	audioOverlayObjectStoreSpec.Prefix = "/custom/prefix/"
 	assert.Equal(t, "custom-bucket", audioOverlayObjectStoreSpec.BucketNameValue())
 	assert.Equal(t, "custom/prefix", audioOverlayObjectStoreSpec.PrefixValue())
+
+	// TTS: speech is off unless an engine is chosen; clip storage needs one.
+	ttsSpec := gammav1alpha1.TTSSpec{}
+	assert.Equal(t, "none", ttsSpec.EngineValue())
+	assert.False(t, ttsSpec.IsEnabled())
+	ttsSpec.ObjectStore.Enabled = true
+	assert.False(t, ttsSpec.UsesObjectStore(), "clip storage without an engine stores nothing")
+	ttsSpec.Engine = "google"
+	assert.True(t, ttsSpec.IsEnabled())
+	assert.True(t, ttsSpec.UsesObjectStore())
+	assert.Equal(t, "gamma-tts-clips", ttsSpec.ObjectStore.BucketNameValue())
+	assert.Equal(t, "tts", ttsSpec.ObjectStore.PrefixValue())
+
+	secretRef := gammav1alpha1.TTSSecretRef{Name: "gamma-tts"}
+	assert.Equal(t, "AZURE_SPEECH_KEY", secretRef.AzureKeyName())
+	assert.Equal(t, "GOOGLE_TTS_API_KEY", secretRef.GoogleKeyName())
+
+	// Object store: in-cluster defaults; an external store defaults to TLS.
+	objectStoreSpec := gammav1alpha1.ObjectStoreSpec{}
+	assert.False(t, objectStoreSpec.IsExternal())
+	assert.Equal(t, "chrislusf/seaweedfs:4.21", objectStoreSpec.ObjectStoreImage())
+	assert.Equal(t, "5Gi", objectStoreSpec.Storage.StorageSize())
+	assert.Equal(t, int32(8333), objectStoreSpec.Ports.APIPort())
+	external := gammav1alpha1.ExternalObjectStoreSpec{Endpoint: "r2.example.com"}
+	assert.True(t, external.UseSSLValue())
 }
 
 func TestBuildServerEnv_AudioOverlayObjectStoreEnabled(t *testing.T) {
@@ -1039,17 +874,17 @@ func TestBuildServerEnv_AudioOverlayObjectStoreEnabled(t *testing.T) {
 		}
 	}
 
-	assert.Equal(t, "my-gamma-tts-object-store.test-ns.svc.cluster.local:8333", envMap["AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT"])
+	assert.Equal(t, "my-gamma-object-store.test-ns.svc.cluster.local:8333", envMap["AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT"])
 	assert.Equal(t, "false", envMap["AUDIO_OVERLAY_OBJECT_STORE_USE_SSL"])
 	assert.Equal(t, "gamma-audio-overlay-clips", envMap["AUDIO_OVERLAY_OBJECT_STORE_BUCKET"])
 	assert.Equal(t, "round-clips", envMap["AUDIO_OVERLAY_OBJECT_STORE_PREFIX"])
-	_, hasTTSAPIURL := envMap["TTS_API_URL"]
-	assert.False(t, hasTTSAPIURL)
+	_, hasTTSEngine := envMap["TTS_ENGINE"]
+	assert.False(t, hasTTSEngine)
 
 	// D1: with no user SecretRef, access/secret keys are sourced from the
 	// operator-generated auth Secret (never the baked-in "gamma"/"gammalocal").
-	assertCredSecretRef(t, env, "AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY", "my-gamma-tts-object-store-auth", objectStoreAccessKey)
-	assertCredSecretRef(t, env, "AUDIO_OVERLAY_OBJECT_STORE_SECRET_KEY", "my-gamma-tts-object-store-auth", objectStoreSecretKey)
+	assertCredSecretRef(t, env, "AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY", "my-gamma-object-store-auth", objectStoreAccessKey)
+	assertCredSecretRef(t, env, "AUDIO_OVERLAY_OBJECT_STORE_SECRET_KEY", "my-gamma-object-store-auth", objectStoreSecretKey)
 }
 
 func TestBuildServerEnv_AudioOverlayObjectStoreSecretCredentials(t *testing.T) {
@@ -1057,7 +892,7 @@ func TestBuildServerEnv_AudioOverlayObjectStoreSecretCredentials(t *testing.T) {
 	instance.Spec.AudioOverlay = gammav1alpha1.AudioOverlaySpec{
 		ObjectStore: gammav1alpha1.AudioOverlayObjectStoreSpec{Enabled: true},
 	}
-	instance.Spec.TTS.ObjectStore.Credentials.SecretRef = &corev1.LocalObjectReference{Name: "gamma-object-store-credentials"}
+	instance.Spec.ObjectStore.Credentials.SecretRef = &corev1.LocalObjectReference{Name: "gamma-object-store-credentials"}
 
 	env := buildServerEnv(instance)
 
@@ -1183,7 +1018,7 @@ func TestComputePhase(t *testing.T) {
 				gi.Status.ServerReadyReplicas = 2
 				gi.Status.ClientReadyReplicas = 2
 				gi.Status.RedisReady = true
-				gi.Status.TTSObjectStoreReady = false
+				gi.Status.ObjectStoreReady = false
 			},
 			expected: "Degraded",
 		},
@@ -1194,9 +1029,33 @@ func TestComputePhase(t *testing.T) {
 				gi.Status.ServerReadyReplicas = 2
 				gi.Status.ClientReadyReplicas = 2
 				gi.Status.RedisReady = true
-				gi.Status.TTSObjectStoreReady = true
+				gi.Status.ObjectStoreReady = true
 			},
 			expected: "Running",
+		},
+		{
+			name: "external object store is not waited for",
+			setup: func(gi *gammav1alpha1.GammaInstance) {
+				gi.Spec.AudioOverlay.ObjectStore.Enabled = true
+				gi.Spec.ObjectStore.External = &gammav1alpha1.ExternalObjectStoreSpec{Endpoint: "r2.example.com"}
+				gi.Status.ServerReadyReplicas = 2
+				gi.Status.ClientReadyReplicas = 2
+				gi.Status.RedisReady = true
+				gi.Status.ObjectStoreReady = false
+			},
+			expected: "Running",
+		},
+		{
+			name: "TTS clip storage waits for the in-cluster store",
+			setup: func(gi *gammav1alpha1.GammaInstance) {
+				gi.Spec.TTS = azureTTSSpec()
+				gi.Spec.TTS.ObjectStore.Enabled = true
+				gi.Status.ServerReadyReplicas = 2
+				gi.Status.ClientReadyReplicas = 2
+				gi.Status.RedisReady = true
+				gi.Status.ObjectStoreReady = false
+			},
+			expected: "Degraded",
 		},
 	}
 
@@ -1334,6 +1193,7 @@ func TestReconcile_CreatesSharedObjectStoreForAudioOverlay(t *testing.T) {
 	instance.Spec.AudioOverlay = gammav1alpha1.AudioOverlaySpec{
 		ObjectStore: gammav1alpha1.AudioOverlayObjectStoreSpec{Enabled: true},
 	}
+	instance.Spec.ObjectStore.Image = "custom-registry/seaweedfs:v2"
 
 	client := fake.NewClientBuilder().WithScheme(s).
 		WithObjects(instance).
@@ -1348,8 +1208,9 @@ func TestReconcile_CreatesSharedObjectStoreForAudioOverlay(t *testing.T) {
 	require.NoError(t, err)
 
 	objectStoreDeploy := &appsv1.Deployment{}
-	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-object-store", Namespace: "default"}, objectStoreDeploy)
+	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-object-store", Namespace: "default"}, objectStoreDeploy)
 	require.NoError(t, err)
+	assert.Equal(t, "custom-registry/seaweedfs:v2", objectStoreDeploy.Spec.Template.Spec.Containers[0].Image)
 
 	serverDeploy := &appsv1.Deployment{}
 	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-server", Namespace: "default"}, serverDeploy)
@@ -1362,36 +1223,49 @@ func TestReconcile_CreatesSharedObjectStoreForAudioOverlay(t *testing.T) {
 		}
 	}
 
-	assert.Equal(t, "my-gamma-tts-object-store.default.svc.cluster.local:8333", envMap["AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT"])
+	assert.Equal(t, "my-gamma-object-store.default.svc.cluster.local:8333", envMap["AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT"])
 	assert.Equal(t, "gamma-audio-overlay-clips", envMap["AUDIO_OVERLAY_OBJECT_STORE_BUCKET"])
-	_, hasTTSAPIURL := envMap["TTS_API_URL"]
-	assert.False(t, hasTTSAPIURL)
+	_, hasTTSEngine := envMap["TTS_ENGINE"]
+	assert.False(t, hasTTSEngine)
 	assert.NotNil(t, objectStoreDeploy.Spec.Template.Spec.Containers[0].ReadinessProbe)
 	assert.NotNil(t, objectStoreDeploy.Spec.Template.Spec.Containers[0].LivenessProbe)
 }
 
 func TestReconcile_DoesNotCreateSharedObjectStoreWhenUnused(t *testing.T) {
-	s := newScheme()
-	instance := newTestInstance("my-gamma", "default")
-	instance.Spec.TTS.Enabled = false
-	instance.Spec.AudioOverlay.ObjectStore.Enabled = false
+	for _, tc := range []struct {
+		name  string
+		setup func(*gammav1alpha1.GammaInstance)
+	}{
+		{"nothing uses it", func(*gammav1alpha1.GammaInstance) {}},
+		{"TTS engine without clip storage", func(gi *gammav1alpha1.GammaInstance) {
+			gi.Spec.TTS = azureTTSSpec()
+		}},
+		{"clip storage without a TTS engine", func(gi *gammav1alpha1.GammaInstance) {
+			gi.Spec.TTS.ObjectStore.Enabled = true
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newScheme()
+			instance := newTestInstance("my-gamma", "default")
+			tc.setup(instance)
 
-	client := fake.NewClientBuilder().WithScheme(s).
-		WithObjects(instance).
-		WithStatusSubresource(instance).
-		Build()
+			client := fake.NewClientBuilder().WithScheme(s).
+				WithObjects(instance).
+				WithStatusSubresource(instance).
+				Build()
 
-	r := &GammaInstanceReconciler{Client: client, Scheme: s}
+			r := &GammaInstanceReconciler{Client: client, Scheme: s}
 
-	_, err := r.Reconcile(context.Background(), reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
-	})
-	require.NoError(t, err)
+			_, err := r.Reconcile(context.Background(), reconcile.Request{
+				NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+			})
+			require.NoError(t, err)
 
-	objectStoreDeploy := &appsv1.Deployment{}
-	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-object-store", Namespace: "default"}, objectStoreDeploy)
-	assert.Error(t, err)
-	assert.True(t, crclient.IgnoreNotFound(err) == nil)
+			objectStoreDeploy := &appsv1.Deployment{}
+			err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-object-store", Namespace: "default"}, objectStoreDeploy)
+			assert.True(t, apierrors.IsNotFound(err), "no object store expected, got %v", err)
+		})
+	}
 }
 
 func TestBuildServerEnv_OTELEnabled(t *testing.T) {
@@ -1651,106 +1525,12 @@ func TestCapServerReplicas(t *testing.T) {
 	assert.Equal(t, int32(5), capServerReplicas(withProxy, 5), "proxy → requested count honored")
 }
 
-// --- D3: TTS API bearer token ---
-
-func TestReconcile_TTSAPIAuthGenerated(t *testing.T) {
-	s := newScheme()
-	instance := newTestInstance("my-gamma", "default")
-	instance.Spec.TTS.Enabled = true
-
-	// Seed a ready object store Deployment so the reconcile passes the
-	// readiness gate and creates the TTS API/worker deployments.
-	objectStoreDeploy := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-gamma-tts-object-store", Namespace: "default"},
-		Status:     appsv1.DeploymentStatus{ReadyReplicas: 1},
-	}
-
-	client := fake.NewClientBuilder().WithScheme(s).
-		WithObjects(instance, objectStoreDeploy).
-		WithStatusSubresource(instance).
-		Build()
-
-	r := &GammaInstanceReconciler{Client: client, Scheme: s}
-
-	_, err := r.Reconcile(context.Background(), reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
-	})
-	require.NoError(t, err)
-
-	// D3: an auth Secret with a non-empty random token is provisioned.
-	secret := &corev1.Secret{}
-	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-api-auth", Namespace: "default"}, secret))
-	token := string(secret.Data[ttsAPITokenKey])
-	assert.Len(t, token, 32, "token should be a 32-char random value")
-
-	// The TTS API deployment enforces the token (sourced from the Secret).
-	apiDeploy := &appsv1.Deployment{}
-	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-api", Namespace: "default"}, apiDeploy))
-	assertCredSecretRef(t, apiDeploy.Spec.Template.Spec.Containers[0].Env, "TTS_API_TOKEN", "my-gamma-tts-api-auth", ttsAPITokenKey)
-
-	// The Gamma server sends the same token to the TTS API.
-	serverDeploy := &appsv1.Deployment{}
-	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-server", Namespace: "default"}, serverDeploy))
-	assertCredSecretRef(t, serverDeploy.Spec.Template.Spec.Containers[0].Env, "TTS_API_TOKEN", "my-gamma-tts-api-auth", ttsAPITokenKey)
-
-	// The worker never calls the API — it must not carry the token.
-	workerDeploy := &appsv1.Deployment{}
-	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-worker", Namespace: "default"}, workerDeploy))
-	for _, e := range workerDeploy.Spec.Template.Spec.Containers[0].Env {
-		assert.NotEqual(t, "TTS_API_TOKEN", e.Name, "worker must not receive the API token")
-	}
-
-	// Reconcile is idempotent: the token is reused, not rotated.
-	_, err = r.Reconcile(context.Background(), reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
-	})
-	require.NoError(t, err)
-	secret2 := &corev1.Secret{}
-	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-api-auth", Namespace: "default"}, secret2))
-	assert.Equal(t, token, string(secret2.Data[ttsAPITokenKey]), "token must be stable across reconciles")
-}
-
-func TestReconcile_TTSAPIAuthSecretRemovedWhenTTSDisabled(t *testing.T) {
-	s := newScheme()
-	instance := newTestInstance("my-gamma", "default")
-	// TTS disabled, but a stale auth Secret exists from a previous spec. It
-	// is controller-owned by the instance, as the operator created it (INF-15:
-	// cleanup only deletes objects the instance controls).
-	staleSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-gamma-tts-api-auth", Namespace: "default"},
-		Data:       map[string][]byte{ttsAPITokenKey: []byte("stale")},
-	}
-	require.NoError(t, controllerutil.SetControllerReference(instance, staleSecret, s))
-
-	client := fake.NewClientBuilder().WithScheme(s).
-		WithObjects(instance, staleSecret).
-		WithStatusSubresource(instance).
-		Build()
-
-	r := &GammaInstanceReconciler{Client: client, Scheme: s}
-
-	_, err := r.Reconcile(context.Background(), reconcile.Request{
-		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
-	})
-	require.NoError(t, err)
-
-	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-api-auth", Namespace: "default"}, &corev1.Secret{})
-	assert.True(t, apierrors.IsNotFound(err), "stale TTS API auth secret must be cleaned up when TTS is disabled")
-
-	// The server must not reference a token it cannot resolve.
-	serverDeploy := &appsv1.Deployment{}
-	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-server", Namespace: "default"}, serverDeploy))
-	for _, e := range serverDeploy.Spec.Template.Spec.Containers[0].Env {
-		assert.NotEqual(t, "TTS_API_TOKEN", e.Name, "server must not receive the API token when TTS is disabled")
-	}
-}
-
 // --- D18: PodDisruptionBudgets for single-replica stateful workloads ---
 
 func TestReconcile_PodDisruptionBudgetsCreated(t *testing.T) {
 	s := newScheme()
 	instance := newTestInstance("my-gamma", "default")
-	instance.Spec.TTS.Enabled = true
+	instance.Spec.AudioOverlay.ObjectStore.Enabled = true
 
 	client := fake.NewClientBuilder().WithScheme(s).
 		WithObjects(instance).
@@ -1766,7 +1546,7 @@ func TestReconcile_PodDisruptionBudgetsCreated(t *testing.T) {
 
 	for _, tc := range []struct{ name, component string }{
 		{"my-gamma-redis", "redis"},
-		{"my-gamma-tts-object-store", "tts-object-store"},
+		{"my-gamma-object-store", objectStoreComponent},
 	} {
 		pdb := &policyv1.PodDisruptionBudget{}
 		require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: tc.name, Namespace: "default"}, pdb), "PDB %s", tc.name)

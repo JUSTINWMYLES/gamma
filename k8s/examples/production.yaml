@@ -1,7 +1,9 @@
 # k8s/examples/production.yaml
 #
-# Production-grade GammaInstance with ingress + TLS, persistent Redis, and the
-# News Broadcast TTS stack.
+# Production-grade GammaInstance with ingress + TLS, persistent Redis, News
+# Broadcast speech from Azure AI Speech, and clip storage in the in-cluster
+# SeaweedFS object store. (k8s/examples/external-object-store.yaml uses
+# Google voices and a Cloudflare R2 bucket instead.)
 #
 # Two game server pods (ADR-009). Colyseus rooms live in pod memory, so with
 # more than one pod the operator gives each pod its own Ingress path
@@ -11,6 +13,20 @@
 # lobby or results screen, and games in progress finish first. Nobody is
 # dropped and the room code stays the same.
 
+# The Azure Speech key for News Broadcast. The operator never reads this
+# Secret; the server gets the key through a secretKeyRef. Rather than commit a
+# real key, create it with:
+#   kubectl -n gamma create secret generic gamma-tts \
+#     --from-literal=AZURE_SPEECH_KEY=<key from the Azure Speech resource>
+apiVersion: v1
+kind: Secret
+metadata:
+  name: gamma-tts
+  namespace: gamma
+type: Opaque
+stringData:
+  AZURE_SPEECH_KEY: "<your Azure Speech key>"
+---
 apiVersion: gamma.io/v1alpha1
 kind: GammaInstance
 metadata:
@@ -77,47 +93,45 @@ spec:
       bucketName: gamma-audio-overlay-clips
       prefix: audio-overlay-clips
 
-  # News Broadcast TTS artifacts stay private behind the Gamma server proxy.
+  # News Broadcast speech. The game server calls Azure AI Speech itself and
+  # keeps the clips in memory; browsers fetch them from the server
+  # (/api/tts/audio/<id>). Nothing extra is deployed. The Azure F0 (free)
+  # tier includes 0.5M characters a month.
   tts:
-    enabled: true
-    api:
-      image: ghcr.io/justinwmyles/gamma-tts-api:1.0.0
-      replicas: 2
-      resources:
-        requests:
-          cpu: "100m"
-          memory: "128Mi"
-        limits:
-          cpu: "500m"
-          memory: "256Mi"
-    worker:
-      image: ghcr.io/justinwmyles/gamma-tts-worker:1.0.0
-      replicas: 2 # each worker pod processes one job at a time
-      resources:
-        requests:
-          cpu: "500m"
-          memory: "4Gi"
-        limits:
-          cpu: "4000m"
-          memory: "6Gi"
+    engine: azure
+    azure:
+      region: eastus
+    secretRef:
+      name: gamma-tts # key AZURE_SPEECH_KEY (the default azureKey)
+    # Per server process and day; past it, lines are captions only. With two
+    # server pods the total can reach twice this.
+    dailyCharLimit: 15000
+    # Also keep clips in the object store below, so either server pod can
+    # serve them.
     objectStore:
-      image: chrislusf/seaweedfs:4.21
-      credentials:
-        secretRef:
-          name: gamma-object-store-credentials
-      storage:
-        size: 20Gi
-        storageClassName: gp3
-      resources:
-        requests:
-          cpu: "100m"
-          memory: "256Mi"
-        limits:
-          cpu: "500m"
-          memory: "512Mi"
-    config:
-      modelVersion: OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX
-      requireWorkerReady: true
+      enabled: true
+      bucketName: gamma-tts-clips
+      prefix: tts
+
+  # The S3-compatible store used by Audio Overlay and News Broadcast clip
+  # storage. Without `external`, the operator runs SeaweedFS in the cluster.
+  # Create a Secret named gamma-object-store-credentials with keys accessKey
+  # and secretKey, or drop credentials to let the operator generate them.
+  objectStore:
+    image: chrislusf/seaweedfs:4.21
+    credentials:
+      secretRef:
+        name: gamma-object-store-credentials
+    storage:
+      size: 20Gi
+      storageClassName: gp3
+    resources:
+      requests:
+        cpu: "100m"
+        memory: "256Mi"
+      limits:
+        cpu: "500m"
+        memory: "512Mi"
 
   networking:
     ingress:

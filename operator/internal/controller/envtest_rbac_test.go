@@ -124,6 +124,22 @@ func TestEnvtest_HelmRBACAllowsReconcile(t *testing.T) {
 	require.NoError(t, admin.Get(ctx, types.NamespacedName{Name: "rbac-perpod-server-1", Namespace: "tenant-a"}, &corev1.Service{}))
 	require.NoError(t, admin.Get(ctx, types.NamespacedName{Name: "rbac-perpod-server", Namespace: "tenant-a"}, &policyv1.PodDisruptionBudget{}))
 
+	//    TTS with clip storage in the in-cluster object store: SeaweedFS with
+	//    its PVC, generated Secret and NetworkPolicy, all within the chart's
+	//    RBAC (TTS itself adds nothing but server env).
+	clips := validEnvtestInstance("rbac-clips", "tenant-a")
+	clips.Spec.TTS = gammav1alpha1.TTSSpec{
+		Engine:      gammav1alpha1.TTSEngineAzure,
+		Azure:       gammav1alpha1.TTSAzureSpec{Region: "eastus"},
+		SecretRef:   &gammav1alpha1.TTSSecretRef{Name: "gamma-tts"},
+		ObjectStore: gammav1alpha1.TTSObjectStoreSpec{Enabled: true},
+	}
+	require.NoError(t, admin.Create(ctx, clips))
+	require.NoError(t, reconcileUntilSettled(r, types.NamespacedName{Name: "rbac-clips", Namespace: "tenant-a"}),
+		"the Helm-installed operator must be able to reconcile the object store")
+	require.NoError(t, admin.Get(ctx, types.NamespacedName{Name: "rbac-clips-object-store", Namespace: "tenant-a"}, &appsv1.Deployment{}))
+	require.NoError(t, admin.Get(ctx, types.NamespacedName{Name: "rbac-clips-object-store-data", Namespace: "tenant-a"}, &corev1.PersistentVolumeClaim{}))
+
 	// 2. Negative control: the same cluster role WITHOUT the bind rule is
 	//    rejected by escalation prevention at step 0 — the INF-01 failure.
 	noBind := roles[helmFullname].DeepCopy()
