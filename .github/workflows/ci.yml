@@ -232,71 +232,6 @@ jobs:
         run: govulncheck ./...
         working-directory: operator
 
-  # ── News Broadcast TTS API: build + tests ──────────────────────────────────
-  lint-test-tts-api:
-    name: Lint & Test – TTS API
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: tts/api-go/go.mod
-          cache-dependency-path: tts/api-go/go.sum
-
-      - name: gofmt check (TTS API)
-        working-directory: tts/api-go
-        run: |
-          unformatted="$(gofmt -l .)"
-          if [ -n "$unformatted" ]; then echo "gofmt needed on:"; echo "$unformatted"; exit 1; fi
-
-      - name: Vet TTS API
-        run: go vet ./...
-        working-directory: tts/api-go
-
-      - name: Run TTS API tests
-        run: go test ./...
-        working-directory: tts/api-go
-
-      - name: Build TTS API binary
-        run: go build ./...
-        working-directory: tts/api-go
-
-      # D25: Go vulnerability scanning (see operator job). Non-blocking for
-      # the same reason — upstream module CVEs should not fail a build we
-      # cannot fix from this repo.
-      - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
-
-      - name: govulncheck TTS API
-        continue-on-error: true
-        run: govulncheck ./...
-        working-directory: tts/api-go
-
-  # ── News Broadcast TTS worker: syntax validation + unit tests ──────────────
-  # The worker Docker image is built + scanned in the build-scan-images matrix
-  # below, so this job validates the Python source compiles and runs the
-  # stdlib-only unit tests.
-  build-tts-worker:
-    name: Test – TTS Worker
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - name: Compile Python worker modules
-        run: python -m compileall -q tts/worker
-
-      # INF-34: test_hardening.py was never run. It needs no third-party deps
-      # (heavy imports are stubbed). Name the module explicitly: unittest
-      # discovery would import the runtime/ package, which needs numpy.
-      - name: Run worker unit tests
-        run: python -m unittest -v test_hardening
-        working-directory: tts/worker
-
   # ── Container images: build + vulnerability scan (D25, D28) ───────────────
   # Builds every image on each CI run — including the operator image, which
   # was previously only built at release time (D28) — and scans each with
@@ -313,8 +248,6 @@ jobs:
           - { name: server, context: ., dockerfile: server/Dockerfile }
           - { name: client, context: ., dockerfile: client/app/Dockerfile }
           - { name: operator, context: operator, dockerfile: operator/Dockerfile }
-          - { name: tts-api, context: ., dockerfile: tts/api-go/Dockerfile }
-          - { name: tts-worker, context: ., dockerfile: tts/worker/Dockerfile }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

@@ -108,8 +108,6 @@ jobs:
           - { name: gamma-server, context: ., dockerfile: server/Dockerfile }
           - { name: gamma-client, context: ., dockerfile: client/app/Dockerfile }
           - { name: gamma-operator, context: operator, dockerfile: operator/Dockerfile }
-          - { name: gamma-tts-api, context: ., dockerfile: tts/api-go/Dockerfile }
-          - { name: gamma-tts-worker, context: ., dockerfile: tts/worker/Dockerfile }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
