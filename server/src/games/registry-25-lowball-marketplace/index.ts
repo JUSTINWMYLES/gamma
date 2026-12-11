@@ -2039,6 +2039,14 @@ interface FmRoundData {
   phase: "writing" | "reveal" | "voting" | "results";
   /** Reveal/voting order (entry owner ids). Migrated on reconnect (GX-08). */
   revealOrder: string[];
+  /**
+   * Perf: the last `fm_pick_update` counts broadcast, and the sessions whose
+   * "writing" status the TV has been sent. A re-pick changes neither, so it
+   * no longer re-broadcasts both to the whole room (up to 60×/s from a
+   * client that spams picks).
+   */
+  lastPickUpdate?: { picksIn: number; totalPickers: number } | null;
+  writingAnnounced?: Set<string>;
   /** The reveal index on screen (-1 outside the reveal). Reactions name it. */
   revealIndex: number;
   /** Server time that entry's reveal started (reactions open at +messageAtMs). */
@@ -2506,21 +2514,19 @@ export default class LowballMarketplaceGame extends BaseGame {
 
   private async _waitForAllBidsOrTimeout(timeoutMs: number): Promise<void> {
     return new Promise<void>((resolve) => {
+      const finish = (): void => {
+        this._clearWaitTimers(check, fallback);
+        resolve();
+      };
       const check = setInterval(() => {
         const blockingPlayers = this.getWaitBlockingPlayers();
         // `?? false`: if roundData is nulled mid-tick (teardown), the optional
         // chain would otherwise throw `undefined.has is not a function`.
         const allBid = blockingPlayers.every((p) => this.roundData?.bids.has(p.id) ?? false);
-        if (allBid) {
-          clearInterval(check);
-          resolve();
-        }
+        if (allBid) finish();
       }, 300);
       this._extraIntervals.push(check);
-      const fallback = setTimeout(() => {
-        clearInterval(check);
-        resolve();
-      }, timeoutMs);
+      const fallback = setTimeout(finish, timeoutMs);
       this._extraTimeouts.push(fallback);
     });
   }
@@ -2532,6 +2538,24 @@ export default class LowballMarketplaceGame extends BaseGame {
       if (a.amount !== b.amount) return a.amount - b.amount;
       return a.timestamp - b.timestamp;
     });
+  }
+
+  /**
+   * Perf: end a poll-or-timeout wait — stop both timers and drop their
+   * handles. The fallback used to stay armed after an early finish (the
+   * 182 s browse/write fallback could still be pending at game_over) and
+   * both lists grew every wait until teardown.
+   */
+  private _clearWaitTimers(
+    check: ReturnType<typeof setInterval>,
+    fallback: ReturnType<typeof setTimeout>,
+  ): void {
+    clearInterval(check);
+    clearTimeout(fallback);
+    const i = this._extraIntervals.indexOf(check);
+    if (i !== -1) this._extraIntervals.splice(i, 1);
+    const j = this._extraTimeouts.indexOf(fallback);
+    if (j !== -1) this._extraTimeouts.splice(j, 1);
   }
 
   private _computeClassicResults(): ClassicResults {
@@ -2649,6 +2673,8 @@ export default class LowballMarketplaceGame extends BaseGame {
       reactions: new Map(),
       reactionLastAt: new Map(),
       results: null,
+      lastPickUpdate: null,
+      writingAnnounced: new Set(),
     };
 
     // Reset ready flags
@@ -2824,17 +2850,25 @@ export default class LowballMarketplaceGame extends BaseGame {
     // Immediately send write start to this player with remaining time
     this.send(client.sessionId, "fm_write_start", this._fmWriteStartPayload(validItemIndex));
 
-    this.broadcast("fm_pick_update", {
-      picksIn: this.fmRoundData.picks.size,
-      totalPickers: this.getWaitBlockingPlayers().length,
-    });
+    const picksIn = this.fmRoundData.picks.size;
+    const totalPickers = this.getWaitBlockingPlayers().length;
+    const lastPickUpdate = this.fmRoundData.lastPickUpdate;
+    if (!lastPickUpdate || lastPickUpdate.picksIn !== picksIn || lastPickUpdate.totalPickers !== totalPickers) {
+      this.fmRoundData.lastPickUpdate = { picksIn, totalPickers };
+      this.broadcast("fm_pick_update", { picksIn, totalPickers });
+    }
 
-    // Broadcast player status for TV dashboard
-    this.broadcast("fm_player_status", {
-      playerId: client.sessionId,
-      playerName: player.name,
-      status: "writing",
-    });
+    // Broadcast player status for TV dashboard (once per session per round:
+    // a re-pick leaves the status at "writing").
+    const writingAnnounced = (this.fmRoundData.writingAnnounced ??= new Set());
+    if (!writingAnnounced.has(client.sessionId)) {
+      writingAnnounced.add(client.sessionId);
+      this.broadcast("fm_player_status", {
+        playerId: client.sessionId,
+        playerName: player.name,
+        status: "writing",
+      });
+    }
   }
 
   private _handleFmMessage(client: Client, message?: string): void {
@@ -3223,17 +3257,15 @@ export default class LowballMarketplaceGame extends BaseGame {
   ): Promise<void> {
     return new Promise<void>((resolve) => {
       if (condition()) { resolve(); return; }
+      const finish = (): void => {
+        this._clearWaitTimers(check, fallback);
+        resolve();
+      };
       const check = setInterval(() => {
-        if (condition()) {
-          clearInterval(check);
-          resolve();
-        }
+        if (condition()) finish();
       }, 300);
       this._extraIntervals.push(check);
-      const fallback = setTimeout(() => {
-        clearInterval(check);
-        resolve();
-      }, timeoutMs);
+      const fallback = setTimeout(finish, timeoutMs);
       this._extraTimeouts.push(fallback);
     });
   }

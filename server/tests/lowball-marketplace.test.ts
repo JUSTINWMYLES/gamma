@@ -1091,3 +1091,46 @@ describe("Lowball FM reactions (P5)", () => {
     void round;
   });
 });
+
+describe("Lowball perf: no repeat broadcasts, no timers left behind", () => {
+  it("a re-pick confirms privately but does not re-broadcast unchanged counts/status", () => {
+    const room = createRoomStub();
+    const game = new LowballGame(room) as any;
+    seedFmRound(game, "writing");
+    const p1 = client(room, "p1");
+
+    game.handleInput(p1, { action: "fm_pick_item", itemIndex: 3 });
+    expect(broadcastsOf(room, "fm_pick_update")).toEqual([{ picksIn: 1, totalPickers: 3 }]);
+    expect(broadcastsOf(room, "fm_player_status")).toHaveLength(1);
+
+    for (let i = 0; i < 20; i++) game.handleInput(p1, { action: "fm_pick_item", itemIndex: 4 + (i % 3) });
+    expect(game.fmRoundData.picks.get("p1")).toBe(4 + (19 % 3));
+    expect(sentPayload(p1, "fm_pick_confirmed")).toEqual({ itemIndex: 3 });
+    expect(sentTypes(p1).filter((t) => t === "fm_pick_confirmed")).toHaveLength(21);
+    expect(broadcastsOf(room, "fm_pick_update")).toHaveLength(1);
+    expect(broadcastsOf(room, "fm_player_status")).toHaveLength(1);
+
+    // Another player's first pick changes the count → broadcast as before.
+    game.handleInput(client(room, "p2"), { action: "fm_pick_item", itemIndex: 1 });
+    expect(broadcastsOf(room, "fm_pick_update")).toEqual([
+      { picksIn: 1, totalPickers: 3 },
+      { picksIn: 2, totalPickers: 3 },
+    ]);
+    expect(broadcastsOf(room, "fm_player_status")).toHaveLength(2);
+  });
+
+  it("an early-finishing wait clears its fallback timeout", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub();
+    const game = new LowballGame(room) as any;
+    let ready = false;
+    const wait = game._waitForConditionOrTimeout(() => ready, 182_000);
+    expect(vi.getTimerCount()).toBe(2);
+    ready = true;
+    await vi.advanceTimersByTimeAsync(300);
+    await wait;
+    expect(vi.getTimerCount()).toBe(0);
+    expect(game._extraIntervals).toHaveLength(0);
+    expect(game._extraTimeouts).toHaveLength(0);
+  });
+});
