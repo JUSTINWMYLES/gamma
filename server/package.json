@@ -11,7 +11,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "test:multipod": "vitest run tests/multipod"
+    "test:multipod": "vitest run tests/multipod",
+    "tts:audition": "ts-node --transpile-only scripts/tts-audition.ts"
   },
   "dependencies": {
     "@colyseus/core": "^0.15.0",
