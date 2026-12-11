@@ -71,7 +71,7 @@ interface Party {
 }
 
 async function party(): Promise<Party> {
-  const host = await client.create("gamma_room", { role: "player", name: "Avery", reclaimKey: KEY_A });
+  const host: Room = await client.create("gamma_room", { role: "player", name: "Avery", reclaimKey: KEY_A });
   await until(() => host.state?.roomCode, "room code");
   const code = host.state.roomCode as string;
   const guest = await client.joinById(host.roomId, { role: "player", name: "Blake", reclaimKey: KEY_B });

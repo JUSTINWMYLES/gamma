@@ -87,6 +87,11 @@ minus the preStop wait.
   120 s.
 - **Not covered:** a pod that *crashes* still loses its rooms. Only a graceful
   shutdown drains.
+- **Tested across processes:** CI's "Multi-pod hand-off (Redis)" job
+  (`server/tests/multipod/`) runs two server processes on one Redis, SIGTERMs
+  the one hosting a room, and checks that phones and the TV follow it, that
+  a running game waits for the limit, and that new rooms avoid the draining
+  pod.
 - **Rollout time:** each pod can take up to `GAMMA_DRAIN_MAX_SECONDS` (9 min)
   to drain, and a 2-pod rollout replaces one pod at a time. Grace period:
   575 s, under the cluster autoscaler's default 600 s cap.

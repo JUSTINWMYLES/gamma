@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-.PHONY: install dev dev-server dev-client compose-up compose-down compose-logs build docker-build docker-push tts-api-test tts-worker-check tts-worker-test tts-health test test-unit test-e2e test-e2e-headed test-playthrough test-coverage smoke lint helm-lint helm-template helm-install-operator helm-uninstall-operator operator-manifests generate operator-build operator-test operator-docker-build operator-docker-push ios-build mobile-assets mobile-sync android-debug clean clean-deps help
+.PHONY: install dev dev-server dev-client compose-up compose-down compose-logs build docker-build docker-push tts-api-test tts-worker-check tts-worker-test tts-health test test-unit test-e2e test-e2e-headed test-playthrough test-multipod test-coverage smoke lint helm-lint helm-template helm-install-operator helm-uninstall-operator operator-manifests generate operator-build operator-test operator-docker-build operator-docker-push ios-build mobile-assets mobile-sync android-debug clean clean-deps help
 
 # ── Variables ────────────────────────────────────────────────────────────────
 # D52/L3/INF-08: the release workflow pushes to ghcr.io/<repository owner>,
@@ -79,6 +79,16 @@ test-e2e-headed: ## Run e2e tests with visible browsers (headed mode)
 
 test-playthrough: ## Play every game to game_over in headless browsers (slow, ~90 min)
 	npm run test:playthrough
+
+# ADR-009: two server processes on one Redis (a throwaway container on 6390,
+# flushed by the test). CI runs the same test with a Redis service.
+test-multipod: ## Room hand-off between two server processes over Redis (needs Docker)
+	npm run build --workspace=server
+	@docker rm -f gamma-multipod-redis >/dev/null 2>&1 || true
+	docker run -d --rm --name gamma-multipod-redis -p 6390:6379 redis:7-alpine >/dev/null
+	@until docker exec gamma-multipod-redis redis-cli ping >/dev/null 2>&1; do sleep 0.2; done
+	GAMMA_MULTIPOD_REDIS_URL=redis://localhost:6390/0 npm run test:multipod --workspace=server; \
+	  status=$$?; docker rm -f gamma-multipod-redis >/dev/null; exit $$status
 
 test-coverage: ## Run server unit tests with coverage report
 	npm run test:coverage --workspace=server

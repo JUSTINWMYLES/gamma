@@ -142,7 +142,9 @@ export async function selectProcessIdToCreateRoom(
       .filter((s) => s.processId !== self)
       .map(async (s) => {
         try {
-          if (await matchMaker.presence.exists(drainingKey(s.processId))) drainingIds.add(s.processId);
+          // `get`, not `presence.exists`: in Colyseus `exists` asks whether a
+          // pub/sub channel has subscribers, so it never sees this key.
+          if (await matchMaker.presence.get(drainingKey(s.processId))) drainingIds.add(s.processId);
         } catch {
           /* presence hiccup: treat as available */
         }

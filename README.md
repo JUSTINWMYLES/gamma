@@ -280,6 +280,9 @@ make test-e2e
 # Every game played to the end (slow, ~90 min; one game: npm run test:playthrough -- -g "tap-speed$")
 make test-playthrough
 
+# Room hand-off between two server processes over Redis (needs Docker)
+make test-multipod
+
 # All tests
 make test
 ```

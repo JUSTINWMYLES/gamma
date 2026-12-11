@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { matchMaker } from "@colyseus/core";
 import {
   drainMaxSecondsFromEnv,
   drainRooms,
+  markDraining,
   pickProcess,
   publicAddressFromEnv,
   resetDrainStateForTests,
+  selectProcessIdToCreateRoom,
   trackRoom,
   untrackRoom,
   type DrainableRoom,
@@ -44,6 +47,39 @@ describe("pickProcess", () => {
     expect(pickProcess([{ processId: "a", roomCount: 0 }, { processId: "b", roomCount: 9 }], new Set(), "a", { handoff: true })).toBe("b");
     expect(pickProcess([{ processId: "a", roomCount: 0 }], new Set(), "a", { handoff: true })).toBeUndefined();
     expect(pickProcess(stats, new Set(["b", "c"]), "a", { handoff: true })).toBeUndefined();
+  });
+});
+
+describe("selectProcessIdToCreateRoom", () => {
+  // Other processes, as Colyseus' stats list them ("roomCount,ccu").
+  async function cluster(others: Record<string, number>): Promise<void> {
+    await matchMaker.setup(); // in-memory presence, fresh processId
+    for (const [id, rooms] of Object.entries(others)) {
+      await matchMaker.presence.hset("roomcount", id, `${rooms},0`);
+    }
+    await matchMaker.presence.hset("roomcount", matchMaker.processId, "0,0");
+  }
+
+  it("sees another process's draining flag", async () => {
+    await cluster({ "pod-draining": 0, "pod-busy": 5 });
+    await matchMaker.presence.setex("gamma:draining:pod-draining", "1", 60);
+    const handoff = { handoff: newHandoffToken() };
+    expect(await selectProcessIdToCreateRoom("gamma_room", handoff)).toBe("pod-busy");
+  });
+
+  it("has nowhere to hand off to when every other process drains", async () => {
+    await cluster({ "pod-draining": 0 });
+    await matchMaker.presence.setex("gamma:draining:pod-draining", "1", 60);
+    expect(await selectProcessIdToCreateRoom("gamma_room", { handoff: newHandoffToken() })).toBeUndefined();
+    expect(await selectProcessIdToCreateRoom("gamma_room", {})).toBe(matchMaker.processId);
+  });
+
+  it("sends new rooms away from this process once it drains", async () => {
+    await cluster({ "pod-other": 5 });
+    expect(await selectProcessIdToCreateRoom("gamma_room", {})).toBe(matchMaker.processId);
+    await markDraining(30);
+    expect(await selectProcessIdToCreateRoom("gamma_room", {})).toBe("pod-other");
+    expect(await matchMaker.presence.get(`gamma:draining:${matchMaker.processId}`)).toBe("1");
   });
 });
 
