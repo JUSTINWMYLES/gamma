@@ -827,6 +827,12 @@ export default class AudioOverlayGame extends BaseGame {
         });
       }
     }
+    // Perf: picking is closed (select_gif and searches are refused outside
+    // gif_selection), so the allowlist (up to thousands of URL → label
+    // entries) and the search cache are dead weight for the rest of the
+    // round — and, after the last round, through game_over.
+    session.allowedGifs.clear();
+    session.gifSearchCache.clear();
 
     // These clips are now spent for the rest of the game.
     for (const selection of session.selections.values()) {
@@ -1451,11 +1457,13 @@ export default class AudioOverlayGame extends BaseGame {
 
     const waitMs = state.lastStartedAt + GIF_SEARCH_MIN_INTERVAL_MS - Date.now();
     if (waitMs > 0) {
-      state.timer = setTimeout(() => {
+      const timer = setTimeout(() => {
+        this._dropExtraTimeout(timer);
         state.timer = null;
         if (this.gifSearchStates.get(sessionId) === state) this._pumpGifSearch(sessionId);
       }, waitMs);
-      this._extraTimeouts.push(state.timer);
+      state.timer = timer;
+      this._extraTimeouts.push(timer);
       return;
     }
 
@@ -1487,13 +1495,15 @@ export default class AudioOverlayGame extends BaseGame {
     const result = await this._safeGifSearch(query);
     if (this.isCancelled() || !session || this.session !== session) return;
 
-    const gifs = this._registerAllowedGifs(session, this._freshOnly(result.gifs));
-    if (result.ok) this._cacheGifSearch(session, query, gifs);
-
+    // A reply that lands after selection closed only gets "search_closed";
+    // it no longer refills the (now freed) allowlist and cache first.
     if (session.stage !== "gif_selection") {
       this.send(sessionId, "gif_search_results", { gifs: [], query, error: "search_closed" });
       return;
     }
+
+    const gifs = this._registerAllowedGifs(session, this._freshOnly(result.gifs));
+    if (result.ok) this._cacheGifSearch(session, query, gifs);
     this._replySearch(session, sessionId, query, gifs);
   }
 
@@ -1884,19 +1894,32 @@ export default class AudioOverlayGame extends BaseGame {
         return;
       }
       const session = this.session;
+      // Perf: an early pick (or drop) also cancels the 30 s fallback.
+      const finish = (): void => {
+        clearTimeout(fallback);
+        this._dropExtraTimeout(fallback);
+        resolve();
+      };
       if (session) {
-        session.categoryResolve = resolve;
+        session.categoryResolve = finish;
       }
       const fallback = setTimeout(() => {
+        this._dropExtraTimeout(fallback);
         // GX-05: only clear OUR resolver — a stale fallback must never null
         // a later round's category wait.
-        if (session && session.categoryResolve === resolve) {
+        if (session && session.categoryResolve === finish) {
           session.categoryResolve = null;
         }
         resolve();
       }, timeoutMs);
       this._extraTimeouts.push(fallback);
     });
+  }
+
+  /** Forget a fired or cleared timeout (perf: keeps the list to live timers). */
+  private _dropExtraTimeout(t: ReturnType<typeof setTimeout>): void {
+    const i = this._extraTimeouts.indexOf(t);
+    if (i !== -1) this._extraTimeouts.splice(i, 1);
   }
 
   private async _waitForAllSelectionsOrTimeout(timeoutMs: number): Promise<void> {
@@ -1933,6 +1956,13 @@ export default class AudioOverlayGame extends BaseGame {
         return;
       }
 
+      // Perf: a turn that ends early (submission, drop) also cancels its
+      // fallback — a 66 s timer per recording turn used to stay armed.
+      const finish = (): void => {
+        clearTimeout(fallback);
+        this._dropExtraTimeout(fallback);
+        resolve();
+      };
       let turnToken = -1;
       if (this.session) {
         turnToken = this.session.nextRecordingTurnToken + 1;
@@ -1940,17 +1970,18 @@ export default class AudioOverlayGame extends BaseGame {
         this.session.recordingWait = {
           playerId,
           turnToken,
-          resolve,
+          resolve: finish,
         };
       }
 
       const fallback = setTimeout(() => {
+        this._dropExtraTimeout(fallback);
         const recordingWait = this.session?.recordingWait;
         if (
           this.session &&
           recordingWait &&
           recordingWait.turnToken === turnToken &&
-          recordingWait.resolve === resolve
+          recordingWait.resolve === finish
         ) {
           this.session.recordingWait = null;
         }

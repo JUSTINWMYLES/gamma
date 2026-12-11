@@ -1724,3 +1724,59 @@ describe("Rounds: the game plays the rounds the host picks", () => {
     expect(game.roundHistory[0].winnerIds).toEqual(["p1b"]);
   });
 });
+
+describe("Audio Overlay perf: no timers or GIF lists left behind", () => {
+  it("an early category pick cancels the category fallback timer", async () => {
+    vi.useFakeTimers();
+    try {
+      const room = createRoomStub();
+      const game = new AudioOverlayGame(room) as any;
+      game.session = createSession({ chosenCategory: null, stage: "category" });
+      const wait = game._waitForCategoryOrTimeout(30_000);
+      expect(vi.getTimerCount()).toBe(1);
+      game.session.categoryResolve();
+      game.session.categoryResolve = null;
+      await wait;
+      expect(vi.getTimerCount()).toBe(0);
+      expect(game._extraTimeouts).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("an early-ending recording turn cancels its fallback timer", async () => {
+    vi.useFakeTimers();
+    try {
+      const room = createRoomStub();
+      const game = new AudioOverlayGame(room) as any;
+      game.session = createSession({ stage: "recording" });
+      const wait = game._waitForRecordingOrTimeout("p1", 60_000);
+      expect(vi.getTimerCount()).toBe(1);
+      game._resolveRecordingWait("p1", game.session.recordingWait.turnToken);
+      await wait;
+      expect(vi.getTimerCount()).toBe(0);
+      expect(game._extraTimeouts).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a search answered after selection closed does not refill the allowlist", async () => {
+    const room = createRoomStub();
+    const game = new AudioOverlayGame(room) as any;
+    let release!: () => void;
+    game.gifSearch = vi.fn(
+      () => new Promise((r) => { release = () => r({ ok: true, gifs: [{ url: "https://gifs.example/late.gif", label: "late" }] }); }),
+    );
+    game.session = createSession({ stage: "gif_selection" });
+    const p1 = getClient(room, "p1");
+    game.handleInput(p1, { action: "search_gifs", query: "slow" });
+    await flushAsyncWork();
+    game.session.stage = "recording";
+    release();
+    await flushAsyncWork();
+    expect(sentOf(p1, "gif_search_results")).toEqual([{ gifs: [], query: "slow", error: "search_closed" }]);
+    expect(game.session.allowedGifs.size).toBe(0);
+    expect(game.session.gifSearchCache.size).toBe(0);
+  });
+});
