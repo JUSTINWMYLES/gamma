@@ -36,7 +36,7 @@ cp .env.example .env
 make dev
 ```
 
-`make dev` starts only the Node server and unified Svelte client. News Broadcast TTS stays disabled unless `TTS_API_URL` points at a running TTS stack. For the full local News Broadcast flow with Redis, SeaweedFS, `tts-api`, and `tts-worker`, use Docker Compose below.
+`make dev` starts only the Node server and unified Svelte client. News Broadcast reads captions only until you give the server a speech engine: set `TTS_ENGINE=azure` with `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION`, or `TTS_ENGINE=google` with `GOOGLE_TTS_API_KEY`, in `.env` (ADR-010; both have free tiers).
 
 Open in your browser:
 - **Phone controller**: http://localhost:5173 on a phone or second tab — choose **Player**, then **Create a room** (the first phone hosts) or **Join a room** with the room code
@@ -54,32 +54,19 @@ make compose-up
 # or: docker compose up --build -d
 ```
 
-Compose brings up the full local News Broadcast + shared object-store stack:
+Compose brings up the local stack:
 
-- `server` — Colyseus game server
+- `server` — Colyseus game server (News Broadcast speech too, when `TTS_ENGINE` and its key are set in `.env`)
 - `client` — unified SPA served by nginx
-- `redis` — TTS queue + job metadata
-- `object-store` — SeaweedFS S3-compatible artifact storage
-- `tts-api` — Go job / voice / artifact API
-- `tts-worker` — Python ONNX worker for real speech generation
+- `object-store` — SeaweedFS S3-compatible storage for Audio Overlay recordings and, optionally, speech clips
 
-Useful local ports and endpoints (the client and game server listen on all interfaces so LAN phones can play; everything below them is published on `127.0.0.1` only — the dev Redis has no password and the S3 credentials are public):
+Useful local ports and endpoints (the client and game server listen on all interfaces so LAN phones can play; the object store is published on `127.0.0.1` only — its S3 credentials are public):
 
 - **Client**: http://localhost:5173
 - **Server health**: http://localhost:2567/health
-- **TTS API**: http://localhost:8090
-- **TTS API health**: http://localhost:8090/healthz
-- **TTS API readiness**: http://localhost:8090/readyz
-- **TTS voices**: http://localhost:8090/tts/voices
 - **Object store S3 API**: http://localhost:8333
-- **Redis**: `localhost:6379`
 
-Default local object-storage credentials are `gamma` / `gammalocal`, and the default TTS artifact bucket is `gamma-tts-artifacts`.
-
-> [!TIP]
-> The game server starts as soon as the TTS API is up — it does not wait for the worker's first-run model download, so every game except News Broadcast audio is playable immediately.
->
-> The worker stores model assets in the named `tts-model-cache` Docker volume. With the default local config, worker warmup is disabled so Compose starts quickly; the first real synthesis may take longer while model assets are fetched. Set `TTS_WARMUP_ENABLED=true` if you want eager startup warmup instead.
+Default local object-storage credentials are `gamma` / `gammalocal`.
 
 ---
 
@@ -120,11 +107,6 @@ gamma/
 │       ├── vite.config.ts
 │       ├── package.json
 │       └── Dockerfile
-│
-├── tts/                           # News Broadcast text-to-speech services and assets
-│   ├── api-go/                    # Go API for async jobs, artifacts, voices, metrics
-│   ├── worker/                    # Python ONNX worker using MOSS-TTS-Nano
-│   └── voices/                    # Voice manifest, preview clips, packaged prompts
 │
 ├── operator/                      # Kubernetes operator (Go, controller-runtime)
 │
@@ -170,7 +152,7 @@ gamma/
 | `make dev` | Start server + client in watch mode |
 | `make dev-server` | Server only |
 | `make dev-client` | Client only |
-| `make compose-up` | Docker Compose (server + client + Redis + SeaweedFS + TTS) |
+| `make compose-up` | Docker Compose (server + client + SeaweedFS) |
 | `make compose-down` | Stop Docker Compose |
 | `make compose-logs` | Stream Docker Compose logs |
 | `make build` | Build TypeScript + Svelte bundles |
@@ -179,10 +161,6 @@ gamma/
 | `make test-e2e` | Playwright E2E tests |
 | `make test-playthrough` | Play every game to the end in headless browsers (~90 min; [e2e/playthrough](e2e/playthrough/README.md)) |
 | `make test-coverage` | Server unit tests with coverage report |
-| `make tts-api-test` | Build and test the Go TTS API |
-| `make tts-worker-check` | Syntax-check the Python TTS worker |
-| `make tts-worker-test` | Run the TTS worker unit tests |
-| `make tts-health` | Query local TTS API health + voice list |
 | `make docker-build` | Build all Docker images |
 | `make docker-push` | Tag and push Docker images |
 | `make helm-lint` | Lint the Helm chart |
@@ -210,24 +188,23 @@ See `.env.example` for full documentation.
 | `ALLOWED_ORIGINS` | `http://localhost:5173` (in `.env.example`) | Comma-separated browser origins allowed to connect; fail-closed when empty |
 | `VITE_SERVER_URL` | _(empty)_ | Build-time server URL override. Localhost URLs are ignored; empty = auto-derive (`ws://<page host>:2567` on port 5173, `/ws` on the page origin otherwise) |
 | `GAMMA_SERVER_URL` | _(empty)_ | Runtime server URL written into the client container's `/config.js` (same rules) |
-| `TTS_API_URL` | _(empty)_ | Internal News Broadcast TTS API base URL; set it when running the TTS stack outside Compose |
+| `TTS_ENGINE` | _(empty)_ | News Broadcast speech engine: `azure` or `google`; empty = captions only (ADR-010) |
+| `AZURE_SPEECH_KEY` / `AZURE_SPEECH_REGION` | _(empty)_ | Azure AI Speech key and region (e.g. `eastus`); `AZURE_SPEECH_ENDPOINT` overrides the regional endpoint |
+| `GOOGLE_TTS_API_KEY` | _(empty)_ | Google Cloud Text-to-Speech API key (restrict it to that API) |
+| `TTS_MAX_CONCURRENT` | `4` | Speech requests in flight at once, per server |
+| `TTS_REQUESTS_PER_MINUTE` | _(no limit)_ | Per-server request rate cap; set `18` for Azure's free F0 tier (20/min) |
+| `TTS_DAILY_CHAR_LIMIT` | _(no limit)_ | Per-server characters per UTC day; captions only past it (a cost backstop) |
+| `TTS_MEMORY_CACHE_MB` | `32` | Memory for speech clips, per server |
+| `TTS_OBJECT_STORE_ENDPOINT` (+ `_USE_SSL`, `_ACCESS_KEY`, `_SECRET_KEY`, `_BUCKET`, `_PREFIX`, `_REGION`) | _(empty)_ | Optional S3-compatible bucket (R2: region `auto`). With one, clips are made as soon as scripts are filed and wait there until they air; without one they are made just in time in memory |
 | `RECONNECT_GRACE_SECONDS` | `30` | How long to hold disconnected player slots |
-| `REDIS_URL` | `redis://localhost:6379/0` | Redis connection string for queued TTS jobs |
-| `TTS_REDIS_KEY_PREFIX` | `gamma:tts` | Redis key prefix for TTS metadata |
-| `MINIO_ENDPOINT` | `localhost:8333` | SeaweedFS / S3-compatible endpoint for generated News Broadcast audio |
-| `MINIO_USE_SSL` | `false` | Use HTTPS for MinIO / S3 connections |
-| `MINIO_ACCESS_KEY` | `gamma` | Object storage access key |
-| `MINIO_SECRET_KEY` | `gammalocal` | Object storage secret key |
-| `MINIO_BUCKET_NAME` | `gamma-tts-artifacts` | Bucket used for generated News Broadcast audio |
+| `REDIS_URL` | _(empty)_ | Redis for the multi-pod room directory (ADR-009); not needed for one server |
 | `AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT` | _(empty)_ | Enable SeaweedFS / S3 storage for Audio Overlay recordings; leave unset locally to keep base64 playback |
 | `AUDIO_OVERLAY_OBJECT_STORE_USE_SSL` | `false` | Use HTTPS for Audio Overlay object-store connections |
 | `AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY` | `gamma` | Audio Overlay object-store access key |
 | `AUDIO_OVERLAY_OBJECT_STORE_SECRET_KEY` | `gammalocal` | Audio Overlay object-store secret key |
 | `AUDIO_OVERLAY_OBJECT_STORE_BUCKET` | `gamma-audio-overlay-clips` | Bucket used for recorded Audio Overlay clips |
 | `AUDIO_OVERLAY_OBJECT_STORE_PREFIX` | `audio-overlay-clips` | Object prefix used for recorded Audio Overlay clips |
-| `TTS_REQUIRE_WORKER_READY` | `true` | Make the TTS API wait for a healthy worker heartbeat before reporting ready |
-| `TTS_WARMUP_ENABLED` | `false` | Warm the TTS worker eagerly at startup instead of first synthesis |
-| `TTS_CPU_THREADS` | `2` | CPU thread count used by the local TTS worker |
+| `AUDIO_OVERLAY_OBJECT_STORE_REGION` | _(empty)_ | Signing region for the Audio Overlay bucket (`auto` for Cloudflare R2) |
 | `KLIPY_API_KEY` | _(empty)_ | API key for Klipy GIF search (used by Audio Overlay game) |
 | `OTEL_ENABLED` | `true` | Set to `false` to disable OpenTelemetry tracing/metrics |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` | OTLP collector endpoint |
@@ -235,12 +212,10 @@ See `.env.example` for full documentation.
 
 ### Docker images
 
-`make docker-build` and `make docker-push` now include these application images:
+`make docker-build` and `make docker-push` build these application images:
 
 - `$(REGISTRY)/gamma-server:$(TAG)`
 - `$(REGISTRY)/gamma-client:$(TAG)`
-- `$(REGISTRY)/gamma-tts-api:$(TAG)`
-- `$(REGISTRY)/gamma-tts-worker:$(TAG)`
 
 The Kubernetes operator image remains on the separate `make operator-docker-build` / `make operator-docker-push` targets.
 

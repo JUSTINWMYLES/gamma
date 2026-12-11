@@ -27,7 +27,7 @@ Nothing a player types is thrown away: the phone sends drafts as the player work
 - Server-side derangement redistribution (no player receives their own headline)
 - Segment production in three stages: script (+ voice), visual, logo; drafts filed at each deadline
 - Visuals: GIF search (Klipy, when `KLIPY_API_KEY` is set) plus the built-in animated stock clips (always available; the only source without a key) and the "Technical Difficulties" stock frame (always selectable)
-- Optional TTS: a job per segment (headline + script), created as soon as the script is filed; without `TTS_API_URL` every segment airs in captions-only mode
+- Optional TTS (ADR-010): a job per segment (headline + script), created as soon as the script is filed and read by the cloud engine `TTS_ENGINE` names (Azure or Google, called from the game server); without one every segment airs in captions-only mode
 - "Last call": in rooms of 3+, when everyone but one player has turned a creative stage in, the remaining time is cut to 20 s
 - Newsroom presentation loop per segment: sting, anchor desk, lower third, read-out
 - Peer voting for favorite segment (no self-vote, ties allowed)
@@ -37,11 +37,10 @@ Nothing a player types is thrown away: the phone sends drafts as the player work
 
 - Controls: touch: type text, tap a visual tile, tap a voice (and its speaker button to hear it), draw a logo, tap the sticky submit bar, tap a vote card
 - Feedback: stamped "in" tiles on the TV, last-call banner, filed/auto-filed notices, "Your segment is live" with a haptic, vote count-up and confetti for winners
-- Audio: when TTS is configured, the synthetic voice reads the headline and the script during the TV presentation. Without it, captions are typed out in time with a reading pace. The voice picker is hidden when TTS is off and lists only available voices ("More voices coming soon" for placeholders)
+- Audio: when TTS is configured, the synthetic voice reads the headline and the script during the TV presentation. Without it, captions are typed out in time with a reading pace. The voice picker is hidden when TTS is off; with an engine on, all eight presets are available (each maps to an Azure and a Google voice in `server/src/tts/voices.ts`)
 - Voice previews (phone only, TTS only): every voice in the picker has a speaker button that plays the line "Good evening, I'm your anchor. Here's tonight's top story." in that voice. The button shows a spinner while the clip loads, equaliser bars while it plays (tap again to stop), and a crossed-out speaker with a quiet "Preview unavailable" line when TTS can't deliver. Clips come from the server's process-wide preview cache (`voicePreviews.ts`):
-  - a curated clip when the voices manifest packages one at `previewPath` (served by the TTS API at `GET /tts/voices/:voiceId/preview`; see `tts/voices/previews/README.md`)
-  - otherwise the line is synthesised once through the normal job flow (room id `gamma-voice-previews`, "next" lane, so any room's on-air clip still goes first), polled until ready and fetched
-  - either way the clip stays in server memory, so a voice is fetched or synthesised once per server lifetime and every later preview, in any room, is instant; the TTS API's content-hash dedup also reuses the job across a server restart while it retains the artifact
+  - the line is synthesised once through the normal job flow (room id `gamma-voice-previews`, "next" lane, so any room's on-air clip still goes first), awaited and fetched
+  - the clip stays in server memory, so a voice is synthesised once per server lifetime and every later preview, in any room, is instant; with a clip bucket (`TTS_OBJECT_STORE_*`) the job's content-hash dedup finds it after a restart too, so a preview is paid for once
   - limits: 2 preview syntheses at once across the server (6 more may queue), a 25 s budget per load, a 15 s cooldown after a voice fails, and 6 requests per player per 30 s (a refresh keeps the count). The phone keeps every clip it receives, so it asks once per voice
 
 ## Required Inputs / Sensors
@@ -154,57 +153,43 @@ Shipped timings (constants in `newsBroadcastLogic.ts`). Every timed stage ends a
 
 - `news-broadcast-default-frame.svg`: the "Technical Difficulties" stock frame (selectable, and the stand-in when no visual was picked or media fails to load)
 - The built-in stock clips (SVG scenes shared with Audio Overlay; no image files)
-- Voice preview clips: optional curated clips in `tts/voices/previews/` (manifest `previewPath`, ≤ 512 KiB); none ship today, so previews are synthesised at runtime and cached
+- Voice preview clips: synthesised at runtime and cached (≤ 512 KiB each)
 - Phone: `games/player/NewsBroadcast.svelte`; TV: `games/viewer/NewsBroadcastTV.svelte`; shared: `games/shared/newsBroadcast.ts`, `games/shared/NewsBroadcastMedia.svelte`
 
 ## Performance & Constraints
 
 - No sensors; standard 60 fps UI target. The phone grid shows small previews (never a dozen mp4s); only the picked stock clip animates
 - Headline 12 to 90 characters, at least two words; script capped at 150 characters. The spoken text (headline + script) is trimmed from the end to a 20 s speech budget
-- TTS worker: 4 to 6 GiB memory per replica, 1 job at a time for predictable latency (not runnable on small dev boxes; captions-only mode needs nothing)
-- Prebuffer waits for the first 2 clips ready, or 40 s
-- Bandwidth: low during creation (text + media URLs); audio fetched on demand via the server proxy `/api/tts/audio/:jobId`. A voice preview (≈ 4 s of speech, ≈ 60–100 KB as base64) travels once per voice per phone over the room socket
+- TTS: a cloud engine called from the game server. Jobs are created when scripts are filed and each clip is freed once it has aired, so a room holds at most about two clips (≈ 100–250 KB) in memory. Memory only: just in time, only the segment on air and the next one are synthesised (the rest are held until `_promoteUpcomingJobs` reaches them), so a room that ends early pays only for what aired. With a clip bucket: every clip is made at once and waits in the bucket, and promotion pulls it into memory before it airs, giving each clip minutes to ride out a slow engine. At most 4 requests at once per server (`TTS_MAX_CONCURRENT`), optional per-minute and daily character limits; clips in a 32 MB in-memory LRU per server (optional S3-compatible bucket). A full round is at most about 16 × 250 characters
+- Prebuffer waits for the first 2 clips ready (both are synthesised when buffering starts), or 40 s
+- Bandwidth: low during creation (text + media URLs); audio fetched on demand from the game server at `/api/tts/audio/:jobId` (byte ranges supported); with per-pod routing the presentation carries `artifactPath`, the clip's path through the pod that holds it (`/ws/p/<n>/api/tts/audio/:jobId`). A voice preview (≈ 4 s of speech, ≈ 60–100 KB as base64) travels once per voice per phone over the room socket
 
 ## Failure Modes & Recovery
 
 - Player stops typing or disconnects during a creative stage: their latest draft is filed at the deadline; only a part left empty gets a stand-in, and the phone (`nb_autofiled`) and TV credits ticker say which
 - One player holds up a creative stage: "last call" cuts the time left to 20 s (3+ players)
 - No `KLIPY_API_KEY`, a Klipy outage or no results: searches answer with matching stock clips, or the whole stock shelf flagged as a fallback; the stage can always be finished
-- TTS not configured, or a job fails after retries: the segment airs captions-only
+- TTS not configured, or a job fails after retries (throttling and outages are retried with backoff, honouring Retry-After, within 2 minutes): the segment airs captions-only
+- A rejected key (or five outages in a row): the engine is switched off for 5 minutes (30 s for outages), queued jobs fail at once and rooms go captions-only instead of waiting; the key is also checked at boot and the result logged
+- Daily character limit reached (`TTS_DAILY_CHAR_LIMIT`): captions-only until 00:00 UTC
 - TTS down or slow while a player previews a voice: the speaker shows "Preview unavailable" (after the 25 s budget at most, then at once for 15 s); nothing else in the game is affected
 - TTS not ready for the next segment: the sting holds ("Stand by") up to 20 s, then captions-only if needed
-- Slow TTS API at the script deadline: the visual stage starts at once; buffering waits for in-flight job creation (bounded by the 40 s buffering cap)
+- Slow engine at the script deadline: the visual stage starts at once; buffering waits for in-flight job creation (bounded by the 40 s buffering cap)
 - Media fails to load on air: the stock frame is shown
 - Fewer than 2 connected players at round start: `round_skipped`
 - Phone or TV refresh: the stage snapshot is replayed with the remaining time, and the phone gets its drafts, picks, flags and vote back (`news_broadcast_sync`)
-- Room teardown: explicit artifact deletion; 2-hour backup cleanup loop handles misses
+- Room teardown: the room's jobs and remaining clips are deleted (held jobs never run); aired clips were already freed; finished jobs and memory clips also expire after 2 hours; a bucket needs a 1-day lifecycle rule on `<prefix>/rooms/` as the crash backstop
 
 ## AI Integration Guide
 
-- Purpose: generate synthetic speech from player-authored text using a lightweight ONNX TTS model; schedule jobs with priority lanes to ensure reveal-blocking clips are ready first
-- Input to model:
-```json
-{
-  "text": "Local man discovers he has been paying rent to a raccoon.",
-  "voicePresetId": "anchor_classic_a",
-  "modelVersion": "OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX"
-}
+- Purpose: read player-authored text aloud with a cloud speech engine (Azure AI Speech or Google Cloud Text-to-Speech, ADR-010); jobs run in priority lanes so reveal-blocking clips are ready first
+- The game creates a job and polls its status; `server/src/tts` sends the request and stores the clip:
+```ts
+createTTSJob({ roomId, roundId, playerId, locale: "en", voicePresetId: "anchor_classic_a",
+  text: "Local man discovers he has been paying rent to a raccoon.", priority: "blocker", estimatedSpeechMs: 4200 })
+// → { id: "rm-<40 hex>", status: "queued" | "processing" | "ready" | "failed_final" | "unavailable", durationMs?, mimeType? }
 ```
-- Expected model output:
-```json
-{
-  "jobId": "tts-abc123",
-  "status": "ready",
-  "artifactUrl": "/api/tts/audio/tts-abc123",
-  "durationMs": 4200
-}
-```
-
-### Example prompt skeleton
-```
-Generate TTS job for: {"text":"...","voicePresetId":"anchor_classic_a"}
-Return: {"jobId":"...","status":"ready","artifactUrl":"...","durationMs":4200}
-```
+- Azure gets SSML (voice, `mstts:express-as` style, prosody rate/pitch); Google gets `text:synthesize` JSON (voice name, speakingRate, pitch). Both return MP3; the duration is read from the frame headers
 
 ## Test Cases / Acceptance Criteria
 
@@ -220,8 +205,8 @@ Return: {"jobId":"...","status":"ready","artifactUrl":"...","durationMs":4200}
 - Scoreboard reflects participation points + vote points + winner bonus
 - TTS failure degrades to captions-only without crashing presentation
 - Room teardown explicitly deletes artifacts
-- Voice previews: the first preview of a voice synthesises the fixed line once (or serves the curated clip without synthesis), later previews come from memory, overlapping requests share one job, at most 2 syntheses run at once, failures answer "unavailable", and each player is rate-limited
-- Server tests: `server/tests/news-broadcast*.test.ts` (previews: `news-broadcast-voice-preview.test.ts`); client helpers: `client/app/src/games/shared/newsBroadcast.test.ts`, `newsBroadcastVoicePreview.test.ts`; TTS API: `tts/api-go/internal/app/voices_preview_test.go`
+- Voice previews: the first preview of a voice synthesises the fixed line once, later previews come from memory, overlapping requests share one job, at most 2 syntheses run at once, failures answer "unavailable", and each player is rate-limited
+- Server tests: `server/tests/news-broadcast*.test.ts` (previews: `news-broadcast-voice-preview.test.ts`); client helpers: `client/app/src/games/shared/newsBroadcast.test.ts`, `newsBroadcastVoicePreview.test.ts`; speech: `server/tests/tts-engines.test.ts`, `server/tests/tts-service.test.ts`
 
 ## Implementation Tasks
 
@@ -230,6 +215,6 @@ Return: {"jobId":"...","status":"ready","artifactUrl":"...","durationMs":4200}
 3. Done: TV newsroom (sting, anchor desk, monitor, lower third, captions, credits) and control room
 4. Done: async TTS job creation, polling and priority lanes (blocker / next / background)
 5. Done: prebuffer phase with ready-count wait and timeout
-6. Done: voice preview playback, from curated clips in `tts/voices/previews/` when packaged, otherwise synthesised once at runtime and cached
+6. Done: voice preview playback, synthesised once at runtime and cached (and found again after a restart when a clip bucket is set)
 7. Done: fallbacks for missing headlines, scripts, visuals and logos; TTS and media failures
 8. Done: explicit artifact deletion on room teardown and background cleanup loop

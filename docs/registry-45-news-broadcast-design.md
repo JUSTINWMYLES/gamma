@@ -1,5 +1,7 @@
 # News Broadcast Design
 
+> **Speech backend superseded (2026-12):** the TTS sections below (MOSS-TTS-Nano, the `tts-api`/`tts-worker` services, the Redis queue and SeaweedFS artifacts) describe the original design. Speech now comes from a cloud engine (Azure or Google) called by the game server; see [ADR-010](adr/010-in-server-tts.md) and `server/src/tts/`. The game flow, priorities and captions fallback are unchanged.
+
 ## Document Status
 
 - **Game title:** News Broadcast

@@ -21,6 +21,7 @@ gamma/
 │   ├── games/          BaseGame + registry-NN-slug plugin dirs
 │   ├── schema/         Colyseus Schema definitions (RoomState, PlayerState, …)
 │   ├── utils/          rng.ts, helpers
+│   ├── tts/            News Broadcast speech: Azure/Google engines, job queue, clips (ADR-010)
 │   └── telemetry.ts    OTEL meter/tracer exports
 ├── client/
 │   ├── app/src/        Svelte SPA — screens/, games/, lib/, stores/
@@ -28,7 +29,6 @@ gamma/
 ├── operator/           Go k8s operator — GammaInstance CRD
 ├── k8s/                CRDs + example GammaInstance manifests
 ├── helm/gamma-operator/ Helm chart for the operator (CRD, RBAC, Deployment)
-├── tts/                News Broadcast TTS: api-go/ (Go API), worker/ (Python ONNX)
 ├── mobile/             Capacitor iOS/Android shell around client/app/dist
 ├── docs/               ADRs, developer guides
 └── Makefile            make dev / make test-unit / make test-e2e / make generate
@@ -62,7 +62,7 @@ make test-playthrough # every game played to game_over (e2e/playthrough, ~90 min
 make test-multipod    # room hand-off between two server processes over Redis (Docker)
 make generate     # regenerate Go deepcopy + CRD manifests (operator)
 make build        # build server TypeScript + Svelte bundles (npm run build)
-make docker-build # production Docker images (server, client, tts-api, tts-worker)
+make docker-build # production Docker images (server, client)
 make compose-up   # full local stack via Docker Compose
 ```
 

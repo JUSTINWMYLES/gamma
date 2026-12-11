@@ -1,17 +1,17 @@
 /**
  * server/tests/news-broadcast-voice-preview.test.ts
  *
- * News Broadcast voice previews, with the ttsApiClient module mocked:
- * - the process-wide preview cache (curated clip first, else a synthesis job
- *   for the fixed line, polled until ready; cached per voice; one load per
- *   voice at a time; a cap on concurrent jobs; quiet failure and cooldown)
+ * News Broadcast voice previews, with the speech module (src/tts) mocked:
+ * - the process-wide preview cache (a synthesis job for the fixed line,
+ *   awaited until finished; cached per voice; one load per voice at a time;
+ *   a cap on concurrent jobs; quiet failure and cooldown)
  * - the game's `nb_preview_voice` handler (script stage only, available
  *   voices only, per-player rate limit, private reply, reconnect re-keying).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/games/registry-45-news-broadcast/ttsApiClient", () => ({
-  MAX_VOICE_PREVIEW_BYTES: 512 * 1024,
+vi.mock("../src/tts", () => ({
+  VOICE_PREVIEW_ROOM_ID: "gamma-voice-previews",
   isTTSEnabled: vi.fn(() => true),
   fetchAvailableVoices: vi.fn(async () => [
     { id: "anchor_classic_a", label: "Classic Anchor", tone: "Formal", available: true },
@@ -19,10 +19,12 @@ vi.mock("../src/games/registry-45-news-broadcast/ttsApiClient", () => ({
   ]),
   createTTSJob: vi.fn(),
   getTTSJob: vi.fn(),
+  waitForTTSJob: vi.fn(),
   fetchTTSArtifact: vi.fn(),
-  fetchVoicePreviewClip: vi.fn(),
+  ttsAudioPath: vi.fn(() => null),
   updateTTSJobPriority: vi.fn(async () => null),
   deleteRoomArtifacts: vi.fn(async () => undefined),
+  releaseTTSJob: vi.fn(async () => undefined),
 }));
 
 import NewsBroadcastGame from "../src/games/registry-45-news-broadcast";
@@ -36,18 +38,11 @@ import {
   VOICE_PREVIEW_TIMEOUT_MS,
   voicePreviewCache,
 } from "../src/games/registry-45-news-broadcast/voicePreviews";
-import {
-  createTTSJob,
-  fetchTTSArtifact,
-  fetchVoicePreviewClip,
-  getTTSJob,
-  isTTSEnabled,
-} from "../src/games/registry-45-news-broadcast/ttsApiClient";
+import { createTTSJob, fetchTTSArtifact, isTTSEnabled, waitForTTSJob } from "../src/tts";
 
 const mockCreate = vi.mocked(createTTSJob);
-const mockGet = vi.mocked(getTTSJob);
+const mockWait = vi.mocked(waitForTTSJob);
 const mockArtifact = vi.mocked(fetchTTSArtifact);
-const mockCurated = vi.mocked(fetchVoicePreviewClip);
 const mockEnabled = vi.mocked(isTTSEnabled);
 
 const VOICE_A = { id: "anchor_classic_a", label: "Classic Anchor", tone: "Formal", available: true };
@@ -63,21 +58,33 @@ function b64(text: string) {
   return Buffer.from(text).toString("base64");
 }
 
-/** Jobs that are ready on the first poll, with audio named after the job. */
-function jobsReadyOnFirstPoll() {
+/** Jobs that finish `afterMs` after they are queued, with audio named after the job. */
+function jobsFinish(status: "ready" | "failed_final" | "queued" = "ready", afterMs = 500) {
   let n = 0;
-  mockCreate.mockImplementation(async (payload) => ({ id: `job-${++n}-${payload.voicePresetId}`, status: "queued" }));
-  mockGet.mockImplementation(async (jobId) => ({ id: jobId, status: "ready" }));
+  mockCreate.mockImplementation(async (payload) => ({
+    id: `job-${++n}-${payload.voicePresetId}`,
+    status: "queued",
+    voicePresetId: payload.voicePresetId,
+  }));
+  mockWait.mockImplementation(
+    (jobId, timeoutMs) =>
+      new Promise((resolve) => {
+        const finishesAt = status === "queued" ? timeoutMs : Math.min(afterMs, timeoutMs);
+        const settled = finishesAt < afterMs || status === "queued" ? "queued" : status;
+        setTimeout(() => resolve({ id: jobId, status: settled, voicePresetId: "" }), finishesAt);
+      }),
+  );
   mockArtifact.mockImplementation(async (jobId) => audio(`mp3:${jobId}`));
 }
+
+const jobsReadyOnFirstPoll = () => jobsFinish("ready");
 
 beforeEach(() => {
   voicePreviewCache.reset();
   mockEnabled.mockReturnValue(true);
   mockCreate.mockReset();
-  mockGet.mockReset();
+  mockWait.mockReset();
   mockArtifact.mockReset();
-  mockCurated.mockReset();
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
@@ -115,7 +122,7 @@ describe("voicePreviewCache", () => {
     const again = await voicePreviewCache.get(VOICE_A);
     expect(again.ok && again.clip.audioBase64).toBe(b64("mp3:job-1-anchor_classic_a"));
     expect(mockCreate).toHaveBeenCalledTimes(1);
-    expect(mockGet).toHaveBeenCalledTimes(1);
+    expect(mockWait).toHaveBeenCalledTimes(1);
   });
 
   it("shares one load between requests for the same voice that overlap", async () => {
@@ -130,61 +137,31 @@ describe("voicePreviewCache", () => {
     expect(mockCreate).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps polling while the job is queued or processing", async () => {
+  it("waits for a queued job inside the preview budget", async () => {
     vi.useFakeTimers();
-    mockCreate.mockResolvedValue({ id: "job-slow", status: "queued" });
-    mockGet
-      .mockResolvedValueOnce({ id: "job-slow", status: "processing" })
-      .mockResolvedValueOnce(null) // a failed poll is transient
-      .mockResolvedValueOnce({ id: "job-slow", status: "ready" });
-    mockArtifact.mockResolvedValue(audio("slow-mp3"));
+    jobsFinish("ready", 3_000);
 
     const load = voicePreviewCache.get(VOICE_A);
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(3_000);
     const result = await load;
 
     expect(result.ok).toBe(true);
-    expect(mockGet).toHaveBeenCalledTimes(3);
+    const [, budget] = mockWait.mock.calls[0]!;
+    expect(budget).toBeGreaterThan(VOICE_PREVIEW_TIMEOUT_MS - 1_000);
+    expect(budget).toBeLessThanOrEqual(VOICE_PREVIEW_TIMEOUT_MS);
   });
 
-  it("serves a curated clip when the voice packages one, without synthesising", async () => {
-    mockCurated.mockResolvedValue(audio("curated-mp3"));
+  it("skips the wait when the job is ready at once (a stored clip)", async () => {
+    mockCreate.mockResolvedValue({ id: "job-stored", status: "ready", voicePresetId: "anchor_classic_a" });
+    mockArtifact.mockResolvedValue(audio("stored"));
 
-    const result = await voicePreviewCache.get({ ...VOICE_A, previewAvailable: true });
+    const result = await voicePreviewCache.get(VOICE_A);
 
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.clip.source).toBe("curated");
-    expect(result.clip.audioBase64).toBe(b64("curated-mp3"));
-    expect(mockCurated).toHaveBeenCalledWith("anchor_classic_a");
-    expect(mockCreate).not.toHaveBeenCalled();
+    expect(result.ok && result.clip.audioBase64).toBe(b64("stored"));
+    expect(mockWait).not.toHaveBeenCalled();
   });
 
-  it("does not ask for a curated clip when the voice has none", async () => {
-    vi.useFakeTimers();
-    jobsReadyOnFirstPoll();
-
-    const load = voicePreviewCache.get(VOICE_A);
-    await vi.advanceTimersByTimeAsync(1_000);
-    await load;
-
-    expect(mockCurated).not.toHaveBeenCalled();
-  });
-
-  it("falls back to synthesis when the curated clip can't be fetched", async () => {
-    vi.useFakeTimers();
-    mockCurated.mockResolvedValue({ ok: false, status: 404, error: "no curated preview for this voice" });
-    jobsReadyOnFirstPoll();
-
-    const load = voicePreviewCache.get({ ...VOICE_A, previewAvailable: true });
-    await vi.advanceTimersByTimeAsync(1_000);
-    const result = await load;
-
-    expect(result.ok && result.clip.source).toBe("synthesized");
-    expect(mockCreate).toHaveBeenCalledTimes(1);
-  });
-
-  it("fails quietly when the TTS API is down, then holds off for the cooldown", async () => {
+  it("fails quietly when speech is unavailable, then holds off for the cooldown", async () => {
     vi.useFakeTimers();
     mockCreate.mockResolvedValue(null);
 
@@ -202,8 +179,7 @@ describe("voicePreviewCache", () => {
 
   it("fails when the job fails", async () => {
     vi.useFakeTimers();
-    mockCreate.mockResolvedValue({ id: "job-bad", status: "queued" });
-    mockGet.mockResolvedValue({ id: "job-bad", status: "failed_final" });
+    jobsFinish("failed_final");
 
     const load = voicePreviewCache.get(VOICE_A);
     await vi.advanceTimersByTimeAsync(2_000);
@@ -214,8 +190,7 @@ describe("voicePreviewCache", () => {
 
   it("gives up when the job is not ready inside the preview budget", async () => {
     vi.useFakeTimers();
-    mockCreate.mockResolvedValue({ id: "job-stuck", status: "queued" });
-    mockGet.mockResolvedValue({ id: "job-stuck", status: "queued" });
+    jobsFinish("queued");
 
     let settled: unknown = null;
     void voicePreviewCache.get(VOICE_A).then((result) => { settled = result; });
@@ -249,16 +224,8 @@ describe("voicePreviewCache", () => {
   it("runs at most MAX_CONCURRENT_PREVIEW_JOBS syntheses at once; the rest wait their turn", async () => {
     vi.useFakeTimers();
     expect(MAX_CONCURRENT_PREVIEW_JOBS).toBe(2);
-    let n = 0;
-    mockCreate.mockImplementation(async (payload) => ({ id: `job-${++n}-${payload.voicePresetId}`, status: "queued" }));
-    // Each job needs two polls (1.5 s) before it is ready.
-    const polls = new Map<string, number>();
-    mockGet.mockImplementation(async (jobId) => {
-      const count = (polls.get(jobId) ?? 0) + 1;
-      polls.set(jobId, count);
-      return { id: jobId, status: count >= 2 ? "ready" : "processing" };
-    });
-    mockArtifact.mockImplementation(async (jobId) => audio(`mp3:${jobId}`));
+    // Each job takes 1.5 s.
+    jobsFinish("ready", 1_500);
 
     const loads = [voicePreviewCache.get(VOICE_A), voicePreviewCache.get(VOICE_B), voicePreviewCache.get(VOICE_C)];
     await vi.advanceTimersByTimeAsync(0);
@@ -279,7 +246,6 @@ describe("voicePreviewCache", () => {
 
     expect(await voicePreviewCache.get(VOICE_A)).toEqual({ ok: false, reason: "disabled" });
     expect(mockCreate).not.toHaveBeenCalled();
-    expect(mockCurated).not.toHaveBeenCalled();
   });
 });
 
@@ -437,10 +403,11 @@ describe("NewsBroadcastGame nb_preview_voice", () => {
 
   it("rate-limits each player, and a refresh doesn't reset the limit", async () => {
     vi.useFakeTimers();
-    mockCurated.mockResolvedValue(audio("curated"));
+    // A stored clip: every request is answered without waiting.
+    mockCreate.mockResolvedValue({ id: "job-stored", status: "ready", voicePresetId: "anchor_classic_a" });
+    mockArtifact.mockResolvedValue(audio("stored"));
     const room = createRoomStub();
     const game = gameInScriptStage(room);
-    game.session.voices = [{ ...VOICE_A, previewAvailable: true }];
 
     for (let i = 0; i < VOICE_PREVIEW_RATE_MAX; i++) preview(game, room, "p1", "anchor_classic_a");
     await vi.advanceTimersByTimeAsync(0);

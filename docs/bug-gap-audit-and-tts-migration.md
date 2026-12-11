@@ -287,6 +287,8 @@ Multi-replica correctly blocked + sticky sessions configured; Redis driver/prese
 
 ## Part 2 — Azure TTS + Cloudflare R2 Migration Plan
 
+> **Done differently (2026-12, ADR-010):** instead of putting Azure behind the existing TTS API and worker, the game server now calls Azure *or* Google directly (`server/src/tts/`), keeps clips in memory and can optionally use an R2 bucket. The TTS API, worker and Redis queue were removed. The plan below is kept for its analysis (dedup, character caps, retries), which the new code follows.
+
 **Goal:** replace local MOSS-TTS-Nano synthesis with Azure Cognitive Services TTS, and store artifacts in Cloudflare R2 (S3-compatible) instead of MinIO/SeaweedFS — staying within **both free tiers**, with a pruning model that guarantees storage never accumulates.
 
 ### 2.0 Why this is low-risk

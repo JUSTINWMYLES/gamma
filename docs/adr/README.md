@@ -11,5 +11,6 @@ Platform-level ADRs for Gamma. Each decision lives in its own file.
 | [005](005-lobby-setup-flow.md) | Lobby Setup Flow (3-step wizard) | Active |
 | [006](006-control-modes.md) | Control Modes — Joystick vs Tilt | Active |
 | [007](007-kubernetes-operator-and-redis.md) | Kubernetes Operator Design and Redis Backend | Active |
-| [008](008-async-tts-service.md) | Async TTS Service for News Broadcast | Active |
+| [008](008-async-tts-service.md) | Async TTS Service for News Broadcast | Superseded by 010 |
 | [009](009-multi-pod-handoff.md) | Two Server Pods: Per-Pod Routing and Room Hand-off | Active |
+| [010](010-in-server-tts.md) | News Broadcast Speech from a Cloud Engine, Inside the Game Server | Active |

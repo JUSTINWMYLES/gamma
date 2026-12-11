@@ -30,9 +30,11 @@ import {
   markDraining,
   publicAddressFromEnv,
   selectProcessIdToCreateRoom,
+  stripPerPodPrefix,
 } from "./drain";
 import { isOriginAllowed, isProduction } from "./config";
-import { fetchTTSArtifact, isTTSEnabled } from "./games/registry-45-news-broadcast/ttsApiClient";
+import { ttsService } from "./tts";
+import { handleTTSAudio } from "./tts/audioRoute";
 import {
   fetchAudioOverlayClip,
   isAudioOverlayObjectStoreEnabled,
@@ -41,7 +43,6 @@ import {
 } from "./utils/audioOverlayObjectStore";
 
 const PORT = Number(process.env.PORT ?? 2567);
-const TTS_JOB_ID_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,127})$/;
 
 /**
  * Fail-closed CORS middleware (D19). Delegates the origin decision to
@@ -71,11 +72,6 @@ export function redactUrl(raw: string): string {
 
 const ROOM_CODE_PATTERN = /^[A-Z0-9]{4,8}$/;
 
-function sanitizeTTSJobId(value: string): string | null {
-  const trimmed = value.trim();
-  return TTS_JOB_ID_PATTERN.test(trimmed) ? trimmed : null;
-}
-
 async function main() {
   // Initialise OpenTelemetry before setting up the server
   await initTelemetry();
@@ -84,6 +80,10 @@ async function main() {
   const app = express();
   app.disable("x-powered-by");
   app.use(corsMiddleware());
+  // Per-pod routing: the Ingress forwards /ws/p/<n>/… to pod n unchanged, so
+  // a request sent through a pod's public path (a speech clip held in that
+  // pod's memory) is served by the ordinary /ws/… routes.
+  app.use(stripPerPodPrefix);
 
   /** Health probe used by Docker Compose and Kubernetes liveness checks. */
   app.get(["/health", "/ws/health"], (_req, res) => {
@@ -120,41 +120,12 @@ async function main() {
     res.status(200).send(clip.bytes);
   };
 
-  const handleTTSAudioProxy: express.RequestHandler = async (req, res) => {
-    const jobId = sanitizeTTSJobId(req.params.jobId ?? "");
-    if (!jobId) {
-      res.status(400).json({ error: "invalid jobId" });
-      return;
-    }
-
-    if (!isTTSEnabled()) {
-      res.status(503).json({ error: "TTS is not enabled" });
-      return;
-    }
-
-    const artifact = await fetchTTSArtifact(jobId);
-    if (!artifact) {
-      res.status(502).json({ error: "Failed to reach TTS artifact service" });
-      return;
-    }
-
-    if (!artifact.ok) {
-      res.status(artifact.status).json({ error: artifact.error });
-      return;
-    }
-
-    res.setHeader("Content-Type", artifact.contentType);
-    res.setHeader("Content-Length", artifact.bytes.byteLength.toString());
-    res.setHeader("Cache-Control", artifact.cacheControl ?? "private, max-age=30");
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    res.status(200).send(artifact.bytes);
-  };
-
   app.get([
     "/api/audio-overlay/clips/:clipId",
     "/ws/api/audio-overlay/clips/:clipId",
   ], handleAudioOverlayClipProxy);
-  app.get(["/api/tts/audio/:jobId", "/ws/api/tts/audio/:jobId"], handleTTSAudioProxy);
+  // News Broadcast speech clips, served from this process (ADR-010).
+  app.get(["/api/tts/audio/:jobId", "/ws/api/tts/audio/:jobId"], handleTTSAudio);
 
   /**
    * SRV-06 / CLI-32: resolve a public room code to its roomId. Clients used
@@ -280,6 +251,11 @@ async function main() {
   console.log(`[gamma] server listening on http://localhost:${PORT}`);
   console.log(`[gamma] WebSocket endpoint  ws://localhost:${PORT}`);
   console.log(`[gamma] KLIPY_API_KEY: ${process.env.KLIPY_API_KEY ? "configured" : "NOT SET — GIF search will not work"}`);
+  // ADR-010: News Broadcast speech runs in this process. Check the key once
+  // (costs no characters) so a bad key shows up in the logs at boot.
+  const tts = ttsService();
+  console.log(`[gamma] TTS: ${tts.describe()}`);
+  void tts.probe().catch((error: unknown) => console.warn("[tts] startup check failed:", error));
   // T14: opt-in scheduled sweep for crash-orphaned audio-overlay clips. Only
   // starts when AUDIO_OVERLAY_SWEEP_ENABLED is set; the R2 lifecycle rule is
   // the authoritative backstop.

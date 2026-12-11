@@ -90,6 +90,12 @@
     logoDesign: string;
     estimatedSpeechMs: number;
     artifactJobId: string | null;
+    /**
+     * Per-pod routing: the clip's path through the pod that holds it (e.g.
+     * /ws/p/1/api/tts/audio/<id>), on the same host. Null or absent: the
+     * usual base URL reaches it.
+     */
+    artifactPath?: string | null;
     artifactReady: boolean;
     captionsOnly: boolean;
   }
@@ -275,8 +281,15 @@
     startTimer(data.serverTimestamp, data.durationMs);
   }
 
-  function buildPresentationAudioUrl(jobId: string): string {
-    return `${SERVER_HTTP_BASE_URL}/api/tts/audio/${encodeURIComponent(jobId)}`;
+  function buildPresentationAudioUrl(entry: PresentationEntryPayload & { artifactJobId: string }): string {
+    if (entry.artifactPath?.startsWith("/")) {
+      try {
+        return new URL(entry.artifactPath, SERVER_HTTP_BASE_URL).toString();
+      } catch {
+        // Fall through to the base URL.
+      }
+    }
+    return `${SERVER_HTTP_BASE_URL}/api/tts/audio/${encodeURIComponent(entry.artifactJobId)}`;
   }
 
   function stopPresentationAudio() {
@@ -315,7 +328,7 @@
     stopPresentationAudio();
 
     presentationAudioJobId = entry.artifactJobId;
-    const audio = new Audio(buildPresentationAudioUrl(entry.artifactJobId));
+    const audio = new Audio(buildPresentationAudioUrl({ ...entry, artifactJobId: entry.artifactJobId }));
     presentationAudio = audio;
     audio.preload = "auto";
     const mine = () => presentationAudio === audio;

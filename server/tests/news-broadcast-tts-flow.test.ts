@@ -2,16 +2,20 @@
  * server/tests/news-broadcast-tts-flow.test.ts
  *
  * Tests for the News Broadcast game's TTS async flow (Q3), with the
- * ttsApiClient module mocked: job creation (submit), status polling
+ * speech module (src/tts) mocked: job creation (submit), status polling
  * (poll-until-ready), buffering/presentation timeouts, and the
  * captions-only fallback when no artifact is ready by presentation time.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// ── Part B: game-level TTS flow (ttsApiClient module mocked) ────────────────
+// ── Game-level TTS flow (src/tts mocked) ────────────────────────────────────
 
-vi.mock("../src/games/registry-45-news-broadcast/ttsApiClient", () => ({
+vi.mock("../src/tts", () => ({
+  VOICE_PREVIEW_ROOM_ID: "gamma-voice-previews",
+  ttsAudioPath: vi.fn((id: string) => `/ws/p/1/api/tts/audio/${id}`),
+  waitForTTSJob: vi.fn(),
+  fetchTTSArtifact: vi.fn(),
   isTTSEnabled: vi.fn(() => true),
   fetchAvailableVoices: vi.fn(async () => [
     { id: "anchor_classic_a", label: "Classic Anchor", available: true },
@@ -20,6 +24,7 @@ vi.mock("../src/games/registry-45-news-broadcast/ttsApiClient", () => ({
   getTTSJob: vi.fn(),
   updateTTSJobPriority: vi.fn(async () => null),
   deleteRoomArtifacts: vi.fn(async () => undefined),
+  releaseTTSJob: vi.fn(async () => undefined),
 }));
 
 import NewsBroadcastGame from "../src/games/registry-45-news-broadcast";
@@ -29,7 +34,8 @@ import {
   getTTSJob as mockGetTTSJob,
   deleteRoomArtifacts as mockDeleteRoomArtifacts,
   isTTSEnabled as mockIsTTSEnabled,
-} from "../src/games/registry-45-news-broadcast/ttsApiClient";
+  releaseTTSJob as mockReleaseTTSJob,
+} from "../src/tts";
 
 function createPlayer(id: string, name: string) {
   return {
@@ -131,6 +137,7 @@ describe("NewsBroadcastGame TTS flow", () => {
     vi.mocked(mockCreateTTSJob).mockReset();
     vi.mocked(mockGetTTSJob).mockReset();
     vi.mocked(mockDeleteRoomArtifacts).mockClear();
+    vi.mocked(mockReleaseTTSJob).mockClear();
   });
 
   afterEach(() => {
@@ -318,6 +325,7 @@ describe("NewsBroadcastGame TTS flow", () => {
         expect(p.entry.artifactReady).toBe(false);
         expect(p.entry.captionsOnly).toBe(true);
         expect(p.entry.artifactJobId).toBeNull();
+        expect(p.entry.artifactPath).toBeNull();
       }
       // Round still completes: voting, results, and artifact cleanup.
       expect(broadcastPayloads(room, "voting_start")).toHaveLength(1);
@@ -336,7 +344,12 @@ describe("NewsBroadcastGame TTS flow", () => {
         expect(p.entry.artifactReady).toBe(true);
         expect(p.entry.captionsOnly).toBe(false);
         expect(p.entry.artifactJobId).toMatch(/^job-/);
+        // Per-pod routing: the TV fetches the clip through this pod's path.
+        expect(p.entry.artifactPath).toBe(`/ws/p/1/api/tts/audio/${p.entry.artifactJobId}`);
       }
+      // Each clip is freed once its segment has aired, not held to round end.
+      const aired = presentations.map((p) => p.entry.artifactJobId);
+      expect(vi.mocked(mockReleaseTTSJob).mock.calls.map(([id]) => id).sort()).toEqual([...aired].sort());
       expect(mockDeleteRoomArtifacts).toHaveBeenCalledWith("room-tts");
     });
   });

@@ -4,7 +4,7 @@
  * News Broadcast round-state resync (GX-02 / G45-4), reconnect id migration
  * (G45-2 / GX-08), media allowlist enforcement in the game (G45-3) and the
  * cross-cutting practice / score / player-bound fixes (GX-05/06/07).
- * TTS is disabled here (no TTS_API_URL), so no network is involved.
+ * TTS is disabled here (no TTS_ENGINE), so no network is involved.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import NewsBroadcastGame from "../src/games/registry-45-news-broadcast";

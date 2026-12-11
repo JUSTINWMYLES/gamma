@@ -2,49 +2,41 @@
  * voicePreviews.ts: voice previews for the News Broadcast voice picker.
  *
  * A preview is one fixed line read in one voice. The first request for a
- * voice either fetches the curated clip the voices manifest packages at
- * `previewPath` (served by the TTS API at `GET /tts/voices/:id/preview`) or,
- * when the voice has none, synthesises `VOICE_PREVIEW_LINE` through the normal
- * TTS job flow (create, poll, fetch the artifact). The clip is then kept in
- * this process's memory, shared by every room, so later previews of that
- * voice are instant and no voice is synthesised twice per server lifetime.
- *
- * The TTS API dedups the job too: the content hash covers the fixed preview
- * room id, the line and the voice, so while the API retains the artifact a
- * server restart (or a timed-out first attempt) reuses the same job instead
- * of synthesising again.
+ * voice synthesises `VOICE_PREVIEW_LINE` through the normal speech job flow
+ * (`server/src/tts`), and the clip is then kept in this process's memory,
+ * shared by every room, so later previews of that voice are instant and no
+ * voice is synthesised twice per server lifetime. With a clip bucket
+ * configured (TTS_OBJECT_STORE_*), the job's dedup also finds the clip after
+ * a restart, so a preview is paid for once, ever.
  *
  * Synthesis jobs are capped at `MAX_CONCURRENT_PREVIEW_JOBS` (a short FIFO
  * queue waits behind them), concurrent requests for one voice share a single
  * load, and a failed voice is not retried for `VOICE_PREVIEW_FAILURE_COOLDOWN_MS`
- * so a down TTS stack is not hammered. Nothing here throws: every failure
+ * so a failing engine is not hammered. Nothing here throws: every failure
  * resolves to `{ ok: false }` and the phone shows "Preview unavailable".
  */
 import {
   createTTSJob,
   fetchTTSArtifact,
-  fetchVoicePreviewClip,
-  getTTSJob,
   isTTSEnabled,
-  MAX_VOICE_PREVIEW_BYTES,
+  VOICE_PREVIEW_ROOM_ID,
+  waitForTTSJob,
   type TTSArtifactFetchResult,
-} from "./ttsApiClient";
+} from "../../tts";
 import { estimateSpeechMsFromNormalizedText, type VoiceOption } from "./newsBroadcastLogic";
 
+export { VOICE_PREVIEW_ROOM_ID };
+
+/** Largest preview clip the game will send (a few seconds of speech). */
+export const MAX_VOICE_PREVIEW_BYTES = 512 * 1024;
+
 export const VOICE_PREVIEW_LINE = "Good evening, I'm your anchor. Here's tonight's top story.";
-/**
- * The TTS API room id of every preview job. It is never a Colyseus room id,
- * so no room's teardown (`DELETE /tts/rooms/:roomId/artifacts`) removes it;
- * the API's retention sweep does.
- */
-export const VOICE_PREVIEW_ROOM_ID = "gamma-voice-previews";
 /** Preview syntheses running at once, across all rooms. */
 export const MAX_CONCURRENT_PREVIEW_JOBS = 2;
 /** Syntheses allowed to wait for a slot; more are refused as busy. */
 export const MAX_QUEUED_PREVIEW_JOBS = 6;
 /** Whole budget for one load: waiting for a slot, synthesis and the fetch. */
 export const VOICE_PREVIEW_TIMEOUT_MS = 25_000;
-export const VOICE_PREVIEW_POLL_MS = 750;
 /** A voice whose preview just failed answers "unavailable" at once for this long. */
 export const VOICE_PREVIEW_FAILURE_COOLDOWN_MS = 15_000;
 /** Bound on clips kept in memory (one per voice; the manifest has 8). */
@@ -62,7 +54,6 @@ export const VOICE_PREVIEW_RATE_WINDOW_MS = 30_000;
  * any room's on-air ("blocker") segment still synthesises first.
  */
 const VOICE_PREVIEW_PRIORITY = "next" as const;
-const FAILED_JOB_STATUSES = new Set<string>(["failed_final", "expired", "unavailable"]);
 const AUDIO_MIME = /^audio\/[a-z0-9.+-]+$/;
 
 export interface VoicePreviewClip {
@@ -71,16 +62,12 @@ export interface VoicePreviewClip {
   audioBase64: string;
   mimeType: string;
   byteLength: number;
-  source: "curated" | "synthesized";
+  source: "synthesized";
 }
 
 export type VoicePreviewResult =
   | { ok: true; clip: VoicePreviewClip }
   | { ok: false; reason: "disabled" | "busy" | "failed" };
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 function audioMimeType(contentType: string): string {
   const base = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
@@ -113,7 +100,7 @@ export class VoicePreviewCache {
     this.waiters = [];
   }
 
-  /** The preview clip for an available voice: cached, curated or synthesised. */
+  /** The preview clip for an available voice: cached or synthesised. */
   get(voice: VoiceOption): Promise<VoicePreviewResult> {
     const cached = this.clips.get(voice.id);
     if (cached) return Promise.resolve({ ok: true, clip: cached });
@@ -133,18 +120,12 @@ export class VoicePreviewCache {
   private async load(voice: VoiceOption): Promise<VoicePreviewResult> {
     const deadline = Date.now() + VOICE_PREVIEW_TIMEOUT_MS;
     try {
-      let clip: VoicePreviewClip | null = null;
-      // A curated clip skips synthesis (and the job cap) entirely.
-      if (voice.previewAvailable === true) {
-        clip = this.toClip(voice.id, await fetchVoicePreviewClip(voice.id), "curated");
-      }
-      if (!clip) {
-        if (!(await this.acquireSlot(deadline))) return { ok: false, reason: "busy" };
-        try {
-          clip = await this.synthesize(voice.id, deadline);
-        } finally {
-          this.releaseSlot();
-        }
+      if (!(await this.acquireSlot(deadline))) return { ok: false, reason: "busy" };
+      let clip: VoicePreviewClip | null;
+      try {
+        clip = await this.synthesize(voice.id, deadline);
+      } finally {
+        this.releaseSlot();
       }
       if (!clip) {
         this.failedUntil.set(voice.id, Date.now() + VOICE_PREVIEW_FAILURE_COOLDOWN_MS);
@@ -160,7 +141,7 @@ export class VoicePreviewCache {
     }
   }
 
-  /** Create the preview job, poll it until ready (or the deadline) and fetch the audio. */
+  /** Create the preview job, wait for it (until the deadline) and fetch the audio. */
   private async synthesize(voicePresetId: string, deadline: number): Promise<VoicePreviewClip | null> {
     const job = await createTTSJob({
       roomId: VOICE_PREVIEW_ROOM_ID,
@@ -173,16 +154,8 @@ export class VoicePreviewCache {
       estimatedSpeechMs: estimateSpeechMsFromNormalizedText(VOICE_PREVIEW_LINE),
     });
     if (!job?.id) return null;
-
-    let status = job.status;
-    while (status !== "ready") {
-      if (FAILED_JOB_STATUSES.has(status)) return null;
-      if (Date.now() + VOICE_PREVIEW_POLL_MS > deadline) return null;
-      await sleep(VOICE_PREVIEW_POLL_MS);
-      const latest = await getTTSJob(job.id);
-      // A failed poll is transient: keep the last status and try again.
-      if (latest?.status) status = latest.status;
-    }
+    const done = job.status === "ready" ? job : await waitForTTSJob(job.id, deadline - Date.now());
+    if (done?.status !== "ready") return null;
     return this.toClip(voicePresetId, await fetchTTSArtifact(job.id), "synthesized");
   }
 

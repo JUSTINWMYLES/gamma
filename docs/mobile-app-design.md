@@ -636,10 +636,10 @@ With all app-store users pointed at the centrally-hosted server, the app and ser
 
 ### 15.1 Privacy policy + data safety (required on both stores)
 
-- Publish a privacy policy URL. **Content:** mic access and that recordings are transmitted to the game server (gammagames.xyz) and relayed to the shared display for a round, then **not stored**; TTS text is sent to the game server; WebSocket connections to the game server; **no accounts and no persistent server-side user data** (room state is ephemeral). Provide contact info.
+- Publish a privacy policy URL. **Content:** mic access and that recordings are transmitted to the game server (gammagames.xyz) and relayed to the shared display for a round, then **not stored**; text typed for News Broadcast is sent to the game server and, when speech is on, to the speech provider (Microsoft Azure or Google Cloud) to be read aloud — the audio is deleted when the game ends (ADR-010); WebSocket connections to the game server; **no accounts and no persistent server-side user data** (room state is ephemeral). Provide contact info.
 - **App Privacy / Data safety forms:**
   - Declare **"Audio Data" / "Voice or sound recordings"** — collected, used for App Functionality (because a recording is transmitted off the phone to the TV/server; safe reading).
-  - Declare **User Content** for the typed TTS text.
+  - Declare **User Content** for the typed News Broadcast text, shared with a service provider (Azure or Google speech) for App Functionality only.
   - Declare **Data Not Collected** for everything else (no analytics, no crash reporters, no advertising).
 - **Account deletion:** not required — the app creates **no accounts** (room codes are not accounts; the phone-host is just a client). State this in review notes + policy. Avoid silently creating guest accounts.
 - **Apple 4.2 (minimum functionality):** the app is *not* a repackaged website because it uses real device sensors (mic, motion, haptics) and real-time gameplay. Call these out explicitly in review notes.

@@ -17,7 +17,7 @@ by hand.
 
    | Step | Output |
    |---|---|
-   | Images | `ghcr.io/<owner>/gamma-{server,client,operator,tts-api,tts-worker}:X.Y.Z` and `:latest` |
+   | Images | `ghcr.io/<owner>/gamma-{server,client,operator}:X.Y.Z` and `:latest` |
    | Helm chart | `oci://ghcr.io/<owner>/helm-charts/gamma-operator:X.Y.Z` (operator image pinned to `X.Y.Z`) |
    | Release assets | `gamma-server-X.Y.Z.tgz`, `gamma-client-X.Y.Z.tar.gz` |
    | Android | unsigned `gamma-vX.Y.Z.aab` (+ mapping, SHA-256), from `mobile-release.yml` |

@@ -93,7 +93,7 @@ All available in game plugin via `this.*`:
 | registry-41-hot-dog-shop | HotDogShopGame | Fixed-tree bracket, all heats of a wave at once (Tap Speed pattern); phones report each finished dog (`dog_done`) and the server validates (line, caps, min time, flow budget) and scores it; lobby time limit = heat length clamped 30–45 s; sloppiest-dog moment per wave; helper: `hotDogShopLogic.ts` (scoring mirrored in `client/app/src/games/shared/hotDogShop.ts`, parity-tested) |
 | registry-43-medical-story | MedicalStoryGame | Role vote (double votes per phase), 4 write+vote phases whose winners form one story; helper: `medicalStoryLogic.ts`, client helpers `games/shared/medicalStory.ts` |
 | registry-44-western-standoff | WesternStandoffGame | Motion-pose duels, bracket, spectator "Who wins?" picks, server-ruled false starts; helper: `westernStandoffLogic.ts` (mirrored in `client/app/src/games/shared/westernStandoffPose.ts`, parity-tested) |
-| registry-45-news-broadcast | NewsBroadcastGame | Script writing + optional TTS jobs (`tts/`); voice previews cached per process (`voicePreviews.ts`; curated clips via the TTS API's `GET /tts/voices/:id/preview`); visuals from Klipy or Audio Overlay's stock clips; helper: `newsBroadcastLogic.ts` |
+| registry-45-news-broadcast | NewsBroadcastGame | Script writing + optional TTS jobs via `server/src/tts` (cloud engine called in-process, ADR-010; the TV fetches clips through `artifactPath` with per-pod routing); voice previews cached per process (`voicePreviews.ts`); visuals from Klipy or Audio Overlay's stock clips; helper: `newsBroadcastLogic.ts` |
 
 ## ANTI-PATTERNS
 - Do not store raw WebSocket client objects across async awaits — use `sessionId` and `room.clients` lookup.

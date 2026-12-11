@@ -55,8 +55,10 @@ import {
   fetchAvailableVoices,
   getTTSJob,
   isTTSEnabled,
+  releaseTTSJob,
+  ttsAudioPath,
   updateTTSJobPriority,
-} from "./ttsApiClient";
+} from "../../tts";
 import { stringSeed } from "../../utils/rng";
 import { VOICE_PREVIEW_RATE_MAX, VOICE_PREVIEW_RATE_WINDOW_MS, voicePreviewCache } from "./voicePreviews";
 
@@ -389,6 +391,9 @@ export default class NewsBroadcastGame extends BaseGame {
           logoDesign: entry.logoDesign,
           estimatedSpeechMs: entry.estimatedSpeechMs,
           artifactJobId: artifactReady ? entry.ttsJobId : null,
+          // Per-pod routing: the clip lives in this server's memory, so the
+          // TV fetches it through this pod's public path (null: base URL).
+          artifactPath: artifactReady && entry.ttsJobId ? ttsAudioPath(entry.ttsJobId) : null,
           artifactReady,
           captionsOnly: !artifactReady,
           ...this._creditsFor(session, entry),
@@ -397,6 +402,7 @@ export default class NewsBroadcastGame extends BaseGame {
       await this._sleep(presentationDurationMs + PRESENTATION_END_HOLD_MS);
       if (!this._live(session)) return;
       this.broadcast("presentation_end", { index, playerId: entry.playerId });
+      this._releaseAiredClip(session, index, entry);
     }
 
     if (!this._live(session)) return;
@@ -1307,7 +1313,10 @@ export default class NewsBroadcastGame extends BaseGame {
       if (!playerId) continue;
 
       const submission = session.broadcastSubmissions.get(playerId);
-      if (!submission?.ttsJobId || this._isTerminalTTSStatus(submission.ttsStatus) || submission.ttsPriority === priority) {
+      // A ready clip is still promoted: one made ahead into the bucket is then
+      // pulled into memory before it airs. Failed jobs have nothing to promote.
+      const failed = this._isTerminalTTSStatus(submission?.ttsStatus) && submission?.ttsStatus !== "ready";
+      if (!submission?.ttsJobId || failed || submission.ttsPriority === priority) {
         continue;
       }
 
@@ -1322,6 +1331,22 @@ export default class NewsBroadcastGame extends BaseGame {
         if (updated && this._live(session)) submission.ttsPriority = priority;
       }),
     );
+  }
+
+  /**
+   * A segment has aired: free its clip now instead of at round end, so a
+   * room holds at most the clip on air and the next one (jobs past those
+   * are held unsynthesised until `_promoteUpcomingJobs` reaches them). A
+   * later segment reading the identical line shares the job; keep it then.
+   */
+  private _releaseAiredClip(session: SessionData, index: number, entry: BroadcastSubmission): void {
+    const jobId = entry.ttsJobId;
+    if (!jobId) return;
+    const sharedLater = session.presentationOrder
+      .slice(index + 1)
+      .some((playerId) => session.broadcastSubmissions.get(playerId)?.ttsJobId === jobId);
+    if (sharedLater) return;
+    this._detach(releaseTTSJob(jobId), "clip release");
   }
 
   private _submittedEntryCountWithJobs(session: SessionData): number {
@@ -1384,7 +1409,7 @@ export default class NewsBroadcastGame extends BaseGame {
    * "ready" (plus base64 `audio`, `mimeType`, `source`), "unavailable" (TTS
    * off or failing, unknown voice, picker closed) or "rate_limited". Clips
    * come from the process-wide `voicePreviewCache`, so only a voice's first
-   * preview waits on the TTS API.
+   * preview waits for synthesis.
    */
   private async _handleVoicePreview(sessionId: string, rawVoiceId: string): Promise<void> {
     const session = this.session;
@@ -1435,9 +1460,9 @@ export default class NewsBroadcastGame extends BaseGame {
     const session = this.session;
     if (!session || session.cleanupRequested) return;
     session.cleanupRequested = true;
-    if (isTTSEnabled()) {
-      await deleteRoomArtifacts(this.room.roomId);
-    }
+    // Unconditional: the engine may have been switched off (bad key, outage)
+    // after this room's clips were made. A room with no jobs costs nothing.
+    await deleteRoomArtifacts(this.room.roomId);
   }
 
   /** Phone-private resync: drafts, submitted flags, own vote, counters. */

@@ -84,6 +84,21 @@ export function drainMaxSecondsFromEnv(env: NodeJS.ProcessEnv = process.env): nu
  * when the template needs an ordinal and POD_NAME has none, because clients
  * would then be sent to the wrong pod.
  */
+/**
+ * Express middleware: map `/ws/p/<n>/…` to `/ws/…`. The Ingress sends a pod's
+ * public path to that pod unchanged; WebSocket upgrades never pass through
+ * Express, so only HTTP routes (health, speech clips) are affected.
+ */
+export function stripPerPodPrefix(
+  req: { url: string },
+  _res: unknown,
+  next: () => void,
+): void {
+  const match = /^\/ws\/p\/\d+(\/.*)?$/.exec(req.url);
+  if (match) req.url = `/ws${match[1] ?? "/"}`;
+  next();
+}
+
 export function publicAddressFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const template = (env.GAMMA_PUBLIC_ADDRESS ?? "").trim();
   if (!template) return undefined;

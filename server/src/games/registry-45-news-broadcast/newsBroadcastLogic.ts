@@ -138,8 +138,6 @@ export interface VoiceOption {
   available: boolean;
   placeholder?: boolean;
   availabilityReason?: string;
-  /** The TTS API packages a curated preview clip for this voice. */
-  previewAvailable?: boolean;
 }
 
 export const FALLBACK_MEDIA_ENTRY: NormalizedMediaEntry = {
@@ -458,6 +456,5 @@ export function toPublicVoiceOption(value: unknown): VoiceOption | null {
     available: Boolean(raw.available),
     placeholder: Boolean(raw.placeholder),
     availabilityReason: typeof raw.availabilityReason === "string" ? raw.availabilityReason : undefined,
-    previewAvailable: raw.previewAvailable === true,
   };
 }
