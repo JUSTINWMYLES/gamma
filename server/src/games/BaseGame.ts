@@ -582,12 +582,27 @@ export abstract class BaseGame {
     return new Promise((resolve) => {
       const t = setTimeout(() => {
         // SRV-27: drop fired timers so long games don't grow the list forever.
-        const i = this._timers.indexOf(t);
-        if (i !== -1) this._timers.splice(i, 1);
+        this.untrackTimer(t);
         resolve();
       }, ms);
       this._timers.push(t);
     });
+  }
+
+  /**
+   * Register a raw timeout/interval so `teardown()` clears it. Pair with
+   * `untrackTimer` once it has fired or been cleared, so the list only ever
+   * holds live timers.
+   */
+  protected trackTimer(t: ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>): void {
+    this._timers.push(t as ReturnType<typeof setTimeout>);
+  }
+
+  /** Forget a timer registered with `trackTimer` (does not clear it). */
+  protected untrackTimer(t: ReturnType<typeof setTimeout> | ReturnType<typeof setInterval> | null | undefined): void {
+    if (!t) return;
+    const i = this._timers.indexOf(t as ReturnType<typeof setTimeout>);
+    if (i !== -1) this._timers.splice(i, 1);
   }
 
   protected isCancelled(): boolean {
@@ -724,20 +739,23 @@ export abstract class BaseGame {
 
       if (check()) { resolve(); return; }
 
-      const interval = setInterval(() => {
-        if (check()) {
-          clearInterval(interval);
-          resolve();
-        }
-      }, 200);
-      this._timers.push(interval as unknown as ReturnType<typeof setTimeout>);
-
-      const timeout = setTimeout(() => {
+      // Perf: whichever way the wait ends, stop BOTH timers and drop them
+      // from `_timers`. The timeout used to stay armed (and both handles
+      // listed) after everyone readied up early — every instructions phase,
+      // and every Odd One Out round, left a 15–30 s timer behind.
+      const finish = (): void => {
         clearInterval(interval);
+        clearTimeout(timeout);
+        this.untrackTimer(interval);
+        this.untrackTimer(timeout);
         resolve();
-      }, timeoutMs);
-
-      this._timers.push(timeout);
+      };
+      const interval = setInterval(() => {
+        if (check()) finish();
+      }, 200);
+      const timeout = setTimeout(finish, timeoutMs);
+      this.trackTimer(interval);
+      this.trackTimer(timeout);
     });
   }
 
@@ -750,10 +768,14 @@ export abstract class BaseGame {
   /** Send a private message to one client. */
   protected send(sessionId: string, type: string, payload: unknown): void {
     if (this._cancelled) return;
-    const client = [...(this.room.clients as Iterable<Client>)].find(
-      (c) => c.sessionId === sessionId,
-    );
-    if (client) client.send(type, payload);
+    // Perf: scan in place — this used to copy the whole client list on every
+    // private send (per tap / per move reply in the real-time games).
+    for (const client of this.room.clients as Iterable<Client>) {
+      if (client.sessionId === sessionId) {
+        client.send(type, payload);
+        return;
+      }
+    }
   }
 
   /**

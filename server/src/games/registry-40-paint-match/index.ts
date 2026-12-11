@@ -391,22 +391,23 @@ export default class PaintMatchGame extends BaseGame {
   /** Wait until all active players have submitted or timeout elapses. */
   private _waitForSubmissionsOrTimeout(durationMs: number): Promise<void> {
     return new Promise<void>((resolve) => {
-      const check = setInterval(() => {
-        if (this._allSubmitted()) {
-          clearInterval(check);
-          clearTimeout(timeout);
-          resolve();
-        }
-      }, 200);
-
-      const timeout = setTimeout(() => {
+      // Perf: both ways out stop both timers and drop them from the teardown
+      // list (it grew by two dead handles every round).
+      const finish = (): void => {
         clearInterval(check);
+        clearTimeout(timeout);
+        this.untrackTimer(check);
+        this.untrackTimer(timeout);
         resolve();
-      }, durationMs);
+      };
+      const check = setInterval(() => {
+        if (this._allSubmitted()) finish();
+      }, 200);
+      const timeout = setTimeout(finish, durationMs);
 
       // Register both for cleanup in teardown.
-      this._registerTimer(check as unknown as ReturnType<typeof setTimeout>);
-      this._registerTimer(timeout);
+      this.trackTimer(check);
+      this.trackTimer(timeout);
     });
   }
 
@@ -503,13 +504,4 @@ export default class PaintMatchGame extends BaseGame {
     this.broadcast("submit_count", this._submitCount(excludeId));
   }
 
-  /**
-   * Register a timeout for cleanup in teardown.
-   * Uses the parent class's delay mechanism indirectly — we push to
-   * the parent's timer array.
-   */
-  private _registerTimer(timer: ReturnType<typeof setTimeout>): void {
-    // Access the parent's private _timers array
-    (this as unknown as { _timers: ReturnType<typeof setTimeout>[] })._timers.push(timer);
-  }
 }
