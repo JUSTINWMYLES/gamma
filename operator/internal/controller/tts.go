@@ -44,6 +44,9 @@ func buildTTSEnv(instance *gammav1alpha1.GammaInstance) []corev1.EnvVar {
 	if tts.DailyCharLimit > 0 {
 		env = append(env, corev1.EnvVar{Name: "TTS_DAILY_CHAR_LIMIT", Value: strconv.FormatInt(tts.DailyCharLimit, 10)})
 	}
+	if tts.RequestsPerMinute > 0 {
+		env = append(env, corev1.EnvVar{Name: "TTS_REQUESTS_PER_MINUTE", Value: strconv.FormatInt(int64(tts.RequestsPerMinute), 10)})
+	}
 
 	// Optional clip storage in the shared object store (in-cluster SeaweedFS
 	// or the external bucket service).

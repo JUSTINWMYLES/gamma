@@ -180,6 +180,7 @@ API, keeps the clip in memory, and serves it to browsers at
 | `engine: azure` + `azure.region` + `secretRef` | Azure AI Speech. The F0 (free) tier includes 0.5M characters a month. |
 | `engine: google` + `secretRef` | Google Cloud Text-to-Speech. Needs a project with billing enabled. About 1M characters a month are free for WaveNet, Neural2 and Chirp 3 HD voices, and 4M for Standard voices. |
 | `dailyCharLimit` | Caps the characters each server process sends per day. With N server pods the total can reach N times the limit. |
+| `requestsPerMinute` | Caps the requests each server process sends to the engine per minute, also per process. Azure F0 allows 20 a minute, so set 18 there. |
 | `objectStore.enabled` | Also writes clips to the shared object store, so any server pod can serve them. |
 
 The API key reaches the server only through a `secretKeyRef` to `spec.tts.secretRef`,

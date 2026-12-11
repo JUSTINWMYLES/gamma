@@ -65,6 +65,7 @@ func TestReconcile_TTSAzureInjectsEnvFromSecret(t *testing.T) {
 	instance.Spec.TTS = azureTTSSpec()
 	instance.Spec.TTS.Azure.Endpoint = "https://gamma-speech.cognitiveservices.azure.com"
 	instance.Spec.TTS.DailyCharLimit = 20000
+	instance.Spec.TTS.RequestsPerMinute = 18
 	r, c := newFakeReconciler(instance)
 	reconcileOnce(t, r, "my-gamma")
 
@@ -74,6 +75,7 @@ func TestReconcile_TTSAzureInjectsEnvFromSecret(t *testing.T) {
 	assert.Equal(t, "eastus", values["AZURE_SPEECH_REGION"])
 	assert.Equal(t, "https://gamma-speech.cognitiveservices.azure.com", values["AZURE_SPEECH_ENDPOINT"])
 	assert.Equal(t, "20000", values["TTS_DAILY_CHAR_LIMIT"])
+	assert.Equal(t, "18", values["TTS_REQUESTS_PER_MINUTE"])
 
 	// The key comes from the user's Secret (default key name), never inline.
 	assertCredSecretRef(t, env, "AZURE_SPEECH_KEY", "gamma-tts", "AZURE_SPEECH_KEY")
@@ -102,7 +104,7 @@ func TestBuildServerEnv_TTSGoogleCustomKey(t *testing.T) {
 	assert.Equal(t, "google", values["TTS_ENGINE"])
 	assertCredSecretRef(t, env, "GOOGLE_TTS_API_KEY", "speech-keys", "google-api-key")
 	assert.Empty(t, values["GOOGLE_TTS_API_KEY"])
-	assertNoEnvWithPrefix(t, env, "AZURE_SPEECH_", "TTS_DAILY_CHAR_LIMIT", "TTS_OBJECT_STORE_")
+	assertNoEnvWithPrefix(t, env, "AZURE_SPEECH_", "TTS_DAILY_CHAR_LIMIT", "TTS_REQUESTS_PER_MINUTE", "TTS_OBJECT_STORE_")
 }
 
 func TestReconcile_TTSEngineNoneInjectsNoTTSEnv(t *testing.T) {
@@ -113,6 +115,7 @@ func TestReconcile_TTSEngineNoneInjectsNoTTSEnv(t *testing.T) {
 			instance.Spec.TTS = azureTTSSpec()
 			instance.Spec.TTS.Engine = engine
 			instance.Spec.TTS.DailyCharLimit = 1000
+			instance.Spec.TTS.RequestsPerMinute = 18
 			instance.Spec.TTS.ObjectStore.Enabled = true
 			r, c := newFakeReconciler(instance)
 			reconcileOnce(t, r, "my-gamma")

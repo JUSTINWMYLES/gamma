@@ -106,6 +106,9 @@ spec:
     # Per server process and day; past it, lines are captions only. With two
     # server pods the total can reach twice this.
     dailyCharLimit: 15000
+    # Requests per server process and minute. The Azure F0 tier allows 20 a
+    # minute; 18 leaves headroom. Raise or drop it (0 = no limit) on S0.
+    requestsPerMinute: 18
     # Also keep clips in the object store below, so either server pod can
     # serve them.
     objectStore:

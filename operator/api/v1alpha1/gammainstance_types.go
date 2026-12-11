@@ -222,6 +222,15 @@ type TTSSpec struct {
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	DailyCharLimit int64 `json:"dailyCharLimit,omitempty"`
+	// RequestsPerMinute caps how many requests each server process sends to
+	// the speech API per minute (TTS_REQUESTS_PER_MINUTE). Use it to stay
+	// under the engine's rate limit: Azure's free F0 tier allows 20 requests a
+	// minute, so set 18 there. Like dailyCharLimit the cap is per process, so
+	// with several server pods the total can reach pods x limit. 0 means no
+	// limit.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	RequestsPerMinute int32 `json:"requestsPerMinute,omitempty"`
 	// ObjectStore stores synthesized clips in the shared object store
 	// (spec.objectStore) as well as in server memory.
 	// +optional

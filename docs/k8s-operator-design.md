@@ -214,6 +214,7 @@ spec:
     secretRef:
       name: gamma-tts                           # Key AZURE_SPEECH_KEY / GOOGLE_TTS_API_KEY (secretKeyRef only)
     dailyCharLimit: 15000                       # Per server process and day; 0 = no cap
+    requestsPerMinute: 18                       # Per server process; Azure F0 allows 20/min; 0 = no limit
     objectStore:
       enabled: false                            # Also keep clips in spec.objectStore
 
@@ -263,6 +264,7 @@ status:
 | `tts.secretRef.name` | Required when `tts.engine` is `azure` or `google` (CEL) |
 | `tts.azure.region` | Required when `tts.engine` is `azure` (CEL) |
 | `tts.dailyCharLimit` | Min: 0 (0 = no cap) |
+| `tts.requestsPerMinute` | Min: 0 (0 = no limit) |
 | `objectStore.external.endpoint` | Required, host[:port] without scheme or path |
 | `objectStore.external.secretRef.name` | Required when `objectStore.external` is set (CEL) |
 

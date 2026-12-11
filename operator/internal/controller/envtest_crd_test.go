@@ -161,9 +161,13 @@ func TestEnvtest_CRDAdmissionValidations(t *testing.T) {
 	rejected("tts-no-region", func(gi *gammav1alpha1.GammaInstance) {
 		gi.Spec.TTS = gammav1alpha1.TTSSpec{Engine: "azure", SecretRef: &gammav1alpha1.TTSSecretRef{Name: "gamma-tts"}}
 	})
-	// …and unknown engines are refused.
+	// …unknown engines are refused…
 	rejected("tts-bad-engine", func(gi *gammav1alpha1.GammaInstance) {
 		gi.Spec.TTS = gammav1alpha1.TTSSpec{Engine: "polly", SecretRef: &gammav1alpha1.TTSSecretRef{Name: "gamma-tts"}}
+	})
+	// …and so is a negative rate limit.
+	rejected("tts-negative-rpm", func(gi *gammav1alpha1.GammaInstance) {
+		gi.Spec.TTS = gammav1alpha1.TTSSpec{RequestsPerMinute: -1}
 	})
 
 	// 9. External object store: accepted with an endpoint and a Secret

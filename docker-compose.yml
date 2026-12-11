@@ -70,8 +70,9 @@ services:
       # 1.5: default the Audio Overlay clip store on in the full stack so
       # generated clips stream over the HTTP proxy instead of being shipped as
       # base64 through the WebSocket. The SeaweedFS service auto-creates the
-      # bucket on first upload. Set to empty to fall back to inline base64.
-      AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT: ${AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT:-object-store:8333}
+      # bucket on first upload. Set AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT= (empty)
+      # to fall back to inline base64.
+      AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT: ${AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT-object-store:8333}
       AUDIO_OVERLAY_OBJECT_STORE_USE_SSL: ${AUDIO_OVERLAY_OBJECT_STORE_USE_SSL:-false}
       AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY: ${AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY:-gamma}
       AUDIO_OVERLAY_OBJECT_STORE_SECRET_KEY: ${AUDIO_OVERLAY_OBJECT_STORE_SECRET_KEY:-gammalocal}
@@ -81,14 +82,22 @@ services:
       # search silently degrades in the full compose stack.
       KLIPY_API_KEY: ${KLIPY_API_KEY:-}
       # News Broadcast speech: empty TTS_ENGINE = no speech, captions only.
-      # azure needs AZURE_SPEECH_KEY + AZURE_SPEECH_REGION; google needs
-      # GOOGLE_TTS_API_KEY. TTS_DAILY_CHAR_LIMIT caps characters sent per day
-      # (empty = no cap), handy when testing with your own key.
+      # azure needs AZURE_SPEECH_KEY + AZURE_SPEECH_REGION (AZURE_SPEECH_ENDPOINT
+      # optionally overrides the regional endpoint); google needs
+      # GOOGLE_TTS_API_KEY. The limits below are per server process and empty
+      # means the server default: TTS_DAILY_CHAR_LIMIT caps characters a day,
+      # TTS_REQUESTS_PER_MINUTE caps engine requests (Azure F0 allows 20 a
+      # minute: set 18), TTS_MAX_CONCURRENT caps requests in flight, and
+      # TTS_MEMORY_CACHE_MB sizes the in-memory clip cache.
       TTS_ENGINE: ${TTS_ENGINE:-}
       AZURE_SPEECH_KEY: ${AZURE_SPEECH_KEY:-}
       AZURE_SPEECH_REGION: ${AZURE_SPEECH_REGION:-}
+      AZURE_SPEECH_ENDPOINT: ${AZURE_SPEECH_ENDPOINT:-}
       GOOGLE_TTS_API_KEY: ${GOOGLE_TTS_API_KEY:-}
       TTS_DAILY_CHAR_LIMIT: ${TTS_DAILY_CHAR_LIMIT:-}
+      TTS_REQUESTS_PER_MINUTE: ${TTS_REQUESTS_PER_MINUTE:-}
+      TTS_MAX_CONCURRENT: ${TTS_MAX_CONCURRENT:-}
+      TTS_MEMORY_CACHE_MB: ${TTS_MEMORY_CACHE_MB:-}
       # Synthesized clips are also kept in the object-store service, wired
       # like Audio Overlay above (only used when TTS_ENGINE is set). Set
       # TTS_OBJECT_STORE_ENDPOINT= (empty) to keep clips in memory only.
@@ -98,6 +107,8 @@ services:
       TTS_OBJECT_STORE_SECRET_KEY: ${TTS_OBJECT_STORE_SECRET_KEY:-gammalocal}
       TTS_OBJECT_STORE_BUCKET: ${TTS_OBJECT_STORE_BUCKET:-gamma-tts-clips}
       TTS_OBJECT_STORE_PREFIX: ${TTS_OBJECT_STORE_PREFIX:-tts}
+      # Only for an external bucket service (e.g. auto for Cloudflare R2).
+      TTS_OBJECT_STORE_REGION: ${TTS_OBJECT_STORE_REGION:-}
     # The clip stores above need the S3 port up (a fast TCP check).
     depends_on:
       object-store:

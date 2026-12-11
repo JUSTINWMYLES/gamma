@@ -903,6 +903,17 @@ spec:
                         description: Prefix namespaces clip objects within the bucket.
                         type: string
                     type: object
+                  requestsPerMinute:
+                    description: |-
+                      RequestsPerMinute caps how many requests each server process sends to
+                      the speech API per minute (TTS_REQUESTS_PER_MINUTE). Use it to stay
+                      under the engine's rate limit: Azure's free F0 tier allows 20 requests a
+                      minute, so set 18 there. Like dailyCharLimit the cap is per process, so
+                      with several server pods the total can reach pods x limit. 0 means no
+                      limit.
+                    format: int32
+                    minimum: 0
+                    type: integer
                   secretRef:
                     description: |-
                       SecretRef names the Secret holding the engine's API key. Required when

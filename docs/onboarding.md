@@ -20,7 +20,7 @@ This document walks a new developer through setting up the project locally, runn
 | `KLIPY_API_KEY` | Audio Overlay GIF search (optional: without it the game uses built-in stock clips) | https://klipy.com |
 | `TTS_ENGINE` + `AZURE_SPEECH_KEY` / `AZURE_SPEECH_REGION`, or `GOOGLE_TTS_API_KEY` | News Broadcast speech (optional: with `TTS_ENGINE` empty the game shows captions only). `TTS_ENGINE` is `azure` or `google`. | Azure: a Speech resource on the F0 (free) tier, 0.5M characters a month. Google: enable the Cloud Text-to-Speech API on a project with billing enabled, then create an API key restricted to it. About 1M characters a month are free for WaveNet/Neural2/Chirp 3 HD voices and 4M for Standard. |
 
-News Broadcast speech runs inside the game server, which calls Azure or Google directly. There is no separate TTS service to run. `TTS_DAILY_CHAR_LIMIT` caps the characters one server process sends per day, which is useful when you test with your own key.
+News Broadcast speech runs inside the game server, which calls Azure or Google directly. There is no separate TTS service to run. `TTS_DAILY_CHAR_LIMIT` caps the characters one server process sends per day, which is useful when you test with your own key. On the Azure F0 tier, also set `TTS_REQUESTS_PER_MINUTE=18`: F0 allows 20 requests a minute.
 
 ---
 
