@@ -394,6 +394,9 @@ port-forward`, or route to them yourself and set `client.serverUrl`.
 
 ## Going live on DigitalOcean with Cloudflare
 
+The rest of the launch steps (speech key, uptime alerts, store privacy forms,
+sizing the room cap) are in [`docs/launch-runbook.md`](launch-runbook.md).
+
 The production setup: a DigitalOcean Kubernetes (DOKS) cluster with two nodes,
 two game server pods, and Cloudflare in front through a Cloudflare Tunnel.
 [`k8s/examples/production.yaml`](../k8s/examples/production.yaml) is the

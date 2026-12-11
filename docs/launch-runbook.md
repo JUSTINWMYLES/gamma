@@ -6,7 +6,7 @@ checklist is "Production launch" in `docs/issues.md`.
 
 | Step | Where | Time |
 |---|---|---|
-| 1. Cluster, Cloudflare and the tunnel | `docs/deployment-architecture.md`, "Going live on DigitalOcean with Cloudflare" | ~1 h |
+| 1. Cluster, Cloudflare and the tunnel | [`docs/deployment-architecture.md`, "Going live on DigitalOcean with Cloudflare"](deployment-architecture.md#going-live-on-digitalocean-with-cloudflare) | ~1 h |
 | 2. Speech provider and key | below | 20 min |
 | 3. (Optional) Cloudflare R2 bucket | below | 10 min |
 | 4. Uptime alerts | below | 10 min |
@@ -28,14 +28,14 @@ captions only.
 2. Copy **Key 1** and the **Region** from "Keys and Endpoint".
 3. Create the Secret and set the instance:
    ```bash
-   kubectl -n gamma create secret generic gamma-speech --from-literal=azure-key='<key 1>'
+   kubectl -n gamma create secret generic gamma-tts --from-literal=AZURE_SPEECH_KEY='<key 1>'
    ```
    ```yaml
    spec:
      tts:
        engine: azure
        azure: { region: eastus }
-       secretRef: { name: gamma-speech, azureKey: azure-key }
+       secretRef: { name: gamma-tts }   # reads the AZURE_SPEECH_KEY entry
        requestsPerMinute: 18   # F0 allows 20; leave headroom
    ```
 4. When F0 runs out, requests fail until the next month and the game falls
@@ -52,13 +52,13 @@ captions only.
 3. Billing → Budgets & alerts: a budget of e.g. $5 with email alerts at 50%
    and 100%.
 4. ```bash
-   kubectl -n gamma create secret generic gamma-speech --from-literal=google-key='<api key>'
+   kubectl -n gamma create secret generic gamma-tts --from-literal=GOOGLE_TTS_API_KEY='<api key>'
    ```
    ```yaml
    spec:
      tts:
        engine: google
-       secretRef: { name: gamma-speech, googleKey: google-key }
+       secretRef: { name: gamma-tts }   # reads the GOOGLE_TTS_API_KEY entry
        dailyCharLimit: 30000   # ≈ 0.9M a month per server pod; a cost backstop
    ```
 
