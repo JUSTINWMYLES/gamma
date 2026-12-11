@@ -29,6 +29,9 @@ spec:
     - jsonPath: .status.redisReady
       name: Redis
       type: boolean
+    - jsonPath: .status.networkingMode
+      name: Network
+      type: string
     - jsonPath: .spec.tts.engine
       name: TTS
       type: string
@@ -200,10 +203,66 @@ spec:
                 - image
                 type: object
               networking:
-                description: Networking configuration (ingress).
+                description: |-
+                  Networking configures how players reach the instance: a Cloudflare
+                  Tunnel (the default once networking.host is set), a Gateway API
+                  HTTPRoute, or the deprecated ingress-nginx Ingress.
                 properties:
+                  gateway:
+                    description: Gateway configures the Gateway API mode.
+                    properties:
+                      behindCloudflare:
+                        description: |-
+                          BehindCloudflare says the Gateway is reached through Cloudflare's proxy,
+                          so the server takes the client address from CF-Connecting-IP instead of
+                          X-Forwarded-For. Allow only Cloudflare's address ranges to reach the
+                          Gateway's load balancer, or clients can forge the header.
+                        type: boolean
+                      parentRef:
+                        description: |-
+                          ParentRef is the Gateway the HTTPRoutes attach to. Its listener must
+                          admit routes from the instance's namespace (allowedRoutes).
+                        properties:
+                          name:
+                            description: Name of the Gateway.
+                            minLength: 1
+                            type: string
+                          namespace:
+                            description: Namespace of the Gateway. Empty means the
+                              instance's namespace.
+                            type: string
+                          sectionName:
+                            description: SectionName attaches to one listener of the
+                              Gateway only.
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      tls:
+                        default: true
+                        description: |-
+                          TLS says whether players reach the Gateway over HTTPS (the Gateway, or
+                          Cloudflare in front of it, terminates TLS). It sets the scheme of the
+                          server URL handed to the web client: wss:// when true, ws:// when false.
+                        type: boolean
+                    required:
+                    - parentRef
+                    type: object
+                  host:
+                    description: |-
+                      Host is the public hostname players use, e.g. "gamma.example.com". The
+                      tunnel and gateway modes route only this host; the ingress mode uses it
+                      when networking.ingress.host is empty. The web client's server URL
+                      (wss://<host>/ws) and each server pod's address (<host>/ws/p/<n>) are
+                      derived from it.
+                    maxLength: 253
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
                   ingress:
-                    description: Ingress configuration.
+                    description: |-
+                      Ingress configures the deprecated ingress mode (an ingress-nginx
+                      Ingress). The ingress-nginx project was retired in March 2026; use the
+                      tunnel or gateway mode for new instances.
                     properties:
                       annotations:
                         additionalProperties:
@@ -214,10 +273,13 @@ spec:
                         description: Ingress class name.
                         type: string
                       enabled:
-                        description: Whether to create an Ingress resource.
+                        description: |-
+                          Whether to create an Ingress resource. With networking.mode unset, this
+                          selects the deprecated ingress mode.
                         type: boolean
                       host:
-                        description: Hostname for the Ingress resource.
+                        description: Hostname for the Ingress resource. Empty falls
+                          back to networking.host.
                         type: string
                       tls:
                         description: TLS configuration.
@@ -230,7 +292,142 @@ spec:
                             type: string
                         type: object
                     type: object
+                  mode:
+                    description: |-
+                      Mode selects how traffic reaches the instance: "tunnel" (Cloudflare
+                      Tunnel: the operator runs cloudflared and generates its routing),
+                      "gateway" (HTTPRoutes attached to your Gateway API Gateway), "ingress"
+                      (deprecated: an ingress-nginx Ingress) or "none". When unset: ingress
+                      if networking.ingress.enabled, else tunnel if networking.host or
+                      networking.tunnel is set, else none.
+                    enum:
+                    - tunnel
+                    - gateway
+                    - ingress
+                    - none
+                    type: string
+                  tunnel:
+                    description: Tunnel configures the Cloudflare Tunnel mode.
+                    properties:
+                      credentialsSecretRef:
+                        description: |-
+                          CredentialsSecretRef names the Secret, in the instance's namespace,
+                          holding the tunnel credentials file (<tunnel-UUID>.json from
+                          `cloudflared tunnel create`). The operator never reads it; cloudflared
+                          mounts it.
+                        properties:
+                          key:
+                            default: credentials.json
+                            description: Key in the Secret holding the credentials
+                              JSON.
+                            type: string
+                          name:
+                            description: Name of the Secret.
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      image:
+                        default: cloudflare/cloudflared:2026.12.0
+                        description: Image is the cloudflared container image.
+                        type: string
+                      replicas:
+                        default: 2
+                        description: |-
+                          Replicas is the number of cloudflared pods. They spread across nodes
+                          and each keeps its own connections to Cloudflare, which sends a request
+                          to whichever is closest and retries another if it fails.
+                        format: int32
+                        maximum: 10
+                        minimum: 1
+                        type: integer
+                      resources:
+                        description: |-
+                          Resources for the cloudflared pods. Empty gives Guaranteed defaults
+                          (100m CPU, 128Mi memory).
+                        properties:
+                          claims:
+                            description: |-
+                              Claims lists the names of resources, defined in spec.resourceClaims,
+                              that are used by this container.
+
+                              This field depends on the
+                              DynamicResourceAllocation feature gate.
+
+                              This field is immutable. It can only be set for containers.
+                            items:
+                              description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                              properties:
+                                name:
+                                  description: |-
+                                    Name must match the name of one entry in pod.spec.resourceClaims of
+                                    the Pod where this field is used. It makes that resource available
+                                    inside a container.
+                                  type: string
+                                request:
+                                  description: |-
+                                    Request is the name chosen for a request in the referenced claim.
+                                    If empty, everything from the claim is made available, otherwise
+                                    only the result of this request.
+                                  type: string
+                              required:
+                              - name
+                              type: object
+                            type: array
+                            x-kubernetes-list-map-keys:
+                            - name
+                            x-kubernetes-list-type: map
+                          limits:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Limits describes the maximum amount of compute resources allowed.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                          requests:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Requests describes the minimum amount of compute resources required.
+                              If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                              otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                        type: object
+                      tunnelId:
+                        description: |-
+                          TunnelID is the tunnel's UUID, as printed by `cloudflared tunnel
+                          create` (and `cloudflared tunnel list`).
+                        pattern: ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$
+                        type: string
+                    required:
+                    - credentialsSecretRef
+                    - tunnelId
+                    type: object
                 type: object
+                x-kubernetes-validations:
+                - message: 'networking.ingress.enabled belongs to the deprecated ingress
+                    mode: remove it, or set networking.mode to ingress'
+                  rule: '!has(self.mode) || self.mode == ''ingress'' || !has(self.ingress)
+                    || !has(self.ingress.enabled) || !self.ingress.enabled'
+                - message: tunnel mode (the default when networking.host is set) needs
+                    networking.host and networking.tunnel (tunnelId and credentialsSecretRef)
+                  rule: '!(has(self.mode) ? self.mode == ''tunnel'' : (!(has(self.ingress)
+                    && has(self.ingress.enabled) && self.ingress.enabled) && ((has(self.host)
+                    && size(self.host) > 0) || has(self.tunnel)))) || (has(self.host)
+                    && size(self.host) > 0 && has(self.tunnel))'
+                - message: gateway mode needs networking.host and networking.gateway.parentRef
+                  rule: '!has(self.mode) || self.mode != ''gateway'' || (has(self.host)
+                    && size(self.host) > 0 && has(self.gateway))'
               objectStore:
                 description: |-
                   ObjectStore configures the S3-compatible object store shared by Audio
@@ -560,6 +757,30 @@ spec:
                         "gamma.io/colyseus-proxy" — when present, indicates a @colyseus/proxy
                         layer is deployed, enabling multi-replica room-aware routing.
                     type: object
+                  clientUpdate:
+                    description: |-
+                      ClientUpdate tells app clients older than a minimum version to update,
+                      with links to the app stores.
+                    properties:
+                      appStoreUrl:
+                        description: |-
+                          AppStoreURL is the iOS App Store link shown with the prompt
+                          (APP_STORE_URL).
+                        maxLength: 2048
+                        type: string
+                      minVersion:
+                        description: |-
+                          MinVersion is the oldest client version the server accepts
+                          (MIN_CLIENT_VERSION), as MAJOR.MINOR.PATCH, e.g. "1.4.0".
+                        pattern: ^\d+\.\d+\.\d+$
+                        type: string
+                      playStoreUrl:
+                        description: |-
+                          PlayStoreURL is the Google Play link shown with the prompt
+                          (PLAY_STORE_URL).
+                        maxLength: 2048
+                        type: string
+                    type: object
                   env:
                     description: Additional environment variables injected into server
                       pods.
@@ -722,6 +943,14 @@ spec:
                   image:
                     description: Container image for the Gamma Colyseus server.
                     type: string
+                  maxRoomsPerPod:
+                    description: |-
+                      MaxRoomsPerPod caps how many rooms one server process hosts
+                      (MAX_ROOMS_PER_PROCESS); 0 means no cap. Unset leaves the server's own
+                      default.
+                    format: int32
+                    minimum: 0
+                    type: integer
                   port:
                     default: 2567
                     description: Port the Colyseus server listens on.
@@ -735,8 +964,8 @@ spec:
                       Number of server pod replicas.
                       Colyseus rooms live in local memory, so a client must reach the pod that
                       hosts its room. More than 1 replica needs either per-pod routing — Redis
-                      enabled and a public server URL (networking.ingress.host or
-                      client.serverUrl): the server runs as a StatefulSet and each pod is
+                      enabled and a public server URL (networking.host, networking.ingress.host
+                      in ingress mode, or client.serverUrl): the server runs as a StatefulSet and each pod is
                       reached at <server URL>/p/<ordinal> — or a @colyseus/proxy layer (the
                       gamma.io/colyseus-proxy annotation). With per-pod routing, a pod that
                       is shutting down hands its rooms to another pod at the next lobby or
@@ -804,6 +1033,25 @@ spec:
                           otherwise to an implementation-defined value. Requests cannot exceed Limits.
                           More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
                         type: object
+                    type: object
+                  roomCreateLimit:
+                    description: |-
+                      RoomCreateLimit limits how many rooms one client address may create in
+                      a time window. The client address comes from the header the operator
+                      picks for the networking mode (CLIENT_IP_HEADER).
+                    properties:
+                      perAddress:
+                        description: |-
+                          PerAddress is how many rooms one client address may create per window
+                          (ROOM_CREATE_PER_ADDRESS_LIMIT); 0 turns the limit off.
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      windowSeconds:
+                        description: WindowSeconds is the length of the window (ROOM_CREATE_WINDOW_SECONDS).
+                        format: int32
+                        minimum: 1
+                        type: integer
                     type: object
                   secretEnvVars:
                     description: |-
@@ -962,15 +1210,18 @@ spec:
             type: object
             x-kubernetes-validations:
             - message: server.replicas > 1 needs per-pod routing (redis enabled plus
-                networking.ingress.host or client.serverUrl) or the gamma.io/colyseus-proxy
-                annotation
+                a public host — networking.host, or networking.ingress.host in ingress
+                mode — or client.serverUrl) or the gamma.io/colyseus-proxy annotation
               rule: self.server.replicas == 1 || (has(self.server.annotations) &&
                 'gamma.io/colyseus-proxy' in self.server.annotations) || ((!has(self.redis)
                 || !has(self.redis.enabled) || self.redis.enabled) && ((has(self.client.serverUrl)
-                && self.client.serverUrl != '') || (has(self.networking) && has(self.networking.ingress)
-                && has(self.networking.ingress.enabled) && self.networking.ingress.enabled
-                && has(self.networking.ingress.host) && self.networking.ingress.host
-                != '')))
+                && self.client.serverUrl != '') || (has(self.networking) && ((has(self.networking.host)
+                && self.networking.host != '' && (!has(self.networking.mode) || self.networking.mode
+                != 'none')) || (((has(self.networking.mode) && self.networking.mode
+                == 'ingress') || (!has(self.networking.mode) && has(self.networking.ingress)
+                && has(self.networking.ingress.enabled) && self.networking.ingress.enabled))
+                && has(self.networking.ingress) && has(self.networking.ingress.host)
+                && self.networking.ingress.host != '')))))
           status:
             description: GammaInstanceStatus defines the observed state of a Gamma
               deployment.
@@ -1039,6 +1290,12 @@ spec:
                   - type
                   type: object
                 type: array
+              networkingMode:
+                description: |-
+                  NetworkingMode is the networking mode the operator last applied
+                  (tunnel, gateway, ingress or none). Leaving the gateway mode removes
+                  the HTTPRoutes the operator made for it.
+                type: string
               objectStoreEndpoint:
                 description: |-
                   S3 endpoint the game server uses for clip storage: the in-cluster

@@ -725,7 +725,9 @@ func TestReconcile_ServerDeploymentHasPreStopHook(t *testing.T) {
 	assert.False(t, perPod, "a single pod has no per-pod public address")
 }
 
-func TestReconcile_ServerDeploymentHasPodAntiAffinity(t *testing.T) {
+// The server pods spread over nodes with a topology spread constraint
+// (maxSkew 1, DoNotSchedule) that replaced the preferred pod anti-affinity.
+func TestReconcile_ServerDeploymentSpreadsAcrossNodes(t *testing.T) {
 	s := newScheme()
 	instance := newTestInstance("my-gamma", "default")
 
@@ -745,9 +747,13 @@ func TestReconcile_ServerDeploymentHasPodAntiAffinity(t *testing.T) {
 	err = client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-server", Namespace: "default"}, deploy)
 	require.NoError(t, err)
 
-	require.NotNil(t, deploy.Spec.Template.Spec.Affinity)
-	require.NotNil(t, deploy.Spec.Template.Spec.Affinity.PodAntiAffinity)
-	assert.Len(t, deploy.Spec.Template.Spec.Affinity.PodAntiAffinity.PreferredDuringSchedulingIgnoredDuringExecution, 1)
+	assert.Nil(t, deploy.Spec.Template.Spec.Affinity, "the spread constraint makes the anti-affinity redundant")
+	spread := deploy.Spec.Template.Spec.TopologySpreadConstraints
+	require.Len(t, spread, 1)
+	assert.Equal(t, int32(1), spread[0].MaxSkew)
+	assert.Equal(t, "kubernetes.io/hostname", spread[0].TopologyKey)
+	assert.Equal(t, corev1.DoNotSchedule, spread[0].WhenUnsatisfiable)
+	assert.Equal(t, []string{"pod-template-hash"}, spread[0].MatchLabelKeys, "each rollout spreads its own pods")
 }
 
 func TestReconcile_IngressWithTLS(t *testing.T) {

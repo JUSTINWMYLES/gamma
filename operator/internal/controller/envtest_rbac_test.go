@@ -22,7 +22,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
@@ -37,6 +39,34 @@ const (
 	rbacTestOperatorNS = "gamma-system"
 	rbacTestOperatorSA = "gamma-operator"
 )
+
+// standInHTTPRouteCRD is a schemaless HTTPRoute CRD: enough for the
+// apiserver to serve gateway.networking.k8s.io/v1 HTTPRoutes (RBAC, labels,
+// owner references), without the Gateway API's own validation.
+func standInHTTPRouteCRD() *apiextensionsv1.CustomResourceDefinition {
+	preserve := true
+	return &apiextensionsv1.CustomResourceDefinition{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "httproutes.gateway.networking.k8s.io",
+			// *.k8s.io groups need this annotation (the real CRDs carry it).
+			Annotations: map[string]string{"api-approved.kubernetes.io": "https://github.com/kubernetes-sigs/gateway-api"},
+		},
+		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+			Group: "gateway.networking.k8s.io",
+			Names: apiextensionsv1.CustomResourceDefinitionNames{
+				Plural: "httproutes", Singular: "httproute", Kind: "HTTPRoute", ListKind: "HTTPRouteList",
+			},
+			Scope: apiextensionsv1.NamespaceScoped,
+			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{
+				Name: "v1", Served: true, Storage: true,
+				Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{
+					Type: "object", XPreserveUnknownFields: &preserve,
+				}},
+				Subresources: &apiextensionsv1.CustomResourceSubresources{Status: &apiextensionsv1.CustomResourceSubresourceStatus{}},
+			}},
+		},
+	}
+}
 
 // impersonatingClient returns a client acting as the given ServiceAccount.
 func impersonatingClient(t *testing.T, cfg *rest.Config, ns, sa string) client.Client {
@@ -139,6 +169,64 @@ func TestEnvtest_HelmRBACAllowsReconcile(t *testing.T) {
 		"the Helm-installed operator must be able to reconcile the object store")
 	require.NoError(t, admin.Get(ctx, types.NamespacedName{Name: "rbac-clips-object-store", Namespace: "tenant-a"}, &appsv1.Deployment{}))
 	require.NoError(t, admin.Get(ctx, types.NamespacedName{Name: "rbac-clips-object-store-data", Namespace: "tenant-a"}, &corev1.PersistentVolumeClaim{}))
+
+	//    Tunnel mode: the cloudflared Deployment, its ConfigMap and PDB, all
+	//    within the chart's RBAC.
+	tunnelTwoPods := int32(2)
+	tunnelGI := validEnvtestInstance("rbac-tunnel", "tenant-a")
+	tunnelGI.Spec.Server.Replicas = &tunnelTwoPods
+	tunnelGI.Spec.Networking = gammav1alpha1.NetworkingSpec{
+		Host: "gamma.example.com",
+		Tunnel: &gammav1alpha1.TunnelSpec{
+			TunnelID:             "6ff42ae2-765d-4adf-8112-31c55c1551ef",
+			CredentialsSecretRef: gammav1alpha1.TunnelCredentialsSecretRef{Name: "gamma-tunnel"},
+		},
+	}
+	require.NoError(t, admin.Create(ctx, tunnelGI))
+	require.NoError(t, reconcileUntilSettled(r, types.NamespacedName{Name: "rbac-tunnel", Namespace: "tenant-a"}),
+		"the Helm-installed operator must be able to reconcile tunnel mode")
+	require.NoError(t, admin.Get(ctx, types.NamespacedName{Name: "rbac-tunnel-cloudflared", Namespace: "tenant-a"}, &appsv1.Deployment{}))
+	require.NoError(t, admin.Get(ctx, types.NamespacedName{Name: "rbac-tunnel-cloudflared", Namespace: "tenant-a"}, &corev1.ConfigMap{}))
+	require.NoError(t, admin.Get(ctx, types.NamespacedName{Name: "rbac-tunnel-cloudflared", Namespace: "tenant-a"}, &policyv1.PodDisruptionBudget{}))
+
+	//    Gateway mode on a cluster without the Gateway API CRDs (envtest has
+	//    none): the reconcile succeeds and says so in a condition.
+	gatewayGI := validEnvtestInstance("rbac-gateway", "tenant-a")
+	gatewayGI.Spec.Server.Replicas = &tunnelTwoPods
+	gatewayGI.Spec.Networking = gammav1alpha1.NetworkingSpec{
+		Mode:    gammav1alpha1.NetworkingModeGateway,
+		Host:    "gamma.example.com",
+		Gateway: &gammav1alpha1.GatewaySpec{ParentRef: gammav1alpha1.GatewayParentRef{Name: "public", Namespace: "gateway-system"}},
+	}
+	require.NoError(t, admin.Create(ctx, gatewayGI))
+	gatewayKey := types.NamespacedName{Name: "rbac-gateway", Namespace: "tenant-a"}
+	require.NoError(t, reconcileUntilSettled(r, gatewayKey), "missing Gateway API CRDs must not fail the reconcile")
+	fresh := &gammav1alpha1.GammaInstance{}
+	require.NoError(t, admin.Get(ctx, gatewayKey, fresh))
+	cond := meta.FindStatusCondition(fresh.Status.Conditions, networkingReadyCondition)
+	require.NotNil(t, cond)
+	require.Equal(t, "GatewayAPINotInstalled", cond.Reason)
+	require.NoError(t, admin.Get(ctx, types.NamespacedName{Name: "rbac-gateway-server", Namespace: "tenant-a"}, &appsv1.StatefulSet{}),
+		"the rest of the instance still deploys")
+
+	//    With an HTTPRoute CRD installed (a schemaless stand-in for the Gateway
+	//    API's), the same operator — RESTMapper included — picks it up and
+	//    manages the routes within the chart's RBAC, and removes them when the
+	//    instance leaves gateway mode.
+	_, err = envtest.InstallCRDs(cfg, envtest.CRDInstallOptions{CRDs: []*apiextensionsv1.CustomResourceDefinition{standInHTTPRouteCRD()}})
+	require.NoError(t, err)
+	require.NoError(t, reconcileUntilSettled(r, gatewayKey))
+	for _, name := range []string{"rbac-gateway", "rbac-gateway-server-0", "rbac-gateway-server-1"} {
+		require.NoError(t, admin.Get(ctx, types.NamespacedName{Name: name, Namespace: "tenant-a"}, newHTTPRoute(name, "tenant-a")), name)
+	}
+	require.NoError(t, admin.Get(ctx, gatewayKey, fresh))
+	require.Equal(t, "RoutePending", meta.FindStatusCondition(fresh.Status.Conditions, networkingReadyCondition).Reason,
+		"no Gateway controller has answered")
+	fresh.Spec.Networking = tunnelGI.Spec.Networking
+	require.NoError(t, admin.Update(ctx, fresh))
+	require.NoError(t, reconcileUntilSettled(r, gatewayKey))
+	err = admin.Get(ctx, types.NamespacedName{Name: "rbac-gateway", Namespace: "tenant-a"}, newHTTPRoute("rbac-gateway", "tenant-a"))
+	require.True(t, apierrors.IsNotFound(err), "leaving gateway mode deletes the HTTPRoutes, got: %v", err)
 
 	// 2. Negative control: the same cluster role WITHOUT the bind rule is
 	//    rejected by escalation prevention at step 0 — the INF-01 failure.

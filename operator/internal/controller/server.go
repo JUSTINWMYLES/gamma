@@ -157,7 +157,8 @@ func (r *GammaInstanceReconciler) reconcileServerDeployment(ctx context.Context,
 					Labels:      labels,
 					Annotations: podAnnotations,
 				},
-				Spec: serverPodSpec(instance),
+				// pod-template-hash: spread each rollout's pods among themselves.
+				Spec: serverPodSpec(instance, appsv1.DefaultDeploymentUniqueLabelKey),
 			},
 		}
 		return nil
@@ -225,6 +226,9 @@ func (r *GammaInstanceReconciler) reconcileServerStatefulSet(ctx context.Context
 					Labels:      labels,
 					Annotations: podAnnotations,
 				},
+				// No matchLabelKeys: a StatefulSet replaces one pod at a
+				// time, and the spread over all its pods puts the new one on
+				// the node the old one left.
 				Spec: serverPodSpec(instance),
 			},
 		}
@@ -232,8 +236,9 @@ func (r *GammaInstanceReconciler) reconcileServerStatefulSet(ctx context.Context
 	})
 }
 
-// serverPodSpec is the server pod, shared by the Deployment and the StatefulSet.
-func serverPodSpec(instance *gammav1alpha1.GammaInstance) corev1.PodSpec {
+// serverPodSpec is the server pod, shared by the Deployment and the
+// StatefulSet. spreadMatchLabelKeys go to the topology spread constraint.
+func serverPodSpec(instance *gammav1alpha1.GammaInstance, spreadMatchLabelKeys ...string) corev1.PodSpec {
 	port := instance.Spec.Server.ServerPort()
 	selectorLabels := selectorLabelsForComponent(instance, "server")
 	return corev1.PodSpec{
@@ -289,21 +294,11 @@ func serverPodSpec(instance *gammav1alpha1.GammaInstance) corev1.PodSpec {
 				},
 			},
 		},
-		Affinity: &corev1.Affinity{
-			PodAntiAffinity: &corev1.PodAntiAffinity{
-				PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{
-					{
-						Weight: 100,
-						PodAffinityTerm: corev1.PodAffinityTerm{
-							LabelSelector: &metav1.LabelSelector{
-								MatchLabels: selectorLabels,
-							},
-							TopologyKey: "kubernetes.io/hostname",
-						},
-					},
-				},
-			},
-		},
+		// Server pods spread over nodes (maxSkew 1, enforced), so one node
+		// going down never takes every pod. This replaces the old preferred
+		// pod anti-affinity, which the spread makes redundant; unlike
+		// required anti-affinity it still runs more pods than nodes.
+		TopologySpreadConstraints: hostnameSpread(selectorLabels, spreadMatchLabelKeys...),
 	}
 }
 
@@ -381,8 +376,8 @@ func buildServerEnv(instance *gammav1alpha1.GammaInstance) []corev1.EnvVar {
 	env = append(env, corev1.EnvVar{Name: "GAMMA_DRAIN_MAX_SECONDS", Value: strconv.Itoa(serverDrainMaxSeconds)})
 
 	// Per-pod routing: each pod advertises its own public path, which the
-	// Ingress (or the user's edge, for a custom client.serverUrl) routes to
-	// that pod's Service.
+	// operator's routing (cloudflared, HTTPRoute or Ingress — or the user's
+	// edge, for a custom client.serverUrl) sends to that pod's Service.
 	if usesPerPodRouting(instance) {
 		env = append(env,
 			corev1.EnvVar{
@@ -394,6 +389,9 @@ func buildServerEnv(instance *gammav1alpha1.GammaInstance) []corev1.EnvVar {
 			corev1.EnvVar{Name: "GAMMA_PUBLIC_ADDRESS", Value: serverPublicBase(instance) + "/p/{ordinal}"},
 		)
 	}
+
+	env = append(env, serverSettingsEnv(instance)...)
+	env = append(env, clientAddressEnv(instance)...)
 
 	// Append user-supplied env vars.
 	env = append(env, instance.Spec.Server.Env...)
@@ -416,11 +414,114 @@ func buildServerEnv(instance *gammav1alpha1.GammaInstance) []corev1.EnvVar {
 	return env
 }
 
-// reconcileServerService ensures the server Service exists with sticky sessions.
+// serverSettingsEnv passes the optional server settings through, each only
+// when set.
+func serverSettingsEnv(instance *gammav1alpha1.GammaInstance) []corev1.EnvVar {
+	var env []corev1.EnvVar
+	add := func(name, value string) {
+		env = append(env, corev1.EnvVar{Name: name, Value: value})
+	}
+	spec := instance.Spec.Server
+	if spec.MaxRoomsPerPod != nil {
+		add("MAX_ROOMS_PER_PROCESS", strconv.Itoa(int(*spec.MaxRoomsPerPod)))
+	}
+	if limit := spec.RoomCreateLimit; limit != nil {
+		if limit.PerAddress != nil {
+			add("ROOM_CREATE_PER_ADDRESS_LIMIT", strconv.Itoa(int(*limit.PerAddress)))
+		}
+		if limit.WindowSeconds != nil {
+			add("ROOM_CREATE_WINDOW_SECONDS", strconv.Itoa(int(*limit.WindowSeconds)))
+		}
+	}
+	if update := spec.ClientUpdate; update != nil {
+		if update.MinVersion != "" {
+			add("MIN_CLIENT_VERSION", update.MinVersion)
+		}
+		if update.AppStoreURL != "" {
+			add("APP_STORE_URL", update.AppStoreURL)
+		}
+		if update.PlayStoreURL != "" {
+			add("PLAY_STORE_URL", update.PlayStoreURL)
+		}
+	}
+	return env
+}
+
+// trustedProxyCIDRs are the peers whose client-address header the server
+// believes: the private ranges cluster pods (cloudflared, a Gateway's proxy)
+// connect from.
+const trustedProxyCIDRs = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
+
+// clientAddressEnv tells the server where a request's real client address
+// is, from the networking mode: behind cloudflared, the CF-Connecting-IP
+// header Cloudflare sets; behind a Gateway, X-Forwarded-For (or
+// CF-Connecting-IP when gateway.behindCloudflare). The server trusts the
+// header only from TRUSTED_PROXY_CIDRS peers. Either variable set in
+// spec.server.env or secretEnvVars replaces the operator's value. Other
+// modes get neither (the server then uses the socket address).
+func clientAddressEnv(instance *gammav1alpha1.GammaInstance) []corev1.EnvVar {
+	var header string
+	switch instance.Spec.Networking.EffectiveMode() {
+	case gammav1alpha1.NetworkingModeTunnel:
+		header = "cf-connecting-ip"
+	case gammav1alpha1.NetworkingModeGateway:
+		header = "x-forwarded-for"
+		if gw := instance.Spec.Networking.Gateway; gw != nil && gw.BehindCloudflare {
+			header = "cf-connecting-ip"
+		}
+	default:
+		return nil
+	}
+	var env []corev1.EnvVar
+	if !userSetsServerEnv(instance, "CLIENT_IP_HEADER") {
+		env = append(env, corev1.EnvVar{Name: "CLIENT_IP_HEADER", Value: header})
+	}
+	if !userSetsServerEnv(instance, "TRUSTED_PROXY_CIDRS") {
+		env = append(env, corev1.EnvVar{Name: "TRUSTED_PROXY_CIDRS", Value: trustedProxyCIDRs})
+	}
+	return env
+}
+
+// userSetsServerEnv reports whether spec.server.env or secretEnvVars sets name.
+func userSetsServerEnv(instance *gammav1alpha1.GammaInstance, name string) bool {
+	for _, e := range instance.Spec.Server.Env {
+		if e.Name == name {
+			return true
+		}
+	}
+	for _, e := range instance.Spec.Server.SecretEnvVars {
+		if e.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// serverServiceAffinity is the shared server Service's session affinity.
+// Behind cloudflared or a Gateway every connection comes from one of a few
+// proxy pods, so ClientIP affinity would pin each proxy pod to one server pod
+// instead of balancing. Nothing on the shared paths needs affinity anyway:
+// with per-pod routing, matchmaking, room lookups and Audio Overlay clips work
+// on any pod (Redis, object store), and WebSockets and speech clips use the
+// hosting pod's own path (docs/deployment-architecture.md, "Affinity"). The
+// ingress and none modes keep the historical ClientIP affinity.
+func serverServiceAffinity(instance *gammav1alpha1.GammaInstance) (corev1.ServiceAffinity, *corev1.SessionAffinityConfig) {
+	switch instance.Spec.Networking.EffectiveMode() {
+	case gammav1alpha1.NetworkingModeTunnel, gammav1alpha1.NetworkingModeGateway:
+		return corev1.ServiceAffinityNone, nil
+	}
+	timeoutSeconds := int32(3600)
+	return corev1.ServiceAffinityClientIP, &corev1.SessionAffinityConfig{
+		ClientIP: &corev1.ClientIPConfig{TimeoutSeconds: &timeoutSeconds},
+	}
+}
+
+// reconcileServerService ensures the server Service exists (session affinity
+// per serverServiceAffinity).
 func (r *GammaInstanceReconciler) reconcileServerService(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
 	serverName := serverName(instance)
 	port := instance.Spec.Server.ServerPort()
-	timeoutSeconds := int32(3600)
+	affinity, affinityConfig := serverServiceAffinity(instance)
 
 	svc := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
@@ -432,13 +533,9 @@ func (r *GammaInstanceReconciler) reconcileServerService(ctx context.Context, in
 	return r.createOrUpdate(ctx, instance, svc, func() error {
 		svc.Labels = labelsForComponent(instance, "server")
 		applyServiceSpec(svc, corev1.ServiceSpec{
-			Type:            corev1.ServiceTypeClusterIP,
-			SessionAffinity: corev1.ServiceAffinityClientIP,
-			SessionAffinityConfig: &corev1.SessionAffinityConfig{
-				ClientIP: &corev1.ClientIPConfig{
-					TimeoutSeconds: &timeoutSeconds,
-				},
-			},
+			Type:                  corev1.ServiceTypeClusterIP,
+			SessionAffinity:       affinity,
+			SessionAffinityConfig: affinityConfig,
 			Ports: []corev1.ServicePort{
 				{
 					Name:       "ws",
@@ -598,8 +695,8 @@ func hasColyseusProxy(instance *gammav1alpha1.GammaInstance) bool {
 
 // serverPublicBase is the browser-facing server address without its scheme
 // (e.g. "gamma.example.com/ws"), taken from the client's server URL — the
-// explicit client.serverUrl or the one derived from the Ingress host. Empty
-// when there is none.
+// explicit client.serverUrl or the one derived from the networking mode's
+// public host. Empty when there is none.
 func serverPublicBase(instance *gammav1alpha1.GammaInstance) string {
 	raw := runtimeClientServerURL(instance)
 	if raw == "" {

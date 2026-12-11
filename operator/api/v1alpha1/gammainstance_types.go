@@ -8,13 +8,15 @@ import (
 )
 
 // M11: CEL validation — more than one server replica needs per-pod routing
-// (Redis plus a public server URL: networking.ingress.host or
-// client.serverUrl) or a @colyseus/proxy layer (the gamma.io/colyseus-proxy
-// annotation). The rule lives here, not on ServerSpec, because it reads the
-// redis, networking and client sections. (The null-coalesce `?? {}` form is
-// NOT accepted by the apiserver's CEL compiler, so use `has()` + `in` —
-// verified by the envtest suite, M9.)
-// +kubebuilder:validation:XValidation:rule="self.server.replicas == 1 || (has(self.server.annotations) && 'gamma.io/colyseus-proxy' in self.server.annotations) || ((!has(self.redis) || !has(self.redis.enabled) || self.redis.enabled) && ((has(self.client.serverUrl) && self.client.serverUrl != '') || (has(self.networking) && has(self.networking.ingress) && has(self.networking.ingress.enabled) && self.networking.ingress.enabled && has(self.networking.ingress.host) && self.networking.ingress.host != '')))",message="server.replicas > 1 needs per-pod routing (redis enabled plus networking.ingress.host or client.serverUrl) or the gamma.io/colyseus-proxy annotation"
+// (Redis plus a public server URL: a public host in a networking mode that
+// routes it, or client.serverUrl) or a @colyseus/proxy layer (the
+// gamma.io/colyseus-proxy annotation). The rule lives here, not on
+// ServerSpec, because it reads the redis, networking and client sections.
+// The public-host part mirrors NetworkingSpec.PublicHost: networking.host in
+// any mode but none, or networking.ingress.host in the (deprecated) ingress
+// mode. (The null-coalesce `?? {}` form is NOT accepted by the apiserver's
+// CEL compiler, so use `has()` + `in` — verified by the envtest suite, M9.)
+// +kubebuilder:validation:XValidation:rule="self.server.replicas == 1 || (has(self.server.annotations) && 'gamma.io/colyseus-proxy' in self.server.annotations) || ((!has(self.redis) || !has(self.redis.enabled) || self.redis.enabled) && ((has(self.client.serverUrl) && self.client.serverUrl != '') || (has(self.networking) && ((has(self.networking.host) && self.networking.host != '' && (!has(self.networking.mode) || self.networking.mode != 'none')) || (((has(self.networking.mode) && self.networking.mode == 'ingress') || (!has(self.networking.mode) && has(self.networking.ingress) && has(self.networking.ingress.enabled) && self.networking.ingress.enabled)) && has(self.networking.ingress) && has(self.networking.ingress.host) && self.networking.ingress.host != '')))))",message="server.replicas > 1 needs per-pod routing (redis enabled plus a public host — networking.host, or networking.ingress.host in ingress mode — or client.serverUrl) or the gamma.io/colyseus-proxy annotation"
 
 // GammaInstanceSpec defines the desired state of a Gamma deployment.
 type GammaInstanceSpec struct {
@@ -47,7 +49,9 @@ type GammaInstanceSpec struct {
 	// SeaweedFS the operator runs in the cluster.
 	// +optional
 	ObjectStore ObjectStoreSpec `json:"objectStore,omitempty"`
-	// Networking configuration (ingress).
+	// Networking configures how players reach the instance: a Cloudflare
+	// Tunnel (the default once networking.host is set), a Gateway API
+	// HTTPRoute, or the deprecated ingress-nginx Ingress.
 	// +optional
 	Networking NetworkingSpec `json:"networking,omitempty"`
 	// Autoscaling configuration for the server deployment.
@@ -69,8 +73,8 @@ type ServerSpec struct {
 	// Number of server pod replicas.
 	// Colyseus rooms live in local memory, so a client must reach the pod that
 	// hosts its room. More than 1 replica needs either per-pod routing — Redis
-	// enabled and a public server URL (networking.ingress.host or
-	// client.serverUrl): the server runs as a StatefulSet and each pod is
+	// enabled and a public server URL (networking.host, networking.ingress.host
+	// in ingress mode, or client.serverUrl): the server runs as a StatefulSet and each pod is
 	// reached at <server URL>/p/<ordinal> — or a @colyseus/proxy layer (the
 	// gamma.io/colyseus-proxy annotation). With per-pod routing, a pod that
 	// is shutting down hands its rooms to another pod at the next lobby or
@@ -111,6 +115,55 @@ type ServerSpec struct {
 	// (D19). Example: ["https://gamma.example.com"].
 	// +optional
 	AllowedOrigins []string `json:"allowedOrigins,omitempty"`
+	// MaxRoomsPerPod caps how many rooms one server process hosts
+	// (MAX_ROOMS_PER_PROCESS); 0 means no cap. Unset leaves the server's own
+	// default.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	MaxRoomsPerPod *int32 `json:"maxRoomsPerPod,omitempty"`
+	// RoomCreateLimit limits how many rooms one client address may create in
+	// a time window. The client address comes from the header the operator
+	// picks for the networking mode (CLIENT_IP_HEADER).
+	// +optional
+	RoomCreateLimit *RoomCreateLimitSpec `json:"roomCreateLimit,omitempty"`
+	// ClientUpdate tells app clients older than a minimum version to update,
+	// with links to the app stores.
+	// +optional
+	ClientUpdate *ClientUpdateSpec `json:"clientUpdate,omitempty"`
+}
+
+// RoomCreateLimitSpec limits room creation per client address. Each field is
+// passed to the server only when set.
+type RoomCreateLimitSpec struct {
+	// PerAddress is how many rooms one client address may create per window
+	// (ROOM_CREATE_PER_ADDRESS_LIMIT); 0 turns the limit off.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	PerAddress *int32 `json:"perAddress,omitempty"`
+	// WindowSeconds is the length of the window (ROOM_CREATE_WINDOW_SECONDS).
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	WindowSeconds *int32 `json:"windowSeconds,omitempty"`
+}
+
+// ClientUpdateSpec configures the "please update" prompt for app clients.
+// Each field is passed to the server only when set.
+type ClientUpdateSpec struct {
+	// MinVersion is the oldest client version the server accepts
+	// (MIN_CLIENT_VERSION), as MAJOR.MINOR.PATCH, e.g. "1.4.0".
+	// +kubebuilder:validation:Pattern=`^\d+\.\d+\.\d+$`
+	// +optional
+	MinVersion string `json:"minVersion,omitempty"`
+	// AppStoreURL is the iOS App Store link shown with the prompt
+	// (APP_STORE_URL).
+	// +kubebuilder:validation:MaxLength=2048
+	// +optional
+	AppStoreURL string `json:"appStoreUrl,omitempty"`
+	// PlayStoreURL is the Google Play link shown with the prompt
+	// (PLAY_STORE_URL).
+	// +kubebuilder:validation:MaxLength=2048
+	// +optional
+	PlayStoreURL string `json:"playStoreUrl,omitempty"`
 }
 
 // SecretEnvVar describes a single environment variable whose value is sourced
@@ -423,22 +476,158 @@ type AudioOverlayObjectStoreSpec struct {
 	Prefix string `json:"prefix,omitempty"`
 }
 
-// NetworkingSpec defines networking settings.
+// Networking modes (spec.networking.mode).
+const (
+	// NetworkingModeTunnel runs cloudflared in the cluster: a Cloudflare
+	// Tunnel carries all traffic, Cloudflare terminates TLS, and the routing
+	// lives in an operator-generated cloudflared config.
+	NetworkingModeTunnel = "tunnel"
+	// NetworkingModeGateway attaches operator-generated Gateway API
+	// HTTPRoutes to a Gateway the user runs.
+	NetworkingModeGateway = "gateway"
+	// NetworkingModeIngress is the deprecated ingress-nginx Ingress.
+	NetworkingModeIngress = "ingress"
+	// NetworkingModeNone exposes nothing (port-forward, or your own edge in
+	// front of the Services).
+	NetworkingModeNone = "none"
+)
+
+// DefaultCloudflaredImage is the cloudflared image used when
+// networking.tunnel.image is empty.
+const DefaultCloudflaredImage = "cloudflare/cloudflared:2026.12.0"
+
+// NetworkingSpec defines how players reach the instance.
+//
+// The mode is spec.networking.mode when set. When it is not set, an enabled
+// networking.ingress keeps the deprecated ingress mode (manifests written for
+// earlier operator versions keep working), networking.host or
+// networking.tunnel selects a Cloudflare Tunnel, and otherwise nothing is
+// exposed.
+// +kubebuilder:validation:XValidation:rule="!has(self.mode) || self.mode == 'ingress' || !has(self.ingress) || !has(self.ingress.enabled) || !self.ingress.enabled",message="networking.ingress.enabled belongs to the deprecated ingress mode: remove it, or set networking.mode to ingress"
+// +kubebuilder:validation:XValidation:rule="!(has(self.mode) ? self.mode == 'tunnel' : (!(has(self.ingress) && has(self.ingress.enabled) && self.ingress.enabled) && ((has(self.host) && size(self.host) > 0) || has(self.tunnel)))) || (has(self.host) && size(self.host) > 0 && has(self.tunnel))",message="tunnel mode (the default when networking.host is set) needs networking.host and networking.tunnel (tunnelId and credentialsSecretRef)"
+// +kubebuilder:validation:XValidation:rule="!has(self.mode) || self.mode != 'gateway' || (has(self.host) && size(self.host) > 0 && has(self.gateway))",message="gateway mode needs networking.host and networking.gateway.parentRef"
 type NetworkingSpec struct {
-	// Ingress configuration.
+	// Mode selects how traffic reaches the instance: "tunnel" (Cloudflare
+	// Tunnel: the operator runs cloudflared and generates its routing),
+	// "gateway" (HTTPRoutes attached to your Gateway API Gateway), "ingress"
+	// (deprecated: an ingress-nginx Ingress) or "none". When unset: ingress
+	// if networking.ingress.enabled, else tunnel if networking.host or
+	// networking.tunnel is set, else none.
+	// +kubebuilder:validation:Enum=tunnel;gateway;ingress;none
+	// +optional
+	Mode string `json:"mode,omitempty"`
+	// Host is the public hostname players use, e.g. "gamma.example.com". The
+	// tunnel and gateway modes route only this host; the ingress mode uses it
+	// when networking.ingress.host is empty. The web client's server URL
+	// (wss://<host>/ws) and each server pod's address (<host>/ws/p/<n>) are
+	// derived from it.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +optional
+	Host string `json:"host,omitempty"`
+	// Tunnel configures the Cloudflare Tunnel mode.
+	// +optional
+	Tunnel *TunnelSpec `json:"tunnel,omitempty"`
+	// Gateway configures the Gateway API mode.
+	// +optional
+	Gateway *GatewaySpec `json:"gateway,omitempty"`
+	// Ingress configures the deprecated ingress mode (an ingress-nginx
+	// Ingress). The ingress-nginx project was retired in March 2026; use the
+	// tunnel or gateway mode for new instances.
 	// +optional
 	Ingress IngressSpec `json:"ingress,omitempty"`
 }
 
-// IngressSpec defines the desired state for the Ingress resource.
+// TunnelSpec configures a locally-managed Cloudflare Tunnel: one made with
+// `cloudflared tunnel create`, whose routing comes from the config file the
+// operator generates. A tunnel created in the Cloudflare dashboard is
+// remotely managed: it is run with a token and ignores a local config's
+// ingress rules, so it does not work here.
+type TunnelSpec struct {
+	// TunnelID is the tunnel's UUID, as printed by `cloudflared tunnel
+	// create` (and `cloudflared tunnel list`).
+	// +kubebuilder:validation:Pattern=`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`
+	TunnelID string `json:"tunnelId"`
+	// CredentialsSecretRef names the Secret, in the instance's namespace,
+	// holding the tunnel credentials file (<tunnel-UUID>.json from
+	// `cloudflared tunnel create`). The operator never reads it; cloudflared
+	// mounts it.
+	CredentialsSecretRef TunnelCredentialsSecretRef `json:"credentialsSecretRef"`
+	// Image is the cloudflared container image.
+	// +kubebuilder:default="cloudflare/cloudflared:2026.12.0"
+	// +optional
+	Image string `json:"image,omitempty"`
+	// Replicas is the number of cloudflared pods. They spread across nodes
+	// and each keeps its own connections to Cloudflare, which sends a request
+	// to whichever is closest and retries another if it fails.
+	// +kubebuilder:default=2
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=10
+	// +optional
+	Replicas *int32 `json:"replicas,omitempty"`
+	// Resources for the cloudflared pods. Empty gives Guaranteed defaults
+	// (100m CPU, 128Mi memory).
+	// +optional
+	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
+}
+
+// TunnelCredentialsSecretRef names the Secret key holding the tunnel
+// credentials file.
+type TunnelCredentialsSecretRef struct {
+	// Name of the Secret.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// Key in the Secret holding the credentials JSON.
+	// +kubebuilder:default="credentials.json"
+	// +optional
+	Key string `json:"key,omitempty"`
+}
+
+// GatewaySpec configures the Gateway API mode. The operator creates
+// HTTPRoutes (gateway.networking.k8s.io/v1) attached to an existing Gateway;
+// it does not deploy a Gateway or a Gateway controller.
+type GatewaySpec struct {
+	// ParentRef is the Gateway the HTTPRoutes attach to. Its listener must
+	// admit routes from the instance's namespace (allowedRoutes).
+	ParentRef GatewayParentRef `json:"parentRef"`
+	// TLS says whether players reach the Gateway over HTTPS (the Gateway, or
+	// Cloudflare in front of it, terminates TLS). It sets the scheme of the
+	// server URL handed to the web client: wss:// when true, ws:// when false.
+	// +kubebuilder:default=true
+	// +optional
+	TLS *bool `json:"tls,omitempty"`
+	// BehindCloudflare says the Gateway is reached through Cloudflare's proxy,
+	// so the server takes the client address from CF-Connecting-IP instead of
+	// X-Forwarded-For. Allow only Cloudflare's address ranges to reach the
+	// Gateway's load balancer, or clients can forge the header.
+	// +optional
+	BehindCloudflare bool `json:"behindCloudflare,omitempty"`
+}
+
+// GatewayParentRef names the Gateway HTTPRoutes attach to.
+type GatewayParentRef struct {
+	// Name of the Gateway.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// Namespace of the Gateway. Empty means the instance's namespace.
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+	// SectionName attaches to one listener of the Gateway only.
+	// +optional
+	SectionName string `json:"sectionName,omitempty"`
+}
+
+// IngressSpec defines the desired state for the Ingress resource (the
+// deprecated ingress mode).
 type IngressSpec struct {
-	// Whether to create an Ingress resource.
+	// Whether to create an Ingress resource. With networking.mode unset, this
+	// selects the deprecated ingress mode.
 	// +optional
 	Enabled bool `json:"enabled,omitempty"`
 	// Ingress class name.
 	// +optional
 	ClassName string `json:"className,omitempty"`
-	// Hostname for the Ingress resource.
+	// Hostname for the Ingress resource. Empty falls back to networking.host.
 	// +optional
 	Host string `json:"host,omitempty"`
 	// TLS configuration.
@@ -537,6 +726,11 @@ type GammaInstanceStatus struct {
 	// Redis service endpoint.
 	// +optional
 	RedisEndpoint string `json:"redisEndpoint,omitempty"`
+	// NetworkingMode is the networking mode the operator last applied
+	// (tunnel, gateway, ingress or none). Leaving the gateway mode removes
+	// the HTTPRoutes the operator made for it.
+	// +optional
+	NetworkingMode string `json:"networkingMode,omitempty"`
 	// S3 endpoint the game server uses for clip storage: the in-cluster
 	// object store Service or objectStore.external.endpoint. Empty when
 	// nothing uses the object store.
@@ -557,6 +751,7 @@ type GammaInstanceStatus struct {
 // +kubebuilder:printcolumn:name="Server",type=integer,JSONPath=`.status.serverReadyReplicas`
 // +kubebuilder:printcolumn:name="Client",type=integer,JSONPath=`.status.clientReadyReplicas`
 // +kubebuilder:printcolumn:name="Redis",type=boolean,JSONPath=`.status.redisReady`
+// +kubebuilder:printcolumn:name="Network",type=string,JSONPath=`.status.networkingMode`
 // +kubebuilder:printcolumn:name="TTS",type=string,JSONPath=`.spec.tts.engine`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
@@ -688,6 +883,80 @@ func (s *TTSObjectStoreSpec) PrefixValue() string {
 		return trimmed
 	}
 	return "tts"
+}
+
+// EffectiveMode returns the networking mode in force: spec.networking.mode
+// when set; otherwise ingress for an enabled networking.ingress (manifests
+// from before the mode field), tunnel when networking.host or
+// networking.tunnel is set, else none.
+func (n *NetworkingSpec) EffectiveMode() string {
+	if n.Mode != "" {
+		return n.Mode
+	}
+	if n.Ingress.Enabled {
+		return NetworkingModeIngress
+	}
+	if n.Host != "" || n.Tunnel != nil {
+		return NetworkingModeTunnel
+	}
+	return NetworkingModeNone
+}
+
+// PublicHost returns the public hostname players use and whether they reach
+// it over TLS: tunnel mode always (Cloudflare terminates TLS), gateway mode
+// per gateway.tls (default true), ingress mode per ingress.tls.enabled. The
+// host is empty in mode none. The M11 CEL rule on GammaInstanceSpec mirrors
+// this.
+func (n *NetworkingSpec) PublicHost() (string, bool) {
+	host, tls := n.publicHost()
+	if host == "" {
+		return "", false
+	}
+	return host, tls
+}
+
+func (n *NetworkingSpec) publicHost() (string, bool) {
+	switch n.EffectiveMode() {
+	case NetworkingModeTunnel:
+		return n.Host, true
+	case NetworkingModeGateway:
+		tls := true
+		if n.Gateway != nil && n.Gateway.TLS != nil {
+			tls = *n.Gateway.TLS
+		}
+		return n.Host, tls
+	case NetworkingModeIngress:
+		host := n.Ingress.Host
+		if host == "" {
+			host = n.Host
+		}
+		return host, n.Ingress.TLS.Enabled
+	}
+	return "", false
+}
+
+// CloudflaredImage returns the cloudflared image.
+func (t *TunnelSpec) CloudflaredImage() string {
+	if t.Image != "" {
+		return t.Image
+	}
+	return DefaultCloudflaredImage
+}
+
+// CloudflaredReplicas returns the number of cloudflared pods, defaulting to 2.
+func (t *TunnelSpec) CloudflaredReplicas() int32 {
+	if t.Replicas != nil {
+		return *t.Replicas
+	}
+	return 2
+}
+
+// CredentialsKey returns the Secret key holding the credentials JSON.
+func (r *TunnelCredentialsSecretRef) CredentialsKey() string {
+	if r.Key != "" {
+		return r.Key
+	}
+	return "credentials.json"
 }
 
 // IsExternal returns whether the object store is an external service.

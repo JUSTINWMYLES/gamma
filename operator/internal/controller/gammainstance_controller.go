@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
@@ -55,6 +56,8 @@ type GammaInstanceReconciler struct {
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses;networkpolicies,verbs=get;list;watch;create;update;patch;delete
+// Gateway API mode: HTTPRoutes attached to the user's Gateway.
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;update;patch;delete
 // INF-01: `bind` on exactly the per-namespace write role (default release name).
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,verbs=bind,resourceNames=gamma-operator-resources
@@ -105,10 +108,15 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if requested := instance.Spec.Server.ServerReplicas(); capServerReplicas(instance, requested) != requested {
 		return r.setFailedStatus(ctx, instance, "ServerReplicas", fmt.Errorf(
 			"spec.server.replicas > 1 (got %d) needs per-pod routing — Redis enabled and a public "+
-				"server URL (networking.ingress.host or client.serverUrl) so each pod gets its own "+
+				"server URL (networking.host, networking.ingress.host in ingress mode, or client.serverUrl) so each pod gets its own "+
 				"path — or a @colyseus/proxy layer (the gamma.io/colyseus-proxy annotation). "+
 				"Colyseus rooms live in local memory, so a client must reach the pod that hosts its room",
 			requested))
+	}
+
+	// D11: so is a networking mode without its settings.
+	if err := networkingSpecError(instance); err != nil {
+		return r.setFailedStatus(ctx, instance, "Networking", err)
 	}
 
 	// D12: write the initial phase via a fresh fetch under RetryOnConflict so
@@ -240,15 +248,12 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return r.transientError(ctx, instance, "ClientService", err)
 	}
 
-	// Step 5: Reconcile Ingress.
-	if instance.Spec.Networking.Ingress.Enabled {
-		if err := r.reconcileIngress(ctx, instance, serverRoutes); err != nil {
-			return r.transientError(ctx, instance, "Ingress", err)
-		}
-	} else {
-		if err := r.cleanupIngress(ctx, instance); err != nil {
-			logger.Error(err, "failed to cleanup Ingress")
-		}
+	// Step 5: Reconcile networking: a Cloudflare Tunnel (cloudflared), Gateway
+	// API HTTPRoutes or the deprecated Ingress, and remove the other modes'
+	// objects.
+	networking, err := r.reconcileNetworking(ctx, instance, serverRoutes)
+	if err != nil {
+		return r.transientError(ctx, instance, "Networking", err)
 	}
 
 	// Step 6: Reconcile HPA.
@@ -263,7 +268,7 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	// Step 7: Update status.
-	if err := r.updateStatus(ctx, instance); err != nil {
+	if err := r.updateStatus(ctx, instance, networking); err != nil {
 		logger.Error(err, "failed to update status")
 		return ctrl.Result{}, err
 	}
@@ -375,7 +380,7 @@ func (r *GammaInstanceReconciler) finalizeInstance(ctx context.Context, instance
 // updateStatus aggregates the status of all child resources and sets the phase.
 // The aggregation runs against a freshly fetched instance under
 // RetryOnConflict (D12).
-func (r *GammaInstanceReconciler) updateStatus(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
+func (r *GammaInstanceReconciler) updateStatus(ctx context.Context, instance *gammav1alpha1.GammaInstance, networking networkingOutcome) error {
 	key := types.NamespacedName{Name: instance.Name, Namespace: instance.Namespace}
 	return r.updateStatusWithRetry(ctx, key, func(fresh *gammav1alpha1.GammaInstance) error {
 		if err := r.updateServerStatus(ctx, fresh); err != nil {
@@ -388,6 +393,9 @@ func (r *GammaInstanceReconciler) updateStatus(ctx context.Context, instance *ga
 			return err
 		}
 		if err := r.updateObjectStoreStatus(ctx, fresh); err != nil {
+			return err
+		}
+		if err := r.updateNetworkingStatus(ctx, fresh, networking); err != nil {
 			return err
 		}
 
@@ -598,6 +606,11 @@ func computePhase(instance *gammav1alpha1.GammaInstance) string {
 	objectStoreReady := !deploysObjectStore(instance) || instance.Status.ObjectStoreReady
 
 	if serverReady && clientReady && redisReady && objectStoreReady {
+		// Running pods nobody can reach (no tunnel connection, a Gateway that
+		// rejects the route or no Gateway API) are not a working instance.
+		if meta.IsStatusConditionFalse(instance.Status.Conditions, networkingReadyCondition) {
+			return "Degraded"
+		}
 		return "Running"
 	}
 
@@ -771,7 +784,7 @@ func (r *GammaInstanceReconciler) getAndDelete(ctx context.Context, instance *ga
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *GammaInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	builder := ctrl.NewControllerManagedBy(mgr).
 		For(&gammav1alpha1.GammaInstance{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&appsv1.StatefulSet{}).
@@ -786,6 +799,15 @@ func (r *GammaInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&networkingv1.Ingress{}).
 		Owns(&networkingv1.NetworkPolicy{}).
 		Owns(&autoscalingv2.HorizontalPodAutoscaler{}).
-		Owns(&policyv1.PodDisruptionBudget{}).
-		Complete(r)
+		Owns(&policyv1.PodDisruptionBudget{})
+	// Watch HTTPRoutes only when the cluster has the Gateway API: a watch on
+	// a missing kind would keep the manager from starting. Without it (or
+	// with CRDs installed after the operator started), the periodic requeue
+	// still reconciles them.
+	if _, err := mgr.GetRESTMapper().RESTMapping(httpRouteGVK.GroupKind(), httpRouteGVK.Version); err == nil {
+		route := &unstructured.Unstructured{}
+		route.SetGroupVersionKind(httpRouteGVK)
+		builder = builder.Owns(route)
+	}
+	return builder.Complete(r)
 }
