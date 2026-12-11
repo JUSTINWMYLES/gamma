@@ -45,6 +45,14 @@ const REFERENCED_AUDIO = new Set([
 /** §8.8: audio that actually plays on a phone (Western Standoff draw; Sound Replication targets, played by the phones when there's no TV and on "Hear it"). */
 const MOBILE_ONLY_AUDIO = new Set(["whip_crack.wav", "whoosh.flac", "disco_clap.wav", "men_shouting_hey.wav"]);
 
+/**
+ * LAUNCH-04: the app's version, sent to the server with every join so it can
+ * turn away builds older than MIN_CLIENT_VERSION. One source of truth: this
+ * package.json, which release-please bumps with every release (its version
+ * equals the release tag, which is also what the store builds carry).
+ */
+const APP_VERSION: string = JSON.parse(fs.readFileSync(resolve(__dirname, "package.json"), "utf8")).version;
+
 /** Build-profile switch: mobile release builds ship only phone-played SFX. */
 const MOBILE_BUILD = process.env.VITE_MOBILE_BUILD === "1";
 const AUDIO_ALLOWLIST = MOBILE_BUILD ? MOBILE_ONLY_AUDIO : REFERENCED_AUDIO;
@@ -168,5 +176,6 @@ export default defineConfig({
     __SERVER_URL__: process.env.VITE_SERVER_URL
       ? JSON.stringify(process.env.VITE_SERVER_URL)
       : "undefined",
+    __APP_VERSION__: JSON.stringify(APP_VERSION),
   },
 });

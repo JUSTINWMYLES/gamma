@@ -35,8 +35,11 @@
     saveSavedPlayerDrawing,
     loadSavedPlayerProfile,
     applySavedPlayerDrawingToRoom,
+    isUpdateRequiredError,
     type LeaveReason,
   } from "./lib/roomConnector";
+  import { fetchClientConfig, type ClientConfigInfo } from "../../shared/colyseusClient";
+  import { buildUpdatePrompt, type ClientUpdatePrompt } from "./lib/clientUpdate";
   import { MusicManager, type TrackId } from "./lib/musicManager";
   import { vibrate, errorHaptic, successHaptic } from "./lib/haptics";
   import {
@@ -45,11 +48,17 @@
     onAppResume,
     syncSystemBars,
     setPortraitLock,
+    nativePlatform,
   } from "./lib/native";
   import { setZoomLock } from "./lib/deviceLockdown";
   import { prefetchPlayerGame } from "./games/player/registry";
   import { prefetchViewerGame } from "./games/viewer/registry";
-  import { isServerVersionCompatible, MIN_SERVER_VERSION } from "../../shared/version";
+  import {
+    CLIENT_VERSION,
+    isClientUpdateRequired,
+    isServerVersionCompatible,
+    MIN_SERVER_VERSION,
+  } from "../../shared/version";
 
   // ── Shared components ─────────────────────────────────────────────
   import FloatingBackground from "./components/FloatingBackground.svelte";
@@ -63,6 +72,7 @@
   // ── Role selection ────────────────────────────────────────────────
   import RoleSelectScreen from "./screens/RoleSelectScreen.svelte";
   import ServerSettingsScreen from "./screens/ServerSettingsScreen.svelte";
+  import UpdateRequiredScreen from "./screens/UpdateRequiredScreen.svelte";
 
   // ── Viewer screens ────────────────────────────────────────────────
   import ViewerJoinCode from "./screens/viewer/JoinCodeScreen.svelte";
@@ -122,6 +132,11 @@
   let viewerJoinError: string = "";
   // §14.7: set when the connected server is older than MIN_SERVER_VERSION.
   let serverVersionError: string = "";
+  // LAUNCH-04: the reverse — this build is older than the server's
+  // MIN_CLIENT_VERSION ("Please update Gamma"). Never shown on a display.
+  let updatePrompt: ClientUpdatePrompt | null = null;
+  /** GET /api/client-config, once read (minimum version + store links). */
+  let clientConfig: ClientConfigInfo | null = null;
   let connecting = false;
   let joinBusy = false;
   let hostBusy = false;
@@ -348,6 +363,38 @@
     }
   }
 
+  // ── App update required (LAUNCH-04) ──────────────────────────────
+
+  /** "Please update Gamma": store button in the app, Reload on the web. */
+  function showUpdatePrompt() {
+    if (role === "viewer") return; // displays are never version-checked
+    updatePrompt = buildUpdatePrompt(nativePlatform, clientConfig, CLIENT_VERSION);
+    // Fresh store links (the server may have changed since start-up).
+    void fetchClientConfig().then((cfg) => {
+      if (!cfg) return;
+      clientConfig = cfg;
+      if (updatePrompt) updatePrompt = buildUpdatePrompt(nativePlatform, cfg, CLIENT_VERSION);
+    });
+  }
+
+  /** "Not now". After a refused rejoin the session is kept, so the player
+   *  can get back into the room once the app is updated. */
+  function dismissUpdatePrompt() {
+    updatePrompt = null;
+    if (!room && role === "player" && playerView === "room") {
+      resetToPlayerLanding({ clearSession: false, clearCachedRoomCode: false });
+    }
+  }
+
+  /** On start-up: is this build older than the server's minimum? */
+  async function checkClientVersionAtStart() {
+    const cfg = await fetchClientConfig();
+    if (!cfg) return;
+    clientConfig = cfg;
+    // Already in a room: the server let this build in, so don't cover it.
+    if (!updatePrompt && !room && isClientUpdateRequired(cfg.minClientVersion)) showUpdatePrompt();
+  }
+
   // ── Viewer flow ───────────────────────────────────────────────────
 
   async function viewerJoinRoom(roomCode: string) {
@@ -390,7 +437,8 @@
       return true;
     } catch (e) {
       if (!signal.aborted) {
-        joinError = describeError(e);
+        if (isUpdateRequiredError(e)) showUpdatePrompt();
+        else joinError = describeError(e);
         errorHaptic();
       }
       return false;
@@ -417,8 +465,10 @@
       successHaptic();
     } catch (e) {
       // CLI-24: stay on the host screen with the reason, instead of bouncing.
+      // 4014 / 4015 read as "try again in a few minutes" / "servers are busy".
       if (!signal.aborted) {
-        hostError = describeError(e);
+        if (isUpdateRequiredError(e)) showUpdatePrompt();
+        else hostError = describeError(e);
         errorHaptic();
       }
     } finally {
@@ -457,6 +507,11 @@
       rememberActivePlayerSession(code, name);
     } catch (e) {
       if (signal.aborted) return;
+      if (isUpdateRequiredError(e)) {
+        // Keep the session: once the app is updated it can still get back in.
+        showUpdatePrompt();
+        return;
+      }
       // CLI-24: say why, on the join screen, with the code ready to retry.
       void clearSession();
       cachedPlayerRoomCode = "";
@@ -535,14 +590,16 @@
       const recovered = await runReconnectLoop("moved");
       if (recovered && message) showToast(message, "info", 7000);
       if (!recovered && !leavingVoluntarily && !error) {
-        if (reconnectFatal) showFatalError("The game server restarted and we couldn't get you back into the room.");
+        if (isUpdateRequiredError(reconnectFatal)) showUpdatePrompt();
+        else if (reconnectFatal) showFatalError("The game server restarted and we couldn't get you back into the room.");
         else reconnectFailed = "The game server restarted and we couldn't get you back into the room yet.";
       }
       return;
     }
     const recovered = await runReconnectLoop();
     if (!recovered && !leavingVoluntarily && !error) {
-      if (reconnectFatal) showFatalError(describeReconnectEnd(reconnectFatal));
+      if (isUpdateRequiredError(reconnectFatal)) showUpdatePrompt();
+      else if (reconnectFatal) showFatalError(describeReconnectEnd(reconnectFatal));
       else reconnectFailed = message ? `${message} We couldn't get you back in yet.` : "We couldn't get you back in yet.";
     }
   }
@@ -630,6 +687,11 @@
           return true;
         } catch (e) {
           if (signal.aborted) return false;
+          // LAUNCH-04: this build is too old for the server — no retry helps.
+          if (isUpdateRequiredError(e)) {
+            reconnectFatal = e;
+            return false;
+          }
           // A moving room is briefly in neither place, and a restarting
           // server briefly knows no rooms: "not found" is only final once it
           // repeats (and, for a move, after a few seconds to appear).
@@ -684,6 +746,7 @@
    */
   function handleAppBack(): boolean {
     if (showServerSettings) { showServerSettings = false; return true; }
+    if (updatePrompt && role !== "viewer") { dismissUpdatePrompt(); return true; }
     if (showLeaveConfirm) { showLeaveConfirm = false; return true; }
     if (serverVersionError || error || reconnectFailed) { resetToRoleSelect(); return true; }
     if (reconnecting) return true; // the panel's own "Give up" button decides
@@ -781,6 +844,8 @@
         rememberSavedPlayerProfile(hint.name);
       }
     }
+    // LAUNCH-04: tell an outdated build to update before anyone tries to join.
+    void checkClientVersionAtStart();
   });
 
   onDestroy(() => {
@@ -1006,8 +1071,12 @@
     </Modal>
   {/if}
 
+  <!-- ── This app build is too old for the server (LAUNCH-04) ──────── -->
+  {#if updatePrompt && role !== "viewer"}
+    <UpdateRequiredScreen prompt={updatePrompt} on:dismiss={dismissUpdatePrompt} />
+
   <!-- ── Server version mismatch (14.7) ────────────────────────────── -->
-  {#if serverVersionError}
+  {:else if serverVersionError}
     <StatusPanel tone="error" title="Server out of date" message={serverVersionError}>
       <svelte:fragment slot="actions">
         <button type="button" class="btn btn-primary" on:click={() => (showServerSettings = true)}>Change server</button>
