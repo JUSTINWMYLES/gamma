@@ -522,8 +522,11 @@ export default class ShaveYakGame extends BaseGame {
     const mask = part === "head" ? pr.headMask : pr.mask;
     const weights = this._weights()[part].weights;
     const before = this._rawShavedPercent(pr);
+    const shellTotal = this._weights()[part].total;
+    const shavedSoFar = part === "head" ? pr.headShavedWeight : pr.shavedWeight;
     let newlyShaved = 0;
-    for (let i = 1; i < points.length; i++) {
+    // Perf: a fully shaved shell has nothing left to shave.
+    for (let i = 1; i < points.length && shavedSoFar < shellTotal; i++) {
       const a = points[i - 1];
       const b = points[i];
       if (Math.hypot(b.x - a.x, b.y - a.y) > MAX_SEGMENT_PX) continue;
@@ -556,7 +559,9 @@ export default class ShaveYakGame extends BaseGame {
       pr.lastStrokeId = strokeId;
       pr.hits++;
     }
-    this.progressDirty = true;
+    // Perf: the TV board shows % shaved, score and combo (hits are not on
+    // it), and those only move when fur came off.
+    if (newlyShaved > 0) this.progressDirty = true;
 
     // Send live shave percentage update to the individual player
     client.send("shave_update", this._shaveUpdatePayload(pr));
@@ -981,8 +986,10 @@ export default class ShaveYakGame extends BaseGame {
   /** P9: the all-player board is for displays only — phones never read it. */
   private _broadcastProgress(force = false): void {
     if (!force && !this.progressDirty) return;
-    this.sendToViewScreens("shave_progress_all", this._progressSnapshot());
     this.progressDirty = false;
+    // Perf: with no display connected, don't build the snapshot at all.
+    if (this.viewScreenSessionIds().size === 0) return;
+    this.sendToViewScreens("shave_progress_all", this._progressSnapshot());
   }
 
   /** Body + head share of the visible fur shaved (P3: weighted, 0–100). */

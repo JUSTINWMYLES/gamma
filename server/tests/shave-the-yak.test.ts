@@ -35,6 +35,7 @@ import {
   PHOTO_MAX_CHARS,
 } from "../src/games/registry-19-shave-the-yak";
 import type { YakMask, RoundResult } from "../src/games/registry-19-shave-the-yak/shavedPercent";
+import { seededRng } from "../src/utils/rng";
 
 function createPlayer(id: string, name: string) {
   return {
@@ -194,6 +195,75 @@ describe("applySwipe", () => {
     // A circle of radius 5 has area ~78.5 → expect roughly that many cells
     expect(shaved).toBeGreaterThanOrEqual(60);
     expect(shaved).toBeLessThanOrEqual(100);
+  });
+
+  it("perf: the per-row scan shaves exactly what the full bounding-box scan did", () => {
+    // The pre-optimisation algorithm, verbatim: test every cell in the box.
+    function referenceSwipe(m: YakMask, from: { x: number; y: number }, to: { x: number; y: number }, radius: number): number {
+      let n = 0;
+      const minX = Math.max(0, Math.floor(Math.min(from.x, to.x) - radius));
+      const maxX = Math.min(m.width - 1, Math.ceil(Math.max(from.x, to.x) + radius));
+      const minY = Math.max(0, Math.floor(Math.min(from.y, to.y) - radius));
+      const maxY = Math.min(m.height - 1, Math.ceil(Math.max(from.y, to.y) + radius));
+      const r2 = radius * radius;
+      const sdx = to.x - from.x;
+      const sdy = to.y - from.y;
+      const segLen2 = sdx * sdx + sdy * sdy;
+      for (let py = minY; py <= maxY; py++) {
+        for (let px = minX; px <= maxX; px++) {
+          const idx = py * m.width + px;
+          if (m.cells[idx] === 0) continue;
+          const cx = px + 0.5;
+          const cy = py + 0.5;
+          let d2: number;
+          if (segLen2 === 0) {
+            d2 = (cx - from.x) ** 2 + (cy - from.y) ** 2;
+          } else {
+            const t = Math.max(0, Math.min(1, ((cx - from.x) * sdx + (cy - from.y) * sdy) / segLen2));
+            const ex = cx - (from.x + t * sdx);
+            const ey = cy - (from.y + t * sdy);
+            d2 = ex * ex + ey * ey;
+          }
+          if (d2 <= r2) {
+            m.cells[idx] = 0;
+            n++;
+          }
+        }
+      }
+      return n;
+    }
+
+    const rng = seededRng(19);
+    const W = YAK_W;
+    const H = YAK_H;
+    const fast = createYakMask(W, H, `0,${W * H}`);
+    const ref = createYakMask(W, H, `0,${W * H}`);
+    const coord = (span: number) => {
+      const r = rng();
+      // Mostly on the mask, sometimes off it, sometimes on exact half-cells.
+      if (r < 0.1) return -20 + rng() * 40;
+      if (r < 0.2) return Math.floor(rng() * span) + 0.5;
+      return rng() * span;
+    };
+    for (let i = 0; i < 4000; i++) {
+      const from = { x: coord(W), y: coord(H) };
+      const kind = rng();
+      // Horizontal, vertical, degenerate, short and long strokes.
+      const to =
+        kind < 0.1 ? { x: coord(W), y: from.y }
+        : kind < 0.2 ? { x: from.x, y: coord(H) }
+        : kind < 0.3 ? { ...from }
+        : kind < 0.7 ? { x: from.x + (rng() - 0.5) * 30, y: from.y + (rng() - 0.5) * 30 }
+        : { x: coord(W), y: coord(H) };
+      const radius = [SHAVE_RADIUS, SHAVE_RADIUS * 0.5, 1, 12.3][i % 4];
+      expect(applySwipe(fast, from, to, radius)).toBe(referenceSwipe(ref, from, to, radius));
+      if (i % 500 === 499) {
+        // Start over so the comparison keeps testing unshaved cells.
+        expect(Buffer.from(fast.cells).equals(Buffer.from(ref.cells))).toBe(true);
+        fast.cells.fill(1);
+        ref.cells.fill(1);
+      }
+    }
   });
 });
 
@@ -935,6 +1005,44 @@ describe("ShaveYakGame photo finish", () => {
     await vi.advanceTimersByTimeAsync(1_000 + REVEAL_HOLD_MS);
     await next;
   });
+
+  it("perf: the progress board goes to displays only, and only when it changed", () => {
+    const room = createRoomStub(["p1"]);
+    const phone = room.clients[0];
+    const tv = { sessionId: "tv", send: vi.fn() };
+    room.clients.push(tv);
+    room.getViewScreenSessionIds = () => new Set(["tv"]);
+    const game = new ShaveYakGame(room) as any;
+    game.roundLive = true;
+    game.playerRounds.set("p1", game._newPlayerRound(0));
+    const swipe = (strokeId: number, onTarget = true) =>
+      game.handleInput(phone, { action: "swipe", strokeId, part: "body", points: [40, 40, 90, 40], onTarget });
+
+    swipe(1);
+    game._broadcastProgress();
+    expect(tv.send).toHaveBeenCalledTimes(1);
+    expect(room.broadcast).not.toHaveBeenCalled();
+    expect(phone.send.mock.calls.map((c: unknown[]) => c[0])).toEqual(["shave_update"]);
+
+    // Same stroke over the same (now bald) strip: nothing on the board
+    // changes, so it is not rebuilt (the phone still gets its pose update).
+    swipe(1);
+    game._broadcastProgress();
+    expect(tv.send).toHaveBeenCalledTimes(1);
+
+    // A miss shoves the yak, and the board shows how rattled it is.
+    swipe(1, false);
+    game._broadcastProgress();
+    expect(tv.send).toHaveBeenCalledTimes(2);
+
+    // No display connected: the snapshot isn't built or sent at all.
+    room.getViewScreenSessionIds = () => new Set();
+    swipe(2);
+    game._broadcastProgress();
+    expect(tv.send).toHaveBeenCalledTimes(2);
+    expect(game.progressDirty).toBe(false);
+  });
+
 });
 
 describe("ShaveYakGame audit fixes", () => {

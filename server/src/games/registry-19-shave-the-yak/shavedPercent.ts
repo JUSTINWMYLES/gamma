@@ -169,8 +169,42 @@ export function applySwipe(
   const sdy = to.y - from.y;
   const segLen2 = sdx * sdx + sdy * sdy;
 
+  // Perf: a diagonal stroke's bounding box is mostly cells far from the
+  // stroke (a 150 px diagonal is ~15k cells for ~3k that can be hit), and a
+  // modified client could send 31 such segments per message. Each row only
+  // scans the x-range the stroke can reach in that row: the closest point
+  // P(t) of a hit cell has |P.y - cy| <= r and |P.x - cx| <= r. The range is
+  // computed with r + 1 so floating-point error can never drop a cell the
+  // exact test below would accept — results are bit-identical.
+  const reach = radius + 1;
+
   for (let py = minY; py <= maxY; py++) {
-    for (let px = minX; px <= maxX; px++) {
+    let rowMinX = minX;
+    let rowMaxX = maxX;
+    if (segLen2 !== 0) {
+      const cy = py + 0.5;
+      let tA = 0;
+      let tB = 1;
+      if (sdy === 0) {
+        if (Math.abs(cy - from.y) > reach) continue;
+      } else {
+        tA = (cy - reach - from.y) / sdy;
+        tB = (cy + reach - from.y) / sdy;
+        if (tA > tB) {
+          const swap = tA;
+          tA = tB;
+          tB = swap;
+        }
+        if (tA < 0) tA = 0;
+        if (tB > 1) tB = 1;
+        if (tA > tB) continue;
+      }
+      const xA = from.x + tA * sdx;
+      const xB = from.x + tB * sdx;
+      rowMinX = Math.max(minX, Math.floor(Math.min(xA, xB) - reach - 0.5));
+      rowMaxX = Math.min(maxX, Math.ceil(Math.max(xA, xB) + reach - 0.5));
+    }
+    for (let px = rowMinX; px <= rowMaxX; px++) {
       const idx = py * width + px;
       if (cells[idx] === 0) continue; // already shaved
 
