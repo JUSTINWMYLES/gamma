@@ -62,7 +62,10 @@ All available in game plugin via `this.*`:
 | `send(sessionId, type, payload)` | Send to one client |
 | `delay(ms)` | Awaitable timer (auto-cleared on teardown) |
 | `waitForAllReady(timeoutMs)` | Wait for all active players ready |
-| `isPlayerActive(player)` | Takes a `PlayerState` (not an id): connected, or inside the reconnect grace |
+| `isPlayerActive(player)` | Takes a `PlayerState` (not an id): connected, or inside the reconnect grace; never eliminated or `sittingOut` |
+| `isPlayerBlockingWait(player)` | Like `isPlayerActive` but only for the first 15 s of a disconnect — use for "wait for everyone" gates |
+| `waitWhileNobodyConnected()` | RES-03: resolves once anyone is connected (capped at the room keep-alive). BaseGame calls it before each round and bracket wave; call it in your own `runRounds` loops |
+| `readmitsReturningPlayers()` | RES-02: override to return `false` when teams/groups are fixed once per game, so a player back from a drop watches until the game ends |
 | `getWaitBlockingPlayers()` | Players a "wait for everyone" step should still wait for |
 | `isViewScreenClient(client)` / `sendToViewScreens` / `sendToPlayerClients` | Display vs phone routing |
 | `isPracticeRoundNow()` | True during the unscored practice round — never bank practice points into round 1 |
@@ -108,6 +111,7 @@ All available in game plugin via `this.*`:
 - Do not push round state from `onJoin`/`onPlayerReconnected`: the client has not registered its handlers yet. Implement `sendRoundStateSync`; the room and phones trigger it through `requestRoundStateSync`.
 - Validate every `handleInput` field (type, range, finite numbers, enum membership; never use a client string as an object key without an own-property check).
 - Declare `minPlayers`/`maxPlayers` when a game needs them — the room enforces them at start.
+- Rainy day (`docs/resilience-audit.md`): presence is `isPlayerActive` / `isPlayerBlockingWait`, not `players.has(id)` or bare `isConnected` (a suspended phone still looks connected for up to ~24 s). A player back from a drop is a *new* session with `sittingOut = true` that the game has never seen; it becomes active when the next round starts. An empty "expected" list is not "everyone answered" — let the timer run. Don't freeze voter/participant lists at round start if a later phase needs them; read active players when the phase starts.
 
 ## REFERENCES
 - `BaseGame.ts` — full lifecycle API

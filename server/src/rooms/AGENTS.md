@@ -64,6 +64,21 @@ pushes `game.requestRoundStateSync(tv)` at +1.5 s and +4 s.
    ids migrate, and `game.onPlayerReconnected?.(oldId, newId, client)` runs.
    A matching key may also take over a half-open "connected" slot; the stale
    socket is closed with 4008.
+3. Grace (30 s) runs out: the slot is removed (`onPlayerDropped`, host
+   migrates). If a game has started it is first **parked** (RES-01,
+   `_parkPlayerSlot`: name, score, icon, permissions, device key; server-only,
+   ≤ 32 records, 1 h, cleared back in the lobby). The same name + key later
+   gets a *new* PlayerState with the saved score and `sittingOut = true`
+   (`_restoreParkedPlayer`, no `onPlayerReconnected` — to the game it is a
+   newcomer); `game_input` from a sitting-out player is ignored except
+   `request_round_state`. Another device asking for a parked name mid-game
+   gets 4002 explaining it is kept. Slots without a device key are not parked.
+4. Everyone gone mid-game (RES-03): `_maybeHoldEmptyRoom` turns `autoDispose`
+   off for `ROOM_EMPTY_KEEPALIVE_SECONDS` (300); any join releases it.
+5. Heartbeat (RES-04): `"hb"` is broadcast every 4 s; clients treat ~12 s of
+   silence as a dead socket. WebSocket ping is 6 s × 3 (RES-05).
+Fresh players may join in `lobby` and `game_over` (`_acceptsFreshPlayers`).
+See `docs/resilience-audit.md`.
 
 ### Moving to another server (INF-10, ADR-009)
 When the process drains (SIGTERM with `GAMMA_DRAIN_MAX_SECONDS`), `drain.ts`

@@ -30,7 +30,10 @@ peekResolvedServerUrl(): string | null                // sync; null until resolv
 ```
 Joins are wrapped in `withConnectionTimeout` and accept an `AbortSignal`; a
 join that succeeds after a timeout/cancel is left immediately (no ghost
-players) and the caller gets `JoinAbortedError`.
+players) and the caller gets `JoinAbortedError`. RES-07: after a *cancel* the
+late room is left with consent (slot removed); after a *timeout* it is left
+without consent, so the server keeps the slot and the retry reclaims it by
+name + device key (a consented leave mid-game used to lock the player out).
 
 ### `types.ts` — shared TypeScript types
 `RoomState`, `PlayerState`, `Phase`, and other types shared between client and server. **Edit here first** when adding new state fields; ensure server Schema stays in sync. `server/tests/client-shared-mirror.types.ts` type-checks that every mirrored field exists on the server Schema (Q9) — a drift fails `tsc -p server/tsconfig.test.json`. Also exports the shared join-role types: `Role` (wire: `"player" | "view_screen"`), `ClientRole` (UI/session: `"player" | "viewer"`), and `toWireRole()` (Q7).

@@ -10,7 +10,7 @@ Single Svelte SPA for both phone controller and TV display. Role + phase state i
 - `viewerView`: `"join_code"` | `"room"`
 - Within `"room"`: `state.phase` selects which screen mounts (Lobby / Instructions / Countdown / Game / RoundEnd / Scoreboard / GameOver)
 
-Session persistence: `App.svelte` saves the session (incl. the Colyseus reconnection token) once the first real state arrives, and on an unexpected drop retries for 25 s with backoff — reconnection token first, then name + device reclaim key. Kicks (4010) and "opened elsewhere" (4008) clear the session. When the server drains, a room can move to another server pod: on `room_moved` (or close 4012) the app rejoins by code with the same name and device key, without the reconnection token, behind a "Switching servers…" panel. `?join=CODE` opens the player join form pre-filled (TV QR code).
+Session persistence: `App.svelte` saves the session (incl. the Colyseus reconnection token) once the first real state arrives, and on an unexpected drop retries with backoff — reconnection token first, then name + device reclaim key — for 3 min on phones and until the room is gone on TVs (RES-09). Offline devices wait for the network; app resume and the `online` event retry at once and extend the window; "room not found" is final only twice in a row. Running out of time shows "Couldn't get back in" (Try again / Leave) and keeps the session — no auto-return. `wireRoom` runs a heartbeat watchdog (`lib/connectionWatchdog.ts`, RES-04): ~12 s without the server's `"hb"` on a visible page = dead socket → leave without consent + reconnect. Only a cancelled join is left with consent; a timed-out one is left as a drop so the server keeps the slot (RES-07). On the web a `localStorage` last-room hint (no token, 3 h) brings back "Back to CODE" after a closed tab (RES-08). A player back from a drop mid-game has `me.sittingOut` and sees a "You're back!" card in `screens/player/GameScreen.svelte` until the next round. See `docs/resilience-audit.md`. Kicks (4010) and "opened elsewhere" (4008) clear the session. When the server drains, a room can move to another server pod: on `room_moved` (or close 4012) the app rejoins by code with the same name and device key, without the reconnection token, behind a "Switching servers…" panel. `?join=CODE` opens the player join form pre-filled (TV QR code).
 
 ## PLAYER vs VIEWER
 | | Player (phone) | Viewer (TV/display) |
@@ -41,7 +41,8 @@ Session persistence: `App.svelte` saves the session (incl. the Colyseus reconnec
 |------|---------|
 | `lib/permissions.ts` | Mic stream caching for games (`cacheMicStream`, `getCachedMicStream`, `releaseMicStream`) + iOS motion permission tracking. The lobby consent only obtains the permission and stops its stream. |
 | `lib/deviceLockdown.ts` | Installed at startup via `main.ts`; blocks pinch-zoom only during gameplay (`setZoomLock`), pull-to-refresh and shake-to-undo; keeps the screen awake |
-| `lib/roomConnector.ts` | Join/host/reconnect wiring, `waitForFirstState`, close-code handling |
+| `lib/roomConnector.ts` | Join/host/reconnect wiring, `waitForFirstState`, close-code handling, last-room hint |
+| `lib/connectionWatchdog.ts` | Heartbeat watchdog used by `wireRoom` (armed by the first `"hb"`; ignores hidden time) |
 | `lib/joinUrl.ts` | Join link / QR (`?join=CODE`); inside the native app the public URL is derived from the game server, never the WebView's `localhost` origin |
 | `lib/native.ts` | Capacitor shell integration, all no-ops on the web: `isNativeApp`, Android back-button stack (`pushBackHandler`: newest handler first, return `true` to consume), join deep links (`onJoinLink`), `onAppResume`, `hideSplash`, `syncSystemBars` (status bar + iOS keyboard colour), `setPortraitLock`, `shareInvite`, `getAppVersion`. See `docs/mobile/README.md` |
 | `lib/haptics.ts` | `vibrate(pattern)` for games (full on/off patterns natively) + semantic `tapHaptic` / `successHaptic` / `errorHaptic` / `impactHaptic`. `main.ts` adds a native tap tick to every `.btn`, `.icon-btn`, `.tile-btn`, `[data-haptic]` (opt out with `data-no-haptic`) |
@@ -56,7 +57,7 @@ Session persistence: `App.svelte` saves the session (incl. the Colyseus reconnec
 - No Redux / Zustand.
 - **Authoritative state**: Colyseus `room.state` (typed `RoomState`) — `App.svelte` wires `room.onStateChange` and passes `state` prop down to all screens.
 - **Local UI state**: Svelte component `let` + `$:` reactivity.
-- **Persistence**: `sessionStorage` (reconnect), `localStorage` (theme, saved profile, per-device reclaim key), in-component caching for permissions. Always wrap storage access in try/catch.
+- **Persistence**: `sessionStorage` (reconnect), `localStorage` (theme, saved profile, per-device reclaim key, last-room hint), in-component caching for permissions. Always wrap storage access in try/catch.
 
 ## DESIGN SYSTEM (2026 refresh)
 Use the component classes in `global.css` before hand-rolling styles: `.btn` +
