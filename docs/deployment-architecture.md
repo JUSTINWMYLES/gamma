@@ -169,13 +169,16 @@ installs) no Ingress is created. You can reach the services directly via
 
 ## Release Artifacts
 
-Each Git tag (`v*.*.*`) triggers the release workflow which produces:
+Releases are cut by release-please ([`docs/developers/releasing.md`](developers/releasing.md)):
+merging its release PR tags `vX.Y.Z`, and `release.yml` then pushes the images and
+attaches these artifacts to the GitHub release:
 
 | Artifact | Format | Contents |
 |---|---|---|
 | `gamma-server-<version>.tgz` | npm tarball (`npm pack`) | Compiled server JS + `package.json` |
 | `gamma-client-<version>.tar.gz` | gzip tarball | Compiled SPA static files (`client/app/dist/`) |
 | `gamma-operator-<version>.tgz` | Helm OCI tarball | Helm chart pushed to `oci://ghcr.io/<owner>/helm-charts` |
+| `gamma-v<version>.aab` | Android App Bundle | **Unsigned** AAB (+ mapping, SHA-256) from `mobile-release.yml`; signed in the private deploy repo |
 
 Tarballs are used instead of zip files because the target environment is Linux and
 `tar`/`gzip` are universally available without additional tooling.

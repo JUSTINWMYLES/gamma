@@ -51,6 +51,7 @@ gamma/
 ### General
 - No persistent database — all game state is in-memory Colyseus Schema.
 - Feature branches: `feature/<slug>`, fixes: `fix/<slug>`.
+- Commit messages (and squash-merge PR titles) use Conventional Commits: release-please derives versions and `CHANGELOG.md` from them (`docs/developers/releasing.md`). Never tag or bump versions by hand.
 
 ## MAKE COMMANDS
 ```bash
@@ -58,6 +59,7 @@ make dev          # start server + client in watch mode
 make test-unit    # vitest server unit tests
 make test-e2e     # Playwright end-to-end (starts server + client itself)
 make test-playthrough # every game played to game_over (e2e/playthrough, ~90 min)
+make test-multipod    # room hand-off between two server processes over Redis (Docker)
 make generate     # regenerate Go deepcopy + CRD manifests (operator)
 make build        # build server TypeScript + Svelte bundles (npm run build)
 make docker-build # production Docker images (server, client, tts-api, tts-worker)
@@ -67,6 +69,7 @@ make compose-up   # full local stack via Docker Compose
 ## KEY DOCS
 - `docs/onboarding.md` — quickstart for new devs
 - `docs/developers/contributing-games.md` — full game plugin guide
+- `docs/developers/releasing.md` — release-please releases, Conventional Commits
 - `docs/adr/` — architecture decision records
 
 ## SUBDIRECTORY AGENTS.MD
