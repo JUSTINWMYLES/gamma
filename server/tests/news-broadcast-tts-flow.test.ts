@@ -150,7 +150,7 @@ describe("NewsBroadcastGame TTS flow", () => {
       const game = new NewsBroadcastGame(room) as any;
       game.session = makeSession(["p1", "p2"]);
       vi.mocked(mockCreateTTSJob).mockResolvedValue({
-        id: "job-1", status: "queued", durationMs: 4100, mimeType: "audio/mpeg",
+        id: "job-1", status: "queued", voicePresetId: "anchor_classic_a", durationMs: 4100, mimeType: "audio/mpeg",
       });
 
       const submission = makeSubmission("p1");
@@ -204,7 +204,7 @@ describe("NewsBroadcastGame TTS flow", () => {
       const game = new NewsBroadcastGame(room) as any;
       const submission = { ...makeSubmission("p1"), ttsJobId: "job-1", ttsStatus: "processing" };
       vi.mocked(mockGetTTSJob).mockResolvedValue({
-        id: "job-1", status: "ready", durationMs: 3800, mimeType: "audio/mpeg",
+        id: "job-1", status: "ready", voicePresetId: "anchor_classic_a", durationMs: 3800, mimeType: "audio/mpeg",
       });
 
       await game._refreshEntryTTSStatus(submission);
@@ -244,7 +244,7 @@ describe("NewsBroadcastGame TTS flow", () => {
       game.session = makeSession(["p1", "p2"]);
       game.session.broadcastSubmissions.set("p1", { ...makeSubmission("p1"), ttsJobId: "j1", ttsStatus: "processing" });
       game.session.broadcastSubmissions.set("p2", { ...makeSubmission("p2"), ttsJobId: "j2", ttsStatus: "processing" });
-      vi.mocked(mockGetTTSJob).mockResolvedValue({ id: "j", status: "ready" });
+      vi.mocked(mockGetTTSJob).mockResolvedValue({ id: "j", status: "ready", voicePresetId: "anchor_classic_a" });
 
       const waitPromise = game._waitForInitialReady(game.session);
       await vi.advanceTimersByTimeAsync(1_000);
@@ -260,7 +260,7 @@ describe("NewsBroadcastGame TTS flow", () => {
       game.session = makeSession(["p1", "p2"]);
       game.session.broadcastSubmissions.set("p1", { ...makeSubmission("p1"), ttsJobId: "j1", ttsStatus: "processing" });
       game.session.broadcastSubmissions.set("p2", { ...makeSubmission("p2"), ttsJobId: "j2", ttsStatus: "processing" });
-      vi.mocked(mockGetTTSJob).mockResolvedValue({ id: "j", status: "failed_final" });
+      vi.mocked(mockGetTTSJob).mockResolvedValue({ id: "j", status: "failed_final", voicePresetId: "anchor_classic_a" });
 
       const start = Date.now();
       const waitPromise = game._waitForInitialReady(game.session);
@@ -278,7 +278,7 @@ describe("NewsBroadcastGame TTS flow", () => {
       game.session = makeSession(["p1", "p2"]);
       game.session.broadcastSubmissions.set("p1", { ...makeSubmission("p1"), ttsJobId: "j1", ttsStatus: "processing" });
       game.session.broadcastSubmissions.set("p2", { ...makeSubmission("p2"), ttsJobId: "j2", ttsStatus: "processing" });
-      vi.mocked(mockGetTTSJob).mockResolvedValue({ id: "j", status: "processing" });
+      vi.mocked(mockGetTTSJob).mockResolvedValue({ id: "j", status: "processing", voicePresetId: "anchor_classic_a" });
 
       // Capture the virtual clock at resolution — the clock always reads the
       // full advance amount after advanceTimersByTimeAsync, so measure here.
@@ -302,7 +302,7 @@ describe("NewsBroadcastGame TTS flow", () => {
       const game = new NewsBroadcastGame(room) as any;
       let jobCounter = 0;
       vi.mocked(mockCreateTTSJob).mockImplementation(async () => ({
-        id: `job-${++jobCounter}`, status: "processing",
+        id: `job-${++jobCounter}`, status: "processing", voicePresetId: "anchor_classic_a",
       }));
       vi.mocked(mockGetTTSJob).mockImplementation(getTTSJobImpl);
 
@@ -348,7 +348,7 @@ describe("NewsBroadcastGame TTS flow", () => {
         expect(p.entry.artifactPath).toBe(`/ws/p/1/api/tts/audio/${p.entry.artifactJobId}`);
       }
       // Each clip is freed once its segment has aired, not held to round end.
-      const aired = presentations.map((p) => p.entry.artifactJobId);
+      const aired = presentations.map((p: any) => p.entry.artifactJobId);
       expect(vi.mocked(mockReleaseTTSJob).mock.calls.map(([id]) => id).sort()).toEqual([...aired].sort());
       expect(mockDeleteRoomArtifacts).toHaveBeenCalledWith("room-tts");
     });

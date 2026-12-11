@@ -38,7 +38,7 @@ import {
   VOICE_PREVIEW_TIMEOUT_MS,
   voicePreviewCache,
 } from "../src/games/registry-45-news-broadcast/voicePreviews";
-import { createTTSJob, fetchTTSArtifact, isTTSEnabled, waitForTTSJob } from "../src/tts";
+import { createTTSJob, fetchTTSArtifact, isTTSEnabled, waitForTTSJob, type TTSJob } from "../src/tts";
 
 const mockCreate = vi.mocked(createTTSJob);
 const mockWait = vi.mocked(waitForTTSJob);
@@ -204,14 +204,14 @@ describe("voicePreviewCache", () => {
 
   it("refuses an empty or oversized clip", async () => {
     vi.useFakeTimers();
-    mockCreate.mockResolvedValue({ id: "job-big", status: "ready" });
+    mockCreate.mockResolvedValue({ id: "job-big", status: "ready", voicePresetId: "anchor_classic_a" });
     mockArtifact.mockResolvedValue({ ok: true, status: 200, bytes: Buffer.alloc(512 * 1024 + 1), contentType: "audio/mpeg" });
 
     expect(await voicePreviewCache.get(VOICE_A)).toEqual({ ok: false, reason: "failed" });
   });
 
   it("keeps only audio MIME types", async () => {
-    mockCreate.mockResolvedValue({ id: "job-type", status: "ready" });
+    mockCreate.mockResolvedValue({ id: "job-type", status: "ready", voicePresetId: "anchor_classic_a" });
     mockArtifact.mockResolvedValueOnce(audio("x", "audio/wav; codecs=1")).mockResolvedValueOnce(audio("y", "text/html"));
 
     const wav = await voicePreviewCache.get(VOICE_A);
@@ -435,7 +435,7 @@ describe("NewsBroadcastGame nb_preview_voice", () => {
 
   it("sends a clip that finishes loading after a refresh to the new session id", async () => {
     vi.useFakeTimers();
-    let release: (value: { id: string; status: string }) => void = () => {};
+    let release: (value: TTSJob | null) => void = () => {};
     mockCreate.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
     mockArtifact.mockResolvedValue(audio("late-mp3"));
     const room = createRoomStub();
@@ -445,7 +445,7 @@ describe("NewsBroadcastGame nb_preview_voice", () => {
     await vi.advanceTimersByTimeAsync(0);
     room.clients.push({ sessionId: "p1b", send: vi.fn() });
     game.session.idAliases.set("p1", "p1b");
-    release({ id: "job-late", status: "ready" });
+    release({ id: "job-late", status: "ready", voicePresetId: "anchor_classic_a" });
     await vi.advanceTimersByTimeAsync(0);
 
     expect(previewReplies(room, "p1")).toEqual([]);
@@ -454,7 +454,7 @@ describe("NewsBroadcastGame nb_preview_voice", () => {
 
   it("drops the reply when the game has ended", async () => {
     vi.useFakeTimers();
-    let release: (value: { id: string; status: string }) => void = () => {};
+    let release: (value: TTSJob | null) => void = () => {};
     mockCreate.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
     mockArtifact.mockResolvedValue(audio("late-mp3"));
     const room = createRoomStub();
@@ -463,7 +463,7 @@ describe("NewsBroadcastGame nb_preview_voice", () => {
     preview(game, room, "p1", "anchor_classic_a");
     await vi.advanceTimersByTimeAsync(0);
     game.teardown();
-    release({ id: "job-late", status: "ready" });
+    release({ id: "job-late", status: "ready", voicePresetId: "anchor_classic_a" });
     await vi.advanceTimersByTimeAsync(0);
 
     expect(previewReplies(room, "p1")).toEqual([]);

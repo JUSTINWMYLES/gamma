@@ -56,7 +56,7 @@ function scriptedEngine(...outcomes: SynthesisOutcome[]) {
   const engine: TTSEngine = {
     name: "google",
     description: "fake google",
-    synthesize: vi.fn(async () => outcomes.shift() ?? { ok: true, audio: mp3(10), mimeType: "audio/mpeg" }),
+    synthesize: vi.fn(async (): Promise<SynthesisOutcome> => outcomes.shift() ?? { ok: true, audio: mp3(10), mimeType: "audio/mpeg" }),
     probe: vi.fn(async () => ({ ok: true as const })),
   };
   return engine;
@@ -327,7 +327,7 @@ describe("TTSService jobs", () => {
   });
 
   it("retries throttling and outages with backoff, honouring Retry-After", async () => {
-    const sleep = vi.fn(async () => {});
+    const sleep = vi.fn(async (_ms: number) => {});
     const engine = scriptedEngine(
       { ok: false, kind: "retryable", status: 429, error: "throttled", retryAfterMs: 7_000 },
       { ok: false, kind: "retryable", status: 503, error: "down" },
