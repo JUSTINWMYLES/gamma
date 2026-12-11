@@ -93,10 +93,9 @@ spec:
       bucketName: gamma-audio-overlay-clips
       prefix: audio-overlay-clips
 
-  # News Broadcast speech. The game server calls Azure AI Speech itself and
-  # keeps the clips in memory; browsers fetch them from the server
-  # (/api/tts/audio/<id>). Nothing extra is deployed. The Azure F0 (free)
-  # tier includes 0.5M characters a month.
+  # News Broadcast speech. The game server calls Azure AI Speech itself;
+  # browsers fetch clips from the server (/api/tts/audio/<id>). Nothing extra
+  # is deployed. The Azure F0 (free) tier includes 0.5M characters a month.
   tts:
     engine: azure
     azure:
@@ -109,8 +108,10 @@ spec:
     # Requests per server process and minute. The Azure F0 tier allows 20 a
     # minute; 18 leaves headroom. Raise or drop it (0 = no limit) on S0.
     requestsPerMinute: 18
-    # Also keep clips in the object store below, so either server pod can
-    # serve them.
+    # Make clips ahead and keep them in the object store below until they
+    # air, so each clip has minutes to ride out a slow engine (without this,
+    # clips are made just in time in server memory). A room that ends early
+    # has then paid for segments that never aired.
     objectStore:
       enabled: true
       bucketName: gamma-tts-clips

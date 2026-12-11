@@ -31,8 +31,9 @@ type GammaInstanceSpec struct {
 	Redis RedisSpec `json:"redis,omitempty"`
 	// TTS configures News Broadcast speech. The game server calls a cloud
 	// speech API (Azure AI Speech or Google Cloud Text-to-Speech) itself and
-	// keeps the clips in its own memory; the operator deploys nothing for it
-	// and only injects the server's configuration.
+	// keeps the clips in its own memory, or first in the shared object store
+	// when tts.objectStore.enabled; the operator deploys nothing for it and
+	// only injects the server's configuration.
 	// +optional
 	TTS TTSSpec `json:"tts,omitempty"`
 	// AudioOverlay configures infrastructure for the Audio Overlay game.
@@ -191,9 +192,10 @@ const (
 )
 
 // TTSSpec configures News Broadcast speech. The game server calls the cloud
-// speech API directly and keeps the synthesized clips in its own memory
-// (optionally also in the shared object store); browsers fetch them from the
-// server at /api/tts/audio/<id>. The operator deploys nothing for TTS: it only
+// speech API directly. By default it makes each clip just in time and keeps it
+// in its own memory; with objectStore.enabled it makes clips ahead and keeps
+// them in the shared object store until they air. Either way browsers fetch
+// clips from the server at /api/tts/audio/<id>. The operator deploys nothing for TTS: it only
 // injects the server env (TTS_ENGINE, the engine's settings, and the API key
 // through a secretKeyRef). Free tiers: Azure F0 includes 0.5M characters a
 // month; Google needs billing enabled and includes about 1M characters a month
@@ -231,8 +233,9 @@ type TTSSpec struct {
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	RequestsPerMinute int32 `json:"requestsPerMinute,omitempty"`
-	// ObjectStore stores synthesized clips in the shared object store
-	// (spec.objectStore) as well as in server memory.
+	// ObjectStore makes clips ahead and keeps them in the shared object store
+	// (spec.objectStore) until they air, instead of just in time in server
+	// memory.
 	// +optional
 	ObjectStore TTSObjectStoreSpec `json:"objectStore,omitempty"`
 }
@@ -274,10 +277,17 @@ type TTSSecretRef struct {
 
 // TTSObjectStoreSpec defines how News Broadcast uses the shared object store.
 type TTSObjectStoreSpec struct {
-	// Enabled also writes synthesized clips to the shared S3-compatible
-	// object store (spec.objectStore; TTS_OBJECT_STORE_* env), so any server
-	// pod can serve a clip, not only the one that synthesized it. The server
-	// always keeps clips in memory, and browsers still fetch them through the
+	// Enabled keeps clips in the shared S3-compatible object store
+	// (spec.objectStore; TTS_OBJECT_STORE_* env). Without it, clips are made
+	// just in time: only the segment on air and the next one are
+	// synthesized, in server memory, and each is freed once aired. With it,
+	// every clip is made as soon as its script is filed and kept in the
+	// bucket only; the server pulls it into memory when the segment before it
+	// goes on air and deletes it from memory and the bucket once aired (and
+	// when the room ends). Each clip then has minutes, not one segment's
+	// length, to ride out a slow or failing engine, while memory still holds
+	// about two clips per room; but a room that ends early has paid for
+	// segments that never aired. Browsers still fetch clips only through the
 	// server, never from the bucket. Ignored when engine is none.
 	// +kubebuilder:default=false
 	// +optional

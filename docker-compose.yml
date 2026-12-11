@@ -98,9 +98,10 @@ services:
       TTS_REQUESTS_PER_MINUTE: ${TTS_REQUESTS_PER_MINUTE:-}
       TTS_MAX_CONCURRENT: ${TTS_MAX_CONCURRENT:-}
       TTS_MEMORY_CACHE_MB: ${TTS_MEMORY_CACHE_MB:-}
-      # Synthesized clips are also kept in the object-store service, wired
-      # like Audio Overlay above (only used when TTS_ENGINE is set). Set
-      # TTS_OBJECT_STORE_ENDPOINT= (empty) to keep clips in memory only.
+      # With a bucket (the object-store service, wired like Audio Overlay
+      # above; only used when TTS_ENGINE is set), clips are made ahead and
+      # wait in the bucket until they air. Set TTS_OBJECT_STORE_ENDPOINT=
+      # (empty) to make them just in time in memory instead.
       TTS_OBJECT_STORE_ENDPOINT: ${TTS_OBJECT_STORE_ENDPOINT-object-store:8333}
       TTS_OBJECT_STORE_USE_SSL: ${TTS_OBJECT_STORE_USE_SSL:-false}
       TTS_OBJECT_STORE_ACCESS_KEY: ${TTS_OBJECT_STORE_ACCESS_KEY:-gamma}

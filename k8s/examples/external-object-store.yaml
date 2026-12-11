@@ -9,7 +9,9 @@
 # then an R2 API token with Object Read & Write on them. The token's Access Key
 # ID and Secret Access Key go in the r2-credentials Secret below. Any
 # S3-compatible service works the same way (AWS S3: endpoint
-# s3.<region>.amazonaws.com and region <region>).
+# s3.<region>.amazonaws.com and region <region>). Give the TTS bucket a 1-day
+# lifecycle rule on tts/rooms/ (<prefix>/rooms/): the server deletes a room's
+# clips when it ends, and the rule cleans up after a crashed pod.
 #
 # Google: the Text-to-Speech API needs a project with billing enabled. The
 # free tier covers about 1M characters a month for WaveNet, Neural2 and
@@ -67,8 +69,9 @@ spec:
       enabled: true
       bucketName: gamma-audio-overlay-clips
 
-  # News Broadcast speech from Google; synthesized clips are kept in server
-  # memory and also written to the object store below.
+  # News Broadcast speech from Google. With objectStore.enabled, clips are
+  # made ahead and wait in the bucket below until they air; the server pulls
+  # each one into memory just before its turn and deletes it once aired.
   tts:
     engine: google
     secretRef:

@@ -216,7 +216,7 @@ spec:
     dailyCharLimit: 15000                       # Per server process and day; 0 = no cap
     requestsPerMinute: 18                       # Per server process; Azure F0 allows 20/min; 0 = no limit
     objectStore:
-      enabled: false                            # Also keep clips in spec.objectStore
+      enabled: false                            # Make clips ahead, waiting in spec.objectStore
 
   # ── Object store (Audio Overlay + TTS clips) ──────────────────────
   objectStore:

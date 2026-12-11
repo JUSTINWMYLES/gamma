@@ -170,9 +170,22 @@ The operator sets these server variables; set them yourself outside it:
 
 News Broadcast speech runs inside the game server. There is no TTS
 Deployment, queue or worker. The server sends each line to a cloud speech
-API, keeps the clip in memory, and serves it to browsers at
-`/api/tts/audio/<id>` (also `/ws/api/tts/audio/<id>` and, per pod,
-`/ws/p/<n>/...`). Browsers never talk to the speech API or a bucket.
+API and serves the clip to browsers at `/api/tts/audio/<id>` (also
+`/ws/api/tts/audio/<id>` and, per pod, `/ws/p/<n>/...`). Browsers never talk
+to the speech API or a bucket. Where clips wait depends on
+`tts.objectStore.enabled`:
+
+- **Off (default): just in time, in memory.** Only the segment on air and the
+  next one are synthesized, and each clip is freed once it has aired. A room
+  that ends early pays only for what aired, but each clip has only the length
+  of the segment before it to be made.
+- **On: made ahead, in the bucket.** Every clip is made as soon as its script
+  is filed and kept in the bucket only. The server pulls it into memory when
+  the segment before it goes on air, then deletes it from memory and the
+  bucket once it has aired. It also deletes the clips of a room that ends.
+  Each clip gets minutes to ride out a slow or failing engine, and memory
+  still holds about two clips per room. The cost: a room that ends early has
+  paid for segments that never aired.
 
 | `spec.tts` | Effect |
 |---|---|
@@ -181,7 +194,7 @@ API, keeps the clip in memory, and serves it to browsers at
 | `engine: google` + `secretRef` | Google Cloud Text-to-Speech. Needs a project with billing enabled. About 1M characters a month are free for WaveNet, Neural2 and Chirp 3 HD voices, and 4M for Standard voices. |
 | `dailyCharLimit` | Caps the characters each server process sends per day. With N server pods the total can reach N times the limit. |
 | `requestsPerMinute` | Caps the requests each server process sends to the engine per minute, also per process. Azure F0 allows 20 a minute, so set 18 there. |
-| `objectStore.enabled` | Also writes clips to the shared object store, so any server pod can serve them. |
+| `objectStore.enabled` | Makes clips ahead and keeps them in the shared object store until they air, instead of just in time in memory (see above). More robust against a slow or failing engine, but rooms that end early pay for unaired segments. Recommended with an external R2 store. |
 
 The API key reaches the server only through a `secretKeyRef` to `spec.tts.secretRef`,
 never as a plain value. The default key names are `AZURE_SPEECH_KEY` and
@@ -197,6 +210,12 @@ deployed and both features use that service. See
 in-cluster SeaweedFS) and
 [`k8s/examples/external-object-store.yaml`](../k8s/examples/external-object-store.yaml)
 (Google with R2).
+
+For TTS clip storage, an external Cloudflare R2 bucket is the recommended
+store: R2 has a free tier and no egress charges, and it needs no PVC in the cluster.
+Give the bucket a 1-day lifecycle rule on `<prefix>/rooms/` (by default
+`tts/rooms/`). The server deletes a room's clips when the room ends, so the
+rule is only a backstop for clips left behind by a crashed pod.
 
 ### Ingress is optional
 
