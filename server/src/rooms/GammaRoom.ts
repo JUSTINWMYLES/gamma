@@ -58,6 +58,12 @@ import {
   type RoomSnapshot,
 } from "./roomHandoff";
 import { trackRoom, untrackRoom, type DrainableRoom, type HandoffOutcome } from "../drain";
+import {
+  clientAddressConfigFromEnv,
+  resolveClientAddress,
+  type ClientAddressConfig,
+} from "../clientAddress";
+import { assertClientVersionAllowed, clientConfigFromEnv, type ClientConfig } from "../clientVersion";
 
 /** Options passed from clients at join time.
  * `role` is typed loosely (string) because a raw-WebSocket client can send any
@@ -76,6 +82,11 @@ interface JoinOptions {
    * legacy client without a key keep the old name-only reclaim.
    */
   reclaimKey?: string;
+  /**
+   * LAUNCH-04: the app build's version (client/app/package.json). Checked
+   * against MIN_CLIENT_VERSION; absent on older builds and raw clients.
+   */
+  clientVersion?: string;
 }
 
 /** Valid reclaim keys: 16–128 URL-safe characters. */
@@ -208,6 +219,25 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
    * (an in-process test server has no second process). Never set in production.
    */
   static handoffAllowSameProcess = false;
+
+  /**
+   * LAUNCH-01/04: how onAuth finds a client's real address and the oldest app
+   * build allowed in. index.ts sets this at boot to the same configuration
+   * the matchmaking guards use; when unset (tests) it is read from the
+   * environment on first use.
+   */
+  static clientAccess: {
+    clientConfig: Pick<ClientConfig, "minClientVersion">;
+    addressConfig: ClientAddressConfig;
+  } | null = null;
+
+  private static _clientAccess(): NonNullable<typeof GammaRoom.clientAccess> {
+    GammaRoom.clientAccess ??= {
+      clientConfig: clientConfigFromEnv(),
+      addressConfig: clientAddressConfigFromEnv(),
+    };
+    return GammaRoom.clientAccess;
+  }
 
   /**
    * All currently-connected view-screen sessionIds (S65). A room may have more
@@ -481,6 +511,20 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     if (role !== ROLE_PLAYER && !isViewScreen) {
       throw new ServerError(4006, `Unknown join role "${role}".`);
     }
+
+    // LAUNCH-01: the device's real address (a proxy header counts only from a
+    // trusted hop), kept server-side with the connection for per-address
+    // logic. Never replicated, gone when the client leaves.
+    const access = GammaRoom._clientAccess();
+    client.userData = {
+      ...(isPlainObject(client.userData) ? client.userData : {}),
+      address: resolveClientAddress(request, access.addressConfig),
+    };
+    // LAUNCH-04: an app build below MIN_CLIENT_VERSION is turned away (4013).
+    // The matchmaking guard already refused it on the HTTP request (and
+    // covers reconnects, which skip onAuth); this covers seats reserved
+    // in-process. View screens and clients that send no version pass.
+    assertClientVersionAllowed(options, access.clientConfig);
 
     // View screens never need a name and never collide with players.
     if (isViewScreen) {

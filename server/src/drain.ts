@@ -23,6 +23,7 @@
  */
 import { matchMaker } from "@colyseus/core";
 import { isHandoffRequest } from "./rooms/roomHandoff";
+import { matchmakeRefusal } from "./matchmakeRefusals";
 
 /** What a room reports when asked to move. */
 export type HandoffOutcome = "moved" | "waiting" | "failed";
@@ -78,6 +79,16 @@ export function drainMaxSecondsFromEnv(env: NodeJS.ProcessEnv = process.env): nu
 }
 
 /**
+ * MAX_ROOMS_PER_PROCESS (LAUNCH-03): new rooms skip a process hosting this
+ * many; when every process is full they are refused (4015). 0 or unset = no
+ * cap. Joins, reconnects and hand-offs are never refused by it.
+ */
+export function maxRoomsPerProcessFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number((env.MAX_ROOMS_PER_PROCESS ?? "").trim() || 0);
+  return Number.isInteger(n) && n > 0 ? n : 0;
+}
+
+/**
  * The address this process advertises to clients (Colyseus `publicAddress`),
  * from GAMMA_PUBLIC_ADDRESS. `{ordinal}` is replaced with the StatefulSet pod
  * ordinal — the number at the end of POD_NAME. Undefined when unset; throws
@@ -124,25 +135,42 @@ export interface ProcessStat {
  * Pick the process for a new room: the least-loaded one that is not
  * draining. A hand-off must leave `self`; anything else falls back to `self`
  * when every process drains (better a room on a draining pod than none).
- * Undefined means "no process can take it" (a hand-off with nowhere to go).
+ *
+ * `maxRooms` (MAX_ROOMS_PER_PROCESS, 0 = none) skips processes at or above
+ * the cap. A new room with no process under the cap gets undefined (refused
+ * as "servers busy"); a hand-off is never held back by it — a draining pod
+ * must still move its rooms — so it takes the least-loaded process anyway.
+ *
+ * Undefined means "no process can take it".
  */
 export function pickProcess(
   stats: ProcessStat[],
   drainingIds: ReadonlySet<string>,
   self: string,
-  opts: { handoff: boolean },
+  opts: { handoff: boolean; maxRooms?: number },
 ): string | undefined {
+  const cap = opts.maxRooms ?? 0;
+  const hasRoom = (s: ProcessStat) => cap <= 0 || s.roomCount < cap;
   const candidates = stats
     .filter((s) => !drainingIds.has(s.processId))
     .filter((s) => !(opts.handoff && s.processId === self))
     .sort((a, b) => a.roomCount - b.roomCount || a.processId.localeCompare(b.processId));
-  if (candidates[0]) return candidates[0].processId;
-  return opts.handoff ? undefined : self;
+  const open = candidates.find(hasRoom);
+  if (open) return open.processId;
+  if (opts.handoff) return candidates[0]?.processId;
+  if (candidates.length > 0) return undefined; // every live process is full
+  const selfStat = stats.find((s) => s.processId === self);
+  return selfStat && !hasRoom(selfStat) ? undefined : self;
 }
 
 /**
  * Colyseus `selectProcessIdToCreateRoom`: like the default (fewest rooms),
- * but skipping processes that are draining.
+ * but skipping processes that are draining or at MAX_ROOMS_PER_PROCESS. A new
+ * room nobody can take is refused here with 4015 ("servers busy") — the only
+ * point where every process's room count is known. Counts come from
+ * `matchMaker.stats` (this process: live; others: persisted about once a
+ * second), so under concurrent creation a process can end a room or two over
+ * the cap: it is a soft cap.
  */
 export async function selectProcessIdToCreateRoom(
   _roomName: string,
@@ -150,6 +178,9 @@ export async function selectProcessIdToCreateRoom(
 ): Promise<string | undefined> {
   const self = matchMaker.processId;
   const stats = (await matchMaker.stats.fetchAll()) as ProcessStat[];
+  if (!stats.some((s) => s.processId === self)) {
+    stats.push({ processId: self, roomCount: matchMaker.stats.local.roomCount });
+  }
   const drainingIds = new Set<string>();
   if (draining) drainingIds.add(self);
   await Promise.all(
@@ -165,7 +196,10 @@ export async function selectProcessIdToCreateRoom(
         }
       }),
   );
-  return pickProcess(stats, drainingIds, self, { handoff: isHandoffRequest(clientOptions) });
+  const handoff = isHandoffRequest(clientOptions);
+  const picked = pickProcess(stats, drainingIds, self, { handoff, maxRooms: maxRoomsPerProcessFromEnv() });
+  if (picked === undefined && !handoff) throw matchmakeRefusal("servers_busy");
+  return picked;
 }
 
 // ── Drain ──────────────────────────────────────────────────────────────────

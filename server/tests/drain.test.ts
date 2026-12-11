@@ -4,6 +4,7 @@ import {
   drainMaxSecondsFromEnv,
   drainRooms,
   markDraining,
+  maxRoomsPerProcessFromEnv,
   pickProcess,
   publicAddressFromEnv,
   resetDrainStateForTests,
@@ -21,6 +22,7 @@ import {
   readHandoffToken,
   ROOM_SNAPSHOT_VERSION,
 } from "../src/rooms/roomHandoff";
+import { ERROR_CODE_SERVERS_BUSY } from "../src/matchmakeRefusals";
 
 afterEach(() => resetDrainStateForTests());
 
@@ -47,6 +49,42 @@ describe("pickProcess", () => {
     expect(pickProcess([{ processId: "a", roomCount: 0 }, { processId: "b", roomCount: 9 }], new Set(), "a", { handoff: true })).toBe("b");
     expect(pickProcess([{ processId: "a", roomCount: 0 }], new Set(), "a", { handoff: true })).toBeUndefined();
     expect(pickProcess(stats, new Set(["b", "c"]), "a", { handoff: true })).toBeUndefined();
+  });
+
+  describe("with MAX_ROOMS_PER_PROCESS (LAUNCH-03)", () => {
+    it("skips processes at or above the cap", () => {
+      expect(pickProcess(stats, new Set(), "a", { handoff: false, maxRooms: 1 })).toBeUndefined();
+      expect(pickProcess(stats, new Set(), "a", { handoff: false, maxRooms: 2 })).toBe("b");
+      expect(pickProcess([{ processId: "a", roomCount: 4 }, { processId: "b", roomCount: 5 }], new Set(), "a", { handoff: false, maxRooms: 5 }))
+        .toBe("a");
+    });
+
+    it("refuses a new room when every live process is full, even if a draining one has space", () => {
+      const s = [{ processId: "a", roomCount: 0 }, { processId: "b", roomCount: 3 }];
+      expect(pickProcess(s, new Set(["a"]), "a", { handoff: false, maxRooms: 3 })).toBeUndefined();
+    });
+
+    it("refuses on a single full process instead of falling back to it", () => {
+      expect(pickProcess([{ processId: "a", roomCount: 3 }], new Set(), "a", { handoff: false, maxRooms: 3 })).toBeUndefined();
+      expect(pickProcess([{ processId: "a", roomCount: 3 }], new Set(["a"]), "a", { handoff: false, maxRooms: 3 })).toBeUndefined();
+      expect(pickProcess([{ processId: "a", roomCount: 2 }], new Set(["a"]), "a", { handoff: false, maxRooms: 3 })).toBe("a");
+    });
+
+    it("never holds back a hand-off: it prefers space, then takes the least-loaded process", () => {
+      const s = [{ processId: "a", roomCount: 1 }, { processId: "b", roomCount: 7 }, { processId: "c", roomCount: 5 }];
+      expect(pickProcess(s, new Set(["a"]), "a", { handoff: true, maxRooms: 6 })).toBe("c");
+      expect(pickProcess(s, new Set(["a"]), "a", { handoff: true, maxRooms: 2 })).toBe("c");
+      expect(pickProcess([{ processId: "a", roomCount: 1 }, { processId: "b", roomCount: 9 }], new Set(["a"]), "a", { handoff: true, maxRooms: 2 }))
+        .toBe("b");
+    });
+
+    it("reads the cap, 0 meaning none", () => {
+      expect(maxRoomsPerProcessFromEnv({})).toBe(0);
+      expect(maxRoomsPerProcessFromEnv({ MAX_ROOMS_PER_PROCESS: "0" })).toBe(0);
+      expect(maxRoomsPerProcessFromEnv({ MAX_ROOMS_PER_PROCESS: " 250 " })).toBe(250);
+      expect(maxRoomsPerProcessFromEnv({ MAX_ROOMS_PER_PROCESS: "lots" })).toBe(0);
+      expect(maxRoomsPerProcessFromEnv({ MAX_ROOMS_PER_PROCESS: "-1" })).toBe(0);
+    });
   });
 });
 
@@ -80,6 +118,49 @@ describe("selectProcessIdToCreateRoom", () => {
     await markDraining(30);
     expect(await selectProcessIdToCreateRoom("gamma_room", {})).toBe("pod-other");
     expect(await matchMaker.presence.get(`gamma:draining:${matchMaker.processId}`)).toBe("1");
+  });
+
+  describe("with MAX_ROOMS_PER_PROCESS (LAUNCH-03)", () => {
+    const previous = process.env.MAX_ROOMS_PER_PROCESS;
+    afterEach(() => {
+      if (previous === undefined) delete process.env.MAX_ROOMS_PER_PROCESS;
+      else process.env.MAX_ROOMS_PER_PROCESS = previous;
+      matchMaker.stats.local.roomCount = 0;
+    });
+
+    async function codeOf(p: Promise<unknown>): Promise<number | undefined> {
+      try {
+        await p;
+        return undefined;
+      } catch (err) {
+        return (err as { code?: number }).code;
+      }
+    }
+
+    it("sends a new room to a process with space, and refuses with 4015 once all are full", async () => {
+      process.env.MAX_ROOMS_PER_PROCESS = "3";
+      await cluster({ "pod-other": 2 });
+      matchMaker.stats.local.roomCount = 3; // this process: full (its live count)
+      expect(await selectProcessIdToCreateRoom("gamma_room", {})).toBe("pod-other");
+      await matchMaker.presence.hset("roomcount", "pod-other", "3,0");
+      expect(await codeOf(selectProcessIdToCreateRoom("gamma_room", {}))).toBe(ERROR_CODE_SERVERS_BUSY);
+    });
+
+    it("refuses on a single process at the cap", async () => {
+      process.env.MAX_ROOMS_PER_PROCESS = "1";
+      await cluster({});
+      expect(await selectProcessIdToCreateRoom("gamma_room", {})).toBe(matchMaker.processId);
+      matchMaker.stats.local.roomCount = 1;
+      expect(await codeOf(selectProcessIdToCreateRoom("gamma_room", {}))).toBe(ERROR_CODE_SERVERS_BUSY);
+    });
+
+    it("still moves a draining process's rooms when the others are at the cap", async () => {
+      process.env.MAX_ROOMS_PER_PROCESS = "2";
+      await cluster({ "pod-full": 2 });
+      await markDraining(30);
+      expect(await selectProcessIdToCreateRoom("gamma_room", { handoff: newHandoffToken() })).toBe("pod-full");
+      expect(await codeOf(selectProcessIdToCreateRoom("gamma_room", {}))).toBe(ERROR_CODE_SERVERS_BUSY);
+    });
   });
 });
 

@@ -21,18 +21,23 @@ import cors from "cors";
 import { createServer } from "http";
 import { Server, matchMaker } from "@colyseus/core";
 import { WebSocketTransport } from "@colyseus/ws-transport";
-import { RedisPresence } from "@colyseus/redis-presence";
 import { RedisDriver } from "@colyseus/redis-driver";
 import { GammaRoom } from "./rooms/GammaRoom";
 import {
   drainMaxSecondsFromEnv,
   drainRooms,
   markDraining,
+  maxRoomsPerProcessFromEnv,
   publicAddressFromEnv,
   selectProcessIdToCreateRoom,
   stripPerPodPrefix,
 } from "./drain";
 import { isOriginAllowed, isProduction, WS_PING_INTERVAL_MS, WS_PING_MAX_RETRIES } from "./config";
+import { GammaRedisPresence } from "./redisPresence";
+import { clientAddressConfigFromEnv } from "./clientAddress";
+import { clientConfigFromEnv } from "./clientVersion";
+import { createLimiterFromEnv, installMatchmakeGuards, type MatchmakeGuardOptions } from "./matchmakeGuards";
+import { SERVER_VERSION } from "./version";
 import { ttsService } from "./tts";
 import { handleTTSAudio } from "./tts/audioRoute";
 import {
@@ -72,9 +77,36 @@ export function redactUrl(raw: string): string {
 
 const ROOM_CODE_PATTERN = /^[A-Z0-9]{4,8}$/;
 
+/** One boot line per launch guard, so a misconfigured pod is easy to spot. */
+function logLaunchGuards(guards: MatchmakeGuardOptions): void {
+  const header = guards.addressConfig.header;
+  console.log(`[gamma] client address: ${header ? `${header} from trusted proxies` : "socket address"}`);
+  const limiter = guards.createLimiter;
+  if (limiter) {
+    console.log(
+      `[gamma] room creation: ${limiter.config.limit} per address per ${limiter.config.windowSeconds}s`,
+    );
+    // Behind a proxy with no header every player shares the proxy's address,
+    // so the whole service would share one allowance.
+    if (!header && isProduction()) {
+      console.warn("[gamma] ROOM_CREATE_PER_ADDRESS_LIMIT is set but CLIENT_IP_HEADER is not — behind a proxy every player counts as one address");
+    }
+  }
+  const cap = maxRoomsPerProcessFromEnv();
+  if (cap > 0) console.log(`[gamma] room cap: ${cap} per server process`);
+  if (guards.clientConfig.minClientVersion) {
+    console.log(`[gamma] minimum app version: ${guards.clientConfig.minClientVersion}`);
+  }
+}
+
 async function main() {
   // Initialise OpenTelemetry before setting up the server
   await initTelemetry();
+
+  // LAUNCH-01/04: read once, shared by the HTTP routes, the matchmaking
+  // guards and GammaRoom. A proxy-header setting it cannot use stops the boot.
+  const clientConfig = clientConfigFromEnv();
+  const addressConfig = clientAddressConfigFromEnv();
 
   // ── HTTP layer ──────────────────────────────────────────────────────────────
   const app = express();
@@ -88,6 +120,22 @@ async function main() {
   /** Health probe used by Docker Compose and Kubernetes liveness checks. */
   app.get(["/health", "/ws/health"], (_req, res) => {
     res.json({ status: "ok", ts: Date.now() });
+  });
+
+  /**
+   * LAUNCH-04: what the app reads before it joins — the oldest build allowed
+   * in (MIN_CLIENT_VERSION, null = none) and where to update. Same CORS
+   * policy as every other route; never cached, so a raised minimum applies
+   * at once.
+   */
+  app.get(["/api/client-config", "/ws/api/client-config"], (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      minClientVersion: clientConfig.minClientVersion,
+      appStoreUrl: clientConfig.appStoreUrl,
+      playStoreUrl: clientConfig.playStoreUrl,
+      serverVersion: SERVER_VERSION,
+    });
   });
 
   const handleAudioOverlayClipProxy: express.RequestHandler = async (req, res) => {
@@ -187,7 +235,8 @@ async function main() {
 
   if (stateBackend === "redis" && redisURL) {
     console.log(`[gamma] using Redis backend: ${redactUrl(redisURL)}`);
-    serverOpts.presence = new RedisPresence(redisURL);
+    // RedisPresence + an atomic INCR-with-expiry for the shared room-creation limit.
+    serverOpts.presence = new GammaRedisPresence(redisURL);
     serverOpts.driver = new RedisDriver(redisURL);
   } else if (stateBackend === "redis") {
     // SRV-25: asking for Redis without a URL used to fall back to memory
@@ -243,6 +292,19 @@ async function main() {
   delete (matchMaker.controller.DEFAULT_CORS_HEADERS as Record<string, string>)["Access-Control-Allow-Origin"];
   // SRV-06 / CLI-32: never publish the list of live rooms (and their codes).
   matchMaker.controller.getAvailableRooms = async () => [];
+
+  // LAUNCH-02/04: refuse app builds below MIN_CLIENT_VERSION and count room
+  // creation per client address (see matchmakeGuards.ts for why it sits on
+  // the matchmaking controller). The per-process room cap (LAUNCH-03) is in
+  // selectProcessIdToCreateRoom above.
+  const guards: MatchmakeGuardOptions = {
+    clientConfig,
+    addressConfig,
+    createLimiter: createLimiterFromEnv(serverOpts.presence),
+  };
+  installMatchmakeGuards(guards);
+  GammaRoom.clientAccess = guards;
+  logLaunchGuards(guards);
 
   // ── Boot ───────────────────────────────────────────────────────────────────
   // SRV-10: `gameServer.listen` (not `httpServer.listen`) so the matchmaker's

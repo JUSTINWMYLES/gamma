@@ -1,0 +1,45 @@
+/**
+ * server/src/matchmakeRefusals.ts
+ *
+ * Why the server turns a client away before it gets into a room (LAUNCH-02/
+ * 03/04). Same 4xxx space as the close / ServerError codes in GammaRoom.ts
+ * (4001…4012) and mirrored in client/app/src/lib/roomConnector.ts. The client
+ * treats all three as final (never retried by the reconnect loop).
+ *
+ * The messages are written for people: a build that predates a code shows
+ * only the message text.
+ */
+import { ServerError } from "@colyseus/core";
+import { meter } from "./telemetry";
+
+/** Create, join or reconnect from an app build older than MIN_CLIENT_VERSION. */
+export const ERROR_CODE_UPDATE_REQUIRED = 4013;
+/** This address started ROOM_CREATE_PER_ADDRESS_LIMIT rooms in the window. */
+export const ERROR_CODE_ROOM_CREATE_LIMITED = 4014;
+/** Every server process is at MAX_ROOMS_PER_PROCESS (new rooms only). */
+export const ERROR_CODE_SERVERS_BUSY = 4015;
+
+export const UPDATE_REQUIRED_MESSAGE =
+  "This version of Gamma is out of date. Please update the app (or reload the page) to keep playing.";
+export const ROOM_CREATE_LIMITED_MESSAGE =
+  "You've started a lot of rooms — try again in a few minutes.";
+export const SERVERS_BUSY_MESSAGE = "Servers are busy — try again shortly.";
+
+export type RefusalReason = "update_required" | "room_create_limited" | "servers_busy";
+
+const REFUSALS: Record<RefusalReason, { code: number; message: string }> = {
+  update_required: { code: ERROR_CODE_UPDATE_REQUIRED, message: UPDATE_REQUIRED_MESSAGE },
+  room_create_limited: { code: ERROR_CODE_ROOM_CREATE_LIMITED, message: ROOM_CREATE_LIMITED_MESSAGE },
+  servers_busy: { code: ERROR_CODE_SERVERS_BUSY, message: SERVERS_BUSY_MESSAGE },
+};
+
+const refusals = meter.createCounter("gamma.matchmake.refused", {
+  description: "Create/join/reconnect requests refused before reaching a room, by reason",
+});
+
+/** Count the refusal (OTEL, `reason` only) and build the error to throw. */
+export function matchmakeRefusal(reason: RefusalReason): ServerError {
+  refusals.add(1, { reason });
+  const { code, message } = REFUSALS[reason];
+  return new ServerError(code, message);
+}
