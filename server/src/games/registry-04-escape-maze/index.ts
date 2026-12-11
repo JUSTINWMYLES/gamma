@@ -333,6 +333,13 @@ export default class EscapeMazeGame extends BaseGame {
   /** Timestamp of the last position/team-position broadcast. */
   private lastPositionBroadcastAt = 0;
 
+  /**
+   * Perf: what the last `maze_timer` broadcast showed. Both screens display
+   * whole seconds (ceil) and the finish count, so a tick that changes
+   * neither is not broadcast (4 → 1 broadcast/s). Reset each round.
+   */
+  private lastTimerShown: { secs: number; finishCount: number } | null = null;
+
   /** Resolve to end the round early (all escaped). */
   private roundResolve: (() => void) | null = null;
 
@@ -819,6 +826,7 @@ export default class EscapeMazeGame extends BaseGame {
 
     // Start sync and timer intervals
     this.syncInterval = setInterval(() => this._broadcastPositionSync(), SYNC_TICK_MS);
+    this.lastTimerShown = null;
     this.timerInterval = setInterval(() => this._timerTick(), TIMER_TICK_MS);
 
     // Wait for round to end (all escaped or time runs out)
@@ -932,6 +940,7 @@ export default class EscapeMazeGame extends BaseGame {
 
     // Start sync interval
     this.syncInterval = setInterval(() => this._broadcastPositionSync(), SYNC_TICK_MS);
+    this.lastTimerShown = null;
     this.timerInterval = setInterval(() => this._timerTick(), TIMER_TICK_MS);
 
     // Wait for round to end
@@ -1202,10 +1211,17 @@ export default class EscapeMazeGame extends BaseGame {
   }
 
   private _timerTick(): void {
-    this.broadcast("maze_timer", {
-      timeRemaining: this._timeRemainingMs(),
-      finishCount: this.finishCount,
-    });
+    // Perf: both screens show Math.ceil(timeRemaining / 1000) and the finish
+    // count (the TV's bar eases over a second to match), and react to
+    // timeRemaining <= 0, itself a change of seconds — so the timer goes out
+    // when one of those changes, not 4 times a second.
+    const remaining = this._timeRemainingMs();
+    const secs = Math.ceil(remaining / 1000);
+    const last = this.lastTimerShown;
+    if (!last || last.secs !== secs || last.finishCount !== this.finishCount) {
+      this.lastTimerShown = { secs, finishCount: this.finishCount };
+      this.broadcast("maze_timer", { timeRemaining: remaining, finishCount: this.finishCount });
+    }
     // A runner who left mid-race shouldn't hold everyone else for the clock.
     this._endRoundIfNobodyRacing();
   }

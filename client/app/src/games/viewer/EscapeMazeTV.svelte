@@ -857,7 +857,8 @@
     inset: 0;
     transform-origin: left center;
     background: var(--game-accent);
-    transition: transform 250ms linear;
+    /* The server sends the clock once a second; ease across the whole second. */
+    transition: transform 1s linear;
   }
   .timebar span.low {
     background: #ff6b6b;

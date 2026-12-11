@@ -1319,3 +1319,30 @@ describe("EscapeMazeGame team fog round: map pieces (map stitching)", () => {
     await finishRound(game, round);
   });
 });
+
+describe("EscapeMazeGame perf: maze_timer", () => {
+  it("broadcasts only when the shown second or the finish count changes", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(100_000);
+      const room = createRoomStub();
+      const game = new EscapeMazeGame(room) as any;
+      game.roundStartMs = Date.now();
+      const shown: number[] = [];
+      for (let t = 0; t <= 61_000; t += 250) {
+        vi.setSystemTime(100_000 + t);
+        if (t === 10_250) game.finishCount = 1; // someone escapes mid-second
+        game._timerTick();
+      }
+      const payloads = getBroadcastPayloads(room, "maze_timer");
+      for (const p of payloads) shown.push(Math.ceil(p.timeRemaining / 1000));
+      // One per displayed second 60..0, plus the escape tick.
+      expect(payloads).toHaveLength(61 + 1);
+      expect(new Set(shown).size).toBe(61);
+      expect(payloads.at(-1).timeRemaining).toBe(0);
+      expect(payloads.some((p: { finishCount: number }) => p.finishCount === 1)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
