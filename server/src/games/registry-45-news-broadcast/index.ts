@@ -62,6 +62,23 @@ import {
 import { stringSeed } from "../../utils/rng";
 import { VOICE_PREVIEW_RATE_MAX, VOICE_PREVIEW_RATE_WINDOW_MS, voicePreviewCache } from "./voicePreviews";
 
+/** Shallow equality for progress payloads (primitives + arrays of primitives). */
+function sameProgressPayload(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const key of keys) {
+    const x = a[key];
+    const y = b[key];
+    if (Array.isArray(x) && Array.isArray(y)) {
+      if (x.length !== y.length) return false;
+      for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+    } else if (x !== y) {
+      return false;
+    }
+  }
+  return true;
+}
+
 type Stage =
   | "headline_submission"
   | "assignment_reveal"
@@ -195,6 +212,11 @@ export default class NewsBroadcastGame extends BaseGame {
   /** GX-02 / G45-4: current stage broadcast + latest progress counter. */
   private stageSnapshot: Snapshot | null = null;
   private progressSnapshot: Snapshot | null = null;
+  /** Perf: the progress counter last actually broadcast (not re-keyed on
+   * reconnect), so an unchanged counter is not re-broadcast. */
+  private lastProgressSent: Snapshot | null = null;
+  /** Perf: one Klipy media search in flight per player (latest query wins). */
+  private mediaSearches = new Map<string, { inFlight: boolean; pending: string | null }>();
   /** Cancellable sleeps: resolved (not leaked) on teardown so async work
    * re-checks `_live()` and exits instead of hanging forever (G45-1). */
   private sleepers = new Set<{ timer: ReturnType<typeof setTimeout>; resolve: () => void }>();
@@ -226,6 +248,8 @@ export default class NewsBroadcastGame extends BaseGame {
     this.stageSnapshot = null;
     this.progressSnapshot = null;
     this.voicePreviewRequests.clear();
+    this.lastProgressSent = null;
+    this.mediaSearches.clear();
 
     const players = this._activePlayers();
     if (players.length < MIN_PLAYERS) {
@@ -509,6 +533,8 @@ export default class NewsBroadcastGame extends BaseGame {
     this.session = null;
     this.stageSnapshot = null;
     this.progressSnapshot = null;
+    this.lastProgressSent = null;
+    this.mediaSearches.clear();
     this.pendingScores.clear();
     this.voicePreviewRequests.clear();
     // Wake every pending sleep so in-flight async work observes `_live()`
@@ -661,12 +687,18 @@ export default class NewsBroadcastGame extends BaseGame {
   private _broadcastStage(type: string, payload: Record<string, unknown>): void {
     this.stageSnapshot = { type, payload };
     this.progressSnapshot = null;
+    this.lastProgressSent = null;
     this.broadcast(type, payload);
   }
 
   /** Broadcast a progress counter (submitted x/y, votes in) and remember it. */
   private _broadcastProgress(type: string, payload: Record<string, unknown>): void {
     this.progressSnapshot = { type, payload };
+    // Perf: a resubmit (same headline/GIF/script again) leaves the counter
+    // unchanged — every client already shows it, so skip the room broadcast.
+    const last = this.lastProgressSent;
+    if (last && last.type === type && sameProgressPayload(last.payload, payload)) return;
+    this.lastProgressSent = { type, payload };
     this.broadcast(type, payload);
   }
 
@@ -855,8 +887,51 @@ export default class NewsBroadcastGame extends BaseGame {
     if (!session || session.stage !== "gif_selection") return;
     const sanitized = query.trim().slice(0, 80);
     if (sanitized.length < 2) return;
-    const results = isKlipyConfigured() ? await fetchKlipyMedia(sanitized) : [];
-    if (!this._live(session) || session.stage !== "gif_selection") return;
+
+    // No GIF service: the stock clips, straight away.
+    if (!isKlipyConfigured()) {
+      this._replyMediaSearch(session, sessionId, sanitized, []);
+      return;
+    }
+    // Perf: at most one Klipy request in flight per player. Queries sent
+    // while one runs coalesce to the latest; a superseded result is not sent
+    // (the phone shows only the newest results anyway), so a client firing
+    // distinct queries can no longer fan out dozens of concurrent fetches.
+    let state = this.mediaSearches.get(sessionId);
+    if (!state) {
+      state = { inFlight: false, pending: null };
+      this.mediaSearches.set(sessionId, state);
+    }
+    if (state.inFlight) {
+      state.pending = sanitized;
+      return;
+    }
+    state.inFlight = true;
+    try {
+      let next: string | null = sanitized;
+      while (next !== null) {
+        const current: string = next;
+        const results = await fetchKlipyMedia(current);
+        if (!this._live(session) || session.stage !== "gif_selection") return;
+        next = state.pending;
+        state.pending = null;
+        if (next !== null) continue; // superseded while in flight
+        this._replyMediaSearch(session, sessionId, current, results);
+      }
+    } finally {
+      state.inFlight = false;
+      state.pending = null;
+    }
+  }
+
+  /**
+   * Answer a media search: GIF results when there are any (and allow them to
+   * be picked); otherwise, for no GIF service, an outage or nothing found,
+   * the stock clips that match, else the whole stock shelf flagged
+   * `fallback` ("nothing for that — here are the stock clips"). A search
+   * never leaves an empty grid.
+   */
+  private _replyMediaSearch(session: SessionData, sessionId: string, query: string, results: NormalizedMediaEntry[]): void {
     for (const entry of results) {
       if (session.allowedMedia.size >= MAX_ALLOWED_MEDIA_ENTRIES) {
         const oldest = session.allowedMedia.keys().next().value;
@@ -865,15 +940,12 @@ export default class NewsBroadcastGame extends BaseGame {
       session.allowedMedia.set(mediaSelectionKey(entry), entry);
     }
     if (results.length > 0) {
-      this.send(sessionId, "media_search_results", { query: sanitized, media: results, source: "klipy", fallback: false });
+      this.send(sessionId, "media_search_results", { query, media: results, source: "klipy", fallback: false });
       return;
     }
-    // No GIF service, an outage or nothing found: the stock clips that match,
-    // else the whole stock shelf flagged `fallback` ("nothing for that —
-    // here are the stock clips"). A search never leaves an empty grid.
-    const stock = searchStockMedia(sanitized);
+    const stock = searchStockMedia(query);
     this.send(sessionId, "media_search_results", {
-      query: sanitized,
+      query,
       media: stock.length > 0 ? stock : stockMediaCatalogue(),
       source: "stock",
       fallback: stock.length === 0,
