@@ -238,7 +238,11 @@ export default class WantedAdGame extends BaseGame {
       // than one poster exists (any poster not authored by `playerId`); the
       // no-self-vote rule is enforced per-vote in handleVote. Kept as-is so a
       // poster author who dropped still leaves the rest able to vote.
-      const eligibleVoterIds = playerIds.filter((playerId) => posters.some((poster) => poster.authorId !== playerId));
+      // RES: read who is here now, not the round-start list: a player who
+      // reclaimed their slot under a new session id since then would be
+      // turned away, and one who dropped would hold the vote open.
+      const voterPool = this.activePlayers().map((player) => player.id);
+      const eligibleVoterIds = voterPool.filter((playerId) => posters.some((poster) => poster.authorId !== playerId));
       const votingMs = votingWindowSecs(posters.length) * 1000;
 
       this.round.phase = "voting";
@@ -828,7 +832,10 @@ export default class WantedAdGame extends BaseGame {
 
   private handleVote(client: Client, targetAuthorId: string): void {
     if (!this.round || !this.votingResolve || !targetAuthorId) return;
-    if (!this.expectedVotingPlayerIds.includes(client.sessionId)) return;
+    if (!this.expectedVotingPlayerIds.includes(client.sessionId)) {
+      this.send(client.sessionId, "wa_vote_ack", { accepted: false, reason: "You'll vote in the next round." });
+      return;
+    }
     if (this.round.votedPlayers.has(client.sessionId)) {
       // G28-1: idempotent repeat — re-confirm the recorded vote.
       const existing = this.round.votes.get(client.sessionId);

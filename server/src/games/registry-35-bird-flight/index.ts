@@ -159,6 +159,11 @@ export default class BirdFlightGame extends BaseGame {
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
 
+  /** RES-02: groups are fixed in onLoad, so a player back after a drop watches until the game ends. */
+  protected override readmitsReturningPlayers(): boolean {
+    return false;
+  }
+
   protected override async onLoad(): Promise<void> {
     for (const p of this.room.state.players.values()) {
       p.isReady = false;

@@ -790,7 +790,11 @@ export default class MedicalStoryGame extends BaseGame {
     const rd = this.round;
     if (!rd || !this.roleVoteResolve) return;
 
-    if (haveAllExpectedPlayersResponded(this._waitBlockingPlayerIds(playerIds), rd.roleVotes.keys())) {
+    // RES-03: nobody reachable (a room-wide Wi-Fi blip) is not "everyone
+    // answered": let the phase timer run instead of fast-forwarding.
+    const blocking = this._waitBlockingPlayerIds(playerIds);
+    if (blocking.length === 0) return;
+    if (haveAllExpectedPlayersResponded(blocking, rd.roleVotes.keys())) {
       this.roleVoteResolve();
     }
   }
@@ -829,7 +833,9 @@ export default class MedicalStoryGame extends BaseGame {
     const rd = this.round;
     if (!rd || !this.submissionResolve) return;
 
-    if (haveAllExpectedPlayersResponded(this._waitBlockingPlayerIds(playerIds), rd.submittedPlayers)) {
+    const blocking = this._waitBlockingPlayerIds(playerIds);
+    if (blocking.length === 0) return; // RES-03: see _checkRoleVotesComplete
+    if (haveAllExpectedPlayersResponded(blocking, rd.submittedPlayers)) {
       this.submissionResolve();
     }
   }
@@ -868,6 +874,9 @@ export default class MedicalStoryGame extends BaseGame {
     const rd = this.round;
     if (!rd || !this.votingResolve) return;
 
+    // RES-03: see _checkRoleVotesComplete (only when nobody is reachable at
+    // all; an empty list because every voter wrote the lone entry still ends).
+    if (this._waitBlockingPlayerIds(playerIds).length === 0) return;
     if (haveAllExpectedPlayersResponded(this._currentVotingEligiblePlayerIds(playerIds), rd.votedPlayers)) {
       this.votingResolve();
     }

@@ -331,6 +331,12 @@ export default class WesternStandoffGame extends BaseGame {
       }
 
       for (const heat of pendingHeats) {
+        // RES-03: if everyone dropped at once (venue Wi-Fi), wait for someone
+        // to come back instead of settling duels by coin flip in an empty
+        // room; a heat a drop forfeited meanwhile is already settled.
+        await this.waitWhileNobodyConnected();
+        if (this.isCancelled()) return;
+        if (heat.status === "complete") continue;
         const [player1Id, player2Id] = getMatchPlayers(heat);
 
         const player1 = player1Id ? this.room.state.players.get(player1Id) : undefined;

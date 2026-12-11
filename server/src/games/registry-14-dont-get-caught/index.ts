@@ -629,7 +629,10 @@ export default class DontGetCaughtGame extends BaseGame {
   }
 
   /** Not eliminated and, during a bracket wave, in one of the wave's heats. */
-  private _inPlay(p: { id: string; isEliminated: boolean }): boolean {
+  private _inPlay(p: { id: string; isEliminated: boolean; sittingOut?: boolean }): boolean {
+    // RES-02: a player back after a drop sits out until the next round
+    // instead of collecting survival points without playing.
+    if (p.sittingOut) return false;
     return !p.isEliminated && (!this.waveParticipants || this.waveParticipants.has(p.id));
   }
 
