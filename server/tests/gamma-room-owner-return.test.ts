@@ -12,6 +12,7 @@ import { createBareGammaRoom } from "./helpers/gammaRoomHarness";
 import { RoomState } from "../src/schema/RoomState";
 import { GameConfig } from "../src/schema/GameConfig";
 import { RECONNECT_GRACE_MS } from "../src/config";
+import { BracketRound, BracketState, Heat } from "../src/schema/BracketState";
 
 const loadGameMock = vi.hoisted(() => vi.fn());
 vi.mock("../src/games/gameLoader", async (importOriginal) => {
@@ -204,6 +205,34 @@ describe("a player coming back mid-game", () => {
     expect(room.state.players.get("p2b")!.score).toBe(22);
     expect(room.creditPoints("ghost", 3)).toBe(false);
     expect(room.creditPoints("p1", Number.NaN)).toBe(false);
+  });
+
+  it("gets back a bracket place not yet played, but not one being played", () => {
+    const { room, join, dropPastGrace, game } = createRoom();
+    join("p1", "Alex", KEY_A);
+    join("p2", "Blair", KEY_B);
+    join("p3", "Casey", KEY_C);
+    const heat = (id: string, ids: string[], status: Heat["status"]) => {
+      const h = new Heat();
+      h.id = id;
+      h.status = status;
+      for (const pid of ids) h.playerIds.push(pid);
+      return h;
+    };
+    const bracket = new BracketState();
+    const wave1 = new BracketRound();
+    wave1.heats.push(heat("now", ["p2", "p3"], "in_progress"));
+    const wave2 = new BracketRound();
+    wave2.heats.push(heat("final", ["p1", "p2"], "pending"));
+    bracket.rounds.push(wave1, wave2);
+    room.state.bracket = bracket;
+    room.state.phase = "in_round";
+    room.game = game;
+
+    dropPastGrace("p2");
+    join("p2b", "Blair", KEY_B);
+    expect([...wave1.heats[0]!.playerIds]).toEqual(["p2", "p3"]);
+    expect([...wave2.heats[0]!.playerIds]).toEqual(["p1", "p2b"]);
   });
 
   it("forgets the old ids back in the lobby", () => {

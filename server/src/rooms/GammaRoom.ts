@@ -925,27 +925,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     this.state.players.set(newId, slot);
 
     if (this.state.hostSessionId === oldId) this.state.hostSessionId = newId;
-    for (const p of this.state.players.values()) {
-      if (p.currentMatchOpponentId === oldId) p.currentMatchOpponentId = newId;
-    }
-
-    // SRV-18: the replicated bracket tree also stores session ids.
-    const bracket = this.state.bracket;
-    if (bracket) {
-      if (bracket.championId === oldId) bracket.championId = newId;
-      for (const round of bracket.rounds) {
-        if (!round) continue;
-        for (const heat of round.heats) {
-          if (!heat) continue;
-          heat.playerIds.forEach((id, i) => {
-            if (id === oldId) heat.playerIds.setAt(i, newId);
-          });
-          heat.advancingIds.forEach((id, i) => {
-            if (id === oldId) heat.advancingIds.setAt(i, newId);
-          });
-        }
-      }
-    }
+    this._remapBracketIds(oldId, newId, { skipHeatsInProgress: false });
 
     const key = this._reclaimKeys.get(oldId);
     this._reclaimKeys.delete(oldId);
@@ -958,6 +938,37 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
 
     if (this.game) {
       this.game.onPlayerReconnected?.(oldId, newId, client);
+    }
+  }
+
+  /**
+   * Rewrite a player's session id in the 1v1 opponent links and the
+   * replicated bracket tree (SRV-18).
+   *
+   * For a player coming back from parking (`skipHeatsInProgress`), a heat
+   * being played right now keeps the old id: the game set that heat up
+   * without them and settles it as a forfeit, as before. Heats not yet played
+   * take the new id, so the player plays them (RES-02).
+   */
+  private _remapBracketIds(oldId: string, newId: string, opts: { skipHeatsInProgress: boolean }): void {
+    for (const p of this.state.players.values()) {
+      if (p.currentMatchOpponentId === oldId) p.currentMatchOpponentId = newId;
+    }
+    const bracket = this.state.bracket;
+    if (!bracket) return;
+    if (bracket.championId === oldId) bracket.championId = newId;
+    for (const round of bracket.rounds) {
+      if (!round) continue;
+      for (const heat of round.heats) {
+        if (!heat) continue;
+        if (opts.skipHeatsInProgress && heat.status === "in_progress") continue;
+        heat.playerIds.forEach((id, i) => {
+          if (id === oldId) heat.playerIds.setAt(i, newId);
+        });
+        heat.advancingIds.forEach((id, i) => {
+          if (id === oldId) heat.advancingIds.setAt(i, newId);
+        });
+      }
     }
   }
 
@@ -1222,6 +1233,9 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     // keeps per-player work can take them back in (RES-02).
     if (this.game && parked.previousSessionId && parked.previousSessionId !== client.sessionId) {
       this._returnedIds.set(parked.previousSessionId, client.sessionId);
+      // A bracket place not yet played is theirs again (BaseGame lets them
+      // in when that heat's wave starts).
+      this._remapBracketIds(parked.previousSessionId, client.sessionId, { skipHeatsInProgress: true });
       try {
         this.game.onPlayerReturned?.(parked.previousSessionId, client.sessionId);
       } catch (err) {

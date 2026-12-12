@@ -476,6 +476,14 @@ export abstract class BaseGame {
       if (this.isCancelled()) return;
 
       const heats = [...round.heats].filter((h): h is Heat => !!h);
+      // RES-02: a player who dropped out and came back holds their bracket
+      // place again (GammaRoom rewrote it to their new id); let them play it.
+      for (const h of heats) {
+        for (const pid of h.playerIds) {
+          const p = pid ? this.room.state.players.get(pid) : undefined;
+          if (p?.sittingOut) p.sittingOut = false;
+        }
+      }
       if (heats.length === 0) {
         // Vacuous wave (e.g. lighter side already done) — advance and continue.
         advanceWave(bracket);
