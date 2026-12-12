@@ -51,6 +51,7 @@
     nativePlatform,
   } from "./lib/native";
   import { setZoomLock } from "./lib/deviceLockdown";
+  import { inputOutbox } from "./lib/inputOutbox";
   import { prefetchPlayerGame } from "./games/player/registry";
   import { prefetchViewerGame } from "./games/viewer/registry";
   import {
@@ -281,6 +282,13 @@
     cleanupRoomListeners?.();
     cleanupRoomListeners = cleanup;
     leavingVoluntarily = false;
+    // RES-08: number this player's game input, and resend what a dead
+    // connection swallowed before this (re)join.
+    const me = first.players?.get(r.sessionId);
+    if (me) {
+      inputOutbox.attach(r, `${first.roomCode}|${me.name.trim().toLowerCase()}`);
+      inputOutbox.resume(r);
+    }
     room = r;
     myId = r.sessionId;
     reconnectionToken = r.reconnectionToken ?? "";
@@ -307,6 +315,7 @@
     hostError = "";
     viewerJoinError = "";
     reconnectionToken = "";
+    inputOutbox.reset();
     music.cleanup();
     viewerTrackOverride = null;
   }

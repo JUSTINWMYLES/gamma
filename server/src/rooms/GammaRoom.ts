@@ -354,6 +354,17 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
   /** Per-session message rate tracking for flood protection. */
   private messageRateMap = new Map<string, { count: number; windowStart: number }>();
 
+  /**
+   * RES-08: the highest numbered `game_input` applied per player slot.
+   * Clients number their game input (`_seq`) and, after a reconnect, ask for
+   * this number (`input_resume` → `input_ack`) to resend only what never
+   * arrived; anything at or below it is a duplicate and is dropped. Created
+   * with the slot, moved with it on a reclaim, gone with it. A slot without
+   * an entry (moved in from another server, or back from parking) answers
+   * `null`: the client then resends nothing.
+   */
+  private _inputSeq = new Map<string, number>();
+
   /** Per-session last-accepted timestamp for `customize_player` throttling (S61). */
   private customizeLastAt = new Map<string, number>();
 
@@ -897,6 +908,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     player.disconnectedAt = 0;
     this.state.players.set(client.sessionId, player);
     if (reclaimKey) this._reclaimKeys.set(client.sessionId, reclaimKey);
+    this._inputSeq.set(client.sessionId, 0);
 
     // First player (the room creator) becomes host; also re-elects a host if
     // the room lost every player (SRV-03). The owner coming back to the lobby
@@ -930,6 +942,9 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     const key = this._reclaimKeys.get(oldId);
     this._reclaimKeys.delete(oldId);
     if (key) this._reclaimKeys.set(newId, key);
+    const lastSeq = this._inputSeq.get(oldId);
+    this._inputSeq.delete(oldId);
+    if (lastSeq !== undefined) this._inputSeq.set(newId, lastSeq);
     const timer = this._slotCleanupTimers.get(oldId);
     if (timer) {
       clearTimeout(timer);
@@ -1132,6 +1147,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     }
     this.state.players.delete(sessionId);
     this._reclaimKeys.delete(sessionId);
+    this._inputSeq.delete(sessionId);
     const timer = this._slotCleanupTimers.get(sessionId);
     if (timer) {
       clearTimeout(timer);
@@ -1523,12 +1539,35 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
         return;
       }
 
+      // RES-08: numbered input is applied once. A client resends what was
+      // lost in a dead connection after it reconnects; what did arrive the
+      // first time is dropped here. Un-numbered input (older clients) passes.
+      if ("_seq" in data) {
+        const seq = data._seq;
+        delete data._seq;
+        if (typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0) {
+          const last = this._inputSeq.get(client.sessionId) ?? 0;
+          if (seq <= last) return;
+          this._inputSeq.set(client.sessionId, seq);
+        }
+      }
+
       // RES-02: back after dropping out — this round was settled without
       // them; their input waits for the next round.
       if (sender.sittingOut) return;
 
       if (this._isRateLimited(client.sessionId)) return;
       if (this.game) this.game.handleInput(client, data);
+    });
+
+    /**
+     * RES-08: a phone that reconnected asks which of its numbered game input
+     * arrived, to resend the rest (see `_inputSeq`).
+     */
+    this._on("input_resume", (client) => {
+      if (!this._requirePlayer(client)) return;
+      const seq = this._inputSeq.get(client.sessionId);
+      client.send("input_ack", { seq: seq ?? null });
     });
 
     /** Host presses Play Again — advances queue or resets to lobby. */

@@ -109,3 +109,47 @@ describe("rainy day over a real socket", () => {
     await hostBack.leave(true);
   }, 40_000);
 });
+
+describe("RES-08: input lost in a dead connection, over a real socket", () => {
+  it("after a reconnect, the room says what it applied and drops a repeat", async () => {
+    const host = quiet(await client.create("gamma_room", { role: "player", name: "Avery", reclaimKey: KEY_A }));
+    const roomId = host.roomId;
+    const guest = quiet(await client.joinById(roomId, { role: "player", name: "Blake", reclaimKey: KEY_B }));
+    const room = await until(() => serverRoom(roomId)?.state.players.size === 2 && serverRoom(roomId), "both players in");
+    const applied: unknown[] = [];
+    (room as unknown as { game: unknown }).game = {
+      handleInput: (_c: unknown, data: unknown) => applied.push(data),
+      requestRoundStateSync: () => {},
+      teardown: () => {},
+    };
+    room.state.phase = "in_round";
+
+    host.send("game_input", { action: "first", _seq: 1 });
+    await until(() => applied.length === 1, "first input applied");
+
+    // The phone loses its connection (not a goodbye) and comes back.
+    const token = host.reconnectionToken;
+    await host.leave(false);
+    await until(() => room.state.players.get(host.sessionId)?.isConnected === false, "slot waiting");
+    const back = quiet(await client.reconnect(token));
+    expect(back.sessionId).toBe(host.sessionId);
+
+    let ack: unknown;
+    back.onMessage("input_ack", (payload) => (ack = payload));
+    back.send("input_resume", {});
+    await until(() => ack !== undefined, "input_ack");
+    expect(ack).toEqual({ seq: 1 });
+
+    // A resend of what did arrive is dropped; what didn't is applied once.
+    back.send("game_input", { action: "first", _seq: 1 });
+    back.send("game_input", { action: "second", _seq: 2 });
+    back.send("game_input", { action: "second", _seq: 2 });
+    await until(() => applied.length >= 2, "second input applied");
+    await wait(200);
+    expect(applied).toEqual([{ action: "first" }, { action: "second" }]);
+
+    room.state.phase = "lobby";
+    (room as unknown as { game: unknown }).game = null;
+    await Promise.all([back.leave(true), guest.leave(true)]);
+  }, 20_000);
+});

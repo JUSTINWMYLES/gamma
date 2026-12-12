@@ -34,6 +34,7 @@ export function initGammaRoomFields<T extends object>(room: T): T {
     _parkedPlayers: () => new Map(),
     _returnedIds: () => new Map(),
     _ownerKey: () => null,
+    _inputSeq: () => new Map(),
     _emptyRoomHold: () => null,
     _handoffRestoreHold: () => false,
   };

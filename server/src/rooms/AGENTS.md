@@ -48,7 +48,8 @@ per-client control-message rate limit.
 | `start_game` | host | min/max players enforced |
 | `play_again` | host | advance playlist or reset to lobby |
 | `end_game_to_lobby` | host | abort the running game |
-| `game_input` | player | forwarded to `game.handleInput`; `request_round_state` → `game.requestRoundStateSync` (rate limited) |
+| `game_input` | player | forwarded to `game.handleInput`; `request_round_state` → `game.requestRoundStateSync` (rate limited). A numbered input (`_seq`, RES-08) is applied once per slot and the number is stripped before the game sees it |
+| `input_resume` | player | RES-08: answers `input_ack { seq }`, the highest `_seq` applied for this slot (`null` for a slot moved in or back from parking), so a reconnected phone resends only what was lost |
 
 Displays (TVs) never send messages. When a display joins mid-round the room
 pushes `game.requestRoundStateSync(tv)` at +1.5 s and +4 s.
@@ -83,6 +84,13 @@ pushes `game.requestRoundStateSync(tv)` at +1.5 s and +4 s.
    newcomer); `game_input` from a sitting-out player is ignored except
    `request_round_state`. Another device asking for a parked name mid-game
    gets 4002 explaining it is kept. Slots without a device key are not parked.
+   The running game hears `onPlayerReturned?.(previousId, newId)`;
+   `resolvePlayerId` / `creditPoints` (BaseGame `awardPoints`) follow the old
+   id, and bracket heats not yet played take the new id. Parked players on the
+   results screen travel with a room move (`_snapshot().parked`).
+   The room's owner (first host, by device key, `_ownerKey`) gets the host role
+   back when they return: at once in `lobby` / `game_over`, otherwise when the
+   game ends (`_returnHostToOwner`).
 4. Everyone gone mid-game (RES-03): `_maybeHoldEmptyRoom` turns `autoDispose`
    off for `ROOM_EMPTY_KEEPALIVE_SECONDS` (300); any join releases it.
 5. Heartbeat (RES-04): `"hb"` is broadcast every 4 s; clients treat ~12 s of
