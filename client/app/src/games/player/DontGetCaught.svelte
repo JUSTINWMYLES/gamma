@@ -21,6 +21,7 @@
   import { countdownElapsedMs } from "../../lib/countdown";
   import { errorHaptic, impactHaptic, successHaptic, vibrate, warningHaptic } from "../../lib/haptics";
   import { markMotionPermissionGranted } from "../../lib/permissions";
+  import { watchMediaResume, type MediaResumeWatcher } from "../../lib/mediaResume";
   import { requestRoundState } from "../roundStateSync";
   import {
     BEAM_RGB,
@@ -316,6 +317,24 @@
     saveControlMode("joystick");
     stopTilt();
   }
+  /**
+   * Background / lock (lib/mediaResume.ts): stand still while away (the
+   * last tilt or a stick the OS never released would keep you walking); on
+   * the way back, listen afresh and take the way the phone is held as level.
+   */
+  let media: MediaResumeWatcher | null = null;
+  function onPageHide() {
+    if (stickActive) releaseStick();
+    if (tiltOn) {
+      tiltX = 0;
+      tiltY = 0;
+      sendStop();
+    }
+  }
+  function onPageResume() {
+    if (tiltOn) startTilt();
+  }
+
   // P13: an out (or benched) player's phone stops listening.
   $: if (!canMove && tiltOn) stopTilt();
 
@@ -466,6 +485,7 @@
   let nowPerf = 0;
 
   onMount(() => {
+    media = watchMediaResume({ onHide: onPageHide, onResume: (r) => { if (r.resumed) onPageResume(); } });
     const offs = [
       room.onMessage("dgc_coins", onCoins),
       room.onMessage("dgc_round_over", onRoundOver),
@@ -513,6 +533,8 @@
   });
 
   onDestroy(() => {
+    media?.stop();
+    media = null;
     cancelAnimationFrame(raf);
     if (sendLoop) clearInterval(sendLoop);
     if (clock) clearInterval(clock);

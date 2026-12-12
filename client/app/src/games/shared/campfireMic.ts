@@ -12,11 +12,16 @@
  * Browsers start an AudioContext suspended until a user gesture: call
  * `unlock()` from a tap (the Strike taps do it for free) before the blow.
  * One instance per round; `close()` releases everything.
+ *
+ * After a background the phone can end the track (`ended`) or leave the
+ * context suspended / interrupted: the game watches `mediaStream` and
+ * `audioContext` (lib/mediaResume.ts) and opens a fresh meter when the track
+ * died. "needs-gesture" means the browser wants a tap before the mic opens.
  */
-import { getCachedMicStream } from "../../lib/permissions";
+import { ensureMicStream, resumeAudioContext, streamHasLiveAudio } from "../../lib/mediaResume";
 import { rmsDb } from "./campfire";
 
-export type MicOpenResult = "ok" | "denied" | "unsupported" | "insecure" | "error";
+export type MicOpenResult = "ok" | "denied" | "unsupported" | "insecure" | "error" | "needs-gesture";
 export type MicState = "closed" | "idle" | "suspended" | "running";
 
 const RAW_AUDIO: MediaTrackConstraints = {
@@ -39,11 +44,6 @@ function createAudioContext(): AudioContext | null {
   }
 }
 
-function isPermissionError(e: unknown): boolean {
-  const name = (e as { name?: unknown } | null)?.name;
-  return name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError";
-}
-
 export class CampfireMic {
   private ctx: AudioContext | null = null;
   private stream: MediaStream | null = null;
@@ -56,11 +56,26 @@ export class CampfireMic {
   private byteBuf: Uint8Array<ArrayBuffer> | null = null;
   private closed = false;
 
-  /** Create or resume the AudioContext. Synchronous — call it from a tap. */
+  /** Create or resume the AudioContext (suspended or interrupted). Call it from a tap. */
   unlock(): void {
     if (this.closed) return;
     if (!this.ctx) this.ctx = createAudioContext();
-    if (this.ctx?.state === "suspended") void this.ctx.resume().catch(() => {});
+    void resumeAudioContext(this.ctx);
+  }
+
+  /** The mic stream feeding the meter (null until open). */
+  get mediaStream(): MediaStream | null {
+    return this.stream;
+  }
+
+  /** The meter's AudioContext (null until unlock / open). */
+  get audioContext(): AudioContext | null {
+    return this.ctx;
+  }
+
+  /** The meter was open but its track has ended (the phone took the mic back). */
+  get ended(): boolean {
+    return !!this.stream && !streamHasLiveAudio(this.stream);
   }
 
   get state(): MicState {
@@ -69,32 +84,22 @@ export class CampfireMic {
     return this.ctx.state === "running" ? "running" : "suspended";
   }
 
-  /** Open the mic (or reuse a cached stream) and build the meter graph. */
-  async open(): Promise<MicOpenResult> {
+  /**
+   * Open the mic (or reuse a cached stream) and build the meter graph.
+   * `fromGesture`: the player tapped to turn the mic on (may prompt again).
+   */
+  async open(opts: { fromGesture?: boolean } = {}): Promise<MicOpenResult> {
     if (this.closed) return "error";
     if (this.analyser) return "ok";
     if (typeof window === "undefined" || !window.isSecureContext) return "insecure";
-    if (!navigator.mediaDevices?.getUserMedia) return "unsupported";
 
-    let stream = getCachedMicStream();
-    let owns = false;
-    if (stream) {
+    const got = await ensureMicStream({ constraints: RAW_AUDIO, fromGesture: opts.fromGesture });
+    if (got.status !== "ok" || !got.stream) return got.status === "ok" ? "error" : got.status;
+    const stream = got.stream;
+    const owns = got.source === "new";
+    if (!owns) {
       for (const track of stream.getAudioTracks()) {
         void track.applyConstraints(RAW_AUDIO).catch(() => {});
-      }
-    } else {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: RAW_AUDIO });
-        owns = true;
-      } catch (e) {
-        if (isPermissionError(e)) return "denied";
-        // Some browsers reject the constraint set itself — try plain audio.
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          owns = true;
-        } catch (e2) {
-          return isPermissionError(e2) ? "denied" : "error";
-        }
       }
     }
 
@@ -131,7 +136,7 @@ export class CampfireMic {
       this.analyser = null;
       return "error";
     }
-    if (ctx.state === "suspended") void ctx.resume().catch(() => {});
+    void resumeAudioContext(ctx);
     return "ok";
   }
 

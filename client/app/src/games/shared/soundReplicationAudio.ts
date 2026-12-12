@@ -25,6 +25,8 @@ import {
   spectrumBrightness,
 } from "./soundReplicationEnvelope";
 
+import { resumeAudioContext } from "../../lib/mediaResume";
+
 export * from "./soundReplicationEnvelope";
 
 // ── Audio context ─────────────────────────────────────────────────────────────
@@ -47,10 +49,9 @@ export function getAudioContext(): AudioContext | null {
   return ctx;
 }
 
-/** Resume the context (call from a tap). Never throws. */
+/** Resume the context (suspended, or interrupted by a call). Call from a tap. Never throws. */
 export function unlockAudio(): void {
-  const c = getAudioContext();
-  if (c && c.state === "suspended") void c.resume().catch(() => {});
+  void resumeAudioContext(getAudioContext());
 }
 
 /** Resume the audio context on the first touch / key press anywhere. */

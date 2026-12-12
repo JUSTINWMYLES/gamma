@@ -22,6 +22,7 @@
   import { requestRoundState } from "../roundStateSync";
   import { impactHaptic, successHaptic, tapHaptic, vibrate } from "../../lib/haptics";
   import { isMotionPermissionGrantedThisSession, markMotionPermissionGranted } from "../../lib/permissions";
+  import { watchMediaResume, type MediaResumeWatcher } from "../../lib/mediaResume";
   import {
     FLAP_SEND_MS,
     FlapDetector,
@@ -238,6 +239,22 @@
     }
   }
 
+  /**
+   * Back from the background (lib/mediaResume.ts): listen afresh and give the
+   * sensor a new probe, so the time away doesn't read as a dead sensor.
+   */
+  let media: MediaResumeWatcher | null = null;
+  function onPageResume(): void {
+    window.removeEventListener("devicemotion", onMotion);
+    window.addEventListener("devicemotion", onMotion);
+    if (motionListening && !tapChoice && probeStartedAt > 0) {
+      motionDead = false;
+      reviveFrom = 0;
+      probeStartedAt = performance.now();
+      detector.reset();
+    }
+  }
+
   function useTap(): void {
     tapChoice = true;
     sessionTapChoice = true;
@@ -315,6 +332,7 @@
   onMount(() => {
     myId = room.sessionId;
     refreshMotionListening();
+    media = watchMediaResume({ onResume: (r) => { if (r.resumed) onPageResume(); } });
     unsubs.push(
       room.onMessage("bird_teams", (msg: BirdTeamsMsg) => {
         teams = msg.teams ?? [];
@@ -356,6 +374,8 @@
   onDestroy(() => {
     if (sendTimer) clearInterval(sendTimer);
     if (wordTimer) clearTimeout(wordTimer);
+    media?.stop();
+    media = null;
     window.removeEventListener("devicemotion", onMotion);
     for (const unsub of unsubs) unsub();
     unsubs = [];

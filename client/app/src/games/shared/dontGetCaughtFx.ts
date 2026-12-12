@@ -12,6 +12,8 @@
  * unavailable or still suspended.
  */
 
+import { resumeAudioContext } from "../../lib/mediaResume";
+
 let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
 
@@ -34,7 +36,8 @@ function audio(): { c: AudioContext; out: GainNode } | null {
       return null;
     }
   }
-  if (ctx.state === "suspended") void ctx.resume().catch(() => {});
+  // Suspended, or interrupted by a call: resume now, or on the next tap.
+  void resumeAudioContext(ctx);
   if (!master || ctx.state !== "running") return null;
   return { c: ctx, out: master };
 }

@@ -18,6 +18,7 @@
  */
 
 import type { Tier } from "./tierRanking";
+import { resumeAudioContext } from "../../lib/mediaResume";
 
 export const TIER_SOUND_STORAGE_KEY = "gamma.tierRanking.sound";
 
@@ -75,7 +76,8 @@ function audio(): AudioContext | null {
       return null;
     }
   }
-  if (ctx.state === "suspended") void ctx.resume().catch(() => {});
+  // Suspended, or interrupted by a call: resume now, or on the next tap.
+  void resumeAudioContext(ctx);
   return ctx;
 }
 

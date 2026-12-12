@@ -3,6 +3,7 @@
   import type { Room } from "colyseus.js";
   import type { PlayerState, RoomState } from "../../../../shared/types";
   import { markMotionPermissionGranted } from "../../lib/permissions";
+  import { watchMediaResume, type MediaResumeWatcher } from "../../lib/mediaResume";
   import { errorHaptic, impactHaptic, selectionHaptic, successHaptic, vibrate, warningHaptic } from "../../lib/haptics";
   import { requestRoundState } from "../roundStateSync";
   import RevolverModel from "../../components/RevolverModel.svelte";
@@ -456,6 +457,18 @@
     return pendingOrientation ?? latestOrientation;
   }
 
+  /**
+   * Back from the background (lib/mediaResume.ts): listen afresh and re-arm
+   * the sensor watchdog, so a sensor that stays quiet offers the motion
+   * button instead of judging the duel on a stale reading.
+   */
+  let media: MediaResumeWatcher | null = null;
+  function onPageResume() {
+    if (!motionListenerAttached || !isInMatch) return;
+    detachMotionListener();
+    attachMotionListener();
+  }
+
   /** iPhone: ask for motion access from this tap, then listen again. */
   async function enableMotion() {
     primeDrawAudio();
@@ -876,6 +889,7 @@
   }
 
   onMount(() => {
+    media = watchMediaResume({ onResume: (r) => { if (r.resumed) onPageResume(); } });
     drawAudio = new Audio("/whip_crack.wav");
     drawAudio.preload = "auto";
 
@@ -917,6 +931,8 @@
   });
 
   onDestroy(() => {
+    media?.stop();
+    media = null;
     clearTimers();
     detachMotionListener();
     stopAudio();

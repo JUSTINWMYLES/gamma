@@ -59,6 +59,35 @@ export function releaseMicStream(): void {
   }
 }
 
+// ── Microphone denial (this session) ────────────────────────────────────────
+
+// A player who answered "Block" to the mic prompt in a game must not be asked
+// again automatically (lib/mediaResume.ts re-acquires a mic stream that the
+// phone ended in the background). Kept for the tab session, like the motion
+// grant below; a later successful getUserMedia clears it.
+const MIC_DENIED_KEY = "gamma-mic-denied";
+
+let _micDeniedThisSession = (() => {
+  try { return sessionStorage.getItem(MIC_DENIED_KEY) === "1"; } catch { return false; }
+})();
+
+/** Remember that the player refused the microphone in this session. */
+export function markMicPermissionDenied(): void {
+  _micDeniedThisSession = true;
+  try { sessionStorage.setItem(MIC_DENIED_KEY, "1"); } catch { /* storage blocked — in-memory only */ }
+}
+
+/** The microphone works again (a getUserMedia succeeded): forget the refusal. */
+export function clearMicPermissionDenied(): void {
+  _micDeniedThisSession = false;
+  try { sessionStorage.removeItem(MIC_DENIED_KEY); } catch { /* storage blocked */ }
+}
+
+/** Whether the player refused the microphone in this session. */
+export function isMicPermissionDenied(): boolean {
+  return _micDeniedThisSession;
+}
+
 // ── Motion permission session tracking ──────────────────────────────────────
 
 // C3: the motion-granted flag was in-memory only, so a page reload or

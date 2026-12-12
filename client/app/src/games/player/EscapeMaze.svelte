@@ -30,6 +30,7 @@
   import type { Room } from "colyseus.js";
   import type { PlayerState, RoomState } from "../../../../shared/types";
   import { isMotionPermissionGrantedThisSession, markMotionPermissionGranted } from "../../lib/permissions";
+  import { watchMediaResume, type MediaResumeWatcher } from "../../lib/mediaResume";
   import { errorHaptic, impactHaptic, successHaptic } from "../../lib/haptics";
   import { requestRoundState } from "../roundStateSync";
   import Icon from "../../components/Icon.svelte";
@@ -209,6 +210,7 @@
   }
 
   onMount(() => {
+    media = watchMediaResume({ onHide: onPageHide, onResume: (r) => { if (r.resumed) onPageResume(); } });
     listen("maze_mode", (msg) => {
       gameMode = msg?.mode === "team" ? "team" : "individual";
       if (gameMode !== "team") motionBlockedMsg = "";
@@ -351,6 +353,8 @@
   });
 
   onDestroy(() => {
+    media?.stop();
+    media = null;
     stopShakeDetection();
     stopAllRepeats();
     stopTilt();
@@ -651,6 +655,23 @@
     tiltY = 0;
     tiltDir = null;
     tiltBlocked = null;
+  }
+
+  /**
+   * Background / lock (lib/mediaResume.ts): stop rolling while away; on the
+   * way back, listen afresh, take the way the phone is held now as level,
+   * and restart the "no motion?" probes.
+   */
+  let media: MediaResumeWatcher | null = null;
+  function onPageHide() {
+    if (!tiltOn) return;
+    tiltX = 0;
+    tiltY = 0;
+    tiltDir = null;
+  }
+  function onPageResume() {
+    if (tiltOn) startTilt();
+    if (shakeListening) startShakeDetection();
   }
 
   type PermissionApi = { requestPermission?: () => Promise<string> };

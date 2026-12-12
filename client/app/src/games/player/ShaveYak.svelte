@@ -45,6 +45,7 @@
   import Icon from "../../components/Icon.svelte";
   import { errorHaptic, impactHaptic, successHaptic } from "../../lib/haptics";
   import { markMotionPermissionGranted } from "../../lib/permissions";
+  import { watchMediaResume, type MediaResumeWatcher } from "../../lib/mediaResume";
 
   export let room: Room;
   export let state: RoomState;
@@ -1002,6 +1003,20 @@
     }
   }
 
+  /**
+   * Background / lock (lib/mediaResume.ts): a held Steady button whose
+   * release the OS swallowed would keep jolting, so stop it; on the way back
+   * listen for motion afresh.
+   */
+  let media: MediaResumeWatcher | null = null;
+  function onPageHide() {
+    stopHold();
+  }
+  function onPageResume() {
+    window.removeEventListener("devicemotion", onDeviceMotion);
+    window.addEventListener("devicemotion", onDeviceMotion);
+  }
+
   /** No motion: holding the button jolts every STEADY_HOLD_REPEAT_MS. */
   function startHold() {
     stopHold();
@@ -1420,6 +1435,7 @@
     // Shake to steady: listen whenever the game is on screen. Phones without
     // motion (or with it blocked) never fire, and get the Steady button.
     window.addEventListener("devicemotion", onDeviceMotion);
+    media = watchMediaResume({ onHide: onPageHide, onResume: (r) => { if (r.resumed) onPageResume(); } });
 
     // Setup Three.js
     const w = containerEl.clientWidth;
@@ -1519,6 +1535,8 @@
   onDestroy(() => {
     cancelAnimationFrame(animFrameId);
     clearInterval(timerInterval);
+    media?.stop();
+    media = null;
     window.removeEventListener("devicemotion", onDeviceMotion);
     stopHold();
     if (steadyPopTimer) clearTimeout(steadyPopTimer);

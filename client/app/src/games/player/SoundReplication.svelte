@@ -23,6 +23,11 @@
    *   refresh), round_skipped
    * Sends (game_input): submit_recording {envelope, brightness, durationSecs,
    *   audioBase64?, mimeType?}, retry_recording, recording_stopped, level {v}
+   *
+   * After a background or a call (lib/mediaResume.ts): a mic track the phone
+   * ended is dropped and re-acquired for the next take (straight away when
+   * it's our turn next), asking for a tap when the phone wants one; the
+   * shared AudioContext is resumed.
    */
   import { onMount, onDestroy } from "svelte";
   import { tweened } from "svelte/motion";
@@ -31,7 +36,15 @@
   import type { PlayerState, RoomState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
   import { requestRoundState } from "../roundStateSync";
-  import { getCachedMicStream, cacheMicStream, releaseMicStream } from "../../lib/permissions";
+  import { releaseMicStream } from "../../lib/permissions";
+  import {
+    ensureMicStream,
+    resumeAudioContext,
+    watchMediaResume,
+    type MediaResumeReport,
+    type MediaResumeWatcher,
+    type MicStreamStatus,
+  } from "../../lib/mediaResume";
   import { createMediaRecorder, pickRecorderMimeType } from "../../lib/recorder";
   import { errorHaptic, impactHaptic, selectionHaptic, successHaptic, warningHaptic } from "../../lib/haptics";
   import Icon from "../../components/Icon.svelte";
@@ -45,6 +58,7 @@
     closeAudioContext,
     decodeEnvelope,
     displayCurve,
+    getAudioContext,
     installAudioUnlock,
     isPlayableTargetFile,
     levelStep,
@@ -285,20 +299,27 @@
   /** Retry sent; waiting for the fresh `sound_record_start`. */
   let retryPending = false;
 
-  async function requestMic(): Promise<boolean> {
-    if (!micGranted) return false;
-    if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) return false;
-    try {
-      // Prefer the cached stream from the lobby consent flow to avoid a
-      // second permission prompt mid-game.
-      const cached = getCachedMicStream();
-      mediaStream = cached ?? await navigator.mediaDevices.getUserMedia({ audio: true });
-      // C23: cache a fresh stream so later turns reuse it.
-      if (!cached && mediaStream) cacheMicStream(mediaStream);
-      return true;
-    } catch {
-      return false;
+  /** The phone took the mic back (background, a call) and wants a tap to reopen it. */
+  let micNeedsTap = false;
+  let media: MediaResumeWatcher | null = null;
+
+  /**
+   * A live mic stream in `mediaStream`: ours if still live, the shared cached
+   * one (no second prompt mid-game), or a new one, cached so later turns
+   * reuse it (C23). `fromGesture`: the player tapped for it.
+   */
+  async function requestMic(fromGesture = false): Promise<MicStreamStatus> {
+    if (!micGranted && !fromGesture) return "denied";
+    const got = await ensureMicStream({ current: mediaStream, cache: true, fromGesture });
+    if (got.status === "ok" && got.stream) {
+      if (mediaStream && mediaStream !== got.stream) media?.unwatchStream(mediaStream);
+      mediaStream = got.stream;
+      media?.watchStream(mediaStream);
+      micNeedsTap = false;
+    } else if (got.status === "needs-gesture") {
+      micNeedsTap = true;
     }
+    return got.status;
   }
 
   function resetTake() {
@@ -324,20 +345,19 @@
     meter = 0;
     meterTrace = Array(28).fill(0);
 
-    // A refreshed phone keeps no stream: re-check the cached one each turn.
-    mediaStream = getCachedMicStream() ?? mediaStream;
-    if (!mediaStream || !mediaStream.getAudioTracks().some((t) => t.readyState === "live")) {
-      mediaStream = null;
-      const ok = await requestMic();
-      if (session !== recordSession) return;
-      if (!ok || !mediaStream) {
-        micError = "Couldn't open the microphone.";
-        subPhase = "mic_error";
-        errorHaptic();
-        return;
-      }
+    // A refreshed phone keeps no stream, and a background can end the one we
+    // had: check it each take (reused when still live, no prompt).
+    const status = await requestMic();
+    if (session !== recordSession) return;
+    if (status !== "ok" || !mediaStream) {
+      micError = status === "needs-gesture" ? "" : "Couldn't open the microphone.";
+      subPhase = "mic_error";
+      if (status === "needs-gesture") warningHaptic();
+      else errorHaptic();
+      return;
     }
     const stream: MediaStream = mediaStream;
+    media?.watchContext(getAudioContext());
 
     capture = await startEnvelopeCapture(stream);
     if (session !== recordSession) {
@@ -475,21 +495,49 @@
   async function retryMic() {
     unlockAudio();
     micError = "";
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      cacheMicStream(stream);
-      mediaStream = stream;
-    } catch {
+    if ((await requestMic(true)) !== "ok") {
       micError = "Still no microphone. Check the browser's mic permission for this site.";
       errorHaptic();
       return;
     }
+    continueTurnWithMic();
+  }
+
+  /** The mic is back mid-turn: record in what's left of the window. */
+  function continueTurnWithMic() {
+    if (subPhase !== "mic_error") return;
     if (recordingEndTime - Date.now() < 1_000) {
       micError = "Not enough time left in this turn.";
       return;
     }
     subPhase = "recording";
     void startRecording();
+  }
+
+  /** "Tap to turn the mic back on" before our take starts. */
+  async function wakeMic() {
+    unlockAudio();
+    if ((await requestMic(true)) !== "ok") errorHaptic();
+  }
+
+  /** Back from the background / an interruption (lib/mediaResume.ts). */
+  function onMediaResume(r: MediaResumeReport) {
+    if (mediaStream && r.endedStreams.includes(mediaStream)) {
+      // The phone ended the track: drop it; the next take opens a new one.
+      media?.unwatchStream(mediaStream);
+      mediaStream = null;
+      if (isRecording) stopRecording(); // keep what was caught; Retry is on the review screen
+    }
+    if (r.resumed && micGranted && !mediaStream) {
+      if (subPhase === "preparing" || subPhase === "countdown") {
+        void requestMic(); // our take is next: be ready for GO, or ask for the tap now
+      } else if (subPhase === "mic_error" && micNeedsTap) {
+        void requestMic().then((status) => {
+          if (status === "ok") continueTurnWithMic();
+        });
+      }
+    }
+    if (r.resumed || r.stalledContexts.length > 0) void resumeAudioContext(getAudioContext());
   }
 
   function playMyTake() {
@@ -919,6 +967,7 @@
 
   onMount(() => {
     removeUnlock = installAudioUnlock();
+    media = watchMediaResume({ onResume: onMediaResume });
     unsubs = [
       room.onMessage("sound_target_play", onTargetPlay),
       room.onMessage("sound_turn_start", onTurnStart),
@@ -955,6 +1004,8 @@
     stopEverythingRecording();
     if (takeUrl) URL.revokeObjectURL(takeUrl);
     removeUnlock();
+    media?.stop();
+    media = null;
     // C9: deregister every room.onMessage handler.
     for (const unsub of unsubs) unsub();
     unsubs = [];
@@ -1118,6 +1169,11 @@
         disabled={targetPlaying || !target}
         data-testid="sr-hear-again"
       ><Icon name="speaker" mono /> {targetPlaying ? "Playing..." : "Hear it again"}</button>
+      {#if micNeedsTap}
+        <button type="button" class="btn btn-warning btn-block" on:click={wakeMic} data-testid="sr-mic-rearm">
+          <Icon name="mic" mono /> Tap to turn the mic back on
+        </button>
+      {/if}
     </div>
 
   {:else if subPhase === "countdown"}
@@ -1127,6 +1183,11 @@
         <p class="sr-count text-app-primary" aria-live="assertive">{countdownNumber}</p>
       {/key}
       <p class="text-app-muted">Make the sound on GO</p>
+      {#if micNeedsTap}
+        <button type="button" class="btn btn-warning btn-block" on:click={wakeMic} data-testid="sr-mic-rearm">
+          <Icon name="mic" mono /> Tap to turn the mic back on
+        </button>
+      {/if}
     </div>
 
   {:else if subPhase === "recording"}
@@ -1168,11 +1229,19 @@
   {:else if subPhase === "mic_error"}
     <div class="w-full max-w-sm text-center space-y-4" data-testid="sr-mic-error">
       <IconTile name="mic" size="4rem" />
-      <h2 class="text-xl font-black text-red-400">Couldn't open the microphone</h2>
-      <p class="text-app-muted text-sm">{micError || "Allow the microphone for this site, then try again."}</p>
-      <button type="button" class="btn btn-primary btn-lg btn-block" on:click={retryMic} data-testid="sr-mic-retry">
-        <Icon name="refresh" mono /> Try the mic again
-      </button>
+      {#if micNeedsTap && !micError}
+        <h2 class="text-xl font-black text-app-primary">Your mic went to sleep</h2>
+        <p class="text-app-muted text-sm">The phone turned it off while you were away.</p>
+        <button type="button" class="btn btn-primary btn-lg btn-block" on:click={retryMic} data-testid="sr-mic-retry">
+          <Icon name="mic" mono /> Tap to turn the mic back on
+        </button>
+      {:else}
+        <h2 class="text-xl font-black text-red-400">Couldn't open the microphone</h2>
+        <p class="text-app-muted text-sm">{micError || "Allow the microphone for this site, then try again."}</p>
+        <button type="button" class="btn btn-primary btn-lg btn-block" on:click={retryMic} data-testid="sr-mic-retry">
+          <Icon name="refresh" mono /> Try the mic again
+        </button>
+      {/if}
       <p class="text-xs text-app-faint">{Math.ceil(turnTimeLeft)}s left in your turn</p>
     </div>
 

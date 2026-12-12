@@ -13,6 +13,11 @@
    * douse (tap). Blow and shake fall back to slower tapping when the sensor
    * is off, blocked or dead, and either sensor can be turned on mid-game.
    * The server is authoritative; local inputs move the bar and fire at once.
+   *
+   * After a background or a call (lib/mediaResume.ts): an ended mic track is
+   * dropped and a fresh meter opens when this stage uses the mic (a tap if the
+   * phone wants one), a stopped AudioContext resumes, and the time away
+   * doesn't count as "no blow / no shake".
    */
   import { onDestroy, onMount } from "svelte";
   import type { Room } from "colyseus.js";
@@ -25,6 +30,7 @@
   import { requestRoundState } from "../roundStateSync";
   import { impactHaptic, successHaptic, tapHaptic, vibrate, warningHaptic } from "../../lib/haptics";
   import { isMotionPermissionGrantedThisSession, markMotionPermissionGranted } from "../../lib/permissions";
+  import { resumeAudioContext, watchMediaResume, type MediaResumeReport, type MediaResumeWatcher } from "../../lib/mediaResume";
   import {
     BlowDetector,
     FIRE_STAGES,
@@ -57,7 +63,8 @@
   export let state: RoomState | undefined = undefined;
 
   type GamePhase = "waiting" | "active" | "finished" | "round_end" | "spectating";
-  type MicStatus = "idle" | "opening" | "ready" | "blocked" | "unavailable";
+  /** needs_tap: the phone took the mic back (background, a call) and wants a tap to reopen it. */
+  type MicStatus = "idle" | "opening" | "ready" | "needs_tap" | "blocked" | "unavailable";
 
   /** No usable blow / shake for this long → offer the tap fallback. */
   const NO_INPUT_MS = 5000;
@@ -243,22 +250,30 @@
   $: micAllowed = me?.micPermission === "granted" || localMicGranted;
   $: micOff = !micAllowed || micStatus === "blocked" || micStatus === "unavailable" || micDead;
 
-  /** Opens the breath meter; resolves true once it is listening. */
-  async function openMic(): Promise<boolean> {
+  /** Opens the breath meter; resolves true once it is listening. `fromGesture`: the player tapped for it. */
+  async function openMic(fromGesture = false): Promise<boolean> {
     if (micStatus === "ready") return true;
     if (micStatus === "opening") return false;
     if (!mic) mic = new CampfireMic();
     const m = mic;
     micStatus = "opening";
-    const result = await m.open();
+    const result = await m.open({ fromGesture });
     if (mic !== m) return false; // closed or replaced while opening
     if (result === "ok") {
       micStatus = "ready";
       micDead = false;
       micNote = "";
       reportSensor("mic", true);
+      media?.watchStream(m.mediaStream);
+      media?.watchContext(m.audioContext);
       if (!micLoop) micLoop = setInterval(micFrame, 50);
       return true;
+    }
+    if (result === "needs-gesture") {
+      // Not refused: the phone wants a tap first ("Tap to turn the mic back on").
+      micStatus = "needs_tap";
+      micNote = "";
+      return false;
     }
     micStatus = result === "denied" ? "blocked" : "unavailable";
     micNote =
@@ -274,9 +289,11 @@
 
   function closeMic(): void {
     if (micLoop) { clearInterval(micLoop); micLoop = null; }
+    media?.unwatchStream(mic?.mediaStream);
+    media?.unwatchContext(mic?.audioContext);
     mic?.close();
     mic = null;
-    if (micStatus === "opening" || micStatus === "ready") micStatus = "idle";
+    if (micStatus === "opening" || micStatus === "ready" || micStatus === "needs_tap") micStatus = "idle";
     blowingNow = false;
     meterLevel = 0;
     needsUnlock = false;
@@ -334,21 +351,57 @@
     if (micAllowed) void openMic();
   }
 
-  /** "Turn on mic" — from a tap, so the AudioContext may start too. */
-  async function enableMic(): Promise<void> {
+  /** A fresh breath meter (new stream and context). `fromGesture`: the player tapped for it. */
+  async function reopenMic(fromGesture: boolean): Promise<void> {
     closeMic(); // a retry starts from a fresh stream and context
     mic = new CampfireMic();
-    mic.unlock();
+    if (fromGesture) mic.unlock();
     micStatus = "idle";
     micDead = false;
-    if (await openMic()) {
-      localMicGranted = true;
-      sessionMicGranted = true;
+    if (await openMic(fromGesture)) {
+      if (fromGesture) {
+        localMicGranted = true;
+        sessionMicGranted = true;
+      }
       blowFallback = false;
       blowStageStart = Date.now();
       lastBlowAt = 0;
       blowCalStarted = false;
     }
+  }
+
+  /** "Turn on mic" / "Tap to turn the mic back on" — from a tap, so the AudioContext may start too. */
+  function enableMic(): Promise<void> {
+    return reopenMic(true);
+  }
+
+  // ── Back from the background / an interruption ────────────────────────────
+  let media: MediaResumeWatcher | null = null;
+
+  function onMediaResume(r: MediaResumeReport): void {
+    const needsMic = micAllowed && (setupStage === "strike" || setupStage === "blow");
+    const m = mic;
+    if (m && (m.ended || (!!m.mediaStream && r.endedStreams.includes(m.mediaStream)))) {
+      // The phone ended the track while we were away: drop it, and open a
+      // fresh one now if this stage listens (otherwise the next Strike does).
+      closeMic();
+      if (needsMic) void reopenMic(false);
+    } else if (micStatus === "needs_tap" && r.resumed && needsMic) {
+      void reopenMic(false); // it was asked for while hidden: try again now
+    } else if (m?.audioContext && r.stalledContexts.includes(m.audioContext)) {
+      // Without a tap it stays stopped; the "light your breath meter" button shows.
+      void resumeAudioContext(m.audioContext);
+    }
+    if (!r.resumed) return;
+    // Time spent away is not "no blow / no shake": restart the grace windows.
+    const now = Date.now();
+    if (setupStage === "blow") blowStageStart = now;
+    if (setupStage === "shake") {
+      shakeStageStart = now;
+      motionStalled = false;
+    }
+    window.removeEventListener("devicemotion", onMotion);
+    window.addEventListener("devicemotion", onMotion);
   }
 
   /** "Tap to light your breath meter": resume a suspended AudioContext. */
@@ -549,6 +602,7 @@
 
   onMount(() => {
     refreshMotionListening();
+    media = watchMediaResume({ onResume: onMediaResume });
 
     unsubs.push(room.onMessage("fire_round_start", (d: FireRoundStartMsg) => {
       const now = Date.now();
@@ -659,6 +713,8 @@
     if (uiTimer) clearInterval(uiTimer);
     if (bannerTimer) clearTimeout(bannerTimer);
     closeMic();
+    media?.stop();
+    media = null;
     window.removeEventListener("devicemotion", onMotion);
     // C9: deregister every room.onMessage handler so stale closures don't run
     // against destroyed state across playlist games / phase remounts.
@@ -757,6 +813,11 @@
     </section>
 
     <section class="cf-controls">
+      {#if myStage === "strike" && micStatus === "needs_tap"}
+        <button type="button" class="btn btn-warning btn-block mb-3" data-testid="fire-mic-rearm" on:click={enableMic}>
+          <Icon name="mic" mono /> Tap to turn the mic back on
+        </button>
+      {/if}
       {#if myStage === "strike"}
         <div
           bind:this={stripEl}
@@ -795,6 +856,10 @@
             {/if}
           {:else if micStatus === "opening"}
             <p class="cf-status">Opening your mic…</p>
+          {:else if micStatus === "needs_tap"}
+            <button type="button" class="btn btn-warning btn-block" data-testid="fire-mic-rearm" on:click={enableMic}>
+              <Icon name="mic" mono /> Tap to turn the mic back on
+            </button>
           {/if}
 
           {#if blowFallback}
@@ -846,7 +911,7 @@
               </p>
               {#if showMotionEnable}
                 <button type="button" class="btn btn-secondary btn-block" data-testid="fire-enable-motion" on:click={enableMotion}>
-                  <Icon name="motion" /> Turn on motion
+                  <Icon name="motion" /> {motionAllowed ? "Turn motion back on" : "Turn on motion"}
                 </button>
               {/if}
               {#if shakeFallback}

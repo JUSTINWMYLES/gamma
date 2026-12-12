@@ -21,6 +21,7 @@
  */
 
 import type { FmReactionKind } from "./lowballMarketplace";
+import { resumeAudioContext } from "../../lib/mediaResume";
 
 const STORAGE_KEY = "gamma.lowball.sound";
 /** At most one pop per this long; extra reactions float silently. */
@@ -71,7 +72,8 @@ function audio(): AudioContext | null {
       return null;
     }
   }
-  if (ctx.state === "suspended") void ctx.resume().catch(() => {});
+  // Suspended, or interrupted by a call: resume now, or on the next tap.
+  void resumeAudioContext(ctx);
   return ctx;
 }
 

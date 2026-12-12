@@ -14,6 +14,8 @@
  * a silent no-op where audio is unavailable or still locked.
  */
 
+import { resumeAudioContext } from "../../lib/mediaResume";
+
 let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
 let noiseBuffer: AudioBuffer | null = null;
@@ -42,7 +44,8 @@ function audio(): AudioContext | null {
       return null;
     }
   }
-  if (ctx.state === "suspended") void ctx.resume().catch(() => {});
+  // Suspended, or interrupted by a call: resume now, or on the next tap.
+  void resumeAudioContext(ctx);
   return ctx;
 }
 

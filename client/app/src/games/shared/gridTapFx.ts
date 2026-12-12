@@ -21,6 +21,8 @@
 
 export const GRID_SOUND_STORAGE_KEY = "gamma.gridTap.sound";
 
+import { resumeAudioContext } from "../../lib/mediaResume";
+
 let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
 let enabled: boolean | null = null;
@@ -74,7 +76,8 @@ function audio(): AudioContext | null {
       return null;
     }
   }
-  if (ctx.state === "suspended") void ctx.resume().catch(() => {});
+  // Suspended, or interrupted by a call: resume now, or on the next tap.
+  void resumeAudioContext(ctx);
   return ctx;
 }
 
