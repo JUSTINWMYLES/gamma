@@ -23,6 +23,7 @@ import {
   routeBudget,
   visibleTiles,
 } from "../src/games/registry-04-escape-maze/mazeGen";
+import { ACTIVE_WAIT_TOLERANCE_MS } from "../src/config";
 
 function createPlayer(id: string, name: string) {
   return {
@@ -743,16 +744,119 @@ describe("EscapeMazeGame — runners who left", () => {
     p2.disconnectedAt = Date.now();
 
     game._playerEscaped("p1");
-    // p2 might just be refreshing: still racing for a few seconds…
+    // p2 might just be refreshing, or have switched apps for a moment: still
+    // racing for the 15 s wait tolerance (it used to be cut off after 8 s)…
     expect(game.roundLive).toBe(true);
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(ACTIVE_WAIT_TOLERANCE_MS - 1_000);
     expect(game.roundLive).toBe(true);
     // …but not for the rest of the clock.
-    await vi.advanceTimersByTimeAsync(4_000);
+    await vi.advanceTimersByTimeAsync(2_000);
     expect(game.roundLive).toBe(false);
 
     await vi.advanceTimersByTimeAsync(RECAP_MS);
     await round;
+  });
+
+  it("a runner back within the tolerance can still finish the race", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new EscapeMazeGame(room) as any;
+    game.mazeSeed = 44;
+    const round = game.runRound(1);
+    await Promise.resolve();
+    game._playerEscaped("p1");
+    const p2 = room.state.players.get("p2");
+    p2.isConnected = false;
+    p2.disconnectedAt = Date.now();
+    await vi.advanceTimersByTimeAsync(10_000); // a phone backgrounded for 10 s
+    p2.isConnected = true;
+    p2.disconnectedAt = 0;
+    expect(game.roundLive).toBe(true);
+    await walkToExit(game, room, "p2", 120);
+    expect(game.playerPositions.get("p2")).toMatchObject({ escaped: true, escapeOrder: 2 });
+    await vi.advanceTimersByTimeAsync(RECAP_MS);
+    await round;
+  });
+
+  it("an escaper who is dropped keeps the escape: on the board, in the recap, and scored", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-11T00:00:00.000Z"));
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    room.creditPoints = vi.fn(() => true);
+    const tv = addDisplay(room);
+    const game = new EscapeMazeGame(room) as any;
+    game.mazeSeed = 45;
+    await game.onLoad();
+    const round = game.runRound(1);
+    await Promise.resolve();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    game._playerEscaped("p1");
+    const { escapeTimeMs } = game.playerPositions.get("p1");
+    // p1 locks their phone; the grace runs out (GammaRoom: hook, then delete).
+    room.state.players.get("p1").isConnected = false;
+    game.onPlayerDropped("p1");
+    room.state.players.delete("p1");
+    room.clients = room.clients.filter((c: { sessionId: string }) => c.sessionId !== "p1");
+
+    expect(game.roundLive).toBe(true); // p2 and p3 are still racing
+    expect(game._positionsPayload().positions.find((p: any) => p.id === "p1")).toMatchObject({
+      name: "Player 1",
+      escaped: true,
+      color: 0,
+    });
+    // A TV joining now still sees the escape in its log.
+    tv.send.mockClear();
+    game.sendRoundStateSync(tv);
+    expect(sentPayloads(tv, "maze_player_escaped")).toEqual([
+      expect.objectContaining({ playerId: "p1", playerName: "Player 1", order: 1 }),
+    ]);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    const display = sentPayloads(tv, "maze_round_over")[0];
+    expect(display.fastest).toMatchObject({ name: "Player 1", color: 0 });
+    expect(display.runners.find((r: any) => r.id === "p1")).toMatchObject({ escaped: true, order: 1 });
+    await vi.advanceTimersByTimeAsync(RECAP_MS);
+    await round;
+
+    game.scoreRound(1);
+    expect(room.creditPoints).toHaveBeenCalledWith("p1", escapePoints(1, escapeTimeMs, 60));
+
+    // Next round: the departed runner is gone and its colour is free again.
+    const next = game.runRound(2);
+    await Promise.resolve();
+    expect(game.playerPositions.has("p1")).toBe(false);
+    expect(game.departedNames.size).toBe(0);
+    room.state.players.set("p9", createPlayer("p9", "Late"));
+    expect(game._colorSlot("p9")).toBe(0);
+    await finishRound(game, next);
+  });
+
+  it("a team member dropped after the team escaped keeps the team's points", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2", "p3", "p4"], "team");
+    room.creditPoints = vi.fn(() => true);
+    const game = new EscapeMazeGame(room) as any;
+    game.gameMode = "team";
+    game.mazeSeed = 46;
+    const round = game.runRound(1);
+    await Promise.resolve();
+
+    const team = game.teams[0];
+    game._teamEscaped(team);
+    const gone = team.memberIds[0];
+    const goneName = room.state.players.get(gone).name;
+    game.onPlayerDropped(gone);
+    room.state.players.delete(gone);
+    expect(team.memberIds).toContain(gone);
+    expect(game._teamEscapedPayload(team).memberNames).toContain(goneName);
+
+    await vi.advanceTimersByTimeAsync(RECAP_MS);
+    await round;
+    game.scoreRound(1);
+    const teamPoints = game.roundPoints.get(team.memberIds[1]);
+    expect(teamPoints).toBeGreaterThan(100);
+    expect(room.creditPoints).toHaveBeenCalledWith(gone, teamPoints);
   });
 
   it("ends the race when the last runner still racing is dropped", async () => {

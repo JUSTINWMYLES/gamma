@@ -142,7 +142,7 @@ The variants are built as a **fog round ("lights out")** that rotates in as the 
 ### Round Flow
 
 - Round length honours the lobby time limit (`gameConfig.timeLimitSecs`, default 60 s via `static defaultTimeLimitSecs`).
-- The race ends when the clock runs out, every runner has escaped, or nobody left is still racing (a disconnected runner stops holding the round open after 8 s).
+- The race ends when the clock runs out, every runner has escaped, or nobody left is still racing (a disconnected runner stops holding the round open after 15 s, the wait tolerance, so a phone that was only briefly backgrounded can still come back and finish).
 - Then a **3.5 s recap** inside the round (`maze_round_over`): the TV draws every runner's path and names the fastest escape (or the closest runner when nobody escaped). Each phone shows its own result: place and time, or "You were N tiles from the exit", plus this round's points. Input is closed during the recap.
 
 ### Movement & Collision
@@ -167,6 +167,8 @@ The variants are built as a **fog round ("lights out")** that rotates in as the 
 | Didn't escape | 25 + up to 74 for progress (by maze distance to the exit, not straight-line) |
 
 Every escape outscores every non-escape. In team mode all members get the team's points. The practice round scores nothing.
+
+A runner (or a member of a team) who has escaped and is then dropped keeps the escape: it stays on the board and in the recap, and its points are kept for them if they come back.
 
 ### Messages
 

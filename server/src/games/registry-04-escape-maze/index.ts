@@ -106,12 +106,6 @@ const SHAKE_DEBOUNCE_MS = 300;
 /** How long the end-of-round recap (trails, fastest, "N tiles away") shows. */
 export const RECAP_MS = 3500;
 
-/**
- * A runner whose phone has been gone this long no longer keeps the round
- * open for everyone who already escaped (a refresh takes a second or two).
- */
-const ABANDON_MS = 8000;
-
 /** Trail entries kept per runner (one per move; far more than a round needs). */
 const TRAIL_MAX = 2000;
 
@@ -321,6 +315,13 @@ export default class EscapeMazeGame extends BaseGame {
   /** Stable runner colour per player for the whole game (P1). */
   private colorSlots: Map<string, number> = new Map();
 
+  /**
+   * Names of runners who escaped this round and were then dropped: their
+   * result stays on the board and in the recap, and is scored. Forgotten
+   * (with their colour) when the next round starts.
+   */
+  private departedNames: Map<string, string> = new Map();
+
   /** Position sync interval. */
   private syncInterval: ReturnType<typeof setInterval> | null = null;
 
@@ -443,9 +444,11 @@ export default class EscapeMazeGame extends BaseGame {
   }
 
   protected override scoreRound(_round: number): void {
+    // RES-02: by the id the round knew them by, so an escape (or a recap
+    // result) still pays out to a player who dropped afterwards: onto their
+    // parked record, or their new slot if they came back.
     for (const [sessionId, points] of this.roundPoints) {
-      const player = this.room.state.players.get(sessionId);
-      if (player) player.score += points;
+      this.awardPoints(sessionId, points);
     }
   }
 
@@ -478,6 +481,7 @@ export default class EscapeMazeGame extends BaseGame {
     this.lastPositionBroadcastAt = 0;
     this.playerPositions.clear();
     this.roundPoints.clear();
+    this.departedNames.clear();
     this.teams = [];
     this.roundResolve = null;
   }
@@ -601,7 +605,7 @@ export default class EscapeMazeGame extends BaseGame {
       direction: team.roles.get(sessionId) ?? "",
       teamMembers: team.memberIds.map((id) => ({
         id,
-        name: this.room.state.players.get(id)?.name ?? "Unknown",
+        name: this._playerName(id),
         direction: team.roles.get(id) ?? "",
       })),
       // Fog round: this teammate's quarter of the real map (map stitching).
@@ -635,7 +639,7 @@ export default class EscapeMazeGame extends BaseGame {
         teamId: t.teamId,
         members: t.memberIds.map((id) => ({
           id,
-          name: this.room.state.players.get(id)?.name ?? "Unknown",
+          name: this._playerName(id),
           direction: t.roles.get(id) ?? "",
         })),
       })),
@@ -646,8 +650,21 @@ export default class EscapeMazeGame extends BaseGame {
    * Clean up a permanently-dropped player's runner/team/roles so the round
    * keeps running with the remaining players (their stale position would
    * otherwise keep the runner frozen at its last spot for the whole round).
+   *
+   * A runner (or a team member) who already escaped this round keeps that
+   * result: it stays at the exit, in the escape log and the recap, and is
+   * scored. The escape used to vanish with the slot, points and all.
    */
   override onPlayerDropped(sessionId: string): void {
+    const escaped =
+      (this.playerPositions.get(sessionId)?.escaped ?? false) ||
+      this.teams.some((t) => t.pos.escaped && t.memberIds.includes(sessionId));
+    if (escaped) {
+      const name = this.room.state.players.get(sessionId)?.name;
+      if (name !== undefined) this.departedNames.set(sessionId, name);
+      return;
+    }
+
     this.playerPositions.delete(sessionId);
     this.colorSlots.delete(sessionId); // free the colour for a newcomer
     for (const team of this.teams) {
@@ -852,7 +869,7 @@ export default class EscapeMazeGame extends BaseGame {
   private _playerEscapedPayload(sessionId: string, pos: PlayerPos) {
     return {
       playerId: sessionId,
-      playerName: this.room.state.players.get(sessionId)?.name ?? "Unknown",
+      playerName: this._playerName(sessionId),
       order: pos.escapeOrder,
       timeMs: pos.escapeTimeMs,
       color: this._colorSlot(sessionId),
@@ -980,7 +997,7 @@ export default class EscapeMazeGame extends BaseGame {
   private _teamEscapedPayload(team: TeamState) {
     return {
       teamId: team.teamId,
-      memberNames: team.memberIds.map((id) => this.room.state.players.get(id)?.name ?? "Unknown"),
+      memberNames: team.memberIds.map((id) => this._playerName(id)),
       order: team.pos.escapeOrder,
       timeMs: team.pos.escapeTimeMs,
     };
@@ -1012,18 +1029,14 @@ export default class EscapeMazeGame extends BaseGame {
 
   /**
    * End the race once nobody who could still finish is racing: every runner
-   * escaped, or the ones left have been gone for ABANDON_MS (a quiet,
-   * disconnected player used to hold everyone for the full clock).
+   * escaped, or the ones left have been away longer than the 15 s wait
+   * tolerance (a quiet, disconnected player used to hold everyone for the
+   * full clock). The tolerance, not a shorter cut-off, so a phone that was
+   * only briefly backgrounded comes back to a race it can still finish.
    */
   private _endRoundIfNobodyRacing(): void {
     if (!this.roundLive) return;
-    const now = Date.now();
-    const present = (id: string) => {
-      const p = this.room.state.players.get(id);
-      if (!p) return false;
-      if (p.isConnected) return true;
-      return p.disconnectedAt > 0 && now - p.disconnectedAt < ABANDON_MS;
-    };
+    const present = (id: string) => this.isPlayerBlockingWait(this.room.state.players.get(id));
     const racing = this.gameMode === "individual"
       ? [...this.playerPositions.entries()].some(([id, pos]) => !pos.escaped && present(id))
       : this.teams.some((t) => !t.pos.escaped && t.memberIds.some(present));
@@ -1107,7 +1120,7 @@ export default class EscapeMazeGame extends BaseGame {
 
     if (this.gameMode === "individual") {
       for (const [id, pos] of this.playerPositions) {
-        const name = this.room.state.players.get(id)?.name ?? "Unknown";
+        const name = this._playerName(id);
         runners.push(runnerFor(id, name, this._colorSlot(id), false, pos));
         phones.set(id, phoneFor(id, pos));
       }
@@ -1186,7 +1199,7 @@ export default class EscapeMazeGame extends BaseGame {
     return {
       positions: [...this.playerPositions.entries()].map(([id, pos]) => ({
         id,
-        name: this.room.state.players.get(id)?.name ?? "Unknown",
+        name: this._playerName(id),
         x: pos.x,
         y: pos.y,
         escaped: pos.escaped,
@@ -1265,6 +1278,11 @@ export default class EscapeMazeGame extends BaseGame {
     return Math.min(MAX_TIME_LIMIT_SECS, Math.max(MIN_TIME_LIMIT_SECS, Math.round(n)));
   }
 
+  /** A runner's name, including an escaper who has since been dropped. */
+  private _playerName(sessionId: string): string {
+    return this.room.state.players.get(sessionId)?.name ?? this.departedNames.get(sessionId) ?? "Unknown";
+  }
+
   /** A player's runner colour: kept for the game, lowest free slot for newcomers. */
   private _colorSlot(sessionId: string): number {
     const existing = this.colorSlots.get(sessionId);
@@ -1301,6 +1319,9 @@ export default class EscapeMazeGame extends BaseGame {
     this.lastPositionBroadcastAt = 0;
     this.playerPositions.clear();
     this.teams = [];
+    // Escapers dropped last round: their result has been scored; free the colour.
+    for (const id of this.departedNames.keys()) this.colorSlots.delete(id);
+    this.departedNames.clear();
     this.variant = "classic";
     this.revealed = null;
     this.revealDelta = [];
