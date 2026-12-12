@@ -32,6 +32,8 @@ export function initGammaRoomFields<T extends object>(room: T): T {
     _handoffInProgress: () => false,
     _handoffPhaseSeen: () => ({ phase: "", since: 0 }),
     _parkedPlayers: () => new Map(),
+    _returnedIds: () => new Map(),
+    _ownerKey: () => null,
     _emptyRoomHold: () => null,
     _handoffRestoreHold: () => false,
   };

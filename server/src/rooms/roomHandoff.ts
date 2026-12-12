@@ -9,7 +9,8 @@
  *
  *  1. The old room writes a snapshot of everything that survives a game
  *     boundary (code, players with their device keys, host, scores, setup,
- *     selected game, playlist) to presence under a one-time random key.
+ *     selected game, playlist, and players who dropped out of the last game
+ *     and may still come back) to presence under a one-time random key.
  *  2. It asks the matchmaker for a room on another process, passing only that
  *     key (`{ handoff: <key> }`); the new room reads and deletes the snapshot
  *     in `onCreate` and restores it with every player slot waiting for its
@@ -62,6 +63,27 @@ export interface PlayerSnapshot {
   isHost: boolean;
 }
 
+/**
+ * RES-01: a player who dropped out of the last game and has not come back
+ * yet. Their slot is gone, but they may still return by name and device key
+ * until the room is back in the lobby.
+ */
+export interface ParkedPlayerSnapshot {
+  name: string;
+  score: number;
+  isEliminated: boolean;
+  teamName: string;
+  iconEmoji: string;
+  iconText: string;
+  iconBgColor: string;
+  iconDesign: string;
+  micPermission: Permission;
+  motionPermission: Permission;
+  reclaimKey: string;
+  /** How long ago they were parked, so the new room keeps the same expiry. */
+  parkedAgoMs: number;
+}
+
 export interface RoomSnapshot {
   version: typeof ROOM_SNAPSHOT_VERSION;
   roomCode: string;
@@ -85,6 +107,14 @@ export interface RoomSnapshot {
   hasSecondaryDisplay: boolean;
   setupStep: number;
   players: PlayerSnapshot[];
+  /**
+   * Added after version 1 without a version bump: a server that does not
+   * know these fields ignores them, and a snapshot without them reads as
+   * "nobody parked, no owner".
+   */
+  parked: ParkedPlayerSnapshot[];
+  /** Device key of the player who should be host when present (see GammaRoom._ownerKey). */
+  ownerKey: string | null;
   bannedNames: string[];
   bannedKeys: string[];
 }
@@ -137,6 +167,11 @@ function strings(v: unknown, maxItems: number, maxLen = 200): string[] {
 }
 
 const PERMISSIONS = ["unknown", "granted", "denied"] as const;
+const RECLAIM_KEY_RE = /^[A-Za-z0-9_-]{16,128}$/;
+
+function reclaimKeyOrNull(v: unknown): string | null {
+  return typeof v === "string" && RECLAIM_KEY_RE.test(v) ? v : null;
+}
 const MATCH_MODES = ["ffa", "1v1_bracket"] as const;
 
 function parsePlayer(raw: unknown): PlayerSnapshot | null {
@@ -158,8 +193,31 @@ function parsePlayer(raw: unknown): PlayerSnapshot | null {
     iconDesign: str(p.iconDesign, 32 * 1024),
     micPermission: oneOf(p.micPermission, PERMISSIONS, "unknown"),
     motionPermission: oneOf(p.motionPermission, PERMISSIONS, "unknown"),
-    reclaimKey: typeof key === "string" && /^[A-Za-z0-9_-]{16,128}$/.test(key) ? key : null,
+    reclaimKey: reclaimKeyOrNull(key),
     isHost: bool(p.isHost),
+  };
+}
+
+function parseParked(raw: unknown): ParkedPlayerSnapshot | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const p = raw as Record<string, unknown>;
+  const name = str(p.name, 64);
+  const reclaimKey = reclaimKeyOrNull(p.reclaimKey);
+  // A parked slot without a key could be taken by anyone typing the name.
+  if (!name || !reclaimKey) return null;
+  return {
+    name,
+    score: num(p.score),
+    isEliminated: bool(p.isEliminated),
+    teamName: str(p.teamName, 64),
+    iconEmoji: str(p.iconEmoji, 32),
+    iconText: str(p.iconText, 32),
+    iconBgColor: str(p.iconBgColor, 32),
+    iconDesign: str(p.iconDesign, 32 * 1024),
+    micPermission: oneOf(p.micPermission, PERMISSIONS, "unknown"),
+    motionPermission: oneOf(p.motionPermission, PERMISSIONS, "unknown"),
+    reclaimKey,
+    parkedAgoMs: Math.max(0, num(p.parkedAgoMs)),
   };
 }
 
@@ -183,6 +241,9 @@ export function parseRoomSnapshot(raw: unknown): RoomSnapshot | null {
 
   const config = (typeof s.gameConfig === "object" && s.gameConfig !== null ? s.gameConfig : {}) as Record<string, unknown>;
   const players = s.players.slice(0, MAX_PLAYERS).map(parsePlayer).filter((p): p is PlayerSnapshot => p !== null);
+  const parked = Array.isArray(s.parked)
+    ? s.parked.slice(0, MAX_PLAYERS).map(parseParked).filter((p): p is ParkedPlayerSnapshot => p !== null)
+    : [];
   const queue = strings(s.gameQueue, MAX_QUEUE, 100);
   return {
     version: ROOM_SNAPSHOT_VERSION,
@@ -205,6 +266,8 @@ export function parseRoomSnapshot(raw: unknown): RoomSnapshot | null {
     hasSecondaryDisplay: bool(s.hasSecondaryDisplay),
     setupStep: Math.max(0, Math.round(num(s.setupStep))),
     players,
+    parked,
+    ownerKey: reclaimKeyOrNull(s.ownerKey),
     bannedNames: strings(s.bannedNames, MAX_BANNED, 64),
     bannedKeys: strings(s.bannedKeys, MAX_BANNED, 128),
   };

@@ -169,6 +169,12 @@ interface PendingReconnect {
 interface ParkedPlayer {
   reclaimKey: string;
   parkedAt: number;
+  /**
+   * The session id the player had when they dropped, so the running game can
+   * be told who came back (`onPlayerReturned`) and points it awards to the
+   * old id still reach them (`creditPoints`). Empty after a room move.
+   */
+  previousSessionId: string;
   name: string;
   score: number;
   isEliminated: boolean;
@@ -287,6 +293,46 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     return this._parkedPlayers.size;
   }
 
+  /**
+   * RES-02: the id a player has now. A player who dropped out and came back
+   * during this game has a new session id; games that kept the old id (a
+   * submitted bid, a team list) can follow it here. Null when the player is
+   * gone (parked, or never came back).
+   */
+  resolvePlayerId(sessionId: string): string | null {
+    let id = sessionId;
+    for (let hops = 0; hops <= GammaRoom.MAX_PARKED_PLAYERS; hops++) {
+      if (this.state.players.has(id)) return id;
+      const next = this._returnedIds.get(id);
+      if (!next) return null;
+      id = next;
+    }
+    return null;
+  }
+
+  /**
+   * RES-02: give `points` to a player by the id the game knew them by. Lands
+   * on their slot when they are here (under their new id if they came back),
+   * or on their parked record so they get it when they return. False when
+   * nobody matches (the points are dropped, as before).
+   */
+  creditPoints(sessionId: string, points: number): boolean {
+    if (!Number.isFinite(points) || points === 0) return false;
+    const id = this.resolvePlayerId(sessionId);
+    const player = id ? this.state.players.get(id) : undefined;
+    if (player) {
+      player.score += points;
+      return true;
+    }
+    for (const rec of this._parkedPlayers.values()) {
+      if (rec.previousSessionId === sessionId) {
+        rec.score += points;
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** OTEL span tracking the entire game session (from start_game to game_over/dispose). */
   private gameSessionSpan: Span | null = null;
 
@@ -327,6 +373,23 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
    * "Game already in progress". Server-only, never replicated.
    */
   private _parkedPlayers = new Map<string, ParkedPlayer>();
+
+  /**
+   * RES-02: old session id → new session id for players who came back from
+   * parking during the current game (see `resolvePlayerId`). Cleared in the
+   * lobby.
+   */
+  private _returnedIds = new Map<string, string>();
+
+  /**
+   * The device key of the room's owner: the player who created the room (its
+   * first host). When the owner drops for longer than the reconnect grace the
+   * host role moves to someone else; when they come back they get it back at
+   * the next quiet moment — at once in the lobby or on the results screen,
+   * otherwise when the running game ends — so the stand-in host is never
+   * overruled mid-game. Server-only.
+   */
+  private _ownerKey: string | null = null;
 
   /**
    * RES-03: set while a running game's room has no clients at all; keeps the
@@ -758,6 +821,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
       // Reconnect via Colyseus path clears the pending entry.
       this.pendingReconnects.delete(client.sessionId);
       this._ensureHost(client.sessionId);
+      this._returnHostToOwner();
       return;
     }
 
@@ -794,6 +858,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
         }
       }
       this._ensureHost(client.sessionId);
+      this._returnHostToOwner();
       GammaRoom.playerReconnects.add(1);
       console.log(
         `[GammaRoom] player reclaimed slot — oldId=${oldId} newId=${client.sessionId} name=${incomingName}`,
@@ -834,8 +899,10 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     if (reclaimKey) this._reclaimKeys.set(client.sessionId, reclaimKey);
 
     // First player (the room creator) becomes host; also re-elects a host if
-    // the room lost every player (SRV-03).
+    // the room lost every player (SRV-03). The owner coming back to the lobby
+    // takes the role back.
     this._ensureHost(client.sessionId);
+    this._returnHostToOwner();
 
     GammaRoom.playersJoined.add(1);
     console.log(`[GammaRoom] player joined — id=${client.sessionId} name=${player.name}`);
@@ -905,7 +972,30 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     const candidate = this.state.players.get(candidateId);
     if (!candidate || !candidate.isConnected) return;
     this.state.hostSessionId = candidateId;
+    // The first host is the room's owner (see _ownerKey).
+    this._ownerKey ??= this._reclaimKeys.get(candidateId) ?? null;
     console.log(`[GammaRoom] host assigned — id=${candidateId} name=${candidate.name}`);
+  }
+
+  /**
+   * Give the host role back to the room's owner if they are here, connected,
+   * and the room is between games. Called when a player (re)joins and when a
+   * game ends; a no-op while a game runs (the stand-in host keeps it until
+   * the game is over).
+   */
+  private _returnHostToOwner(): void {
+    if (!this._ownerKey) return;
+    if (this.state.phase !== "lobby" && this.state.phase !== "game_over") return;
+    const hostId = this.state.hostSessionId;
+    if (hostId && this._reclaimKeys.get(hostId) === this._ownerKey) return;
+    for (const [id, key] of this._reclaimKeys) {
+      if (key !== this._ownerKey) continue;
+      const owner = this.state.players.get(id);
+      if (!owner || !owner.isConnected) continue;
+      this.state.hostSessionId = id;
+      console.log(`[GammaRoom] host returned to the room's owner — id=${id} name=${owner.name}`);
+      return;
+    }
   }
 
   /** Find the live Colyseus client for a sessionId (never cache Client refs). */
@@ -1076,6 +1166,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     this._parkedPlayers.set(key, {
       reclaimKey,
       parkedAt: now,
+      previousSessionId: player.id,
       name: player.name,
       score: player.score,
       isEliminated: player.isEliminated,
@@ -1122,10 +1213,21 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     this.state.players.set(client.sessionId, player);
     this._reclaimKeys.set(client.sessionId, parked.reclaimKey);
     this._ensureHost(client.sessionId);
+    this._returnHostToOwner();
     GammaRoom.playerReconnects.add(1);
     console.log(
       `[GammaRoom] parked player came back — id=${client.sessionId} name=${player.name} sittingOut=${inGame}`,
     );
+    // Tell the running game who this is, so a game that fixes teams or
+    // keeps per-player work can take them back in (RES-02).
+    if (this.game && parked.previousSessionId && parked.previousSessionId !== client.sessionId) {
+      this._returnedIds.set(parked.previousSessionId, client.sessionId);
+      try {
+        this.game.onPlayerReturned?.(parked.previousSessionId, client.sessionId);
+      } catch (err) {
+        console.warn("[GammaRoom] onPlayerReturned failed:", (err as Error)?.message ?? err);
+      }
+    }
   }
 
   /**
@@ -1135,9 +1237,11 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
    */
   private _onBackToLobby(): void {
     this._parkedPlayers.clear();
+    this._returnedIds.clear();
     for (const p of this.state.players.values()) {
       if (p.sittingOut) p.sittingOut = false;
     }
+    this._returnHostToOwner();
     if (this.clients && this.clients.length === 0) this._releaseEmptyRoomHold();
   }
 
@@ -1691,6 +1795,8 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
         if (runId !== this.activeGameRunId) return;
         // Game completed successfully
         GammaRoom.gamesCompleted.add(1, { gameId: this.state.selectedGame });
+        // The owner came back during the game: the results screen is theirs.
+        this._returnHostToOwner();
         if (this.gameSessionSpan) {
           this.gameSessionSpan.setStatus({ code: SpanStatusCode.OK });
           this.gameSessionSpan.end();
@@ -1853,6 +1959,25 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
         reclaimKey: this._reclaimKeys.get(p.id) ?? null,
         isHost: p.id === st.hostSessionId,
       })),
+      // RES-01: only the results screen keeps parked players (the lobby
+      // forgets them), and they may still come back there.
+      parked: phase === "game_over"
+        ? Array.from(this._parkedPlayers.values()).map((rec) => ({
+          name: rec.name,
+          score: rec.score,
+          isEliminated: rec.isEliminated,
+          teamName: rec.teamName,
+          iconEmoji: rec.iconEmoji,
+          iconText: rec.iconText,
+          iconBgColor: rec.iconBgColor,
+          iconDesign: rec.iconDesign,
+          micPermission: rec.micPermission,
+          motionPermission: rec.motionPermission,
+          reclaimKey: rec.reclaimKey,
+          parkedAgoMs: Math.max(0, Date.now() - rec.parkedAt),
+        }))
+        : [],
+      ownerKey: this._ownerKey,
       bannedNames: Array.from(this._bannedNames),
       bannedKeys: Array.from(this._bannedKeys),
     };
@@ -1899,8 +2024,33 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     st.setupStep = snapshot.setupStep;
     for (const name of snapshot.bannedNames) this._bannedNames.add(name);
     for (const key of snapshot.bannedKeys) this._bannedKeys.add(key);
+    this._ownerKey = snapshot.ownerKey;
 
     const now = Date.now();
+    if (snapshot.phase === "game_over") {
+      for (const rec of snapshot.parked) {
+        if (rec.parkedAgoMs > GammaRoom.PARKED_PLAYER_TTL_MS) continue;
+        const key = normalizePlayerNameForComparison(rec.name);
+        // A live slot with this name wins (it cannot be both).
+        if (snapshot.players.some((p) => normalizePlayerNameForComparison(p.name) === key)) continue;
+        this._parkedPlayers.set(key, {
+          reclaimKey: rec.reclaimKey,
+          parkedAt: now - rec.parkedAgoMs,
+          previousSessionId: "",
+          name: rec.name,
+          score: rec.score,
+          isEliminated: rec.isEliminated,
+          teamName: rec.teamName,
+          iconEmoji: rec.iconEmoji,
+          iconText: rec.iconText,
+          iconBgColor: rec.iconBgColor,
+          iconDesign: rec.iconDesign,
+          micPermission: rec.micPermission,
+          motionPermission: rec.motionPermission,
+        });
+        if (this._parkedPlayers.size >= GammaRoom.MAX_PARKED_PLAYERS) break;
+      }
+    }
     snapshot.players.forEach((p, i) => {
       const slot = new PlayerState();
       // A placeholder id until the owner rejoins (_migratePlayerSlot), never

@@ -269,6 +269,22 @@ export abstract class BaseGame {
   onPlayerDropped?(sessionId: string): void;
 
   /**
+   * RES-02: a player whose slot was dropped earlier in this game (the game
+   * already ran `onPlayerDropped(previousId)` for them) came back under a new
+   * session id. They are in `state.players` again with `sittingOut = true`.
+   *
+   * The default is to treat them as a newcomer who joins in at the next round
+   * (`clearSittingOut`). Override in games that fix teams, groups or bracket
+   * places at the start, to put the player back where they were, or in games
+   * that kept the player's work under the old id. `resolvePlayerId` and
+   * `awardPoints` follow the old id to the new one.
+   *
+   * @param previousId The session id the game knew them by
+   * @param newId      Their new session id (now the key in players map)
+   */
+  onPlayerReturned?(previousId: string, newId: string): void;
+
+  /**
    * Re-send the current round's state to a client that (re)connected
    * mid-round. Games that derive phone/TV UI from one-shot broadcasts
    * (e.g. `fire_round_start`, `window_start`, `duel_start`) must override
@@ -607,6 +623,33 @@ export abstract class BaseGame {
 
   protected isCancelled(): boolean {
     return this._cancelled;
+  }
+
+  /**
+   * RES-02: the id a player has now, following a drop-and-return during this
+   * game (see GammaRoom.resolvePlayerId). Null when they are gone. Rooms
+   * without the method (test doubles) answer with the id itself when that
+   * player is present.
+   */
+  protected resolvePlayerId(sessionId: string): string | null {
+    const room = this.room as unknown as { resolvePlayerId?: (id: string) => string | null };
+    if (room.resolvePlayerId) return room.resolvePlayerId(sessionId);
+    return this.room.state.players.has(sessionId) ? sessionId : null;
+  }
+
+  /**
+   * RES-02: add points to a player by the id the game knew them by. Reaches
+   * a player who dropped and came back (new id), and one who dropped and has
+   * not come back yet (their parked score, restored when they return).
+   * Returns false when nobody matches.
+   */
+  protected awardPoints(sessionId: string, points: number): boolean {
+    const room = this.room as unknown as { creditPoints?: (id: string, pts: number) => boolean };
+    if (room.creditPoints) return room.creditPoints(sessionId, points);
+    const player = this.room.state.players.get(sessionId);
+    if (!player || !Number.isFinite(points)) return false;
+    player.score += points;
+    return true;
   }
 
   protected isPlayerActive(player: PlayerState | null | undefined): boolean {

@@ -189,6 +189,46 @@ describe("GammaRoom hand-off", () => {
     await host2.leave();
   });
 
+  it("carries players who dropped out of the game; the owner comes back as host", async () => {
+    const { host, guest, tv, moved } = await party();
+    const old = serverRoom(host.roomId);
+    const internals = old as unknown as {
+      _cleanupExpiredPlayerSlot(id: string): void;
+      _handoffPhaseSeen: { phase: string; since: number };
+    };
+
+    // Avery (who made the room) drops out mid-game for longer than the grace.
+    old.state.phase = "in_round";
+    const avery = old.state.players.get(host.sessionId)!;
+    avery.score = 70;
+    avery.isConnected = false;
+    avery.disconnectedAt = Date.now() - 60_000;
+    internals._cleanupExpiredPlayerSlot(host.sessionId);
+    expect(old.state.players.has(host.sessionId)).toBe(false);
+    expect(old.state.hostSessionId).toBe(guest.sessionId);
+
+    // The game ends and the room moves from the results screen.
+    old.state.phase = "game_over";
+    expect(await old.tryHandoff({ force: false })).toBe("waiting");
+    internals._handoffPhaseSeen.since -= 10_000;
+    expect(await old.tryHandoff({ force: false })).toBe("moved");
+    await until(() => moved.size === 3, "room_moved");
+    const fresh = serverRoom(moved.get(guest)!.roomId);
+    expect(fresh.getParkedPlayerCount()).toBe(1);
+
+    await Promise.all([host.leave(), guest.leave(), tv.leave()]);
+    const blake = await follow(fresh.state.roomCode, { role: "player", name: "Blake", reclaimKey: KEY_B });
+    await until(() => fresh.state.hostSessionId === blake.sessionId, "Blake keeps host meanwhile");
+
+    // Avery comes back to the moved room: their score, and the host role.
+    const avery2 = await follow(fresh.state.roomCode, { role: "player", name: "Avery", reclaimKey: KEY_A });
+    await until(() => fresh.state.players.get(avery2.sessionId), "Avery back");
+    expect(fresh.state.players.get(avery2.sessionId)!.score).toBe(70);
+    expect(fresh.state.hostSessionId).toBe(avery2.sessionId);
+    expect(fresh.getParkedPlayerCount()).toBe(0);
+    await Promise.all([blake.leave(), avery2.leave()]);
+  });
+
   it("refuses a hand-off a client tries to forge", async () => {
     await expect(client.create("gamma_room", { handoff: newHandoffToken() })).rejects.toThrow(/hand-off/);
     await expect(client.create("gamma_room", { handoff: "x" })).rejects.toThrow(/hand-off/);

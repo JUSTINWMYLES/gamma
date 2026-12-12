@@ -272,6 +272,10 @@ describe("hand-off snapshots", () => {
     players: [
       { name: "Avery", score: 12, isReady: true, isEliminated: false, teamName: "", iconEmoji: "", iconText: "", iconBgColor: "#ec4899", iconDesign: "", micPermission: "granted", motionPermission: "unknown", reclaimKey: "abcdefghijklmnop1234", isHost: true },
     ],
+    parked: [
+      { name: "Casey", score: 40, isEliminated: false, teamName: "", iconEmoji: "", iconText: "", iconBgColor: "#22c55e", iconDesign: "", micPermission: "unknown", motionPermission: "denied", reclaimKey: "caseycaseycasey12345", parkedAgoMs: 5000 },
+    ],
+    ownerKey: "caseycaseycasey12345",
     bannedNames: ["troll"],
     bannedKeys: [],
   };
@@ -286,6 +290,32 @@ describe("hand-off snapshots", () => {
     expect(parseRoomSnapshot(JSON.stringify({ ...valid, version: 2 }))).toBeNull();
     expect(parseRoomSnapshot(JSON.stringify({ ...valid, phase: "in_round" }))).toBeNull();
     expect(parseRoomSnapshot(JSON.stringify({ ...valid, roomCode: "no!" }))).toBeNull();
+  });
+
+  it("reads a snapshot from a server without parked players or an owner", () => {
+    const older: Record<string, unknown> = { ...valid };
+    delete older.parked;
+    delete older.ownerKey;
+    const parsed = parseRoomSnapshot(JSON.stringify(older));
+    expect(parsed?.parked).toEqual([]);
+    expect(parsed?.ownerKey).toBeNull();
+    expect(parsed?.players).toHaveLength(1);
+  });
+
+  it("drops parked players without a usable device key", () => {
+    const parsed = parseRoomSnapshot({
+      ...valid,
+      parked: [
+        { ...valid.parked[0], reclaimKey: "short" },
+        { ...valid.parked[0], name: "" },
+        { ...valid.parked[0], name: "Drew", parkedAgoMs: -5 },
+        "junk",
+      ],
+      ownerKey: "nope",
+    });
+    expect(parsed?.parked.map((p) => p.name)).toEqual(["Drew"]);
+    expect(parsed?.parked[0].parkedAgoMs).toBe(0);
+    expect(parsed?.ownerKey).toBeNull();
   });
 
   it("drops what it can't trust instead of passing it on", () => {
