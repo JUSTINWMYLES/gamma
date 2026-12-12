@@ -139,6 +139,13 @@ interface RoundData {
 /** Upper bound on `rankings` entries processed per submission (untrusted input). */
 const MAX_RANKINGS_PER_SUBMISSION = 64;
 
+/**
+ * While a phase is open, how often it re-checks who it is still waiting for.
+ * Nothing fires when a silent player crosses the 15 s wait tolerance, so
+ * without this the phase waited for the 30 s drop or its own timer.
+ */
+const WAIT_RECHECK_MS = 1_000;
+
 // ── Game class ────────────────────────────────────────────────────────────────
 
 export default class TierRankingGame extends BaseGame {
@@ -430,11 +437,10 @@ export default class TierRankingGame extends BaseGame {
   }
 
   protected override scoreRound(_round: number): void {
+    // RES-02: by the id the round knew them by, so a player who submitted and
+    // then dropped (or dropped and came back) still gets their points.
     for (const [playerId, points] of this.pendingScores.entries()) {
-      const player = this.room.state.players.get(playerId);
-      if (player) {
-        player.score += points;
-      }
+      this.awardPoints(playerId, points);
     }
     this.pendingScores.clear();
   }
@@ -600,8 +606,19 @@ export default class TierRankingGame extends BaseGame {
   }
 
   /**
-   * Drop cleanup: don't let a permanently-disconnected player stall a phase or
-   * skew aggregation.
+   * RES-02: a player who dropped earlier in this game is back under a new id.
+   * They sit out until the next round; if they already chose a category this
+   * cycle, they don't get dealt the chooser again before everyone else.
+   * (Their points this round reach them through `awardPoints`.)
+   */
+  override onPlayerReturned(previousId: string, newId: string): void {
+    if (this.choseThisCycle.delete(previousId)) this.choseThisCycle.add(newId);
+  }
+
+  /**
+   * Drop cleanup: don't let a permanently-disconnected player stall a phase.
+   * Rankings they already submitted still count (and score, via
+   * `awardPoints`); only an unsubmitted draft is discarded.
    */
   override onPlayerDropped(sessionId: string): void {
     // If the chooser drops mid-category-pick, resolve immediately with a seeded
@@ -623,11 +640,12 @@ export default class TierRankingGame extends BaseGame {
     removeId(this.expectedRankingPlayerIds);
     if (this.round) removeId(this.round.playerIds);
 
-    // Their partial votes shouldn't count once they're gone.
+    // A partial (unsubmitted) draft doesn't count once they're gone. Submitted
+    // rankings are finished work: they stay in the tally, in `finishedIds`,
+    // and in the round's scores. (`_rankingProgressPayload` only lists ids
+    // still expected, so the progress count stays honest.)
     if (this.round) {
-      this.round.playerVotes.delete(sessionId);
       this.round.drafts.delete(sessionId);
-      this.round.rankingsSubmitted.delete(sessionId);
       this.round.entryPlayersSubmitted.delete(sessionId);
       if (this.phase === "entry" && this.expectedEntryPlayerIds.length !== entryCountBefore) {
         this.broadcast("tr_entry_progress", this._entryProgressPayload(this.round));
@@ -648,29 +666,55 @@ export default class TierRankingGame extends BaseGame {
    * timeout armed; when it fired during a LATER round's same phase it nulled
    * that round's resolver, so every entry/ranking/category of the new round
    * was silently ignored until its own timeout.
+   *
+   * `recheck` (optional) runs every WAIT_RECHECK_MS while the phase is open,
+   * so a player who goes quiet past the wait tolerance stops holding it. Its
+   * interval lives in `_extraTimers` (teardown and the next round clear it)
+   * and stops with the phase.
    */
   private _armPhaseTimeout<T>(
     resolve: (value: T) => void,
     ms: number,
     onTimeout: (finish: (value: T) => void) => void,
     clearSlot: (finish: (value: T) => void) => void,
+    recheck?: () => void,
   ): (value: T) => void {
     let timeout: ReturnType<typeof setTimeout> | null = null;
+    let interval: ReturnType<typeof setInterval> | null = null;
     let done = false;
+    const forget = (t: ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>) => {
+      const i = this._extraTimers.indexOf(t as ReturnType<typeof setTimeout>);
+      if (i !== -1) this._extraTimers.splice(i, 1);
+    };
     const finish = (value: T) => {
       if (done) return;
       done = true;
       if (timeout) {
         clearTimeout(timeout);
-        const i = this._extraTimers.indexOf(timeout);
-        if (i !== -1) this._extraTimers.splice(i, 1);
+        forget(timeout);
+      }
+      if (interval) {
+        clearInterval(interval);
+        forget(interval);
       }
       clearSlot(finish);
       resolve(value);
     };
     timeout = setTimeout(() => onTimeout(finish), ms);
     this._extraTimers.push(timeout);
+    if (recheck) {
+      interval = setInterval(recheck, WAIT_RECHECK_MS);
+      this._extraTimers.push(interval as unknown as ReturnType<typeof setTimeout>);
+    }
     return finish;
+  }
+
+  /**
+   * The players in `ids` a phase should still wait for: connected, or away
+   * for less than the 15 s wait tolerance (never a sitting-out returner).
+   */
+  private _waitBlockingIds(ids: string[]): string[] {
+    return ids.filter((id) => this.isPlayerBlockingWait(this.room.state.players.get(id)));
   }
 
   /** P7: the auto-pick comes from the suggestions the chooser was shown. */
@@ -681,15 +725,22 @@ export default class TierRankingGame extends BaseGame {
 
   private _waitForCategory(rd: RoundData): Promise<string> {
     return new Promise<string>((resolve) => {
+      const auto = (done: (category: string) => void) => {
+        rd.categoryAuto = true;
+        done(this._autoCategory(rd));
+      };
       const finish = this._armPhaseTimeout<string>(
         resolve,
         CATEGORY_PICK_DURATION_SECS * 1000,
-        (done) => {
-          rd.categoryAuto = true;
-          done(this._autoCategory(rd));
-        },
+        auto,
         (done) => {
           if (this.categoryResolve === done) this.categoryResolve = null;
+        },
+        // A chooser gone quiet past the wait tolerance gets the auto-pick
+        // now rather than at the 30 s drop or the clock.
+        () => {
+          if (this.categoryResolve !== finish || this.round !== rd) return;
+          if (!this.isPlayerBlockingWait(this.room.state.players.get(rd.chooserId))) auto(finish);
         },
       );
       this.categoryResolve = finish;
@@ -706,6 +757,7 @@ export default class TierRankingGame extends BaseGame {
         (done) => {
           if (this.entryPhaseResolve === done) this.entryPhaseResolve = null;
         },
+        () => this._checkEntryPhaseComplete(this.expectedEntryPlayerIds),
       );
       this.entryPhaseResolve = finish;
 
@@ -715,11 +767,18 @@ export default class TierRankingGame extends BaseGame {
     });
   }
 
+  /**
+   * The entry phase is done once every player it still waits for (see
+   * `_waitBlockingIds`) has an entry in. Nobody left to wait for is not
+   * "everyone answered": the clock runs instead.
+   */
   private _checkEntryPhaseComplete(playerIds: string[]): void {
     const rd = this.round;
     if (!rd || !this.entryPhaseResolve) return;
 
-    if (haveAllExpectedPlayersResponded(playerIds, rd.entryPlayersSubmitted)) {
+    const blocking = this._waitBlockingIds(playerIds);
+    if (blocking.length === 0) return;
+    if (haveAllExpectedPlayersResponded(blocking, rd.entryPlayersSubmitted)) {
       this.entryPhaseResolve();
     }
   }
@@ -735,6 +794,7 @@ export default class TierRankingGame extends BaseGame {
         (done) => {
           if (this.rankingResolve === done) this.rankingResolve = null;
         },
+        () => this._checkRankingPhaseComplete(this.expectedRankingPlayerIds),
       );
       this.rankingResolve = finish;
 
@@ -743,11 +803,14 @@ export default class TierRankingGame extends BaseGame {
     });
   }
 
+  /** Like `_checkEntryPhaseComplete`, for submitted rankings. */
   private _checkRankingPhaseComplete(playerIds: string[]): void {
     const rd = this.round;
     if (!rd || !this.rankingResolve) return;
 
-    if (haveAllExpectedPlayersResponded(playerIds, rd.rankingsSubmitted)) {
+    const blocking = this._waitBlockingIds(playerIds);
+    if (blocking.length === 0) return;
+    if (haveAllExpectedPlayersResponded(blocking, rd.rankingsSubmitted)) {
       this.rankingResolve(true);
     }
   }

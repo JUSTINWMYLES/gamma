@@ -161,9 +161,9 @@ The results are revealed on the main display one entry at a time on a clock the 
 
 ## Failure Modes & Recovery
 
-- **Category chooser disconnects** — server auto-selects a random suggestion and advances to entry submission
-- **Player disconnects during entry phase** — they are skipped; their slot is left empty
-- **Player disconnects during ranking phase** — their partial or absent rankings are excluded from the vote tally; the phase ends early if all remaining players have submitted
+- **Category chooser disconnects** — once they have been gone 15 s (or their slot is dropped), the server auto-selects one of their suggestions and advances to entry submission
+- **Player disconnects during entry phase** — the phase stops waiting for them after 15 s away (it ends early if everyone else has an entry in); their slot is left empty. If everyone is away, the 30 s clock runs
+- **Player disconnects during ranking phase** — the phase stops waiting for them after 15 s away and ends early if everyone else has submitted. Rankings they submitted still count and score, even if their slot is dropped (the points are kept for them if they come back). An unsubmitted draft counts when the phase ends, unless their slot was dropped first (then it is discarded)
 - **Player runs out of time while ranking** — their latest draft counts (only the entries they placed); results name who didn't finish
 - **Player refreshes mid-ranking** — the resync returns their draft, or the submitted screen if they had submitted
 - **All players submit duplicate entries** — server accepts the first submission per unique value and rejects subsequent identical entries; if fewer than 2 unique entries are collected, the round is skipped

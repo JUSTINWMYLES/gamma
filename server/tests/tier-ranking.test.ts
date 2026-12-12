@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import TierRankingGame from "../src/games/registry-11-tier-ranking";
+import { ACTIVE_WAIT_TOLERANCE_MS } from "../src/config";
 import {
   TIERS,
   TIER_POINTS,
@@ -1063,6 +1064,145 @@ describe("TierRankingGame", () => {
     const synced = sentTo(room, "p1b", "tr_round_result")[0];
     expect(synced.finalTiers[0].picks).toEqual({ p1b: "B", p2: "B" });
     expect(synced.scores.p1b).toBe(6);
+    game.teardown();
+  });
+});
+
+// ── Rainy day: quiet players, drops and returns ─────────────────────────────
+
+describe("TierRankingGame — players who go quiet or drop", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** The phone's socket closed `agoMs` ago (still inside the reconnect grace). */
+  function goQuiet(room: any, id: string, agoMs = 0) {
+    const p = room.state.players.get(id);
+    p.isConnected = false;
+    p.disconnectedAt = Date.now() - agoMs;
+  }
+
+  it("the entry phase stops waiting for a player gone quiet past the 15 s tolerance", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2", "p3"]);
+    const game = new TierRankingGame(room) as any;
+    void game.runRound(1);
+    await vi.advanceTimersByTimeAsync(0);
+    const cat = lastBroadcast(room, "tr_category_phase");
+    game.handleInput(clientOf(room, cat.chooserId), { action: "tr_set_category", category: "Snacks" });
+    await vi.advanceTimersByTimeAsync(0);
+    const { roundToken } = lastBroadcast(room, "tr_entry_phase");
+    game.handleInput(clientOf(room, "p1"), { action: "tr_submit_entry", entry: "Chips", roundToken });
+    game.handleInput(clientOf(room, "p2"), { action: "tr_submit_entry", entry: "Nuts", roundToken });
+    goQuiet(room, "p3");
+
+    await vi.advanceTimersByTimeAsync(ACTIVE_WAIT_TOLERANCE_MS - 1_000);
+    expect(game.phase).toBe("entry"); // p3 may just be switching apps
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(game.phase).toBe("ranking"); // well before the 30 s entry clock
+    expect(lastBroadcast(room, "tr_ranking_phase").items).toEqual(["Chips", "Nuts"]);
+    game.teardown();
+  });
+
+  it("the ranking phase ends early once only quiet players are left, and the re-check stops with it", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2", "p3"]);
+    const game = new TierRankingGame(room) as any;
+    const { roundToken } = await driveToRanking(game, room, { p1: "Chips", p2: "Nuts", p3: "Fruit" });
+    const rankings = [{ item: "Chips", tier: "S" }, { item: "Nuts", tier: "A" }, { item: "Fruit", tier: "B" }];
+    game.handleInput(clientOf(room, "p1"), { action: "tr_submit_rankings", roundToken, rankings });
+    game.handleInput(clientOf(room, "p2"), { action: "tr_submit_rankings", roundToken, rankings });
+    // p3 placed one item, then their phone went quiet.
+    game.handleInput(clientOf(room, "p3"), { action: "tr_ranking_draft", roundToken, rankings: [{ item: "Chips", tier: "S" }] });
+    goQuiet(room, "p3");
+
+    await vi.advanceTimersByTimeAsync(ACTIVE_WAIT_TOLERANCE_MS + 1_000);
+    const result = lastBroadcast(room, "tr_round_result");
+    expect(result).toBeDefined(); // not the 60 s ranking clock
+    expect(result.endedEarly).toBe(true);
+    expect(result.ranked).toMatchObject({ p1: 3, p2: 3, p3: 1 }); // the draft still counts
+    expect(game._extraTimers).toHaveLength(0); // phase timeout and re-check both cleared
+    game.teardown();
+  });
+
+  it("with everyone quiet the phase runs its clock instead of ending at once", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2"]);
+    const game = new TierRankingGame(room) as any;
+    void game.runRound(1);
+    await vi.advanceTimersByTimeAsync(0);
+    const cat = lastBroadcast(room, "tr_category_phase");
+    game.handleInput(clientOf(room, cat.chooserId), { action: "tr_set_category", category: "Snacks" });
+    await vi.advanceTimersByTimeAsync(0);
+    goQuiet(room, "p1");
+    goQuiet(room, "p2");
+
+    await vi.advanceTimersByTimeAsync(ACTIVE_WAIT_TOLERANCE_MS + 5_000);
+    expect(game.phase).toBe("entry"); // an empty wait list is not "everyone answered"
+    await vi.advanceTimersByTimeAsync(ENTRY_SUBMIT_DURATION_SECS * 1000);
+    expect(game.phase).toBe("skipped"); // the clock ran out with no entries
+    game.teardown();
+  });
+
+  it("a chooser gone quiet past the tolerance gets the auto-pick before the 30 s clock", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2", "p3"]);
+    const game = new TierRankingGame(room) as any;
+    room.broadcast.mockClear();
+    void game.runRound(1);
+    await vi.advanceTimersByTimeAsync(0);
+    const { chooserId, suggestions } = lastBroadcast(room, "tr_category_phase");
+    goQuiet(room, chooserId);
+
+    await vi.advanceTimersByTimeAsync(ACTIVE_WAIT_TOLERANCE_MS - 1_000);
+    expect(lastBroadcast(room, "tr_category_chosen")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(2_000);
+    const chosen = lastBroadcast(room, "tr_category_chosen");
+    expect(chosen).toMatchObject({ chooserId, auto: true });
+    expect(suggestions).toContain(chosen.category);
+    expect(game.phase).toBe("entry");
+    game.teardown();
+  });
+
+  it("rankings submitted before a drop still count, and their points reach the parked player", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2", "p3"]);
+    room.creditPoints = vi.fn(() => true);
+    const game = new TierRankingGame(room) as any;
+    const { roundToken } = await driveToRanking(game, room, { p1: "Chips", p2: "Nuts", p3: "Fruit" });
+    const rankings = [{ item: "Chips", tier: "S" }, { item: "Nuts", tier: "A" }, { item: "Fruit", tier: "B" }];
+    game.handleInput(clientOf(room, "p3"), { action: "tr_submit_rankings", roundToken, rankings });
+
+    // p3's grace runs out while the others are still ranking (GammaRoom:
+    // onPlayerDropped, then the slot goes).
+    goQuiet(room, "p3", 31_000);
+    game.onPlayerDropped("p3");
+    room.state.players.delete("p3");
+    expect(lastBroadcast(room, "tr_ranking_progress")).toEqual({ submittedIds: [], expectedIds: ["p1", "p2"] });
+
+    game.handleInput(clientOf(room, "p1"), { action: "tr_submit_rankings", roundToken, rankings });
+    game.handleInput(clientOf(room, "p2"), { action: "tr_submit_rankings", roundToken, rankings });
+    await vi.advanceTimersByTimeAsync(0);
+    const result = lastBroadcast(room, "tr_round_result");
+    expect(result.finalTiers.find((r: any) => r.item === "Chips").voteCounts.S).toBe(3);
+    expect(result.finishedIds).toContain("p3");
+    expect(result.scores.p3).toBe(5 + 4 + 3);
+
+    game.scoreRound(1);
+    expect(room.creditPoints).toHaveBeenCalledWith("p3", 12);
+    expect(room.creditPoints).toHaveBeenCalledWith("p1", 12);
+    game.teardown();
+  });
+
+  it("a returning player who already chose this cycle is not dealt the chooser again", async () => {
+    vi.useFakeTimers();
+    const room = createTrRoom(["p1", "p2", "p3"]);
+    const game = new TierRankingGame(room) as any;
+    game.choseThisCycle.add("p2");
+    game.onPlayerReturned("p2", "p2b");
+    expect([...game.choseThisCycle]).toEqual(["p2b"]);
+    game.onPlayerReturned("p1", "p1b"); // hadn't chosen: nothing to carry
+    expect([...game.choseThisCycle]).toEqual(["p2b"]);
     game.teardown();
   });
 });
