@@ -55,6 +55,7 @@ Launch refusals (codes mirrored in `lib/roomConnector.ts`, all final for the rec
 | `lib/roomSetupChips.ts` | Icon + label chips for the room-setup answers (phone and TV lobbies) |
 | `lib/gameCardThemes.ts` | Per-game card, detail and TV-lobby theme: accent plus two art backdrops, `bg` (dark mode) and `bgLight` (light mode). Set them as `--art-bg` / `--art-bg-light` and switch on `.light`. The animated art itself is `components/GameCardArt.svelte`; follow the rules in its header (keep the ⓘ / Back corners clear, text ≥ 9 units, animate transform/opacity only, pivot on a translated `<g>`) |
 | `lib/countdown.ts` | Clock-skew-tolerant countdowns |
+| `lib/drafts.ts` | Unsent work kept across a reconnect remount or page reload: `openDrafts(() => owner)` per room code + player name + game + `roundKey(state)`, `load` / `save` / `saveSoon` / `clear` per part. sessionStorage with a memory fallback, size caps, 30 min expiry. Restore from the replayed round state only while the server says the part is open; clear on the accepted ack and when the step moves on |
 | `stores/theme.ts` | Svelte writable store for light/dark theme; persists to `localStorage` |
 
 ## STATE MANAGEMENT
