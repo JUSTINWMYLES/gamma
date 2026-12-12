@@ -19,6 +19,7 @@
     type IconDesign,
   } from "../../../../shared/playerIconDesign";
   import { errorHaptic, selectionHaptic, successHaptic, warningHaptic } from "../../lib/haptics";
+  import { isRecord, isString, openDrafts, roundKey, textField } from "../../lib/drafts";
   import {
     joinNames,
     myRoundPoints,
@@ -70,6 +71,18 @@
   }
   let unsubs: Unsubscribe[] = [];
 
+  /**
+   * Unsent work survives a reconnect (lib/drafts.ts), this round only: the
+   * outlaw's name, description and portrait, and the poster's lines. The
+   * replayed phase puts them back; an ack saying the server already has them
+   * (`alreadySubmitted`) wins and clears them.
+   */
+  const draftRound = roundKey(state);
+  const drafts = openDrafts(() => ({ roomCode: state?.roomCode, player: me?.name, game: "wanted_ad", round: draftRound }));
+  const DEFAULT_CONDITION = "Dead or Alive";
+  /** A drawing changes on every pointer move: save it once it settles. */
+  const PORTRAIT_SAVE_MS = 400;
+
   let subPhase: SubPhase = "waiting";
   let roundSkipped = false;
   let skipReason = "";
@@ -88,7 +101,7 @@
   let acceptedCharacter: CharacterData | null = null;
 
   let assignedCharacter: CharacterAssignment | null = null;
-  let conditionInput = "Dead or Alive";
+  let conditionInput = DEFAULT_CONDITION;
   let bountyInput = "";
   let reasonInput = "";
   let posterSubmitted = false;
@@ -184,7 +197,7 @@
   }
 
   function resetPosterForm() {
-    conditionInput = "Dead or Alive";
+    conditionInput = DEFAULT_CONDITION;
     bountyInput = "";
     reasonInput = "";
     posterSubmitted = false;
@@ -207,6 +220,54 @@
     errorKey += 1;
     errorHaptic();
     return message;
+  }
+
+  // ── Drafts ──
+
+  function restoreCharacter() {
+    const saved = drafts.load("character", isRecord);
+    if (saved) {
+      characterNameInput = textField(saved, "name", 28);
+      characterDescriptionInput = textField(saved, "description", 120);
+    }
+    const portrait = drafts.load("portrait", isString);
+    if (portrait) characterDesign = parseIconDesign(portrait) ?? characterDesign;
+  }
+
+  /** The poster as it was, if it was about the same outlaw. */
+  function restorePoster() {
+    const saved = drafts.load("poster", isRecord);
+    if (!saved || textField(saved, "outlaw", 64) !== (assignedCharacter?.name ?? "")) return;
+    conditionInput = textField(saved, "condition", 28);
+    bountyInput = textField(saved, "bounty", maxBountyLength);
+    reasonInput = textField(saved, "reason", 120);
+  }
+
+  function clearCharacterDrafts() {
+    drafts.clear("character");
+    drafts.clear("portrait");
+  }
+
+  $: if (subPhase === "character_creation" && !characterSubmitted) {
+    drafts.save(
+      "character",
+      characterNameInput || characterDescriptionInput ? { name: characterNameInput, description: characterDescriptionInput } : null,
+    );
+  }
+  $: if (subPhase === "character_creation" && !characterSubmitted) {
+    const design = characterDesign;
+    drafts.saveSoon(
+      "portrait",
+      () => (iconDesignHasVisibleContent({ ...design, text: null }) ? serializeIconDesign({ ...design, text: null }) : null),
+      PORTRAIT_SAVE_MS,
+    );
+  }
+  $: if (subPhase === "submission" && !posterSubmitted) {
+    const untouched = conditionInput === DEFAULT_CONDITION && !bountyInput && !reasonInput;
+    drafts.save(
+      "poster",
+      untouched ? null : { outlaw: assignedCharacter?.name ?? "", condition: conditionInput, bounty: bountyInput, reason: reasonInput },
+    );
   }
 
   function submitCharacter() {
@@ -272,6 +333,7 @@
     resetCharacterForm();
     resetPosterForm();
     resetRoundViews();
+    restoreCharacter();
     subPhase = "character_creation";
     startTimer(data.serverTimestamp, data.durationMs);
   }
@@ -285,6 +347,7 @@
     characterSubmitted = true;
     characterError = "";
     acceptedCharacter = data.character ?? null;
+    clearCharacterDrafts();
     // G28-1: after a refresh the form is empty — show what was turned in.
     if (data.alreadySubmitted && data.character) {
       characterNameInput = data.character.name;
@@ -312,6 +375,7 @@
     // Rounds 2+ open here (no creation phase), so clear last round's views.
     resetRoundViews();
     resetPosterForm();
+    clearCharacterDrafts();
     subPhase = "waiting";
     startTimer(data.serverTimestamp, data.durationMs);
   }
@@ -320,12 +384,14 @@
     assignedCharacter = null;
     sittingOutReason = data.reason ?? "";
     subPhase = "sitting_out";
+    drafts.clear("poster");
   }
 
   function onAssignment(data: { character: CharacterAssignment; durationMs: number; serverTimestamp: number; maxBountyLength: number }) {
     assignedCharacter = data.character;
     maxBountyLength = data.maxBountyLength;
     resetPosterForm();
+    restorePoster();
     subPhase = "submission";
     startTimer(data.serverTimestamp, data.durationMs);
   }
@@ -338,6 +404,7 @@
 
     posterSubmitted = true;
     posterError = "";
+    drafts.clear("poster");
     // G28-1: after a refresh the form is empty — show what was turned in.
     if (data.alreadySubmitted && data.poster) {
       conditionInput = data.poster.condition;
@@ -357,6 +424,7 @@
 
   function onRevealStart(data: { totalPosters: number }) {
     clearTimer();
+    drafts.clear();
     previewOpen = false;
     subPhase = "reveal";
     revealPoster = null;
@@ -377,6 +445,7 @@
   }
 
   function onVotingStart(data: { posters: PosterData[]; durationMs: number; serverTimestamp: number; totalVoters: number }) {
+    drafts.clear();
     subPhase = "voting";
     votingPosters = data.posters;
     totalVoters = data.totalVoters;
@@ -413,6 +482,7 @@
 
   function onRoundResult(data: { posters: PosterData[]; winnerAuthorIds: string[]; scores: Record<string, number>; outlawPoints?: Record<string, number>; totalVotes: number }) {
     clearTimer();
+    drafts.clear();
     subPhase = "result";
     sheetPoster = null;
     resultPosters = data.posters;
@@ -464,6 +534,7 @@
   });
 
   onDestroy(() => {
+    drafts.close();
     clearTimer();
     cues.clear();
     removeAudioUnlock?.();
