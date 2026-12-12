@@ -1133,7 +1133,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
    * notify the active game plugin, then delete the player from state. Used by
    * both consented-leave (S59) and grace-expiry cleanup.
    */
-  private _removePlayerSlot(sessionId: string): void {
+  private _removePlayerSlot(sessionId: string, opts: { park?: boolean } = {}): void {
     const player = this.state.players.get(sessionId);
     if (!player) return;
 
@@ -1145,6 +1145,9 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     if (this.game) {
       this.game.onPlayerDropped?.(sessionId);
     }
+    // RES-01: park once the game has had its say, so points it gives the
+    // player on the way out (`awardPoints` in `onPlayerDropped`) are kept.
+    if (opts.park) this._parkPlayerSlot(player);
     this.state.players.delete(sessionId);
     this._reclaimKeys.delete(sessionId);
     this._inputSeq.delete(sessionId);
@@ -1169,8 +1172,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
 
     // RES-01: once a game has started, park what the player needs to come
     // back (by name + device key); either way the slot goes exactly as before.
-    if (this.state.phase !== "lobby") this._parkPlayerSlot(player);
-    this._removePlayerSlot(sessionId);
+    this._removePlayerSlot(sessionId, { park: this.state.phase !== "lobby" });
   }
 
   /**

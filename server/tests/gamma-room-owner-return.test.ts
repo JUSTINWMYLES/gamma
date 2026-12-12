@@ -235,6 +235,18 @@ describe("a player coming back mid-game", () => {
     expect([...wave2.heats[0]!.playerIds]).toEqual(["p1", "p2b"]);
   });
 
+  it("keeps points the game gives while it lets the player go", () => {
+    const { room, join, dropPastGrace, game } = createRoom();
+    join("p1", "Alex", KEY_A);
+    join("p2", "Blair", KEY_B);
+    room.state.phase = "in_round";
+    room.game = game;
+    game.onPlayerDropped.mockImplementation((id: string) => room.creditPoints(id, 30));
+    dropPastGrace("p2");
+    join("p2b", "Blair", KEY_B);
+    expect(room.state.players.get("p2b")!.score).toBe(30);
+  });
+
   it("forgets the old ids back in the lobby", () => {
     const { room, handlers, join, dropPastGrace, game } = createRoom();
     const alex = join("p1", "Alex", KEY_A);
