@@ -66,16 +66,16 @@ test.describe("Tap Speed bracket flow", () => {
     await confirmInstructions(hostPage, [phone1]);
 
     // Both phones land in the Tap Speed bracket UI; the TV shows the Tap
-    // Speed board plus the shared bracket panel overlay.
+    // Speed board plus its own bracket tree.
     await expect(phone1.locator('[data-testid="tap-speed"]')).toBeVisible({ timeout: 15_000 });
     await expect(tvPage.locator('[data-testid="tap-speed-tv"]')).toBeVisible({ timeout: 15_000 });
-    await expect(tvPage.locator('[data-testid="bracket-tv-panel"]')).toBeVisible({ timeout: 15_000 });
+    await expect(tvPage.locator('[data-testid="tap-speed-tree"]')).toBeVisible({ timeout: 15_000 });
 
     // Wait for the heat's tapping phase, then tap once as Alice.
     // The pad re-renders on every tap (the count is inside it), which
     // detaches the element mid-click — so dispatch mousedown directly
     // instead of using actionability-checked clicks.
-    const tapPad = phone1.locator('[data-testid="tap-speed"] div.aspect-square');
+    const tapPad = phone1.locator('[data-testid="tap-speed-pad"]');
     await expect(tapPad).toBeVisible({ timeout: 30_000 });
     await tapPad.dispatchEvent("mousedown");
 

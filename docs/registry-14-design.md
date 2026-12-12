@@ -1,5 +1,7 @@
 # registry-14 "Don't Get Caught" — Design Document
 
+> **Superseded (2026-12).** This early design describes a different version of the game. The shipped game is documented in [`docs/registry/registry-14-dont-get-caught.md`](registry/registry-14-dont-get-caught.md).
+
 ## Overview
 
 "Don't Get Caught" is a stealth game where 2–8 players move around a tile map while a patrolling guard tries to spot them. This document covers the algorithms and data structures used on the server.

@@ -21,14 +21,15 @@ gamma/
 │   ├── games/          BaseGame + registry-NN-slug plugin dirs
 │   ├── schema/         Colyseus Schema definitions (RoomState, PlayerState, …)
 │   ├── utils/          rng.ts, helpers
+│   ├── tts/            News Broadcast speech: Azure/Google engines, job queue, clips (ADR-010)
+│   ├── matchmakeGuards.ts  launch guards on /matchmake/*: min app version, per-address room limit (+ clientAddress.ts, roomCreationLimit.ts)
 │   └── telemetry.ts    OTEL meter/tracer exports
 ├── client/
 │   ├── app/src/        Svelte SPA — screens/, games/, lib/, stores/
-│   └── shared/         colyseusClient.ts, types.ts, playerIconDesign.ts
+│   └── shared/         colyseusClient.ts, types.ts, version.ts, playerIconDesign.ts
 ├── operator/           Go k8s operator — GammaInstance CRD
 ├── k8s/                CRDs + example GammaInstance manifests
 ├── helm/gamma-operator/ Helm chart for the operator (CRD, RBAC, Deployment)
-├── tts/                News Broadcast TTS: api-go/ (Go API), worker/ (Python ONNX)
 ├── mobile/             Capacitor iOS/Android shell around client/app/dist
 ├── docs/               ADRs, developer guides
 └── Makefile            make dev / make test-unit / make test-e2e / make generate
@@ -41,6 +42,7 @@ gamma/
 - Game plugins live in `server/src/games/registry-NN-slug/index.ts` and are **auto-discovered** — no central registration required.
 - Always use `server/src/utils/rng.ts` seeded RNG — never `Math.random()`.
 - Do not store raw WebSocket client objects across async awaits — use `sessionId` and `room.clients` lookup.
+- A client's address comes from `clientAddress.ts` `resolveClientAddress` (proxy header only from `TRUSTED_PROXY_CIDRS`) — never read `X-Forwarded-For` / `CF-Connecting-IP` directly. Matchmaking refusals use the 4xxx codes in `matchmakeRefusals.ts` (see `server/src/rooms/AGENTS.md`).
 
 ### Client
 - Single Vite build for phone AND TV — do not split into two apps.
@@ -51,21 +53,25 @@ gamma/
 ### General
 - No persistent database — all game state is in-memory Colyseus Schema.
 - Feature branches: `feature/<slug>`, fixes: `fix/<slug>`.
+- Commit messages (and squash-merge PR titles) use Conventional Commits: release-please derives versions and `CHANGELOG.md` from them (`docs/developers/releasing.md`). Never tag or bump versions by hand.
 
 ## MAKE COMMANDS
 ```bash
 make dev          # start server + client in watch mode
 make test-unit    # vitest server unit tests
 make test-e2e     # Playwright end-to-end (starts server + client itself)
+make test-playthrough # every game played to game_over (e2e/playthrough, ~90 min)
+make test-multipod    # room hand-off between two server processes over Redis (Docker)
 make generate     # regenerate Go deepcopy + CRD manifests (operator)
 make build        # build server TypeScript + Svelte bundles (npm run build)
-make docker-build # production Docker images (server, client, tts-api, tts-worker)
+make docker-build # production Docker images (server, client)
 make compose-up   # full local stack via Docker Compose
 ```
 
 ## KEY DOCS
 - `docs/onboarding.md` — quickstart for new devs
 - `docs/developers/contributing-games.md` — full game plugin guide
+- `docs/developers/releasing.md` — release-please releases, Conventional Commits
 - `docs/adr/` — architecture decision records
 
 ## SUBDIRECTORY AGENTS.MD

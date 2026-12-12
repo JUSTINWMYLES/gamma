@@ -24,7 +24,7 @@ which is rendered into `/config.js` at container startup.
 The operator now sets the client runtime server URL in this order:
 
 1. `spec.client.serverUrl`
-2. derived from ingress host as `ws://<host>/ws` or `wss://<host>/ws` when ingress is enabled
+2. derived from the public host of `spec.networking`: `wss://<host>/ws` in tunnel mode, `wss://` or `ws://` per `gateway.tls` in gateway mode, and per `ingress.tls.enabled` in the deprecated ingress mode
 3. omitted entirely, letting the client derive from browser location
 
 ## Deployment repo requirements
@@ -35,7 +35,7 @@ Colyseus requires both:
 - HTTP matchmaking under `/matchmake/...`
 - WebSocket room traffic after matchmaking
 
-If you keep a `/ws` prefix for the server, ingress must route the full Colyseus surface area consistently for that prefix.
+If you keep a `/ws` prefix for the server, your routing must send the full Colyseus surface area under that prefix to the server. The operator's tunnel, gateway and ingress modes do this.
 
 For example, a working public base URL could be:
 
@@ -43,7 +43,7 @@ For example, a working public base URL could be:
 wss://gammagames.xyz/ws
 ```
 
-But the ingress must then correctly forward at least:
+But the routing must then forward at least:
 - `/ws/matchmake/...`
 - `/ws/<processId>/<roomId>?sessionId=...`
 
@@ -64,4 +64,4 @@ spec:
     serverUrl: wss://gammagames.xyz/ws
 ```
 
-If omitted and ingress is enabled with a host, the operator derives it automatically.
+If omitted and `spec.networking.host` is set (tunnel or gateway mode), or the deprecated ingress is enabled with a host, the operator derives it automatically.

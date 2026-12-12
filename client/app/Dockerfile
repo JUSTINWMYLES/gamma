@@ -2,8 +2,8 @@
 # D5: base images are pinned to a registry digest for reproducible builds.
 # When bumping the tag, refresh the digest too (docker buildx imagetools inspect).
 # INF-33: Node 20 reached end-of-life (2026-04-30) — moved to the Node 22 LTS
-# line (digest = multi-arch index of node:22-alpine as of 2026-12-04).
-FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS builder
+# line (digest = multi-arch index of node:22-alpine as of 2026-12-10).
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS builder
 
 WORKDIR /app
 
@@ -52,7 +52,9 @@ COPY --from=builder /app/client/app/dist /usr/share/nginx/html
 # installs must run as root. Drop back to 101 after the chown below.
 USER root
 
-RUN apk add --no-cache gettext
+# CI-01: apply Alpine security fixes the pinned base has not picked up yet, so
+# the CI Trivy gate (fixable HIGH/CRITICAL) holds between digest refreshes.
+RUN apk upgrade --no-cache && apk add --no-cache gettext
 
 COPY client/app/docker/config.js.template /etc/gamma/config.js.template
 COPY client/app/docker/40-gamma-runtime-config.sh /docker-entrypoint.d/40-gamma-runtime-config.sh

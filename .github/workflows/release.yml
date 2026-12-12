@@ -1,29 +1,66 @@
 name: Release
 
+# Releases are cut by release-please (docs/developers/releasing.md):
+#
+#  1. Every push to main updates one release PR ("chore: release vX.Y.Z"). It
+#     bumps the version (package.json files, package-lock.json, the Helm chart)
+#     and CHANGELOG.md from the Conventional Commits since the last release.
+#  2. Merging that PR creates the vX.Y.Z tag and a DRAFT GitHub release.
+#  3. Once CI is green for that commit, the jobs below push the images and the
+#     Helm chart, attach the server and client tarballs, and publish the
+#     release. The unsigned Android AAB (mobile-release.yml) is attached too.
+#
+# A failed publish leaves the release a draft, never half-public: re-run the
+# failed jobs.
+
 on:
   push:
     branches: [main]
 
-# M30: only one release per ref at a time — a second push to main queues
-# behind the in-flight release instead of racing it.
+# M30: one release run per ref at a time; a second push to main queues behind
+# the run in flight instead of racing it.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  packages: write
-  actions: read
+  contents: read
 
 jobs:
-  # ── Require a green CI run for this commit before releasing (D24) ───────────
-  # Release previously triggered on every push to main and built/pushed images
-  # plus cut a GitHub release with no dependency on ci.yml passing — a commit
-  # that failed lint/test/e2e still shipped :latest and a public release. Gate
-  # the whole release on CI success for the exact pushed SHA.
+  # ── Release PR, tag and draft release ──────────────────────────────────────
+  release-please:
+    name: Release PR / tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # tag + draft release, release PR branch
+      pull-requests: write # open/update the release PR
+      issues: write # label the release PR (autorelease: pending/tagged)
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        id: release
+        with:
+          # GitHub runs no workflows for a PR that GITHUB_TOKEN opens, so CI
+          # would never check the release PR. A fine-grained token in
+          # RELEASE_PLEASE_TOKEN (contents + pull requests: read/write) fixes
+          # that; without it this falls back to GITHUB_TOKEN.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  # ── Require a green CI run for the release commit (D24) ────────────────────
+  # Nothing is pushed or published unless ci.yml passed for this exact SHA.
   require-ci:
     name: Require CI green
+    needs: [release-please]
+    if: needs.release-please.outputs.release_created == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      actions: read
     steps:
       - name: Wait for CI to pass for this commit
         env:
@@ -32,187 +69,65 @@ jobs:
           TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          for i in $(seq 1 40); do
-            # gh run list --commit filters server-side; --json gives us the
-            # fields we need. We then pick the ci.yml run for this SHA with
-            # jq. The `--jq` flag on `gh run list` does NOT accept jq's own
-            # `--arg` option, so we pipe through jq explicitly.
-            conclusion=$(gh run list --workflow=ci.yml --branch=main \
-              --commit="$TARGET_SHA" \
+          # CI takes ~25 min (images, e2e, the two-server test); wait up to 70.
+          deadline=$(( $(date +%s) + 70 * 60 ))
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            # INF-35: pick the newest ci.yml run for this SHA (a re-run counts).
+            # `gh run list --jq` does not accept jq's --arg, so pipe to jq.
+            run=$(gh run list --workflow=ci.yml --branch=main --commit="$TARGET_SHA" \
               --json status,conclusion,headSha \
-              | jq -r --arg sha "$TARGET_SHA" \
-                '[.[] | select(.headSha==$sha)] | (.[0].conclusion // "")')
-            echo "attempt $i: conclusion=$conclusion"
-            case "$conclusion" in
-              success) echo "CI passed for $TARGET_SHA"; exit 0 ;;
-              failure|cancelled|timed_out|action_required|neutral|skipped)
-                echo "::error::CI conclusion was '$conclusion' for $TARGET_SHA — refusing to release a failed build"
-                exit 1 ;;
-              "") sleep 30 ;;
-              *) sleep 30 ;;
-            esac
+              | jq -c --arg sha "$TARGET_SHA" '[.[] | select(.headSha==$sha)][0] // {}')
+            status=$(jq -r '.status // ""' <<<"$run")
+            conclusion=$(jq -r '.conclusion // ""' <<<"$run")
+            echo "status=${status:-none} conclusion=${conclusion:-none}"
+            if [ "$status" = "completed" ]; then
+              if [ "$conclusion" = "success" ]; then
+                echo "CI passed for $TARGET_SHA"
+                exit 0
+              fi
+              echo "::error::CI concluded '$conclusion' for $TARGET_SHA. Fix main, then re-run this workflow's failed jobs."
+              exit 1
+            fi
+            sleep 30
           done
-          echo "::error::CI did not complete in time for $TARGET_SHA"; exit 1
+          echo "::error::CI did not finish in time for $TARGET_SHA"
+          exit 1
 
-  # ── Determine next version from conventional commits ────────────────────────
-  version:
-    name: Compute Version
-    runs-on: ubuntu-latest
-    outputs:
-      new_version: ${{ steps.bump.outputs.new_version }}
-      bump_type: ${{ steps.bump.outputs.bump_type }}
-      skip: ${{ steps.bump.outputs.skip }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          fetch-depth: 0  # full history for commit analysis
-
-      - name: Determine version bump from commits
-        id: bump
-        run: |
-          # Fetch all remote tags so we can use them for version calculation
-          # even after a history rewrite where local tags no longer describe HEAD.
-          git fetch --tags --force origin
-
-          # Get the latest tag from remote (or default to v0.0.0)
-          LATEST_TAG=$(git tag --list 'v*' --sort=-v:refname | head -n1)
-          if [ -z "$LATEST_TAG" ]; then
-            LATEST_TAG="v0.0.0"
-          fi
-          echo "Latest tag: $LATEST_TAG"
-
-          # Parse current version
-          CURRENT="${LATEST_TAG#v}"
-          IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT"
-
-          # Analyse commits since last tag
-          COMMITS=$(git log "${LATEST_TAG}..HEAD" --pretty=format:"%s" 2>/dev/null || git log --pretty=format:"%s")
-
-          if [ -z "$COMMITS" ]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "No new commits since last tag."
-            exit 0
-          fi
-
-          # Determine bump level from conventional commit prefixes
-          # BREAKING CHANGE or commits containing ! after type → major
-          # feat: → minor
-          # fix:, perf:, refactor:, docs:, chore:, ci:, test:, build:, style: → patch
-          BUMP="none"
-
-          while IFS= read -r msg; do
-            # Check for breaking changes
-            if echo "$msg" | grep -qiE "^[a-z]+(\(.+\))?!:|BREAKING[ -]CHANGE"; then
-              BUMP="major"
-              break
-            fi
-            # Check for features
-            if echo "$msg" | grep -qiE "^feat(\(.+\))?:"; then
-              if [ "$BUMP" != "major" ]; then
-                BUMP="minor"
-              fi
-            fi
-            # Check for fixes and other patch-level changes
-            if echo "$msg" | grep -qiE "^(fix|perf|refactor|docs|chore|ci|test|build|style)(\(.+\))?:"; then
-              if [ "$BUMP" = "none" ]; then
-                BUMP="patch"
-              fi
-            fi
-          done <<< "$COMMITS"
-
-          # If no conventional commits found, default to patch
-          if [ "$BUMP" = "none" ]; then
-            BUMP="patch"
-          fi
-
-          # Compute new version
-          case "$BUMP" in
-            major) NEW_VERSION="$((MAJOR + 1)).0.0" ;;
-            minor) NEW_VERSION="${MAJOR}.$((MINOR + 1)).0" ;;
-            patch) NEW_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))" ;;
-          esac
-
-          echo "bump_type=$BUMP" >> "$GITHUB_OUTPUT"
-          echo "new_version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
-          echo "skip=false" >> "$GITHUB_OUTPUT"
-          echo "Version bump: $BUMP → v$NEW_VERSION"
-
-  # ── Create git tag ─────────────────────────────────────────────────────────
-  tag:
-    name: Create Tag
-    needs: [version, require-ci]
-    if: needs.version.outputs.skip != 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-
-      - name: Create and push tag
-        env:
-          VERSION: v${{ needs.version.outputs.new_version }}
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          # D26 + M30: never force-push a release tag (clobbering silently
-          # rewrites a published release). Tolerate ONLY the "tag already
-          # exists from a re-run" case explicitly; any other failure (e.g. a
-          # racing release winning the push) now fails the job loudly instead
-          # of being swallowed by `|| true`.
-          # INF-35: ask the REMOTE — this checkout is a depth-1 clone with no
-          # tags, so the old local `git rev-parse refs/tags/...` never saw an
-          # existing tag and a re-run failed on push.
-          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null 2>&1; then
-            echo "Tag $VERSION already exists — skipping (re-run)."
-          else
-            git tag -a "$VERSION" -m "Release $VERSION"
-            git push origin "$VERSION"
-          fi
-
-  # ── Build and push all Docker images ───────────────────────────────────────
+  # ── Images ─────────────────────────────────────────────────────────────────
   build-push-images:
     name: Build & Push – ${{ matrix.name }}
-    needs: [version, tag]
-    if: needs.version.outputs.skip != 'true'
+    needs: [release-please, require-ci]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: gamma-server
-            context: .
-            dockerfile: server/Dockerfile
-          - name: gamma-client
-            context: .
-            dockerfile: client/app/Dockerfile
-          - name: gamma-operator
-            context: operator
-            dockerfile: operator/Dockerfile
-          - name: gamma-tts-api
-            context: .
-            dockerfile: tts/api-go/Dockerfile
-          - name: gamma-tts-worker
-            context: .
-            dockerfile: tts/worker/Dockerfile
+          - { name: gamma-server, context: ., dockerfile: server/Dockerfile }
+          - { name: gamma-client, context: ., dockerfile: client/app/Dockerfile }
+          - { name: gamma-operator, context: operator, dockerfile: operator/Dockerfile }
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
           images: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
           tags: |
-            type=raw,value=${{ needs.version.outputs.new_version }}
+            type=raw,value=${{ needs.release-please.outputs.version }}
             type=raw,value=latest
 
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
@@ -222,93 +137,117 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  # ── Push Helm chart as an OCI image ────────────────────────────────────────
-  # INF-35: only after every image of this version is pushed — the chart
-  # defaults to the operator image tagged with this version.
+  # ── Helm chart (OCI) ───────────────────────────────────────────────────────
+  # INF-35: only after every image of this version exists — the chart deploys
+  # the operator image tagged with this version.
   push-helm-oci:
     name: Push Helm Chart (OCI)
-    needs: [version, tag, build-push-images]
-    if: needs.version.outputs.skip != 'true'
+    needs: [release-please, build-push-images]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
-      # INF-41: secrets/contexts passed via env, never interpolated into run:.
+      # INF-41: secrets and contexts reach the shell through env only.
       - name: Log in to GHCR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
-        run: |
-          echo "$GH_TOKEN" | helm registry login ghcr.io \
-            --username "$ACTOR" \
-            --password-stdin
+        run: echo "$GH_TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
 
       # INF-08: --app-version makes the chart's default operator image tag
       # (values image.tag: "" → .Chart.AppVersion) this release's image.
-      - name: Package Helm chart
+      - name: Package and push the chart
         env:
-          VERSION: ${{ needs.version.outputs.new_version }}
-        run: |
-          helm package helm/gamma-operator \
-            --version "$VERSION" \
-            --app-version "$VERSION"
-
-      - name: Push Helm chart to GHCR
-        env:
-          VERSION: ${{ needs.version.outputs.new_version }}
+          VERSION: ${{ needs.release-please.outputs.version }}
           REPO_OWNER: ${{ github.repository_owner }}
         run: |
-          OWNER=$(echo "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
-          helm push "gamma-operator-${VERSION}.tgz" \
-            "oci://ghcr.io/${OWNER}/helm-charts"
+          set -euo pipefail
+          helm package helm/gamma-operator --version "$VERSION" --app-version "$VERSION"
+          owner=$(tr '[:upper:]' '[:lower:]' <<<"$REPO_OWNER")
+          helm push "gamma-operator-${VERSION}.tgz" "oci://ghcr.io/${owner}/helm-charts"
 
-  # ── Create GitHub release with npm tarball + client build tarball ───────────
-  # INF-35: publish the release last, once its images and chart exist.
-  create-release:
-    name: Create GitHub Release
-    needs: [version, tag, build-push-images, push-helm-oci]
-    if: needs.version.outputs.skip != 'true'
+  # ── Server + client tarballs on the release ────────────────────────────────
+  release-assets:
+    name: Attach Server & Client Tarballs
+    needs: [release-please, require-ci]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: "npm"
 
-      - name: Install root workspace dependencies
+      - name: Install dependencies
         run: npm ci
 
-      - name: Build server
-        run: npm run build --workspace=server
-
-      - name: Build client/app
-        run: npm run build --workspace=client/app
-
-      - name: Set server package version for release asset
-        env:
-          VERSION: ${{ needs.version.outputs.new_version }}
-        run: npm pkg set version="$VERSION" --prefix server
-
-      - name: Pack server npm tarball
-        working-directory: server
-        run: npm pack --pack-destination ..
-
-      - name: Create client build tarball
-        env:
-          VERSION: ${{ needs.version.outputs.new_version }}
+      - name: Build server and client
         run: |
-          tar -czf "$GITHUB_WORKSPACE/gamma-client-${VERSION}.tar.gz" -C client/app/dist .
+          npm run build --workspace=server
+          npm run build --workspace=client/app
 
-      - name: Create GitHub release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
-        with:
-          tag_name: v${{ needs.version.outputs.new_version }}
-          name: v${{ needs.version.outputs.new_version }}
-          generate_release_notes: true
-          files: |
-            gamma-server-${{ needs.version.outputs.new_version }}.tgz
-            gamma-client-${{ needs.version.outputs.new_version }}.tar.gz
+      # release-please bumped server/package.json in the release PR; a
+      # mismatch means release-please-config.json lost track of a file.
+      - name: Check the package version matches the release
+        env:
+          VERSION: ${{ needs.release-please.outputs.version }}
+        run: |
+          actual=$(node -p "require('./server/package.json').version")
+          if [ "$actual" != "$VERSION" ]; then
+            echo "::error::server/package.json is $actual but the release is $VERSION (see release-please-config.json extra-files)"
+            exit 1
+          fi
+
+      - name: Pack tarballs
+        env:
+          VERSION: ${{ needs.release-please.outputs.version }}
+        run: |
+          set -euo pipefail
+          (cd server && npm pack --pack-destination ..)
+          tar -czf "gamma-client-${VERSION}.tar.gz" -C client/app/dist .
+          ls -la "gamma-server-${VERSION}.tgz" "gamma-client-${VERSION}.tar.gz"
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+          VERSION: ${{ needs.release-please.outputs.version }}
+        run: gh release upload "$TAG" "gamma-server-${VERSION}.tgz" "gamma-client-${VERSION}.tar.gz" --clobber
+
+  # ── Unsigned Android AAB on the release (mobile-app-design §14.1) ───────────
+  # Signing and store upload stay in the private deploy repo.
+  android-aab:
+    name: Android AAB
+    needs: [release-please, require-ci]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/mobile-release.yml
+    with:
+      ref: ${{ needs.release-please.outputs.tag_name }}
+      version: ${{ needs.release-please.outputs.tag_name }}
+
+  # ── Publish ────────────────────────────────────────────────────────────────
+  # INF-35: the release goes public last, once its images, chart and tarballs
+  # exist. The AAB is not waited for: a mobile build failure must not hold
+  # back a server release (re-run "Android AAB" to attach it later).
+  publish-release:
+    name: Publish Release
+    needs: [release-please, build-push-images, push-helm-oci, release-assets]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: gh release edit "$TAG" --draft=false --latest

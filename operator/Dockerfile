@@ -1,6 +1,6 @@
 # Build stage
 # D5: base images pinned to registry digests — refresh digest when bumping tags.
-FROM golang:1.25@sha256:9006890ecba0a168034d99516084099ae3114d9f2b7d6572c77f2dde57ebc980 AS builder
+FROM golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4 AS builder
 
 WORKDIR /workspace
 COPY go.mod go.sum ./

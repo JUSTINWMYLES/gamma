@@ -16,6 +16,9 @@
   import { GAME_REGISTRY } from "../../../../shared/types";
   import { afterUpdate } from "svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
+  import Icon from "../../components/Icon.svelte";
+  import IconTile from "../../components/IconTile.svelte";
+  import { activityChip, locationChip } from "../../lib/roomSetupChips";
   import JoinQrCode from "../../components/JoinQrCode.svelte";
   import { buildJoinUrl, displayUrl, getPublicAppUrl } from "../../lib/joinUrl";
   import { getGameCardTheme } from "../../lib/gameCardThemes";
@@ -105,10 +108,11 @@
         <header class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <h2 id="tv-players-heading" class="panel-title whitespace-nowrap">Players <span class="text-app-muted">({players.length})</span></h2>
           <span class="flex flex-wrap justify-end gap-1.5">
-            <span class="chip">{state.locationMode === "same" ? "🏠 Same room" : "🌍 Remote"}</span>
-            <span class="chip">{state.activityLevel === "none" ? "🛋️ No movement" : state.activityLevel === "some" ? "🚶 Some movement" : "🏃 Full movement"}</span>
-            <span class="chip">🎙️ Mic {micReadyCount}/{connectedPlayers.length}</span>
-            <span class="chip">📳 Motion {motionReadyCount}/{connectedPlayers.length}</span>
+            {#each [locationChip(state.locationMode), activityChip(state.activityLevel)] as chip (chip.icon)}
+              <span class="chip"><Icon name={chip.icon} class="chip-icon" />{chip.label}</span>
+            {/each}
+            <span class="chip"><Icon name="mic" class="chip-icon" />Mic {micReadyCount}/{connectedPlayers.length}</span>
+            <span class="chip"><Icon name="motion" class="chip-icon" />Motion {motionReadyCount}/{connectedPlayers.length}</span>
           </span>
         </header>
         <ul class="player-list" class:dense={densePlayerList} data-testid="player-list" bind:this={listEl} bind:clientHeight={listH}>
@@ -117,7 +121,7 @@
               <PlayerIcon {player} size={densePlayerList ? 30 : 38} />
               <span class="flex-1 truncate font-semibold text-app-primary">{player.name}</span>
               {#if player.id === state.hostSessionId}
-                <span class="chip chip-accent">👑 Host</span>
+                <span class="chip chip-accent"><Icon name="crown" class="chip-icon" />Host</span>
               {:else if !player.isConnected}
                 <span class="chip">Reconnecting…</span>
               {:else if player.isReady}
@@ -138,7 +142,7 @@
 
       <section class="panel game-panel" aria-live="polite" style={selectedTheme ? `--game-accent: ${selectedTheme.accent}` : ""}>
         {#if selectedGameMeta && selectedTheme}
-          <div class="game-art" style="background: {selectedTheme.bg}">
+          <div class="game-art" style="--art-bg: {selectedTheme.bg}; --art-bg-light: {selectedTheme.bgLight}">
             <span class="eyebrow !text-white/80">Up next</span>
             <p class="game-title">{selectedGameMeta.label}</p>
           </div>
@@ -156,7 +160,7 @@
           </div>
         {:else}
           <div class="flex flex-1 flex-col items-center justify-center gap-[1.5vh] p-[3vh] text-center">
-            <span class="text-[clamp(2.5rem,7vh,4.5rem)]" aria-hidden="true">🎲</span>
+            <IconTile name="dice" size="clamp(4.5rem, 12vh, 7rem)" />
             <p class="text-[clamp(1.25rem,3.2vh,2rem)] font-extrabold text-app-primary">The host is picking a game</p>
             <p class="max-w-md text-[clamp(0.9rem,2vh,1.15rem)] text-app-muted">Ready up on your phone while you wait.</p>
           </div>
@@ -289,7 +293,13 @@
     min-height: 16vh;
     padding: 2.2vh;
     border-bottom: 1px solid var(--border-default);
+    /* Fade under the title so it reads on any backdrop. */
+    background: linear-gradient(to top, rgba(0, 0, 0, 0.5), transparent 80%), var(--art-bg);
   }
+  :global(.light) .game-art {
+    background: linear-gradient(to top, rgba(0, 0, 0, 0.42), transparent 80%), var(--art-bg-light);
+  }
+  :global(.light) .game-title { color: #fff; }
   .game-title {
     font-size: clamp(1.6rem, 5vh, 3.2rem);
     font-weight: 800;

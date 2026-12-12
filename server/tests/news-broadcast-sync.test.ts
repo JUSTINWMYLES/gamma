@@ -4,7 +4,7 @@
  * News Broadcast round-state resync (GX-02 / G45-4), reconnect id migration
  * (G45-2 / GX-08), media allowlist enforcement in the game (G45-3) and the
  * cross-cutting practice / score / player-bound fixes (GX-05/06/07).
- * TTS is disabled here (no TTS_API_URL), so no network is involved.
+ * TTS is disabled here (no TTS_ENGINE), so no network is involved.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import NewsBroadcastGame from "../src/games/registry-45-news-broadcast";
@@ -376,6 +376,262 @@ describe("NewsBroadcastGame media allowlist (G45-3)", () => {
       game.handleInput(client(room, "p1"), { action: "nb_vote", targetId: 3 });
       game.handleInput(client(room, "p1"), { action: 9 });
     }).not.toThrow();
+    game.teardown();
+  });
+});
+
+// ── Drafts, stock clips, last call, credits (2026-12 polish) ────────────────
+
+function broadcasts(room: any, type: string): any[] {
+  return room.broadcast.mock.calls.filter((call: unknown[]) => call[0] === type).map((call: unknown[]) => call[1]);
+}
+
+const HEADLINES = [
+  "Raccoon elected mayor of the city park",
+  "Penguins blamed for commuter rail chaos",
+  "Sandwich declared legally suspicious at fair",
+  "Local goose demands a seat on the council",
+];
+
+/** Everyone submits a headline; advance to the script stage. */
+async function toScriptStage(game: any, room: any, ids: string[]) {
+  ids.forEach((id, i) => game.handleInput(client(room, id), { action: "nb_submit_headline", text: HEADLINES[i] }));
+  await advanceUntil(() => game.session?.stage === "script_voice_submission", 250, 20_000);
+}
+
+describe("NewsBroadcastGame practice toggle", () => {
+  it("never runs a practice round (the creative flow would play twice)", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    room.state.gameConfig.practiceRoundEnabled = true;
+    const game = new NewsBroadcastGame(room) as any;
+    expect(game.hasPracticeRound()).toBe(false);
+  });
+});
+
+describe("NewsBroadcastGame drafts are filed at the deadline", () => {
+  it("files a typed-but-unsubmitted script; only an empty one gets a stand-in", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new NewsBroadcastGame(room) as any;
+    void game.runRound(1);
+    await toScriptStage(game, room, ["p1", "p2"]);
+
+    game.handleInput(client(room, "p1"), { action: "nb_draft_broadcast", script: "Witnesses say the raccoon wore a tiny sash.", voicePresetId: "anchor_classic_b" });
+    await advanceUntil(() => game.session?.stage === "gif_selection", 1_000, 120_000);
+
+    const p1 = game.session.broadcastSubmissions.get("p1");
+    expect(p1.script).toBe("Witnesses say the raccoon wore a tiny sash.");
+    expect(p1.voicePresetId).toBe("anchor_classic_b");
+    expect(p1.autoFiled).toEqual(["script"]);
+    expect(p1.standIns ?? []).toEqual([]);
+    expect(sentPayload(client(room, "p1"), "nb_autofiled")).toEqual({ part: "script", used: "draft" });
+
+    const p2 = game.session.broadcastSubmissions.get("p2");
+    expect(p2.standIns).toEqual(["script"]);
+    expect(p2.script.length).toBeGreaterThan(0);
+    // The stand-in no longer repeats the headline (the anchor reads it first).
+    expect(p2.script).not.toContain(p2.assignedHeadline);
+    expect(sentPayload(client(room, "p2"), "nb_autofiled")).toEqual({ part: "script", used: "stand_in" });
+    game.teardown();
+  });
+
+  it("an emptied script box clears the draft", () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new NewsBroadcastGame(room) as any;
+    void game.runRound(1);
+    game.session.stage = "script_voice_submission";
+    game.handleInput(client(room, "p1"), { action: "nb_draft_broadcast", script: "First take." });
+    game.handleInput(client(room, "p1"), { action: "nb_draft_broadcast", script: "" });
+    expect(game.session.broadcastDrafts.get("p1").script).toBe("");
+    game.teardown();
+  });
+
+  it("files a tapped visual and a drawn logo; the idle producer airs the stock frame", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new NewsBroadcastGame(room) as any;
+    void game.runRound(1);
+    await toScriptStage(game, room, ["p1", "p2"]);
+    for (const id of ["p1", "p2"]) {
+      game.handleInput(client(room, id), { action: "nb_submit_script_voice", script: "Details are developing.", voicePresetId: "anchor_classic_a" });
+    }
+    await advanceUntil(() => game.session?.stage === "gif_selection", 250, 10_000);
+
+    const stockPick = { provider: "gamma_stock", providerAssetId: "stock:penguin-conga", label: "x", fallbackImageUrl: "https://evil.example/x.jpg" };
+    game.handleInput(client(room, "p1"), { action: "nb_draft_broadcast", media: stockPick });
+    await advanceUntil(() => game.session?.stage === "logo_creation", 1_000, 150_000);
+
+    const p1 = game.session.broadcastSubmissions.get("p1");
+    expect(p1.selectedMedia.providerAssetId).toBe("stock:penguin-conga");
+    expect(p1.selectedMedia.fallbackImageUrl).toBe(FALLBACK_MEDIA_ENTRY.previewUrl);
+    expect(p1.autoFiled).toContain("visual");
+    const p2 = game.session.broadcastSubmissions.get("p2");
+    expect(p2.selectedMedia.providerAssetId).toBe(FALLBACK_MEDIA_ENTRY.providerAssetId);
+    expect(p2.standIns).toContain("visual");
+
+    game.handleInput(client(room, "p1"), { action: "nb_draft_broadcast", logoDesign: "{\"v\":1}" });
+    await advanceUntil(() => game.session?.stage !== "logo_creation", 1_000, 150_000);
+    expect(game.session.broadcastSubmissions.get("p1").logoDesign).toBe("{\"v\":1}");
+    expect(game.session.broadcastSubmissions.get("p1").autoFiled).toContain("logo");
+    expect(game.session.broadcastSubmissions.get("p2").standIns).toContain("logo");
+    expect(sentPayload(client(room, "p2"), "nb_autofiled")).toEqual({ part: "logo", used: "stand_in" });
+    game.teardown();
+  });
+
+  it("restores the tapped visual and logo draft to a refreshed phone after the script was submitted", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new NewsBroadcastGame(room) as any;
+    void game.runRound(1);
+    game.session.stage = "gif_selection";
+    game.session.broadcastSubmissions.set("p1", { playerId: "p1", script: "x" });
+    game.handleInput(client(room, "p1"), { action: "nb_draft_broadcast", media: { provider: "gamma_stock", providerAssetId: "stock:race-car", label: "Race", fallbackImageUrl: "/x.svg" } });
+    game._sendSync(client(room, "p1"));
+    const sync = sentPayload(client(room, "p1"), "news_broadcast_sync");
+    expect(sync.draft.media.providerAssetId).toBe("stock:race-car");
+    expect(sync.searchProvider).toBe("stock");
+    expect(sync.stockMedia.length).toBeGreaterThan(0);
+    game.teardown();
+  });
+});
+
+describe("NewsBroadcastGame visual stage without a GIF service", () => {
+  function gifStage() {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new NewsBroadcastGame(room) as any;
+    void game.runRound(1);
+    game.session.stage = "gif_selection";
+    return { room, game };
+  }
+
+  it("announces the stock shelf with the visual stage", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new NewsBroadcastGame(room) as any;
+    void game.runRound(1);
+    await toScriptStage(game, room, ["p1", "p2"]);
+    for (const id of ["p1", "p2"]) {
+      game.handleInput(client(room, id), { action: "nb_submit_script_voice", script: "Developing.", voicePresetId: "anchor_classic_a" });
+    }
+    await advanceUntil(() => game.session?.stage === "gif_selection", 250, 10_000);
+    const start = broadcasts(room, "gif_selection_start")[0];
+    expect(start.searchProvider).toBe("stock");
+    expect(start.stockMedia.length).toBeGreaterThanOrEqual(18);
+    expect(start.stockFrame.providerAssetId).toBe(FALLBACK_MEDIA_ENTRY.providerAssetId);
+    game.teardown();
+  });
+
+  it("answers a search with matching stock clips", async () => {
+    const { room, game } = gifStage();
+    game.handleInput(client(room, "p1"), { action: "nb_search_media", query: "penguin" });
+    await vi.advanceTimersByTimeAsync(0);
+    const reply = sentPayload(client(room, "p1"), "media_search_results");
+    expect(reply.source).toBe("stock");
+    expect(reply.fallback).toBe(false);
+    expect(reply.media[0].providerAssetId).toBe("stock:penguin-conga");
+    game.teardown();
+  });
+
+  it("falls back to the whole stock shelf when nothing matches", async () => {
+    const { room, game } = gifStage();
+    game.handleInput(client(room, "p1"), { action: "nb_search_media", query: "qqzzxx" });
+    await vi.advanceTimersByTimeAsync(0);
+    const reply = sentPayload(client(room, "p1"), "media_search_results");
+    expect(reply.fallback).toBe(true);
+    expect(reply.media.length).toBeGreaterThanOrEqual(18);
+    game.teardown();
+  });
+
+  it("accepts a stock clip and the stock frame as explicit picks", () => {
+    const { room, game } = gifStage();
+    game.handleInput(client(room, "p1"), {
+      action: "nb_select_gif",
+      media: { provider: "gamma_stock", providerAssetId: "stock:slam-dunk", label: "Dunk", fallbackImageUrl: "/news-broadcast-default-frame.svg" },
+    });
+    expect(sentPayload(client(room, "p1"), "gif_select_confirmed")).toEqual({ accepted: true });
+    expect(game.session.broadcastDrafts.get("p1").media.providerAssetId).toBe("stock:slam-dunk");
+
+    game.handleInput(client(room, "p2"), { action: "nb_select_gif", media: FALLBACK_MEDIA_ENTRY });
+    expect(sentPayload(client(room, "p2"), "gif_select_confirmed")).toEqual({ accepted: true });
+    expect(game.session.gifSelectedPlayers.has("p2")).toBe(true);
+    game.teardown();
+  });
+});
+
+describe("NewsBroadcastGame last call", () => {
+  it("cuts the clock to 20 s once all but one producer has turned in (3+ players)", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2", "p3"], ["tv"]);
+    const game = new NewsBroadcastGame(room) as any;
+    void game.runRound(1);
+    game.handleInput(client(room, "p1"), { action: "nb_submit_headline", text: HEADLINES[0] });
+    game.handleInput(client(room, "p2"), { action: "nb_submit_headline", text: HEADLINES[1] });
+    await vi.advanceTimersByTimeAsync(500);
+
+    const call = broadcasts(room, "stage_last_call")[0];
+    expect(call).toMatchObject({ stage: "headline_submission", durationMs: 20_000 });
+    // A refresh sees the cut clock too.
+    const tv = client(room, "tv");
+    game.requestRoundStateSync(tv);
+    const replay = sentPayload(tv, "headline_submission_start");
+    expect(replay.lastCall).toBe(true);
+    expect(replay.durationMs).toBeLessThanOrEqual(20_000);
+
+    await vi.advanceTimersByTimeAsync(20_500);
+    expect(game.session.stage).toBe("assignment_reveal");
+    // p3's empty headline came off the wire, and they were told.
+    expect(game.session.headlineSubmissions.get("p3").source).toBe("wire");
+    expect(sentPayload(client(room, "p3"), "nb_autofiled")).toEqual({ part: "headline", used: "stand_in" });
+    game.teardown();
+  });
+
+  it("does not cut a two-player stage", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new NewsBroadcastGame(room) as any;
+    void game.runRound(1);
+    game.handleInput(client(room, "p1"), { action: "nb_submit_headline", text: HEADLINES[0] });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(broadcasts(room, "stage_last_call")).toEqual([]);
+    expect(game.session.stage).toBe("headline_submission");
+    game.teardown();
+  });
+});
+
+describe("NewsBroadcastGame on air", () => {
+  it("reads the headline then the script, credits the headline's author, and paces captions-only segments", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new NewsBroadcastGame(room) as any;
+    void game.runRound(1);
+    await toScriptStage(game, room, ["p1", "p2", "p3"]);
+    for (const id of ["p1", "p2", "p3"]) {
+      game.handleInput(client(room, id), { action: "nb_submit_script_voice", script: "Witnesses say it happened twice.", voicePresetId: "anchor_classic_a" });
+    }
+    await advanceUntil(() => broadcasts(room, "presentation_start").length > 0, 1_000, 400_000);
+
+    const start = broadcasts(room, "presentation_start")[0];
+    const entry = start.entry;
+    expect(entry.spokenText.startsWith(entry.assignedHeadline)).toBe(true);
+    expect(entry.spokenText.endsWith("Witnesses say it happened twice.")).toBe(true);
+    expect(entry.headlineWordCount).toBe(entry.assignedHeadline.split(/\s+/).length);
+    const authorId = game.session.headlineAssignments.get(entry.playerId);
+    expect(entry.headlineAuthorId).toBe(authorId);
+    expect(entry.headlineAuthorName).toBe(room.state.players.get(authorId).name);
+    expect(entry.headlineAuthorId).not.toBe(entry.playerId);
+    expect(entry.captionsOnly).toBe(true);
+    expect(start.durationMs).toBeGreaterThanOrEqual(5_000);
+    expect(start.durationMs).toBeLessThanOrEqual(14_000);
+    expect(broadcasts(room, "presentation_prepare")[0].upNext).toHaveProperty("logoDesign");
+
+    await advanceUntil(() => broadcasts(room, "round_result").length > 0, 1_000, 200_000);
+    const result = broadcasts(room, "round_result")[0];
+    for (const row of result.entries) {
+      expect(row.headlineAuthorId).toBe(game.session.headlineAssignments.get(row.playerId));
+      expect(row.headlineAuthorName).toBeTruthy();
+    }
     game.teardown();
   });
 });

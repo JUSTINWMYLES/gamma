@@ -12,6 +12,8 @@
  *   - If your bid is below the reserve, the seller rejects it (0 points).
  *   - Among accepted bids, the LOWEST bid wins (best deal).
  *   - Ties broken by who submitted first.
+ * • Bidding time is the lobby time limit (`gameConfig.timeLimitSecs`),
+ *   clamped to 10–60 s (default 20 s).
  * • Points:
  *   - 0 if bid < reserve (rejected)
  *   - 25 participation (for any accepted bid)
@@ -19,38 +21,59 @@
  *   - 2nd place: 50 bonus
  *   - 3rd place: 25 bonus
  *   - Bonus for "close shave": extra 25 if accepted bid is within 10% of reserve
+ * • The results are computed once, when the reveal starts, and frozen
+ *   (G25-D): the reveal, the results screen and `scoreRound` all use the same
+ *   object, so a player dropping mid-reveal can't shift ranks after the TV
+ *   announced them.
  *
  * Mode 2: Funny Messages (gameMode = "funny_messages")
  * ─────────────────────────────────────────────────────
- * • Each round, a batch of items are shown as a marketplace grid.
- * • Each player picks 1 item and writes a funny "message to seller".
- * • All messages are shown on TV one by one.
- * • Everyone votes for the funniest message (can't vote for self).
- * • Points: 50 per vote received, 100 bonus for winner, 25 participation.
+ * • Each round, 16 listings are shown as a marketplace grid.
+ * • Each player picks 1 listing and writes a funny "message to seller"
+ *   (90 s; once 75% of the room has sent, whoever is left gets 20 s).
+ * • The messages are revealed one by one (9.5 s each), anonymously as
+ *   "Buyer #n" — on the TV, or on the phones when no TV is connected.
+ * • While a message is up, every player except its (anonymous) author can
+ *   react from their phone — "Ha!", "Savage" or "Cheap!" (P5). One reaction
+ *   per player every 400 ms, at most 10 per player per message; the TV
+ *   floats each one up over the message. The most-reacted message is the
+ *   round's crowd favourite on the results: a badge only, no points.
+ * • Everyone votes for the funniest (not their own); authors are unmasked on
+ *   the results. With only two players there is no vote (each could only
+ *   vote for the other): both get participation points.
+ * • Points: 25 participation, 50 per vote received, 100 to every player tied
+ *   for the most votes. Reactions never score.
+ * • 1–3 rounds (default 2): see `ROUND_RANGES`.
  *
  * Server messages (Classic):
- *   → "item_listing"     { item, askingPrice, category, imageHint, durationMs, serverTimestamp }
+ *   → "item_listing"     { item, askingPrice, characteristics, durationMs, serverTimestamp }
  *   → "bid_confirmed"    { amount }
  *   → "bid_count_update" { bidsIn, totalBidders }
- *   → "reveal_start"     { item, askingPrice, reserve, bids, serverTimestamp }
- *   → "round_result"     { item, reserve, rankings, scores }
+ *   → "reveal_start"     { item, askingPrice, reserve, bids, rankings, stepMs, reserveAtMs, durationMs, serverTimestamp }
+ *   → "round_result"     { item, reserve, rankings, scores }   (the frozen results)
  *   → "round_skipped"    { reason }
  *
  * Server messages (Funny Messages):
- *   → "fm_browse_start"    { items: FmItem[], durationMs, serverTimestamp }
+ *   → "fm_browse_start"    { items: FmItem[], durationMs, serverTimestamp, rushed }
+ *   → "fm_deadline"        { durationMs, serverTimestamp, rushed }  (75% in: the clock drops to 20 s)
  *   → "fm_pick_confirmed"  { itemIndex }
  *   → "fm_pick_update"     { picksIn, totalPickers }
- *   → "fm_write_start"     { item: FmItem, durationMs, serverTimestamp }
+ *   → "fm_write_start"     { item: FmItem, itemIndex, durationMs, serverTimestamp, rushed }
  *   → "fm_write_confirmed" {}
  *   → "fm_write_update"    { writtenIn, totalWriters }
  *   → "fm_player_status"   { playerId, playerName, status }  (TV dashboard)
- *   → "fm_reveal_entry"    { playerId, playerName, item: FmItem, message, index, total, serverTimestamp }
- *   → "fm_voting_start"    { entries: { playerId, playerName, item: FmItem, message }[], durationMs, serverTimestamp, totalVoters }
+ *   → "fm_reveal_entry"    { playerId, buyerNo, item: FmItem, message, index, total, durationMs, messageAtMs, serverTimestamp }
+ *   → "fm_reaction"        { index, kind, playerId, total, used }  (one accepted reaction; `used` = that reactor's count on this message)
+ *   → "fm_reaction_sync"   { index, counts, total, used }  (resync mid-reveal: this message's tally; `used` is the caller's own count)
+ *   → "fm_voting_start"    { entries: { playerId, buyerNo, item: FmItem, message }[], durationMs, serverTimestamp, totalVoters }
  *   → "fm_vote_confirmed"  { targetId }
  *   → "fm_vote_rejected"   {}  (target no longer votable — phone unlocks its ballot)
  *   → "fm_vote_update"     { votesIn, totalVoters }
- *   → "fm_result"          { winner, scores, entries: { playerId, playerName, itemName, message, voteCount }[] }
+ *   → "fm_result"          { winners, crowdFavourites, votingSkipped, scores, entries: FmResultEntry[] }
  *   → "round_skipped"      { reason }
+ *
+ * Reveal and ballot entries carry no author name (E): `playerId` is only
+ * there so a phone can leave its own message off its ballot.
  *
  * Only players who actually submitted a message get an FM entry (G25-3):
  * non-submitters are not revealed, not votable and score 0.
@@ -67,6 +90,7 @@
  * Client messages (Funny Messages):
  *   ← { action: "fm_pick_item", itemIndex: number }
  *   ← { action: "fm_submit_message", message: string }
+ *   ← { action: "fm_react", kind: "ha" | "savage" | "cheap", index: number }  (reveal only; `index` = the message on screen)
  *   ← { action: "fm_vote", targetId: string }
  */
 
@@ -78,12 +102,18 @@ import { seededRng, seededShuffle, stringSeed } from "../../utils/rng";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-/** Time to place a bid (ms). */
-const BIDDING_DURATION_MS = 20_000;
-/** Time to show the reveal animation (ms). */
-const REVEAL_DURATION_MS = 8_000;
-/** M16: the TV animates one bid every 800 ms before the reserve reveal. */
-const REVEAL_PER_BID_MS = 800;
+/** Classic bidding time: the lobby time limit, clamped to this range (H). */
+export const BIDDING_DEFAULT_SECS = 20;
+export const BIDDING_MIN_SECS = 10;
+export const BIDDING_MAX_SECS = 60;
+/** Bids already in flight when the clock hits zero still count. */
+const BID_GRACE_MS = 1_500;
+/** The TV drops one bid onto the price line every 800 ms, then the reserve. */
+export const REVEAL_PER_BID_MS = 800;
+/** After the reserve lands: the 0.9 s sweep, the verdicts and a beat to read them. */
+export const REVEAL_VERDICT_HOLD_MS = 3_500;
+/** Shortest reveal (two bids still get their moment). */
+const REVEAL_MIN_MS = 8_000;
 /** M16: cap the scaled reveal wait so huge groups don't stall the round. */
 const MAX_REVEAL_DURATION_MS = 25_000;
 /** Time to show results (ms). */
@@ -103,13 +133,20 @@ const CLOSE_SHAVE_BONUS = 25;
 // ── Funny Messages constants ──────────────────────────────────────────────────
 
 /**
- * Combined browse + write time (ms).
- * Players share one timer for both browsing and writing.
- * Once a player picks, they immediately proceed to writing.
+ * Combined browse + write time (ms). Players share one clock for both:
+ * picking a listing moves straight on to writing.
  */
-const FM_BROWSE_WRITE_DURATION_MS = 180_000;
-/** Duration each message is shown on TV (ms). */
-const FM_REVEAL_ENTRY_MS = 15_000;
+export const FM_WRITE_DURATION_MS = 90_000;
+/** Once this share of the room has sent a message… */
+export const FM_RUSH_FRACTION = 0.75;
+/** …whoever is still writing gets this long (if the clock had more left). */
+export const FM_RUSH_REMAINING_MS = 20_000;
+/** Messages already in flight when the clock hits zero still count. */
+const FM_WRITE_GRACE_MS = 1_500;
+/** Duration each message is revealed (ms). */
+export const FM_REVEAL_ENTRY_MS = 9_500;
+/** Within a reveal: the ad shows, "Buyer #n is typing…", then the message. */
+export const FM_REVEAL_MESSAGE_AT_MS = 2_500;
 /** Voting duration (ms). */
 const FM_VOTING_DURATION_MS = 20_000;
 /** Results display (ms). */
@@ -123,6 +160,43 @@ const FM_POINTS_PER_VOTE = 50;
 const FM_WINNER_BONUS = 100;
 /** Participation points for submitting a message. */
 const FM_PARTICIPATION_POINTS = 25;
+
+/** P5: the reactions a phone can send while a message is revealed. */
+export const FM_REACTION_KINDS = ["ha", "savage", "cheap"] as const;
+export type FmReactionKind = (typeof FM_REACTION_KINDS)[number];
+/** One accepted reaction per player per this long… */
+export const FM_REACTION_COOLDOWN_MS = 400;
+/** …and at most this many per player per message. */
+export const FM_REACTION_CAP_PER_ENTRY = 10;
+/**
+ * Reactions open with the message bubble (`FM_REVEAL_MESSAGE_AT_MS`), less
+ * this much slack for a phone whose clock runs slightly ahead (the client
+ * phase clock trusts server time within 750 ms).
+ */
+export const FM_REACTION_EARLY_MS = 1_000;
+
+function isReactionKind(value: unknown): value is FmReactionKind {
+  return typeof value === "string" && (FM_REACTION_KINDS as readonly string[]).includes(value);
+}
+
+function emptyReactionCounts(): Record<FmReactionKind, number> {
+  return { ha: 0, savage: 0, cheap: 0 };
+}
+
+function reactionTotal(counts: Record<FmReactionKind, number>): number {
+  return counts.ha + counts.savage + counts.cheap;
+}
+
+/**
+ * Round count per mode (C): a Funny Messages round runs about 3–4 minutes,
+ * so it plays 1–3 rounds where classic (under a minute a round) plays 3–10.
+ * The class's own `minRounds`/`maxRounds` span both; `onLoad` clamps the
+ * configured count to the selected mode's range.
+ */
+export const ROUND_RANGES: Record<"classic" | "funny_messages", { min: number; max: number; default: number }> = {
+  classic: { min: 3, max: 10, default: 5 },
+  funny_messages: { min: 1, max: 3, default: 2 },
+};
 
 // ── Item catalogue ────────────────────────────────────────────────────────────
 
@@ -140,11 +214,13 @@ export interface MarketItem {
   description: string;
   category: string;
   askingPrice: number;
-  /** @deprecated Use characteristics instead. Kept for backward compat with old items. */
+  /**
+   * The seller's hidden minimum as a share of the asking price — the single
+   * source of the reserve (K). The clue chips players see are generated from
+   * it (`generateCharacteristics`), so reading them is a real skill.
+   */
   reserveFraction: number;
-  /** Characteristics that influence the reserve price. Players see these to reason about value. */
-  characteristics?: ItemCharacteristic[];
-  imageHint: string; // CSS class hint for client rendering
+  imageHint: string; // client picture key (emoji map in games/shared/lowballMarketplace.ts)
 }
 
 // ── Characteristic pools for dynamic generation ──────────────────────────────
@@ -260,30 +336,17 @@ function generateCharacteristics(item: MarketItem): ItemCharacteristic[] {
 }
 
 /**
- * Compute the reserve price for an item.
- * If the item has explicit characteristics, the reserve = askingPrice * product(multipliers).
- * Otherwise, falls back to askingPrice * reserveFraction.
+ * The reserve price for an item: `askingPrice × reserveFraction`, kept between
+ * 5% and 95% of the asking price so every round is winnable (a bid can be at
+ * most the asking price) and never free.
  */
-function computeReserve(item: MarketItem): number {
-  if (item.characteristics && item.characteristics.length > 0) {
-    // Cap the combined multiplier so the reserve can never exceed ~95% of the
-    // asking price. generateCharacteristics picks closest-fit multipliers
-    // without bounding the product, so two ~1.35x traits can overshoot to a
-    // reserve ABOVE the asking price — where every bid (capped at asking) is
-    // rejected and the round is unwinnable for all players.
-    const multiplier = Math.min(0.95, item.characteristics.reduce((acc, c) => acc * c.priceMultiplier, 1));
-    return Math.round(item.askingPrice * multiplier);
-  }
-  return Math.round(item.askingPrice * item.reserveFraction);
+export function computeReserve(item: MarketItem): number {
+  const fraction = Math.min(0.95, Math.max(0.05, item.reserveFraction));
+  return Math.max(1, Math.round(item.askingPrice * fraction));
 }
 
-/**
- * Get the characteristics for an item (explicit or generated).
- */
+/** The clue chips shown for an item (2–3 traits that track its reserve). */
 function getCharacteristics(item: MarketItem): ItemCharacteristic[] {
-  if (item.characteristics && item.characteristics.length > 0) {
-    return item.characteristics;
-  }
   return generateCharacteristics(item);
 }
 
@@ -1850,6 +1913,31 @@ interface BidEntry {
   timestamp: number;
 }
 
+/** One bid in the classic results (also sent with the reveal). */
+export interface ClassicRanking {
+  playerId: string;
+  playerName: string;
+  amount: number;
+  accepted: boolean;
+  /** 1-based place among accepted bids; 0 for a rejected bid. */
+  rank: number;
+  /** Total for the round: participation + rank bonus + close-shave bonus. */
+  pointsEarned: number;
+  /** The 1st/2nd/3rd bonus inside `pointsEarned` (J-c: labelled on screen). */
+  rankBonus: number;
+  /** Within 10% of the reserve: +25 inside `pointsEarned`. */
+  closeShave: boolean;
+}
+
+export interface ClassicResults {
+  item: { name: string; category: string; description: string; askingPrice: number; imageHint: string };
+  reserve: number;
+  /** Accepted bids (lowest first), then rejected bids (lowest first). */
+  rankings: ClassicRanking[];
+  /** Points per active player (0 for rejected bids and non-bidders). */
+  scores: Record<string, number>;
+}
+
 interface RoundData {
   item: MarketItem;
   reserve: number;
@@ -1862,6 +1950,8 @@ interface RoundData {
    * refresh landing back on the listing screen re-opened the same window.
    */
   phase: "bidding" | "reveal" | "results";
+  /** D: computed once when the reveal starts; shown and scored as-is. */
+  results: ClassicResults | null;
 }
 
 // ── Funny Messages per-round tracking ─────────────────────────────────────────
@@ -1882,6 +1972,42 @@ interface FmEntry {
   message: string;
 }
 
+/** Why a round ended without a vote (F). */
+export type FmVotingSkipped = "two_players" | "one_entry" | "no_entries" | null;
+
+export interface FmResultEntry {
+  playerId: string;
+  /** Unmasked on the results (E). */
+  playerName: string;
+  /** "Buyer #n" from the reveal and the ballot. */
+  buyerNo: number;
+  itemName: string;
+  itemDescription: string;
+  itemCategory: string;
+  imageHint: string;
+  message: string;
+  voteCount: number;
+  points: number;
+  /** P5: reactions this message got during its reveal (cosmetic). */
+  reactions: number;
+  reactionCounts: Record<FmReactionKind, number>;
+}
+
+export interface FmResults {
+  /** Every player tied for the most votes (empty when nobody got a vote). */
+  winners: string[];
+  /**
+   * P5: the author(s) of the most-reacted message — most reactions, then
+   * most distinct reactors; every entry still tied on both shares it. Empty
+   * when nobody reacted. A badge on the results only: it never scores.
+   */
+  crowdFavourites: string[];
+  votingSkipped: FmVotingSkipped;
+  scores: Record<string, number>;
+  /** Most votes first, then reveal order. */
+  entries: FmResultEntry[];
+}
+
 interface FmRoundData {
   /** Items available for this round's selection. */
   itemPool: FmItem[];
@@ -1893,6 +2019,13 @@ interface FmRoundData {
   votes: Map<string, string>;
   /** Timestamp when the combined browse+write phase started. */
   browseWriteStartedAt: number;
+  /**
+   * When writing closes (C). Starts at start + 90 s and moves to now + 20 s
+   * once 75% of the room has sent a message.
+   */
+  writeDeadline: number;
+  /** The 75% rush already happened this round. */
+  rushed: boolean;
   /** M5/S46: true only while the FM voting phase is active. A vote that
    * arrives before `fm_voting_start` (e.g. a delayed replay from a previous
    * round) is rejected so it can't resolve the voting wait prematurely. */
@@ -1901,11 +2034,35 @@ interface FmRoundData {
    * G25-3: picks/messages are only accepted while "writing". Without this a
    * non-submitter could post a message during the reveal/vote and become a
    * scored (but never revealed) entry, or change scores after the results
-   * screen was shown.
+   * screen was shown. From "reveal" on, the entries are frozen (D).
    */
   phase: "writing" | "reveal" | "voting" | "results";
   /** Reveal/voting order (entry owner ids). Migrated on reconnect (GX-08). */
   revealOrder: string[];
+  /**
+   * Perf: the last `fm_pick_update` counts broadcast, and the sessions whose
+   * "writing" status the TV has been sent. A re-pick changes neither, so it
+   * no longer re-broadcasts both to the whole room (up to 60×/s from a
+   * client that spams picks).
+   */
+  lastPickUpdate?: { picksIn: number; totalPickers: number } | null;
+  writingAnnounced?: Set<string>;
+  /** The reveal index on screen (-1 outside the reveal). Reactions name it. */
+  revealIndex: number;
+  /** Server time that entry's reveal started (reactions open at +messageAtMs). */
+  revealEntryAt: number;
+  /** P5: reactions per entry owner id. Migrated on reconnect. */
+  reactions: Map<string, FmEntryReactions>;
+  /** P5: last accepted reaction per reactor id (the 400 ms rate limit). */
+  reactionLastAt: Map<string, number>;
+  /** D: computed once when the results are shown; scored as-is. */
+  results: FmResults | null;
+}
+
+/** P5: one message's reactions — totals per kind, and per reactor (the cap). */
+interface FmEntryReactions {
+  counts: Record<FmReactionKind, number>;
+  byPlayer: Map<string, number>;
 }
 
 // ── Game class ────────────────────────────────────────────────────────────────
@@ -1913,11 +2070,14 @@ interface FmRoundData {
 export default class LowballMarketplaceGame extends BaseGame {
   static override requiresTV = false;
   static override supportsBracket = false;
-  static override defaultRoundCount = 5;
-  static override minRounds = 3;
+  static override defaultRoundCount = ROUND_RANGES.classic.default;
+  // The class range spans both modes; `onLoad` applies the mode's own range.
+  static override minRounds = 1;
   static override maxRounds = 10;
   static override hasInstructionsPhase = true;
   static override instructionsDelivery = "broadcast" as const;
+  /** H: the lobby time limit is the classic bidding time. */
+  static override defaultTimeLimitSecs = BIDDING_DEFAULT_SECS;
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = false;
@@ -1925,6 +2085,19 @@ export default class LowballMarketplaceGame extends BaseGame {
   // lobby previously started then self-skipped every round, and >12 were allowed.
   static override minPlayers = 2;
   static override maxPlayers = 12;
+
+  /** The round range for a game mode (classic for anything but Funny Messages). */
+  static roundRangeForMode(gameMode: string | undefined): { min: number; max: number; default: number } {
+    return gameMode === "funny_messages" ? ROUND_RANGES.funny_messages : ROUND_RANGES.classic;
+  }
+
+  /** Classic bidding time for a configured time limit (H). */
+  static biddingDurationMs(timeLimitSecs: unknown): number {
+    const secs = typeof timeLimitSecs === "number" && Number.isFinite(timeLimitSecs)
+      ? Math.round(timeLimitSecs)
+      : BIDDING_DEFAULT_SECS;
+    return Math.min(BIDDING_MAX_SECS, Math.max(BIDDING_MIN_SECS, secs)) * 1000;
+  }
 
   private roundData: RoundData | null = null;
   private fmRoundData: FmRoundData | null = null;
@@ -1950,7 +2123,7 @@ export default class LowballMarketplaceGame extends BaseGame {
   // S44: wait-loop poll intervals + fallback timeouts must be cleared on
   // teardown; otherwise they keep ticking against nulled roundData/fmRoundData
   // (the interval condition goes falsy but never resolves → bounded leak up
-  // to timeoutMs, which can be 182s for an FM browse window).
+  // to timeoutMs).
   private _extraIntervals: ReturnType<typeof setInterval>[] = [];
   private _extraTimeouts: ReturnType<typeof setTimeout>[] = [];
 
@@ -1969,6 +2142,12 @@ export default class LowballMarketplaceGame extends BaseGame {
       p.isReady = false;
       p.isEliminated = false;
     }
+    // C: keep the round count inside the selected mode's range (Funny
+    // Messages 1–3, classic 3–10). `runRounds` reads it after onLoad.
+    const cfg = this.room.state.gameConfig;
+    const range = LowballMarketplaceGame.roundRangeForMode(cfg.gameMode);
+    const count = Number.isFinite(cfg.roundCount) ? cfg.roundCount : range.default;
+    cfg.roundCount = Math.min(range.max, Math.max(range.min, count));
   }
 
   private _isFunnyMessagesMode(): boolean {
@@ -1992,11 +2171,15 @@ export default class LowballMarketplaceGame extends BaseGame {
     }
   }
 
-  protected override scoreRound(round: number): void {
-    if (this._isFunnyMessagesMode()) {
-      this._scoreFunnyMessagesRound();
-    } else {
-      this._scoreClassicRound();
+  /** D: apply the frozen results that were shown, never a recomputation. */
+  protected override scoreRound(_round: number): void {
+    const scores = this._isFunnyMessagesMode()
+      ? this.fmRoundData?.results?.scores
+      : this.roundData?.results?.scores;
+    if (!scores) return;
+    for (const [playerId, points] of Object.entries(scores)) {
+      const player = this.room.state.players.get(playerId);
+      if (player) player.score += points;
     }
   }
 
@@ -2020,6 +2203,9 @@ export default class LowballMarketplaceGame extends BaseGame {
         break;
       case "fm_vote":
         this._handleFmVote(client, str(input.targetId));
+        break;
+      case "fm_react":
+        this._handleFmReaction(client, input.kind, num(input.index));
         break;
     }
   }
@@ -2077,6 +2263,13 @@ export default class LowballMarketplaceGame extends BaseGame {
 
     client.send(type, payload);
 
+    if (type === "fm_reveal_entry" && this.fmRoundData) {
+      // P5: the message's reaction tally (TV counter) and the caller's own
+      // count, so a refreshed phone keeps honouring the per-message cap.
+      client.send("fm_reaction_sync", this._fmReactionSnapshot(isDisplay ? null : id));
+      return;
+    }
+
     if (type === "item_listing" && this.roundData) {
       const bid = this.roundData.bids.get(id);
       if (!isDisplay && bid) client.send("bid_confirmed", { amount: bid.amount });
@@ -2105,11 +2298,13 @@ export default class LowballMarketplaceGame extends BaseGame {
     }
 
     if (this.roundData) {
-      this._moveMapKey(this.roundData.bids, oldId, newId, (bid) => ({
+      const rd = this.roundData;
+      this._moveMapKey(rd.bids, oldId, newId, (bid) => ({
         ...bid,
         playerId: newId,
         playerName: newName ?? bid.playerName,
       }));
+      if (rd.results) rd.results = remapSessionId(rd.results, oldId, newId) as ClassicResults;
     }
 
     if (this.fmRoundData) {
@@ -2125,9 +2320,14 @@ export default class LowballMarketplaceGame extends BaseGame {
         if (targetId === oldId) rd.votes.set(voterId, newId);
       }
       rd.revealOrder = rd.revealOrder.map((pid) => (pid === oldId ? newId : pid));
+      // P5: reactions are keyed by entry owner, and per reactor inside.
+      this._moveMapKey(rd.reactions, oldId, newId);
+      for (const tally of rd.reactions.values()) this._moveMapKey(tally.byPlayer, oldId, newId);
+      this._moveMapKey(rd.reactionLastAt, oldId, newId);
+      if (rd.results) rd.results = remapSessionId(rd.results, oldId, newId) as FmResults;
     }
 
-    // GX-08: cached sync payloads (bids, FM entries, scores, winner) must
+    // GX-08: cached sync payloads (bids, FM entries, scores, winners) must
     // point at the new id or the refreshed phone can vote for itself / read
     // its score under the old key.
     if (this.lastSync) {
@@ -2138,17 +2338,28 @@ export default class LowballMarketplaceGame extends BaseGame {
     }
   }
 
+  /**
+   * The reconnect grace expired. While bids/messages are still being
+   * collected, forget the player's input so the round stops waiting on it.
+   * D: from the reveal on, the round's inputs are frozen — what the room was
+   * shown is what gets scored (a dropped player simply isn't credited).
+   */
   override onPlayerDropped(sessionId: string): void {
-    this.roundData?.bids.delete(sessionId);
+    const crd = this.roundData;
+    if (crd && crd.phase !== "reveal" && crd.phase !== "results") {
+      crd.bids.delete(sessionId);
+    }
 
-    if (!this.fmRoundData) return;
+    const rd = this.fmRoundData;
+    if (!rd) return;
+    if (rd.phase === "reveal" || rd.phase === "voting" || rd.phase === "results") return;
 
-    this.fmRoundData.picks.delete(sessionId);
-    this.fmRoundData.entries.delete(sessionId);
-    this.fmRoundData.votes.delete(sessionId);
-    for (const [voterId, targetId] of [...this.fmRoundData.votes.entries()]) {
+    rd.picks.delete(sessionId);
+    rd.entries.delete(sessionId);
+    rd.votes.delete(sessionId);
+    for (const [voterId, targetId] of [...rd.votes.entries()]) {
       if (targetId === sessionId) {
-        this.fmRoundData.votes.delete(voterId);
+        rd.votes.delete(voterId);
       }
     }
   }
@@ -2168,6 +2379,7 @@ export default class LowballMarketplaceGame extends BaseGame {
     const item = this._pickItem();
     const characteristics = getCharacteristics(item);
     const reserve = computeReserve(item);
+    const biddingMs = LowballMarketplaceGame.biddingDurationMs(this.room.state.gameConfig.timeLimitSecs);
 
     this.roundData = {
       item,
@@ -2175,6 +2387,7 @@ export default class LowballMarketplaceGame extends BaseGame {
       bids: new Map(),
       biddingStartedAt: Date.now(),
       phase: "bidding",
+      results: null,
     };
 
     // Reset ready flags
@@ -2198,32 +2411,34 @@ export default class LowballMarketplaceGame extends BaseGame {
           value: c.value,
           // Don't send the raw multiplier — players must reason about it
         })),
-        durationMs: BIDDING_DURATION_MS,
+        durationMs: biddingMs,
         serverTimestamp: Date.now(),
       },
     };
     this.broadcast("item_listing", this.lastSync.payload);
 
     // Wait for all bids or timeout
-    await this._waitForAllBidsOrTimeout(BIDDING_DURATION_MS + 2000);
+    await this._waitForAllBidsOrTimeout(biddingMs + BID_GRACE_MS);
+    const rd = this.roundData;
+    if (!rd || this.isCancelled()) return;
 
-    // Phase 2: Reveal — show bids sorted, then reveal reserve
-    const bids = [...this.roundData.bids.values()].sort((a, b) => {
-      if (a.amount !== b.amount) return a.amount - b.amount; // lowest first
-      return a.timestamp - b.timestamp; // earlier first for ties
-    });
+    // Phase 2: Reveal. D: the results are computed here, once, and frozen —
+    // the reveal's verdicts, the results screen and scoreRound all use them.
+    rd.phase = "reveal";
+    const results = this._computeClassicResults();
+    rd.results = results;
+    const bids = this._sortedBids();
+    const reserveAtMs = (bids.length + 1) * REVEAL_PER_BID_MS;
+    const revealMs = Math.min(
+      MAX_REVEAL_DURATION_MS,
+      Math.max(REVEAL_MIN_MS, reserveAtMs + REVEAL_VERDICT_HOLD_MS),
+    );
 
     // M21 (theme #1): cache the reveal broadcast so a refresh mid-reveal
     // resumes on the reveal screen instead of the listing/bidding screen
     // (which, combined with the phase gate, was the reserve-exploit path).
-    if (this.roundData) this.roundData.phase = "reveal";
     const revealPayload = {
-      item: {
-        name: item.name,
-        description: item.description,
-        category: item.category,
-        imageHint: item.imageHint,
-      },
+      item: results.item,
       askingPrice: item.askingPrice,
       reserve,
       bids: bids.map((b) => ({
@@ -2231,38 +2446,27 @@ export default class LowballMarketplaceGame extends BaseGame {
         playerName: b.playerName,
         amount: b.amount,
       })),
+      // Phones without a TV play the reveal themselves; with one they show a
+      // "your bid" card. Both need the verdicts at the reserve moment.
+      rankings: results.rankings,
+      stepMs: REVEAL_PER_BID_MS,
+      reserveAtMs,
+      durationMs: revealMs,
       serverTimestamp: Date.now(),
     };
     this.lastSync = { type: "reveal_start", payload: revealPayload };
     this.broadcast("reveal_start", revealPayload);
 
-    // M16: the TV animates one bid every 800 ms then reveals the reserve
-    // (≈ (N+1)×800 ms). A fixed 8 s delay truncated the reveal at ~10+ players
-    // — the reserve price never appeared. Scale the wait to the bid count
-    // (capped) so the full animation has time to play.
-    const revealMs = Math.min(
-      MAX_REVEAL_DURATION_MS,
-      Math.max(REVEAL_DURATION_MS, (bids.length + 1) * REVEAL_PER_BID_MS),
-    );
+    // M16: one bid lands every 800 ms, then the reserve sweeps in and the
+    // verdicts land. Scale the wait to the bid count (capped).
     await this.delay(revealMs);
+    if (this.isCancelled() || !this.roundData) return;
 
-    // Phase 3: Results
-    if (this.roundData) this.roundData.phase = "results";
-    const results = this._computeClassicResults();
-    this.lastSync = { type: "round_result", payload: results };
-    this.broadcast("round_result", results);
+    // Phase 3: Results (the frozen object)
+    this.roundData.phase = "results";
+    this.lastSync = { type: "round_result", payload: this.roundData.results };
+    this.broadcast("round_result", this.roundData.results);
     await this.delay(RESULTS_DISPLAY_MS);
-  }
-
-  private _scoreClassicRound(): void {
-    if (!this.roundData) return;
-    const results = this._computeClassicResults();
-    for (const [playerId, points] of Object.entries(results.scores)) {
-      const player = this.room.state.players.get(playerId);
-      if (player) {
-        player.score += points;
-      }
-    }
   }
 
   // ── Classic input handlers ────────────────────────────────────────────────
@@ -2310,77 +2514,72 @@ export default class LowballMarketplaceGame extends BaseGame {
 
   private async _waitForAllBidsOrTimeout(timeoutMs: number): Promise<void> {
     return new Promise<void>((resolve) => {
+      const finish = (): void => {
+        this._clearWaitTimers(check, fallback);
+        resolve();
+      };
       const check = setInterval(() => {
         const blockingPlayers = this.getWaitBlockingPlayers();
         // `?? false`: if roundData is nulled mid-tick (teardown), the optional
         // chain would otherwise throw `undefined.has is not a function`.
         const allBid = blockingPlayers.every((p) => this.roundData?.bids.has(p.id) ?? false);
-        if (allBid) {
-          clearInterval(check);
-          resolve();
-        }
+        if (allBid) finish();
       }, 300);
       this._extraIntervals.push(check);
-      const fallback = setTimeout(() => {
-        clearInterval(check);
-        resolve();
-      }, timeoutMs);
+      const fallback = setTimeout(finish, timeoutMs);
       this._extraTimeouts.push(fallback);
     });
   }
 
-  private _computeClassicResults(): {
-    item: { name: string; category: string; description: string; askingPrice: number; imageHint: string };
-    reserve: number;
-    rankings: {
-      playerId: string;
-      playerName: string;
-      amount: number;
-      accepted: boolean;
-      rank: number;
-      pointsEarned: number;
-    }[];
-    scores: Record<string, number>;
-  } {
+  /** Bids lowest first; equal bids in the order they arrived. */
+  private _sortedBids(): BidEntry[] {
+    if (!this.roundData) return [];
+    return [...this.roundData.bids.values()].sort((a, b) => {
+      if (a.amount !== b.amount) return a.amount - b.amount;
+      return a.timestamp - b.timestamp;
+    });
+  }
+
+  /**
+   * Perf: end a poll-or-timeout wait — stop both timers and drop their
+   * handles. The fallback used to stay armed after an early finish (the
+   * 182 s browse/write fallback could still be pending at game_over) and
+   * both lists grew every wait until teardown.
+   */
+  private _clearWaitTimers(
+    check: ReturnType<typeof setInterval>,
+    fallback: ReturnType<typeof setTimeout>,
+  ): void {
+    clearInterval(check);
+    clearTimeout(fallback);
+    const i = this._extraIntervals.indexOf(check);
+    if (i !== -1) this._extraIntervals.splice(i, 1);
+    const j = this._extraTimeouts.indexOf(fallback);
+    if (j !== -1) this._extraTimeouts.splice(j, 1);
+  }
+
+  private _computeClassicResults(): ClassicResults {
     if (!this.roundData) {
       return { item: { name: "", category: "", description: "", askingPrice: 0, imageHint: "" }, reserve: 0, rankings: [], scores: {} };
     }
 
     const reserve = this.roundData.reserve;
-
-    // Sort bids: lowest first, ties broken by timestamp
-    const sortedBids = [...this.roundData.bids.values()].sort((a, b) => {
-      if (a.amount !== b.amount) return a.amount - b.amount;
-      return a.timestamp - b.timestamp;
-    });
+    const sortedBids = this._sortedBids();
 
     // Separate accepted (>= reserve) and rejected (< reserve)
     const accepted = sortedBids.filter((b) => b.amount >= reserve);
     const rejected = sortedBids.filter((b) => b.amount < reserve);
 
     const scores: Record<string, number> = {};
-    const rankings: {
-      playerId: string;
-      playerName: string;
-      amount: number;
-      accepted: boolean;
-      rank: number;
-      pointsEarned: number;
-    }[] = [];
+    const rankings: ClassicRanking[] = [];
+    const rankBonuses = [WINNER_BONUS, SECOND_BONUS, THIRD_BONUS];
 
     // Score accepted bids
     accepted.forEach((bid, i) => {
-      let points = PARTICIPATION_POINTS;
-      if (i === 0) points += WINNER_BONUS;
-      else if (i === 1) points += SECOND_BONUS;
-      else if (i === 2) points += THIRD_BONUS;
-
+      const rankBonus = rankBonuses[i] ?? 0;
       // Close shave bonus: within 10% of reserve
-      const threshold = reserve * 1.1;
-      if (bid.amount <= threshold) {
-        points += CLOSE_SHAVE_BONUS;
-      }
-
+      const closeShave = bid.amount <= reserve * 1.1;
+      const points = PARTICIPATION_POINTS + rankBonus + (closeShave ? CLOSE_SHAVE_BONUS : 0);
       scores[bid.playerId] = points;
       rankings.push({
         playerId: bid.playerId,
@@ -2389,6 +2588,8 @@ export default class LowballMarketplaceGame extends BaseGame {
         accepted: true,
         rank: i + 1,
         pointsEarned: points,
+        rankBonus,
+        closeShave,
       });
     });
 
@@ -2402,6 +2603,8 @@ export default class LowballMarketplaceGame extends BaseGame {
         accepted: false,
         rank: 0,
         pointsEarned: 0,
+        rankBonus: 0,
+        closeShave: false,
       });
     });
 
@@ -2460,9 +2663,18 @@ export default class LowballMarketplaceGame extends BaseGame {
       entries: new Map(),
       votes: new Map(),
       browseWriteStartedAt,
+      writeDeadline: browseWriteStartedAt + FM_WRITE_DURATION_MS,
+      rushed: false,
       votingOpen: false,
       phase: "writing",
       revealOrder: [],
+      revealIndex: -1,
+      revealEntryAt: 0,
+      reactions: new Map(),
+      reactionLastAt: new Map(),
+      results: null,
+      lastPickUpdate: null,
+      writingAnnounced: new Set(),
     };
 
     // Reset ready flags
@@ -2471,27 +2683,34 @@ export default class LowballMarketplaceGame extends BaseGame {
     }
 
     // ── Combined Browse & Write Phase ───────────────────────────
-    // One shared timer for both browsing and writing.
-    // When a player picks an item, they immediately receive fm_write_start
-    // and can start writing while others are still browsing.
+    // One shared clock for both browsing and writing. When a player picks an
+    // item, they immediately receive fm_write_start and can start writing
+    // while others are still browsing.
 
     this.lastSync = {
       type: "fm_browse_start",
       payload: {
         items: itemPool,
-        durationMs: FM_BROWSE_WRITE_DURATION_MS,
+        durationMs: FM_WRITE_DURATION_MS,
         serverTimestamp: browseWriteStartedAt,
+        rushed: false,
       },
     };
     this.broadcast("fm_browse_start", this.lastSync.payload);
 
-    // Wait for all messages to be submitted OR timeout
+    // Wait until everyone has sent a message or the (possibly rushed)
+    // deadline has passed. The poll also re-checks the rush, since a player
+    // dropping out can push the room over 75%.
     await this._waitForConditionOrTimeout(
       () => {
+        const rd = this.fmRoundData;
+        if (!rd) return true;
+        this._maybeStartFmRush();
+        if (Date.now() >= rd.writeDeadline + FM_WRITE_GRACE_MS) return true;
         const blockingPlayers = this.getWaitBlockingPlayers();
-        return blockingPlayers.every((p) => this.fmRoundData?.entries.has(p.id) ?? false);
+        return blockingPlayers.every((p) => rd.entries.has(p.id));
       },
-      FM_BROWSE_WRITE_DURATION_MS + 2000,
+      FM_WRITE_DURATION_MS + FM_WRITE_GRACE_MS + 500,
     );
 
     const rd = this.fmRoundData;
@@ -2499,7 +2718,8 @@ export default class LowballMarketplaceGame extends BaseGame {
 
     // G25-3: writing is closed. Players who never submitted get NO entry —
     // the old "(no message submitted)" filler earned participation points,
-    // burned 15 s of reveal time each and showed up on the ballot.
+    // burned reveal time each and showed up on the ballot. D: from here on
+    // the entries are frozen (drops no longer remove them).
     rd.phase = "reveal";
 
     // ── Phase 3: Reveal Messages ────────────────────────────────────
@@ -2514,25 +2734,33 @@ export default class LowballMarketplaceGame extends BaseGame {
       const ownerId = rd.revealOrder[index];
       const entry = ownerId ? rd.entries.get(ownerId) : undefined;
       if (!entry) continue;
+      // E: anonymous — "Buyer #n", no author name until the results.
       const revealPayload = {
         playerId: entry.playerId,
-        playerName: entry.playerName,
+        buyerNo: index + 1,
         item: entry.item,
         message: entry.message,
         index,
         total,
+        durationMs: FM_REVEAL_ENTRY_MS,
+        messageAtMs: FM_REVEAL_MESSAGE_AT_MS,
         serverTimestamp: Date.now(),
       };
+      // P5: reactions now count toward this entry (see _handleFmReaction).
+      rd.revealIndex = index;
+      rd.revealEntryAt = revealPayload.serverTimestamp;
       // G25-2: cache so a refresh mid-reveal shows the current message.
       this.lastSync = { type: "fm_reveal_entry", payload: revealPayload };
       this.broadcast("fm_reveal_entry", revealPayload);
       await this.delay(FM_REVEAL_ENTRY_MS);
       if (this.isCancelled()) return;
     }
+    rd.revealIndex = -1;
 
     // ── Phase 4: Voting ─────────────────────────────────────────────
     const votable = this._fmOrderedEntries();
-    if (votable.length >= 2) {
+    const votingSkipped = this._fmVotingSkipReason(votable.length);
+    if (!votingSkipped) {
       // M5/S46: gate voting so only votes that arrive during the voting phase
       // count (a stale replay can't resolve the wait prematurely).
       rd.phase = "voting";
@@ -2545,7 +2773,7 @@ export default class LowballMarketplaceGame extends BaseGame {
           totalVoters: this.getWaitBlockingPlayers().length,
           entries: votable.map((e) => ({
             playerId: e.playerId,
-            playerName: e.playerName,
+            buyerNo: this._fmBuyerNo(e.playerId),
             item: e.item,
             message: e.message,
           })),
@@ -2564,24 +2792,25 @@ export default class LowballMarketplaceGame extends BaseGame {
       rd.votingOpen = false;
     }
 
-    // ── Phase 5: Results ────────────────────────────────────────────
+    // ── Phase 5: Results (frozen: shown and scored as-is) ──────────
     rd.phase = "results";
-    const results = this._computeFmResults();
+    const results = this._computeFmResults(votingSkipped);
+    rd.results = results;
     // G25-2: cache so a refresh during the results hold re-shows them.
     this.lastSync = { type: "fm_result", payload: results };
     this.broadcast("fm_result", results);
     await this.delay(FM_RESULTS_DISPLAY_MS);
   }
 
-  private _scoreFunnyMessagesRound(): void {
-    if (!this.fmRoundData) return;
-    const results = this._computeFmResults();
-    for (const [playerId, points] of Object.entries(results.scores)) {
-      const player = this.room.state.players.get(playerId);
-      if (player) {
-        player.score += points;
-      }
-    }
+  /**
+   * F: no vote when it can't mean anything — no or one message, or a
+   * two-player room (each player could only vote for the other: always 1–1).
+   */
+  private _fmVotingSkipReason(entryCount: number): FmVotingSkipped {
+    if (entryCount === 0) return "no_entries";
+    if (entryCount === 1) return "one_entry";
+    if (this._activePlayers().length <= 2) return "two_players";
+    return null;
   }
 
   // ── FM input handlers ─────────────────────────────────────────────────────
@@ -2621,17 +2850,25 @@ export default class LowballMarketplaceGame extends BaseGame {
     // Immediately send write start to this player with remaining time
     this.send(client.sessionId, "fm_write_start", this._fmWriteStartPayload(validItemIndex));
 
-    this.broadcast("fm_pick_update", {
-      picksIn: this.fmRoundData.picks.size,
-      totalPickers: this.getWaitBlockingPlayers().length,
-    });
+    const picksIn = this.fmRoundData.picks.size;
+    const totalPickers = this.getWaitBlockingPlayers().length;
+    const lastPickUpdate = this.fmRoundData.lastPickUpdate;
+    if (!lastPickUpdate || lastPickUpdate.picksIn !== picksIn || lastPickUpdate.totalPickers !== totalPickers) {
+      this.fmRoundData.lastPickUpdate = { picksIn, totalPickers };
+      this.broadcast("fm_pick_update", { picksIn, totalPickers });
+    }
 
-    // Broadcast player status for TV dashboard
-    this.broadcast("fm_player_status", {
-      playerId: client.sessionId,
-      playerName: player.name,
-      status: "writing",
-    });
+    // Broadcast player status for TV dashboard (once per session per round:
+    // a re-pick leaves the status at "writing").
+    const writingAnnounced = (this.fmRoundData.writingAnnounced ??= new Set());
+    if (!writingAnnounced.has(client.sessionId)) {
+      writingAnnounced.add(client.sessionId);
+      this.broadcast("fm_player_status", {
+        playerId: client.sessionId,
+        playerName: player.name,
+        status: "writing",
+      });
+    }
   }
 
   private _handleFmMessage(client: Client, message?: string): void {
@@ -2689,6 +2926,8 @@ export default class LowballMarketplaceGame extends BaseGame {
       playerName: player.name,
       status: "submitted",
     });
+
+    this._maybeStartFmRush();
   }
 
   private _handleFmVote(client: Client, rawTargetId?: string): void {
@@ -2725,7 +2964,102 @@ export default class LowballMarketplaceGame extends BaseGame {
     });
   }
 
+  /**
+   * P5: a "Ha!" / "Savage" / "Cheap!" reaction to the message on screen. It
+   * only counts while that message is up (the phone names its reveal index,
+   * so a tap in flight across the switch can't land on the next message),
+   * from the moment the bubble lands, and never from the message's author.
+   * One per player per 400 ms, at most 10 per player per message. Accepted
+   * reactions are broadcast for the TV's float layer (and the phones' when
+   * there's no TV); dropped ones are silent, as the phone throttles the
+   * same way.
+   */
+  private _handleFmReaction(client: Client, rawKind: unknown, index?: number): void {
+    const rd = this.fmRoundData;
+    if (!rd || rd.phase !== "reveal") return;
+    if (!isReactionKind(rawKind)) return;
+    if (!Number.isInteger(index) || index !== rd.revealIndex) return;
+    const reactorId = client.sessionId;
+    // TVs and unknown sessions aren't players (and the TV never sends anyway).
+    if (!this.room.state.players.has(reactorId)) return;
+    const ownerId = rd.revealOrder[rd.revealIndex];
+    if (!ownerId || !rd.entries.has(ownerId) || ownerId === reactorId) return;
+
+    const now = Date.now();
+    if (now < rd.revealEntryAt + FM_REVEAL_MESSAGE_AT_MS - FM_REACTION_EARLY_MS) return;
+    const last = rd.reactionLastAt.get(reactorId);
+    if (last !== undefined && now - last < FM_REACTION_COOLDOWN_MS) return;
+
+    let tally = rd.reactions.get(ownerId);
+    if (!tally) {
+      tally = { counts: emptyReactionCounts(), byPlayer: new Map() };
+      rd.reactions.set(ownerId, tally);
+    }
+    const used = tally.byPlayer.get(reactorId) ?? 0;
+    if (used >= FM_REACTION_CAP_PER_ENTRY) return;
+
+    tally.byPlayer.set(reactorId, used + 1);
+    tally.counts[rawKind] += 1;
+    rd.reactionLastAt.set(reactorId, now);
+    this.broadcast("fm_reaction", {
+      index: rd.revealIndex,
+      kind: rawKind,
+      playerId: reactorId,
+      total: reactionTotal(tally.counts),
+      used: used + 1,
+    });
+  }
+
   // ── FM helpers ────────────────────────────────────────────────────────────
+
+  /** P5: the on-screen message's reaction tally (+ the caller's own count). */
+  private _fmReactionSnapshot(viewerId: string | null): {
+    index: number;
+    counts: Record<FmReactionKind, number>;
+    total: number;
+    used: number;
+  } {
+    const rd = this.fmRoundData;
+    const ownerId = rd && rd.revealIndex >= 0 ? rd.revealOrder[rd.revealIndex] : undefined;
+    const tally = ownerId ? rd?.reactions.get(ownerId) : undefined;
+    const counts = tally ? { ...tally.counts } : emptyReactionCounts();
+    return {
+      index: rd?.revealIndex ?? -1,
+      counts,
+      total: reactionTotal(counts),
+      used: viewerId && tally ? tally.byPlayer.get(viewerId) ?? 0 : 0,
+    };
+  }
+
+  /**
+   * C: once 75% of the players the round waits on have sent a message, the
+   * rest get 20 s (when the clock had more than that left). Every client gets
+   * the new deadline, and the cached browse snapshot carries it for resyncs.
+   */
+  private _maybeStartFmRush(): void {
+    const rd = this.fmRoundData;
+    if (!rd || rd.phase !== "writing" || rd.rushed) return;
+    const blocking = this.getWaitBlockingPlayers();
+    const total = blocking.length;
+    if (total === 0) return;
+    const sent = blocking.filter((p) => rd.entries.has(p.id)).length;
+    // Everyone in: the wait ends on its own.
+    if (sent >= total || sent < Math.ceil(total * FM_RUSH_FRACTION)) return;
+
+    rd.rushed = true;
+    const now = Date.now();
+    if (rd.writeDeadline - now <= FM_RUSH_REMAINING_MS) return;
+    rd.writeDeadline = now + FM_RUSH_REMAINING_MS;
+
+    const deadline = { durationMs: FM_RUSH_REMAINING_MS, serverTimestamp: now, rushed: true };
+    if (this.lastSync?.type === "fm_browse_start") {
+      this.lastSync = {
+        type: "fm_browse_start",
+        payload: { ...(this.lastSync.payload as object), ...deadline },
+      };
+    }
+    this.broadcast("fm_deadline", deadline);
+  }
 
   /** Private `fm_write_start` for a pick, with the time left on the shared clock. */
   private _fmWriteStartPayload(itemIndex: number): {
@@ -2733,14 +3067,16 @@ export default class LowballMarketplaceGame extends BaseGame {
     itemIndex: number;
     durationMs: number;
     serverTimestamp: number;
+    rushed: boolean;
   } {
     const rd = this.fmRoundData!;
-    const elapsed = Date.now() - rd.browseWriteStartedAt;
+    const now = Date.now();
     return {
       item: rd.itemPool[itemIndex],
       itemIndex,
-      durationMs: Math.max(0, FM_BROWSE_WRITE_DURATION_MS - elapsed),
-      serverTimestamp: Date.now(),
+      durationMs: Math.max(0, rd.writeDeadline - now),
+      serverTimestamp: now,
+      rushed: rd.rushed,
     };
   }
 
@@ -2768,67 +3104,73 @@ export default class LowballMarketplaceGame extends BaseGame {
     return out;
   }
 
+  /** "Buyer #n": the entry's 1-based place in the reveal order. */
+  private _fmBuyerNo(playerId: string): number {
+    const i = this.fmRoundData?.revealOrder.indexOf(playerId) ?? -1;
+    return i >= 0 ? i + 1 : 0;
+  }
+
   // ── FM scoring ────────────────────────────────────────────────────────────
 
-  private _computeFmResults(): {
-    winner: string | null;
-    scores: Record<string, number>;
-    entries: {
-      playerId: string;
-      playerName: string;
-      itemName: string;
-      itemDescription: string;
-      itemCategory: string;
-      message: string;
-      voteCount: number;
-    }[];
-  } {
-    if (!this.fmRoundData) {
-      return { winner: null, scores: {}, entries: [] };
+  private _computeFmResults(votingSkipped: FmVotingSkipped = null): FmResults {
+    const rd = this.fmRoundData;
+    if (!rd) {
+      return { winners: [], crowdFavourites: [], votingSkipped, scores: {}, entries: [] };
     }
 
     const voteCounts = new Map<string, number>();
-    for (const targetId of this.fmRoundData.votes.values()) {
+    for (const targetId of rd.votes.values()) {
       voteCounts.set(targetId, (voteCounts.get(targetId) ?? 0) + 1);
     }
 
     const scores: Record<string, number> = {};
     let maxVotes = 0;
-    let winner: string | null = null;
 
-    const entries = [...this.fmRoundData.entries.values()].flatMap((e) => {
+    // Reveal order first (it carries the buyer numbers), then any entry the
+    // reveal never reached (a cancelled round).
+    const ordered = this._fmOrderedEntries();
+    for (const e of rd.entries.values()) {
+      if (!ordered.includes(e)) ordered.push(e);
+    }
+
+    const entries = ordered.flatMap((e): FmResultEntry[] => {
       // Defensive (1.4): drop any entry whose item reference is missing (a
       // poisoned NaN pick stored before the guard) so it can't throw here and
       // abort the async round for everyone.
       if (!e.item || typeof e.item.name !== "string") return [];
       const vc = voteCounts.get(e.playerId) ?? 0;
-      scores[e.playerId] = FM_PARTICIPATION_POINTS + vc * FM_POINTS_PER_VOTE;
-      if (vc > maxVotes) {
-        maxVotes = vc;
-      }
+      const points = FM_PARTICIPATION_POINTS + vc * FM_POINTS_PER_VOTE;
+      scores[e.playerId] = points;
+      if (vc > maxVotes) maxVotes = vc;
+      const reactionCounts = { ...(rd.reactions.get(e.playerId)?.counts ?? emptyReactionCounts()) };
       return [
         {
           playerId: e.playerId,
           playerName: e.playerName,
+          buyerNo: this._fmBuyerNo(e.playerId),
           itemName: e.item.name,
           itemDescription: e.item.description,
           itemCategory: e.item.category,
+          imageHint: e.item.imageHint,
           message: e.message,
           voteCount: vc,
+          points,
+          reactions: reactionTotal(reactionCounts),
+          reactionCounts,
         },
       ];
     });
 
-    // S45: award the winner bonus to ALL players tied at the top vote count,
-    // not a single arbitrary one (strict `>` only kept the first submitter).
-    // `winner` is a deterministic representative (first by playerId) for display.
+    // S45 / F: the winner bonus goes to EVERY player tied at the top vote
+    // count, and all of them are reported (the old single `winner` id showed
+    // one "WINNER" for a tie).
+    const winners: string[] = [];
     if (maxVotes > 0) {
-      const tied = topTied(entries, (e) => e.voteCount);
-      for (const entry of tied) {
+      for (const entry of topTied(entries, (e) => e.voteCount)) {
         scores[entry.playerId] += FM_WINNER_BONUS;
+        entry.points += FM_WINNER_BONUS;
+        winners.push(entry.playerId);
       }
-      tied.sort((a, b) => (a.playerId < b.playerId ? -1 : 1));
-      winner = tied[0]?.playerId ?? null;
     }
 
     // Non-submitters get 0
@@ -2838,7 +3180,29 @@ export default class LowballMarketplaceGame extends BaseGame {
       }
     }
 
-    return { winner, scores, entries };
+    entries.sort((a, b) => b.voteCount - a.voteCount || (a.buyerNo || 999) - (b.buyerNo || 999));
+    return { winners, crowdFavourites: this._fmCrowdFavourites(entries), votingSkipped, scores, entries };
+  }
+
+  /**
+   * P5: who wrote the most-reacted message. Most reactions first; a tie goes
+   * to the message more different people reacted to (one masher shouldn't
+   * beat a room that laughed), and entries tied on both share it. Cosmetic:
+   * it is a badge on the results and never moves points or the vote winner,
+   * so mashing can't buy a win.
+   */
+  private _fmCrowdFavourites(entries: FmResultEntry[]): string[] {
+    const rd = this.fmRoundData;
+    const reactors = (id: string) => rd?.reactions.get(id)?.byPlayer.size ?? 0;
+    let best: FmResultEntry[] = [];
+    for (const e of entries) {
+      if (e.reactions <= 0) continue;
+      const top = best[0];
+      const cmp = top ? e.reactions - top.reactions || reactors(e.playerId) - reactors(top.playerId) : 1;
+      if (cmp > 0) best = [e];
+      else if (cmp === 0) best.push(e);
+    }
+    return best.map((e) => e.playerId);
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -2852,16 +3216,14 @@ export default class LowballMarketplaceGame extends BaseGame {
   }
 
   /**
-   * G25-1: draw an unused catalogue item with the session RNG. Used items
-   * are remembered per room, so Play Again doesn't replay the same listings;
-   * once the catalogue is exhausted the memory resets.
-   */
-  /**
-   * Draw a catalogue item nobody in this room has seen yet. `pool` collects
-   * the round's draws so far: when the catalogue runs out mid-pool, the
-   * reset used to empty the used set entirely, so a 16-item Funny Messages
-   * grid could list the same item twice, and the item drawn just before a
-   * reset could come straight back. Those stay excluded across the reset.
+   * G25-1: draw a catalogue item nobody in this room has seen yet, with the
+   * session RNG. Used items are remembered per room, so Play Again doesn't
+   * replay the same listings; once the catalogue is exhausted the memory
+   * resets. `pool` collects the round's draws so far: when the catalogue runs
+   * out mid-pool, the reset used to empty the used set entirely, so a 16-item
+   * Funny Messages grid could list the same item twice, and the item drawn
+   * just before a reset could come straight back. Those stay excluded across
+   * the reset.
    */
   private _pickItem(pool: Set<number> = new Set()): MarketItem {
     const memory = this.itemMemory;
@@ -2895,17 +3257,15 @@ export default class LowballMarketplaceGame extends BaseGame {
   ): Promise<void> {
     return new Promise<void>((resolve) => {
       if (condition()) { resolve(); return; }
+      const finish = (): void => {
+        this._clearWaitTimers(check, fallback);
+        resolve();
+      };
       const check = setInterval(() => {
-        if (condition()) {
-          clearInterval(check);
-          resolve();
-        }
+        if (condition()) finish();
       }, 300);
       this._extraIntervals.push(check);
-      const fallback = setTimeout(() => {
-        clearInterval(check);
-        resolve();
-      }, timeoutMs);
+      const fallback = setTimeout(finish, timeoutMs);
       this._extraTimeouts.push(fallback);
     });
   }

@@ -33,6 +33,23 @@ describe("TV GameOverScreen", () => {
     expect(t.querySelector(".more")?.textContent).toContain("+7 more");
   });
 
+  it("calls teammates sharing the top score a team win, not a tie", () => {
+    target = document.createElement("div");
+    document.body.appendChild(target);
+    const ps = players(5).map((p, i) => ({ ...p, score: i < 3 ? 300 : 50, teamName: i < 3 ? "Team A" : "Team B" }));
+    component = new GameOverScreen({ target, props: { sortedPlayers: ps } });
+    expect(target.querySelector("h1")?.textContent).toContain("Team A wins!");
+    expect(target.querySelector('[data-testid="game-over-team-members"]')?.textContent).toContain("Player 1 · Player 2 · Player 3");
+  });
+
+  it("still calls a tie between players on different teams a tie", () => {
+    target = document.createElement("div");
+    document.body.appendChild(target);
+    const ps = players(4).map((p, i) => ({ ...p, score: i < 2 ? 300 : 50, teamName: i === 0 ? "Team A" : "Team B" }));
+    component = new GameOverScreen({ target, props: { sortedPlayers: ps } });
+    expect(target.querySelector("h1")?.textContent).toContain("Player 1 & Player 2 tie for the win!");
+  });
+
   it("shows just the podium for three players", () => {
     const t = mount(3);
     expect(t.querySelector(".rest")).toBeNull();

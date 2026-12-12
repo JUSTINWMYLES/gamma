@@ -1,14 +1,59 @@
 # k8s/examples/production.yaml
 #
-# Production-grade GammaInstance with ingress + TLS, persistent Redis, and the
-# News Broadcast TTS stack.
+# Production GammaInstance for a small DigitalOcean Kubernetes cluster (two
+# nodes) behind Cloudflare: a Cloudflare Tunnel carries all traffic, two game
+# server pods, persistent Redis, News Broadcast speech from Azure AI Speech and
+# clip storage in a Cloudflare R2 bucket. See "Going live on DigitalOcean with
+# Cloudflare" in docs/deployment-architecture.md for the full runbook.
 #
-# INF-07: the game server runs a SINGLE replica. Colyseus rooms live in pod
-# memory, so >1 replica (or an HPA) only works behind a @colyseus/proxy
-# room-aware routing layer — which this repo does not ship. Do not add the
-# `gamma.io/colyseus-proxy` annotation, replicas > 1, or autoscaling unless
-# you deploy such a proxy yourself. Scale vertically (resources) instead.
+# Networking: the operator runs cloudflared (two replicas, one per node) and
+# generates its routing. Cloudflare terminates TLS. There is no DigitalOcean
+# load balancer, no ingress controller and no cert-manager. The tunnel must be
+# locally managed (made with `cloudflared tunnel create`, not in the
+# dashboard). Create its credentials Secret first:
+#   cloudflared tunnel login
+#   cloudflared tunnel create gamma-prod          # prints the tunnel UUID
+#   cloudflared tunnel route dns gamma-prod gamma.example.com
+#   kubectl -n gamma create secret generic gamma-tunnel \
+#     --from-file=credentials.json=$HOME/.cloudflared/<TUNNEL-UUID>.json
+#
+# Two game server pods (ADR-009). Colyseus rooms live in pod memory, so with
+# more than one pod the operator gives each pod its own path (/ws/p/<n>) and
+# clients connect to the pod that hosts their room. This needs Redis (enabled
+# below) and the public host. When a pod is stopped for a rollout or a node
+# drain, its rooms move to the other pod at their next lobby or results
+# screen, and games in progress finish first. Nobody is dropped and the room
+# code stays the same. The pods spread across the nodes.
 
+# The Azure Speech key for News Broadcast. The operator never reads this
+# Secret; the server gets the key through a secretKeyRef. Rather than commit a
+# real key, create it with:
+#   kubectl -n gamma create secret generic gamma-tts \
+#     --from-literal=AZURE_SPEECH_KEY=<key from the Azure Speech resource>
+apiVersion: v1
+kind: Secret
+metadata:
+  name: gamma-tts
+  namespace: gamma
+type: Opaque
+stringData:
+  AZURE_SPEECH_KEY: "<your Azure Speech key>"
+---
+# R2 API token (Object Read & Write on the two buckets below). Rather than
+# commit real keys:
+#   kubectl -n gamma create secret generic r2-credentials \
+#     --from-literal=accessKey=<R2 Access Key ID> \
+#     --from-literal=secretKey=<R2 Secret Access Key>
+apiVersion: v1
+kind: Secret
+metadata:
+  name: r2-credentials
+  namespace: gamma
+type: Opaque
+stringData:
+  accessKey: "<R2 Access Key ID>"
+  secretKey: "<R2 Secret Access Key>"
+---
 apiVersion: gamma.io/v1alpha1
 kind: GammaInstance
 metadata:
@@ -18,7 +63,7 @@ spec:
   server:
     # Images are published by release.yml to ghcr.io/<repository owner>.
     image: ghcr.io/justinwmyles/gamma-server:1.0.0
-    replicas: 1 # see the INF-07 note above — rooms are pod-local
+    replicas: 2 # per-pod routing + room hand-off; see the note above
     port: 2567
     resources:
       requests:
@@ -35,6 +80,21 @@ spec:
       - https://gamma.example.com
       - capacitor://localhost
       - https://localhost
+    # At most 40 rooms on each server pod (MAX_ROOMS_PER_PROCESS); new rooms
+    # go to a pod with room. 0 = no cap.
+    maxRoomsPerPod: 40
+    # Each client address may create 10 rooms per 10 minutes. The address
+    # comes from CF-Connecting-IP (set by Cloudflare; the operator configures
+    # the server for the tunnel).
+    roomCreateLimit:
+      perAddress: 10
+      windowSeconds: 600
+    # Ask app users on an older build to update (MIN_CLIENT_VERSION). Set it
+    # once a release needs it, with the store links:
+    # clientUpdate:
+    #   minVersion: "1.0.0"
+    #   appStoreUrl: https://apps.apple.com/app/id<app-id>
+    #   playStoreUrl: https://play.google.com/store/apps/details?id=<package>
     env:
       - name: LOG_LEVEL
         value: "warn"
@@ -46,7 +106,8 @@ spec:
   client:
     image: ghcr.io/justinwmyles/gamma-client:1.0.0
     replicas: 2
-    serverUrl: wss://gamma.example.com/ws
+    # No serverUrl: the operator derives wss://gamma.example.com/ws from the
+    # tunnel host.
     resources:
       requests:
         cpu: "50m"
@@ -66,8 +127,7 @@ spec:
         cpu: "500m"
         memory: "512Mi"
     storage:
-      size: 5Gi
-      storageClassName: gp3
+      size: 5Gi # the cluster's default StorageClass (do-block-storage on DOKS)
 
   audioOverlay:
     objectStore:
@@ -75,62 +135,56 @@ spec:
       bucketName: gamma-audio-overlay-clips
       prefix: audio-overlay-clips
 
-  # News Broadcast TTS artifacts stay private behind the Gamma server proxy.
+  # News Broadcast speech. The game server calls Azure AI Speech itself;
+  # browsers fetch clips from the server (/api/tts/audio/<id>). Nothing extra
+  # is deployed. The Azure F0 (free) tier includes 0.5M characters a month.
   tts:
-    enabled: true
-    api:
-      image: ghcr.io/justinwmyles/gamma-tts-api:1.0.0
-      replicas: 2
-      resources:
-        requests:
-          cpu: "100m"
-          memory: "128Mi"
-        limits:
-          cpu: "500m"
-          memory: "256Mi"
-    worker:
-      image: ghcr.io/justinwmyles/gamma-tts-worker:1.0.0
-      replicas: 2 # each worker pod processes one job at a time
-      resources:
-        requests:
-          cpu: "500m"
-          memory: "4Gi"
-        limits:
-          cpu: "4000m"
-          memory: "6Gi"
+    engine: azure
+    azure:
+      region: eastus
+    secretRef:
+      name: gamma-tts # key AZURE_SPEECH_KEY (the default azureKey)
+    # Per server process and day; past it, lines are captions only. With two
+    # server pods the total can reach twice this.
+    dailyCharLimit: 15000
+    # Requests per server process and minute. The Azure F0 tier allows 20 a
+    # minute; 18 leaves headroom. Raise or drop it (0 = no limit) on S0.
+    requestsPerMinute: 18
+    # Make clips ahead and keep them in the object store below until they
+    # air, so each clip has minutes to ride out a slow engine. A room that
+    # ends early has then paid for segments that never aired.
     objectStore:
-      image: chrislusf/seaweedfs:4.21
-      credentials:
-        secretRef:
-          name: gamma-object-store-credentials
-      storage:
-        size: 20Gi
-        storageClassName: gp3
-      resources:
-        requests:
-          cpu: "100m"
-          memory: "256Mi"
-        limits:
-          cpu: "500m"
-          memory: "512Mi"
-    config:
-      modelVersion: OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX
-      requireWorkerReady: true
+      enabled: true
+      bucketName: gamma-tts-clips
+      prefix: tts
+
+  # Optional: the S3-compatible store for Audio Overlay and News Broadcast
+  # clips, here a Cloudflare R2 bucket (nothing is deployed in the cluster).
+  # Without an object store — drop this block and the two objectStore.enabled
+  # lines above — Audio Overlay sends its audio inline over the game
+  # connection and speech is made just in time in server memory. (Keeping the
+  # enabled lines but dropping `external` runs SeaweedFS in the cluster
+  # instead.) Give the TTS bucket a 1-day lifecycle rule on tts/rooms/.
+  objectStore:
+    external:
+      endpoint: <account-id>.r2.cloudflarestorage.com
+      region: auto
+      secretRef:
+        name: r2-credentials # keys accessKey and secretKey
 
   networking:
-    ingress:
-      enabled: true
-      className: nginx
-      host: gamma.example.com
-      tls:
-        enabled: true
-        secretName: gamma-tls
-      annotations:
-        cert-manager.io/cluster-issuer: letsencrypt-prod
+    mode: tunnel # the default when host is set; spelled out for clarity
+    host: gamma.example.com
+    tunnel:
+      tunnelId: 00000000-0000-0000-0000-000000000000 # <TUNNEL-UUID> from `cloudflared tunnel create`
+      credentialsSecretRef:
+        name: gamma-tunnel # key credentials.json (the default key)
+      replicas: 2 # spread across the nodes
 
-  # INF-07: no HPA — with a single pod-local server an HPA can only ever
-  # target 1 replica (the operator caps it), so it adds nothing.
+  # Two fixed server pods. An HPA also works with per-pod routing (a route
+  # for every pod up to maxReplicas), but every change of that maximum
+  # rewrites cloudflared's rules and restarts it, which reconnects players.
   autoscaling:
     enabled: false
 
-  region: us-east-1
+  region: nyc1

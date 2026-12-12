@@ -23,6 +23,8 @@
  *   --accent-* brand/accent colors (Gamma "iris" violet — see tailwind.config.cjs)
  */
 :root {
+  /* Display face for component <style> blocks (theme() only runs in this file). */
+  --font-display: theme('fontFamily.display');
   color-scheme: dark;
 
   /* ── Backgrounds ──────────────────────────────────────────────── */
@@ -59,6 +61,28 @@
   --brand-teal:     #3cc8b8;
   --brand-gradient: linear-gradient(135deg, #7c5cff 0%, #b05cff 52%, #e45cc0 100%);
 
+  /* ── Party pops (2026-12 refresh) ─────────────────────────────────
+   * Bright accents for tiles, avatars, confetti and celebration. Used as
+   * fills behind white/near-black text, never as body text on surfaces. */
+  --pop-pink:   #ff5cc8;
+  --pop-teal:   #3cf2dc;
+  --pop-yellow: #ffd84d;
+  --pop-orange: #ff8a3d;
+  --pop-lime:   #b6f24a;
+  --pop-gradient: linear-gradient(120deg, #7c5cff 0%, #c04dff 45%, #ff5cc8 100%);
+  /* Fills behind white text: every stop keeps white at >= 4.2:1. */
+  --tile-pop-gradient: linear-gradient(120deg, #6a45f5 0%, #9b3ff0 50%, #d63c9c 100%);
+  --tile-teal-gradient: linear-gradient(135deg, #0e8a80 0%, #1d6fe0 100%);
+
+  /* Tactile buttons: the darker "edge" under each button, pressed on tap. */
+  --edge-primary:   #4524c2;
+  --edge-secondary: #07060d;
+  --edge-danger:    #8f1520;
+  --edge-success:   #12753a;
+  --edge-warning:   #a85a06;
+  /* Hairline gradient around glass panels. */
+  --panel-hairline: linear-gradient(140deg, rgba(168, 148, 255, 0.55), rgba(228, 92, 192, 0.16) 38%, rgba(255, 255, 255, 0.03) 62%, rgba(60, 242, 220, 0.22));
+
   /* ── Status colors (same in both modes) ───────────────────────── */
   --success:        #22c55e;
   --success-dim:    rgba(34, 197, 94, 0.3);
@@ -72,7 +96,8 @@
   /* ── Shape + depth ────────────────────────────────────────────── */
   --radius-sm: 12px;
   --radius-md: 16px;
-  --radius-lg: 24px;
+  --radius-lg: 26px;
+  --radius-xl: 32px;
   --shadow-panel: 0 1px 0 0 rgba(255, 255, 255, 0.04) inset, 0 20px 40px -24px rgba(0, 0, 0, 0.7);
   --ring-focus: 0 0 0 3px var(--bg-base), 0 0 0 5px var(--accent);
 
@@ -118,6 +143,15 @@
 
   --shadow-panel: 0 1px 2px rgba(22, 20, 31, 0.04), 0 16px 36px -20px rgba(54, 40, 120, 0.22);
 
+  --edge-primary:   #3a1ea6;
+  --edge-secondary: #cfcadf;
+  --edge-danger:    #8f1520;
+  --edge-success:   #12753a;
+  --edge-warning:   #a85a06;
+  --panel-hairline: linear-gradient(140deg, rgba(106, 69, 245, 0.42), rgba(228, 92, 192, 0.14) 40%, rgba(22, 20, 31, 0.03) 62%, rgba(20, 170, 160, 0.22));
+  /* Gradient text on light surfaces needs the deeper stops. */
+  --pop-gradient: linear-gradient(120deg, #6a45f5 0%, #9b3ff0 45%, #c13a91 100%);
+
   /* ── Inverse ────────────────────────────────────────────────────── */
   --bg-inverse:     #16141f;
 }
@@ -153,6 +187,9 @@
   --accent-glow-strong: rgba(124, 92, 255, 0.55);
   --accent-text:    #b8a5ff;
   --bg-inverse:     #ffffff;
+  --edge-primary:   #4524c2;
+  --edge-secondary: #07060d;
+  --panel-hairline: linear-gradient(140deg, rgba(168, 148, 255, 0.55), rgba(228, 92, 192, 0.16) 38%, rgba(255, 255, 255, 0.03) 62%, rgba(60, 242, 220, 0.22));
   color: var(--text-primary);
 }
 
@@ -239,15 +276,37 @@ body {
   top: -35vmax;
   left: -20vmax;
   background: radial-gradient(circle at center, rgba(124, 92, 255, 0.9) 0%, rgba(124, 92, 255, 0.35) 30%, transparent 68%);
+  opacity: 0.4;
 }
 .app-aurora::after {
   bottom: -40vmax;
   right: -25vmax;
-  background: radial-gradient(circle at center, rgba(228, 92, 192, 0.9) 0%, rgba(228, 92, 192, 0.35) 30%, transparent 66%);
-  opacity: 0.2;
+  background: radial-gradient(circle at center, rgba(255, 92, 200, 0.9) 0%, rgba(255, 92, 200, 0.35) 30%, transparent 66%);
+  opacity: 0.28;
 }
-:root.light .app-aurora::before { opacity: 0.22; }
-:root.light .app-aurora::after  { opacity: 0.14; }
+/* Third light (teal, mid-left) + a faint dot grid that fades out downwards. */
+.app-aurora-teal {
+  position: absolute;
+  top: 30vh;
+  left: -45vmax;
+  width: 70vmax;
+  height: 70vmax;
+  border-radius: 9999px;
+  background: radial-gradient(circle at center, rgba(60, 242, 220, 0.7) 0%, rgba(60, 242, 220, 0.2) 32%, transparent 66%);
+  opacity: 0.16;
+}
+.app-aurora-dots {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.09) 1px, transparent 1.4px);
+  background-size: 22px 22px;
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.35) 45%, transparent 85%);
+  mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.35) 45%, transparent 85%);
+}
+:root.light .app-aurora::before { opacity: 0.24; }
+:root.light .app-aurora::after  { opacity: 0.16; }
+:root.light .app-aurora-teal    { opacity: 0.14; }
+:root.light .app-aurora-dots    { background-image: radial-gradient(rgba(54, 40, 120, 0.12) 1px, transparent 1.4px); }
 
 /* ── Semantic theme utilities (C12) ──────────────────────────────────────────
  * Theme-aware utility classes backed by the semantic CSS variables above.
@@ -274,17 +333,25 @@ body {
 .divide-app > :not([hidden]) ~ :not([hidden]) { border-color: var(--border-default); }
 .ring-app           { --tw-ring-color: var(--border-default); }
 .placeholder-app::placeholder { color: var(--text-faint); }
-.hover\:bg-app-alt:hover  { background-color: var(--bg-surface-alt); }
-.hover\:bg-app-dim:hover  { background-color: var(--bg-surface-dim); }
+/* Every :hover rule sits behind the same media query Tailwind's `hover:` uses
+ * (`future.hoverOnlyWhenSupported` in tailwind.config.cjs). A tap on a phone
+ * fires :hover and it sticks until the next tap, so ungated hover styles leave
+ * tapped buttons looking highlighted. Touch feedback comes from :active. */
+@media (hover: hover) and (pointer: fine) {
+  .hover\:bg-app-alt:hover  { background-color: var(--bg-surface-alt); }
+  .hover\:bg-app-dim:hover  { background-color: var(--bg-surface-dim); }
+  .hover\:text-app-primary:hover { color: var(--text-primary); }
+}
 .active\:bg-app-dim:active { background-color: var(--bg-surface-dim); }
-.hover\:text-app-primary:hover { color: var(--text-primary); }
 
 /* Per-game accent — value comes from --game-accent set on the game root */
 .text-game-accent   { color: var(--game-accent); }
 .bg-game-accent     { background-color: var(--game-accent); color: var(--game-accent-contrast); }
 .border-game-accent { border-color: var(--game-accent); }
 .ring-game-accent   { --tw-ring-color: var(--game-accent); }
-.hover\:bg-game-accent-strong:hover { background-color: var(--game-accent-strong); color: var(--game-accent-contrast); }
+@media (hover: hover) and (pointer: fine) {
+  .hover\:bg-game-accent-strong:hover { background-color: var(--game-accent-strong); color: var(--game-accent-contrast); }
+}
 
 /* ── Components ───────────────────────────────────────────────────────────────
  * The shared building blocks for app chrome (role select, landing, join/host,
@@ -296,13 +363,20 @@ body {
  *   .icon-btn       44×44 square chrome button
  *   .panel          glass surface card       (.panel-solid for opaque)
  *   .field          text input
- *   .chip           compact pill label        (.chip-accent, .chip-success)
+ *   .chip           compact pill label        (.chip-accent, .chip-success, .chip-icon)
  *   .eyebrow        small uppercase section label
  *   .wordmark       Bebas display face
  *   .text-gradient-brand
  */
 @layer components {
+  /* Tactile "candy" buttons: each solid button sits on a darker edge
+   * (--btn-edge, --btn-depth tall) and sinks onto it when pressed — paired
+   * with a native haptic tick in the app (main.ts). */
   .btn {
+    --btn-depth: 0px;
+    --btn-edge: transparent;
+    --btn-glow: 0 0 0 0 transparent;
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -311,7 +385,7 @@ body {
     padding: 0.75rem 1.25rem;
     border-radius: var(--radius-md);
     border: 1px solid transparent;
-    font-weight: 700;
+    font-weight: 800;
     font-size: 1rem;
     line-height: 1.2;
     letter-spacing: -0.005em;
@@ -319,61 +393,77 @@ body {
     user-select: none;
     -webkit-user-select: none;
     cursor: pointer;
-    transition: transform 120ms ease, background-color 160ms ease, box-shadow 160ms ease, border-color 160ms ease, color 160ms ease, opacity 160ms ease;
+    box-shadow: 0 var(--btn-depth) 0 0 var(--btn-edge), var(--btn-glow);
+    transition: transform 90ms ease, box-shadow 90ms ease, background-color 160ms ease, border-color 160ms ease, color 160ms ease, opacity 160ms ease, filter 160ms ease;
   }
-  .btn:active:not(:disabled):not([aria-disabled="true"]) { transform: scale(0.97); }
-  .btn:focus-visible { outline: none; box-shadow: var(--ring-focus); }
+  .btn:active:not(:disabled):not([aria-disabled="true"]) {
+    transform: translateY(max(0px, calc(var(--btn-depth) - 1px))) scale(0.985);
+    box-shadow: 0 min(1px, var(--btn-depth)) 0 0 var(--btn-edge);
+  }
+  .btn:focus-visible { outline: none; box-shadow: 0 var(--btn-depth) 0 0 var(--btn-edge), var(--ring-focus); }
   .btn:disabled,
   .btn[aria-disabled="true"] {
     cursor: not-allowed;
-    opacity: 0.55;
-    box-shadow: none;
+    opacity: 0.5;
+    filter: saturate(0.6);
   }
 
   .btn-primary {
+    --btn-depth: 4px;
+    --btn-edge: var(--edge-primary);
+    --btn-glow: 0 16px 30px -14px var(--accent-glow-strong);
     color: #ffffff;
-    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0) 55%), linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%);
+    text-shadow: 0 1px 0 rgba(28, 8, 90, 0.35);
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0) 52%), linear-gradient(120deg, #7656ff 0%, #6a45f5 45%, #9b3ff0 100%);
     background-color: var(--accent-strong);
-    box-shadow: 0 1px 0 0 rgba(255, 255, 255, 0.18) inset, 0 12px 28px -12px var(--accent-glow-strong);
   }
-  .btn-primary:hover:not(:disabled) { filter: brightness(1.06); }
-
   .btn-secondary {
+    --btn-depth: 3px;
+    --btn-edge: var(--edge-secondary);
     color: var(--text-primary);
     background-color: var(--bg-surface-alt);
     border-color: var(--border-default);
   }
-  .btn-secondary:hover:not(:disabled) { background-color: var(--bg-surface-dim); }
-
   .btn-ghost {
     color: var(--text-muted);
     background-color: transparent;
   }
-  .btn-ghost:hover:not(:disabled) { color: var(--text-primary); background-color: var(--bg-surface-alt); }
-
   .btn-danger {
+    --btn-depth: 4px;
+    --btn-edge: var(--edge-danger);
     color: #ffffff;
     background-color: #dc2626;
-    box-shadow: 0 12px 28px -14px rgba(220, 38, 38, 0.7);
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0) 55%);
   }
-  .btn-danger:hover:not(:disabled) { background-color: #b91c1c; }
-
   .btn-warning {
+    --btn-depth: 4px;
+    --btn-edge: var(--edge-warning);
     color: #1c1305;
     background-color: #f59e0b;
-    box-shadow: 0 12px 28px -14px rgba(245, 158, 11, 0.7);
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0) 55%);
   }
-  .btn-warning:hover:not(:disabled) { background-color: #fbbf24; }
-
   .btn-success {
+    --btn-depth: 4px;
+    --btn-edge: var(--edge-success);
     color: #04170c;
     background-color: #22c55e;
-    box-shadow: 0 12px 28px -14px rgba(34, 197, 94, 0.7);
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0) 55%);
   }
-  .btn-success:hover:not(:disabled) { background-color: #34d399; }
 
-  .btn-lg { min-height: 3.75rem; padding: 1rem 1.5rem; font-size: 1.125rem; border-radius: 1.125rem; }
+  /* Mouse hover only (see the note above the `*-app-*` hover utilities). */
+  @media (hover: hover) and (pointer: fine) {
+    .btn-primary:hover:not(:disabled) { filter: brightness(1.07); }
+    .btn-secondary:hover:not(:disabled) { background-color: var(--bg-surface-dim); }
+    .btn-ghost:hover:not(:disabled) { color: var(--text-primary); background-color: var(--bg-surface-alt); }
+    .btn-danger:hover:not(:disabled) { background-color: #c81e1e; }
+    .btn-warning:hover:not(:disabled) { background-color: #fbbf24; }
+    .btn-success:hover:not(:disabled) { background-color: #34d399; }
+  }
+
+  .btn-lg { min-height: 3.75rem; padding: 1rem 1.5rem; font-size: 1.125rem; border-radius: 1.25rem; }
   .btn-sm { min-height: 2.5rem; padding: 0.5rem 0.875rem; font-size: 0.875rem; border-radius: var(--radius-sm); }
+  .btn-sm.btn-primary, .btn-sm.btn-danger, .btn-sm.btn-success, .btn-sm.btn-warning { --btn-depth: 3px; }
+  .btn-sm.btn-secondary { --btn-depth: 2px; }
   .btn-block { display: flex; width: 100%; }
 
   .icon-btn {
@@ -390,13 +480,15 @@ body {
     -webkit-backdrop-filter: blur(12px);
     transition: color 160ms ease, background-color 160ms ease, transform 120ms ease;
   }
-  .icon-btn:hover { color: var(--text-primary); background-color: var(--bg-surface-alt); }
   .icon-btn:active { transform: scale(0.94); }
   .icon-btn:focus-visible { outline: none; box-shadow: var(--ring-focus); }
   .icon-btn-sm { position: relative; width: 2.25rem; height: 2.25rem; border-radius: 0.7rem; }
   /* 36px visual, 44px touch target (CLI-16). */
   .icon-btn-sm::after { content: ""; position: absolute; inset: -4px; }
-  .icon-btn-danger:hover { color: #ffffff; background-color: #dc2626; border-color: #dc2626; }
+  @media (hover: hover) and (pointer: fine) {
+    .icon-btn:hover { color: var(--text-primary); background-color: var(--bg-surface-alt); }
+    .icon-btn-danger:hover { color: #ffffff; background-color: #dc2626; border-color: #dc2626; }
+  }
 
   /* Inline error/notice text with an icon-friendly layout. */
   .form-error {
@@ -431,6 +523,20 @@ body {
     backdrop-filter: blur(18px) saturate(1.2);
     -webkit-backdrop-filter: blur(18px) saturate(1.2);
   }
+  /* Gradient hairline over the border (iris → pink → teal), drawn with a
+   * mask so the glass fill stays translucent. */
+  .panel::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    padding: 1px;
+    background: var(--panel-hairline);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+  }
   .panel-solid {
     background-color: var(--bg-surface);
     border: 1px solid var(--border-default);
@@ -441,8 +547,8 @@ body {
   .field {
     display: block;
     width: 100%;
-    min-height: 3.25rem;
-    padding: 0.75rem 1rem;
+    min-height: 3.5rem;
+    padding: 0.8rem 1.05rem;
     border-radius: var(--radius-md);
     color: var(--text-primary);
     background-color: var(--bg-surface-alt);
@@ -452,7 +558,7 @@ body {
     transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
   }
   .field::placeholder { color: var(--text-faint); font-weight: 500; }
-  .field:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-glow); }
+  .field:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-glow), 0 10px 30px -16px var(--accent-glow-strong); }
   .field-code {
     font-family: theme('fontFamily.display');
     font-size: 2.5rem;
@@ -482,6 +588,8 @@ body {
   .chip-accent { color: var(--accent-text); background-color: var(--accent-glow); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
   .chip-success { color: #4ade80; background-color: rgba(34, 197, 94, 0.12); border-color: rgba(34, 197, 94, 0.35); }
   :root.light .chip-success { color: #15803d; }
+  /* A full-colour <Icon> leading a chip's label (components/Icon.svelte). */
+  .chip .chip-icon { font-size: 1.25em; margin-left: -0.15rem; }
 
   .eyebrow {
     font-size: 0.6875rem;
@@ -534,6 +642,131 @@ body {
   to   { opacity: 1; transform: translateY(0); }
 }
 .animate-rise-in { animation: rise-in 420ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+
+@keyframes pop-in {
+  0%   { opacity: 0; transform: scale(0.86); }
+  60%  { opacity: 1; transform: scale(1.03); }
+  100% { opacity: 1; transform: scale(1); }
+}
+.animate-pop-in { animation: pop-in 460ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both; }
+
+/* Form errors wiggle once so a bad room code is impossible to miss. */
+@keyframes shake-x {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(6px); }
+  60% { transform: translateX(-4px); }
+  80% { transform: translateX(3px); }
+}
+.animate-shake { animation: shake-x 380ms ease-in-out both; }
+
+/* ── Party layer (2026-12 refresh) ────────────────────────────────────────── */
+
+/* Big condensed screen titles ("JOIN A ROOM") in the wordmark face. */
+.display-title {
+  font-family: theme('fontFamily.display');
+  font-weight: 400;
+  font-size: clamp(2.4rem, 11vw, 3.25rem);
+  line-height: 0.92;
+  letter-spacing: 0.035em;
+  color: var(--text-primary);
+}
+.display-title .pop { background-image: var(--pop-gradient); -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+/* Big tappable action tiles (role select, player home). Same tactile edge
+ * as .btn; the art sits in a rounded icon well on the left. */
+.tile-btn {
+  --tile-edge: var(--edge-secondary);
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  width: 100%;
+  min-height: 5.5rem;
+  padding: 1.1rem 1.15rem;
+  border-radius: var(--radius-lg);
+  text-align: left;
+  color: var(--text-primary);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  box-shadow: 0 5px 0 0 var(--tile-edge), 0 22px 40px -26px rgba(0, 0, 0, 0.7);
+  cursor: pointer;
+  overflow: hidden;
+  isolation: isolate;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: transform 90ms ease, box-shadow 90ms ease, filter 160ms ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .tile-btn:hover { filter: brightness(1.05); }
+}
+.tile-btn:active { transform: translateY(4px) scale(0.99); box-shadow: 0 1px 0 0 var(--tile-edge); }
+.tile-btn:focus-visible { outline: none; box-shadow: 0 5px 0 0 var(--tile-edge), var(--ring-focus); }
+.tile-btn .tile-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 3.5rem;
+  height: 3.5rem;
+  border-radius: 1.1rem;
+  font-size: 1.75rem;
+  line-height: 1;
+}
+.tile-btn .tile-icon svg { width: 1.75rem; height: 1.75rem; }
+.tile-btn .tile-title { display: block; font-size: 1.3rem; font-weight: 800; letter-spacing: -0.015em; line-height: 1.15; }
+.tile-btn .tile-sub { display: block; margin-top: 0.2rem; font-size: 0.875rem; font-weight: 600; line-height: 1.35; }
+.tile-btn .tile-chevron { flex: none; width: 1.5rem; height: 1.5rem; margin-left: auto; opacity: 0.8; transition: transform 160ms ease; }
+@media (hover: hover) and (pointer: fine) {
+  .tile-btn:hover .tile-chevron { transform: translateX(3px); }
+}
+
+/* Hero tile: the brand gradient with white text and a glossy top light. */
+.tile-btn.tile-pop {
+  --tile-edge: #5a1fb8;
+  color: #ffffff;
+  border-color: transparent;
+  background-image: radial-gradient(120% 90% at 0% 0%, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0) 55%), var(--tile-pop-gradient);
+  text-shadow: 0 1px 2px rgba(30, 6, 70, 0.3);
+  box-shadow: 0 5px 0 0 var(--tile-edge), 0 24px 44px -22px rgba(192, 77, 255, 0.75);
+}
+.tile-btn.tile-pop .tile-icon { background: rgba(255, 255, 255, 0.2); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3); }
+.tile-btn.tile-pop .tile-sub { color: rgba(255, 255, 255, 0.88); }
+.tile-btn.tile-pop:active { box-shadow: 0 1px 0 0 var(--tile-edge); }
+
+.tile-btn.tile-teal {
+  --tile-edge: #0a5a6e;
+  color: #ffffff;
+  border-color: transparent;
+  background-image: radial-gradient(120% 90% at 0% 0%, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0) 55%), var(--tile-teal-gradient);
+  text-shadow: 0 1px 2px rgba(0, 40, 50, 0.3);
+  box-shadow: 0 5px 0 0 var(--tile-edge), 0 24px 44px -24px rgba(31, 209, 189, 0.6);
+}
+.tile-btn.tile-teal .tile-icon { background: rgba(255, 255, 255, 0.2); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3); }
+.tile-btn.tile-teal .tile-sub { color: rgba(255, 255, 255, 0.9); }
+.tile-btn.tile-teal:active { box-shadow: 0 1px 0 0 var(--tile-edge); }
+
+.tile-btn.tile-surface .tile-icon { background: var(--accent-glow); color: var(--accent-text); }
+.tile-btn.tile-surface .tile-sub { color: var(--text-muted); }
+
+/* Playful loader: three brand-coloured dots hopping in turn. */
+.dots-loader { display: inline-flex; align-items: flex-end; gap: 0.45rem; height: 1.6rem; }
+.dots-loader > span {
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 9999px;
+  animation: dot-hop 900ms cubic-bezier(0.3, 0, 0.3, 1) infinite;
+}
+.dots-loader > span:nth-child(1) { background: var(--accent); }
+.dots-loader > span:nth-child(2) { background: var(--pop-pink); animation-delay: 120ms; }
+.dots-loader > span:nth-child(3) { background: var(--pop-teal); animation-delay: 240ms; }
+@keyframes dot-hop {
+  0%, 60%, 100% { transform: translateY(0) scale(1); }
+  30% { transform: translateY(-0.8rem) scale(1.08); }
+}
+
+/* Native app: no long-press callouts / text selection on chrome. */
+.native-app body { -webkit-touch-callout: none; }
+.native-app .btn, .native-app .tile-btn, .native-app .icon-btn, .native-app .chip { -webkit-user-select: none; user-select: none; }
 
 /*
  * ── Light-mode Tailwind overrides ─────────────────────────────────────────────
@@ -854,7 +1087,6 @@ body {
 .light .bg-indigo-900\/40 { background-color: rgba(233,227,255,0.6) !important; }
 .light .bg-indigo-900\/90 { background-color: rgba(233,227,255,0.92) !important; }
 .light .bg-indigo-600\/30 { background-color: rgba(106,69,245,0.15) !important; }
-.light .hover\:bg-indigo-900\/90:hover { background-color: rgba(233,227,255,0.92) !important; }
 .light .active\:bg-indigo-900:active { background-color: #e9e3ff !important; }
 
 /* Black overlays → gray overlays in light mode */

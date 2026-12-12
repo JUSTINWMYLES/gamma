@@ -34,7 +34,9 @@
 
 <style>
   /* Size, surface and focus ring come from the shared `.icon-btn` (44×44). */
-  .theme-toggle:hover {
-    border-color: var(--border-accent);
+  @media (hover: hover) and (pointer: fine) {
+    .theme-toggle:hover {
+      border-color: var(--border-accent);
+    }
   }
 </style>

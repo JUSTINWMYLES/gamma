@@ -80,6 +80,12 @@ function roundTrack(
     return viewerTrackOverride !== undefined ? viewerTrackOverride : "celebration";
   }
 
+  // Western Standoff's TV silences its music from calibration to the shot
+  // (trackId null) so the whip-crack lands in a quiet room.
+  if (selectedGame === "registry-44-western-standoff" && phase === "in_round" && viewerTrackOverride !== undefined) {
+    return viewerTrackOverride;
+  }
+
   return gameMusicTrack(selectedGame);
 }
 

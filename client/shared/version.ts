@@ -53,3 +53,32 @@ export function isServerVersionCompatible(serverVersion: string | undefined): bo
   if (!serverVersion) return true;
   return isServerVersionAtLeast(serverVersion, MIN_SERVER_VERSION);
 }
+
+// ── The reverse: the server's minimum app version (LAUNCH-04) ─────────────
+
+// Injected by client/app/vite.config.ts from client/app/package.json, whose
+// version release-please keeps equal to the release tag — the same number the
+// store builds carry (mobile-release.yml sets versionName from the tag).
+declare const __APP_VERSION__: string | undefined;
+
+/**
+ * This build's version, sent with every create, join and reconnect as
+ * `clientVersion`. Empty when the build has no define (the server then
+ * treats the client as compatible).
+ */
+export const CLIENT_VERSION: string = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "";
+
+/**
+ * True when the server's MIN_CLIENT_VERSION is newer than this build. Never
+ * true when either version is missing or unreadable — the server makes the
+ * final call when the app joins (close code 4013).
+ */
+export function isClientUpdateRequired(
+  minClientVersion: string | null | undefined,
+  clientVersion: string = CLIENT_VERSION,
+): boolean {
+  if (!minClientVersion || !clientVersion) return false;
+  const min = parseVersion(minClientVersion.replace(/^v/, ""));
+  if (min.some((n) => Number.isNaN(n))) return false;
+  return !isServerVersionAtLeast(clientVersion.replace(/^v/, ""), minClientVersion.replace(/^v/, ""));
+}

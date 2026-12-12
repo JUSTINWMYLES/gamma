@@ -10,7 +10,9 @@ Single Svelte SPA for both phone controller and TV display. Role + phase state i
 - `viewerView`: `"join_code"` | `"room"`
 - Within `"room"`: `state.phase` selects which screen mounts (Lobby / Instructions / Countdown / Game / RoundEnd / Scoreboard / GameOver)
 
-Session persistence: `App.svelte` saves the session (incl. the Colyseus reconnection token) once the first real state arrives, and on an unexpected drop retries for 25 s with backoff — reconnection token first, then name + device reclaim key. Kicks (4010) and "opened elsewhere" (4008) clear the session. `?join=CODE` opens the player join form pre-filled (TV QR code).
+Session persistence: `App.svelte` saves the session (incl. the Colyseus reconnection token) once the first real state arrives, and on an unexpected drop retries with backoff — reconnection token first, then name + device reclaim key — for 3 min on phones and until the room is gone on TVs (RES-09). Offline devices wait for the network; app resume and the `online` event retry at once and extend the window; "room not found" is final only twice in a row. Running out of time shows "Couldn't get back in" (Try again / Leave) and keeps the session — no auto-return. `wireRoom` runs a heartbeat watchdog (`lib/connectionWatchdog.ts`, RES-04): ~12 s without the server's `"hb"` on a visible page = dead socket → leave without consent + reconnect. Only a cancelled join is left with consent; a timed-out one is left as a drop so the server keeps the slot (RES-07). On the web a `localStorage` last-room hint (no token, 3 h) brings back "Back to CODE" after a closed tab (RES-08). A player back from a drop mid-game has `me.sittingOut` and sees a "You're back!" card in `screens/player/GameScreen.svelte` until the next round. See `docs/resilience-audit.md`. Kicks (4010) and "opened elsewhere" (4008) clear the session. When the server drains, a room can move to another server pod: on `room_moved` (or close 4012) the app rejoins by code with the same name and device key, without the reconnection token, behind a "Switching servers…" panel. `?join=CODE` opens the player join form pre-filled (TV QR code).
+
+Launch refusals (codes mirrored in `lib/roomConnector.ts`, all final for the reconnect loop): 4013 → `screens/UpdateRequiredScreen.svelte` ("Please update Gamma": App Store / Google Play button from `GET /api/client-config` in the app, Reload on the web; never on a TV); 4014 → "You've started a lot of rooms — try again in a few minutes"; 4015 → "Servers are busy — try again shortly" (both on the host screen). On start-up `App.svelte` reads `/api/client-config` and shows the update screen when the server's minimum is newer than `CLIENT_VERSION`. After a refused rejoin the session is kept so the updated app can get back in.
 
 ## PLAYER vs VIEWER
 | | Player (phone) | Viewer (TV/display) |
@@ -22,8 +24,8 @@ Session persistence: `App.svelte` saves the session (incl. the Colyseus reconnec
 | Sends | `room.send("game_input", {...})` | read-only display |
 
 ## GAME SCREEN ROUTING
-- `screens/player/GameScreen.svelte` — lazy-loads the game component from `games/player/registry.ts` based on `state.selectedGame`; also hosts Don't Get Caught's joystick/tilt input loop
-- `screens/viewer/GameScreen.svelte` — lazy-loads `games/viewer/*TV.svelte` from `games/viewer/registry.ts`; Don't Get Caught renders its canvas inline
+- `screens/player/GameScreen.svelte` — lazy-loads the game component from `games/player/registry.ts` based on `state.selectedGame`; a game with no component gets a neutral "Watch the TV" card
+- `screens/viewer/GameScreen.svelte` — lazy-loads `games/viewer/*TV.svelte` from `games/viewer/registry.ts`; a game with no TV component gets a neutral "Game on!" card
 - TV components never send messages: when a display joins mid-round the server pushes the round snapshot (`sendRoundStateSync`). Phones may call `requestRoundState(room)` from `games/roundStateSync.ts`.
 
 ## SENDING MESSAGES (pattern)
@@ -41,9 +43,16 @@ Session persistence: `App.svelte` saves the session (incl. the Colyseus reconnec
 |------|---------|
 | `lib/permissions.ts` | Mic stream caching for games (`cacheMicStream`, `getCachedMicStream`, `releaseMicStream`) + iOS motion permission tracking. The lobby consent only obtains the permission and stops its stream. |
 | `lib/deviceLockdown.ts` | Installed at startup via `main.ts`; blocks pinch-zoom only during gameplay (`setZoomLock`), pull-to-refresh and shake-to-undo; keeps the screen awake |
-| `lib/roomConnector.ts` | Join/host/reconnect wiring, `waitForFirstState`, close-code handling |
-| `lib/joinUrl.ts` | TV join link / QR (`?join=CODE`) |
-| `lib/gameCardThemes.ts` | Per-game card + detail theme colours |
+| `lib/roomConnector.ts` | Join/host/reconnect wiring, `waitForFirstState`, close-code handling, last-room hint, error mapping (`describeError`, `isFatalJoinError`, `isUpdateRequiredError`; codes 4013–4015) |
+| `lib/clientUpdate.ts` | What the update screen offers: store link per platform (`storeUrlFor`, https/`itms-apps:`/`market:` only), `buildUpdatePrompt` |
+| `lib/connectionWatchdog.ts` | Heartbeat watchdog used by `wireRoom` (armed by the first `"hb"`; ignores hidden time) |
+| `lib/joinUrl.ts` | Join link / QR (`?join=CODE`); inside the native app the public URL is derived from the game server, never the WebView's `localhost` origin |
+| `lib/native.ts` | Capacitor shell integration, all no-ops on the web: `isNativeApp`, Android back-button stack (`pushBackHandler`: newest handler first, return `true` to consume), join deep links (`onJoinLink`), `onAppResume`, `hideSplash`, `syncSystemBars` (status bar + iOS keyboard colour), `setPortraitLock`, `shareInvite`, `getAppVersion`. See `docs/mobile/README.md` |
+| `lib/haptics.ts` | `vibrate(pattern)` for games (full on/off patterns natively) + semantic `tapHaptic` / `successHaptic` / `errorHaptic` / `impactHaptic`. `main.ts` adds a native tap tick to every `.btn`, `.icon-btn`, `.tile-btn`, `[data-haptic]` (opt out with `data-no-haptic`) |
+| `lib/icons.ts` | The custom icon set that replaces interface emoji: one shared sticker palette, each icon drawn as SVG shapes on a 24-unit grid. Render with `components/Icon.svelte` (`mono` for one colour on a coloured button, `onLight` on a surface that stays light) or `components/IconTile.svelte` (pastel tile). `icons.test.ts` checks every slide icon and game mark |
+| `lib/gameMarks.ts` | `gameMark(gameId)`: each game's icon, `mark-<slug>` in `icons.ts` (start-screen ribbon, first instruction slide) |
+| `lib/roomSetupChips.ts` | Icon + label chips for the room-setup answers (phone and TV lobbies) |
+| `lib/gameCardThemes.ts` | Per-game card, detail and TV-lobby theme: accent plus two art backdrops, `bg` (dark mode) and `bgLight` (light mode). Set them as `--art-bg` / `--art-bg-light` and switch on `.light`. The animated art itself is `components/GameCardArt.svelte`; follow the rules in its header (keep the ⓘ / Back corners clear, text ≥ 9 units, animate transform/opacity only, pivot on a translated `<g>`) |
 | `lib/countdown.ts` | Clock-skew-tolerant countdowns |
 | `stores/theme.ts` | Svelte writable store for light/dark theme; persists to `localStorage` |
 
@@ -51,18 +60,36 @@ Session persistence: `App.svelte` saves the session (incl. the Colyseus reconnec
 - No Redux / Zustand.
 - **Authoritative state**: Colyseus `room.state` (typed `RoomState`) — `App.svelte` wires `room.onStateChange` and passes `state` prop down to all screens.
 - **Local UI state**: Svelte component `let` + `$:` reactivity.
-- **Persistence**: `sessionStorage` (reconnect), `localStorage` (theme, saved profile, per-device reclaim key), in-component caching for permissions. Always wrap storage access in try/catch.
+- **Persistence**: `sessionStorage` (reconnect), `localStorage` (theme, saved profile, per-device reclaim key, last-room hint), in-component caching for permissions. Always wrap storage access in try/catch.
 
 ## DESIGN SYSTEM (2026 refresh)
 Use the component classes in `global.css` before hand-rolling styles: `.btn` +
 `.btn-primary|secondary|ghost|danger|success|warning` (`.btn-sm|lg|block`),
 `.icon-btn` (44 px; `.icon-btn-sm` keeps a 44 px hit area), `.panel`, `.field`,
 `.field-label`, `.form-error`, `.chip`, `.eyebrow`, `.spinner`, `.wordmark`.
+2026-12 party refresh additions: solid buttons are tactile (they sit on a
+darker `--btn-edge` and sink when pressed); `.panel` draws a gradient hairline
+in `::before` (don't reuse `::before` on a panel); `.tile-btn` (+ `.tile-pop`,
+`.tile-teal`, `.tile-surface`, with `.tile-icon/.tile-title/.tile-sub/.tile-chevron`)
+for big home-screen actions; `.display-title` (Bebas, with a `.pop` gradient
+word); `.dots-loader`; `.animate-pop-in`, `.animate-shake`. Party colours are
+`--pop-pink|teal|yellow|orange|lime`. White text only goes on the AA-checked
+`--tile-pop-gradient` / `--tile-teal-gradient`; `--pop-gradient` is for large
+gradient text. Component `<style>` blocks use `var(--font-display)`
+(`theme()` only works in `global.css`). On phones `Modal` is a bottom sheet.
 Shared building blocks: `components/Modal.svelte` (accessible dialog — use it
 for every overlay/confirm), `StatusPanel.svelte`, `ToastHost.svelte` +
-`stores/toast.ts`, `StandingsList.svelte` (phone), `TvStandings.svelte` (TV).
+`stores/toast.ts`, `StandingsList.svelte` (phone), `TvStandings.svelte` (TV),
+`Confetti.svelte` (one-shot win burst), `GameMarquee.svelte` (start screen).
 TV screens size type/spacing in `vh`/`clamp()` so they fit 1280×720.
 Interactive targets are ≥ 44 px; text meets WCAG AA in both themes.
+Put every hand-written `:hover` rule inside `@media (hover: hover) and (pointer: fine)`
+(Tailwind's `hover:` already is, via `future.hoverOnlyWhenSupported`). A tap on a
+phone triggers :hover and it stays on, so give touch feedback with `:active`.
+Menus, lobby, setup, results and instruction slides use `Icon` / `IconTile`
+from `lib/icons.ts`, not emoji; add a new icon there rather than an emoji.
+Each slide's `icon` in `*.instructions.json` is an icon name (unknown values
+still render as text). In-game screens still use emoji for now.
 
 ## THEMING / COLORS (C12)
 - All neutral surfaces/text/borders MUST use the semantic `*-app-*` utilities from `global.css` (`bg-app-surface`, `text-app-muted`, `border-app`, …) — never hardcoded Tailwind gray/slate/zinc shades. Light mode is correct by construction this way.

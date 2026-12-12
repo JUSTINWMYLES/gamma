@@ -41,6 +41,39 @@ export const ACTIVE_WAIT_TOLERANCE_SECONDS = parsePositiveIntEnv(
 export const ACTIVE_WAIT_TOLERANCE_MS = ACTIVE_WAIT_TOLERANCE_SECONDS * 1000;
 
 /**
+ * RES-03: while a game is running, a room whose every phone and TV has
+ * dropped (venue Wi-Fi blip, everyone locked their phone) stays alive this
+ * long so people can come back, instead of being disposed ~1 s after the last
+ * reconnect window closes. Player slots are kept for the whole game (RES-01),
+ * so anyone who returns in this window gets their own slot back.
+ */
+export const ROOM_EMPTY_KEEPALIVE_SECONDS = parsePositiveIntEnv(
+  process.env.ROOM_EMPTY_KEEPALIVE_SECONDS,
+  300,
+);
+export const ROOM_EMPTY_KEEPALIVE_MS = ROOM_EMPTY_KEEPALIVE_SECONDS * 1000;
+
+/**
+ * RES-04: every room sends a tiny `hb` message this often. Browsers cannot
+ * see WebSocket pings, so this is how a phone or TV notices a connection that
+ * died without a close event (Wi-Fi ↔ cellular switch, app resumed from the
+ * background) and starts reconnecting. Mirrored by the client watchdog
+ * (client/app/src/lib/connectionWatchdog.ts).
+ */
+export const HEARTBEAT_INTERVAL_MS = 4000;
+
+/**
+ * RES-05: WebSocket ping cadence. The server terminates a socket after
+ * `WS_PING_MAX_RETRIES` unanswered pings, so a phone that vanished without a
+ * close (dead battery, lost network, app killed by the OS) is noticed in
+ * ~18–24 s. It was 12 s × 4 (48–60 s), during which everyone else kept
+ * waiting on a player who was gone. A phone that is dropped this way simply
+ * reconnects on resume (token, or name + device key).
+ */
+export const WS_PING_INTERVAL_MS = parsePositiveIntEnv(process.env.WS_PING_INTERVAL_MS, 6000);
+export const WS_PING_MAX_RETRIES = parsePositiveIntEnv(process.env.WS_PING_MAX_RETRIES, 3);
+
+/**
  * Parse allowed origins from the comma-separated `ALLOWED_ORIGINS` env var.
  * Empty/unset means "fail closed" — see `isOriginAllowed` (D19).
  */

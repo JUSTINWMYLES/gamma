@@ -31,23 +31,32 @@ spec:
   redis:
     enabled: true
 
-  # Optional News Broadcast TTS stack. Requires redis.enabled: true.
-  # Browsers still fetch audio through the Gamma server proxy.
-  # Create a Secret named gamma-object-store-credentials with keys accessKey and secretKey.
+  # Optional News Broadcast speech. Without it News Broadcast shows captions
+  # only. The game server calls the cloud speech API itself; nothing extra is
+  # deployed. Put the key in a Secret first:
+  #   kubectl -n gamma create secret generic gamma-tts --from-literal=AZURE_SPEECH_KEY=<key>
+  # (or GOOGLE_TTS_API_KEY=<key> with engine: google).
   # tts:
-  #   enabled: true
-  #   api:
-  #     image: ghcr.io/justinwmyles/gamma-tts-api:latest
-  #   worker:
-  #     image: ghcr.io/justinwmyles/gamma-tts-worker:latest
-  #   objectStore:
-  #     image: chrislusf/seaweedfs:4.21
-  #     credentials:
-  #       secretRef:
-  #         name: gamma-object-store-credentials
+  #   engine: azure
+  #   azure:
+  #     region: eastus
+  #   secretRef:
+  #     name: gamma-tts
 
-  # Optional Audio Overlay clip storage in the shared SeaweedFS object store.
-  # This keeps browser traffic on the Gamma server proxy instead of exposing S3 directly.
+  # Optional public access through a Cloudflare Tunnel (the default mode once
+  # a host is set; see production.yaml). Without networking the instance is
+  # reached with kubectl port-forward.
+  # networking:
+  #   host: gamma.example.com
+  #   tunnel:
+  #     tunnelId: <TUNNEL-UUID from `cloudflared tunnel create`>
+  #     credentialsSecretRef:
+  #       name: gamma-tunnel
+
+  # Optional Audio Overlay clip storage in the shared object store. The
+  # operator then runs SeaweedFS in the cluster (spec.objectStore; set
+  # objectStore.external to use a bucket service such as Cloudflare R2
+  # instead). Browser traffic stays on the Gamma server proxy.
   # audioOverlay:
   #   objectStore:
   #     enabled: true

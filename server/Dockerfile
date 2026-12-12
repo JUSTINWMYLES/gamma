@@ -2,8 +2,8 @@
 # D5: base images are pinned to a registry digest for reproducible builds.
 # When bumping the tag, refresh the digest too (docker buildx imagetools inspect).
 # INF-33: Node 20 reached end-of-life (2026-04-30) — moved to the Node 22 LTS
-# line (digest = multi-arch index of node:22-alpine as of 2026-12-04).
-FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS builder
+# line (digest = multi-arch index of node:22-alpine as of 2026-12-10).
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS builder
 
 WORKDIR /app
 
@@ -29,15 +29,25 @@ COPY tsconfig.json ./
 RUN npm run build --workspace=server
 
 # ── Runtime stage ──────────────────────────────────────────────────────────────
-FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS runtime
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS runtime
 
 WORKDIR /app
+
+# CI-01: apply Alpine security fixes the pinned base has not picked up yet, so
+# the CI Trivy gate (fixable HIGH/CRITICAL) holds between digest refreshes.
+RUN apk upgrade --no-cache
 
 # D6: npm ci for reproducible installs.
 COPY package.json package-lock.json ./
 COPY server/package.json ./server/
 COPY client/app/package.json ./client/app/
-RUN npm ci --workspace=server --omit=dev --ignore-scripts
+# CI-01: the server only ever runs `node`, so drop npm, npx and corepack once
+# the install is done. npm's own bundled packages carried most of the base
+# image's CVEs.
+RUN npm ci --workspace=server --omit=dev --ignore-scripts \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+              /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+              /root/.npm
 
 # Copy compiled output
 COPY --from=builder /app/server/dist ./server/dist

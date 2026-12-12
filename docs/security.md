@@ -106,12 +106,12 @@ Room codes are 4 uppercase alphanumeric characters (`[A-Z0-9]`), giving a space 
 
 ### Current state
 
-Development runs over plain `ws://`. In production you **must** terminate TLS at the ingress or load balancer and use `wss://`.
+Development runs over plain `ws://`. In production you **must** terminate TLS in front of the cluster (Cloudflare in tunnel mode, or your Gateway or load balancer) and use `wss://`.
 
 ### Checklist for production
 
-- [ ] TLS certificate on the WebSocket endpoint (Let's Encrypt via cert-manager or cloud provider).
-- [ ] HTTP → HTTPS redirect on all ingress routes.
+- [ ] TLS certificate on the WebSocket endpoint (Cloudflare Universal SSL in tunnel mode; cert-manager or the cloud provider behind a Gateway).
+- [ ] HTTP → HTTPS redirect on all public routes (Cloudflare: Always Use HTTPS).
 - [ ] HSTS header on HTTP responses.
 - [ ] `GAMMA_SERVER_URL` injected as the public `wss://your-domain/ws` runtime value for the client container, or equivalent origin-based routing in place.
 
@@ -175,7 +175,7 @@ Because the server is fully authoritative, most common cheats (speed hacks, wall
 3. Production TLS setup is not automated in the Helm chart (cert-manager integration is a future task).
 4. No CSRF protection on the HTTP API (low risk — there are no mutating HTTP endpoints, only WebSocket).
 5. Redis deployed without authentication in operator (S1 — requires `requirepass` configuration).
-6. TTS API has no authentication on endpoints (S2 — requires auth middleware).
+6. ~~TTS API has no authentication on endpoints (S2)~~ — resolved by removal: speech runs inside the game server (ADR-010). The Azure/Google key is read from the environment (a Kubernetes Secret), never logged and never sent to clients; restrict a Google key to the Text-to-Speech API.
 7. Object store credentials have hardcoded defaults; should require `secretRef` (S3).
 8. Containers run as root; no Kubernetes security contexts defined (S9, S10).
 9. Dockerfile base images not pinned to SHA256 digest (S16).

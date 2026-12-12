@@ -9,34 +9,34 @@
         "headingColor": "text-rose-300",
         "bodyColor": "text-rose-100",
         "fontClass": "font-black",
-        "icon": "🎨"
+        "icon": "mark-paint-match"
       },
       {
         "heading": "Five Paints",
-        "body": "You have red, yellow, blue, white, and black paint buckets. Adjust the sliders to mix your colour.",
+        "body": "Red, yellow, blue, white and black. It mixes like real paint: yellow + blue makes green, red + yellow makes orange. White lightens, black darkens.",
         "bgClass": "bg-gradient-to-br from-amber-900 via-orange-900 to-red-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
         "fontClass": "font-bold",
-        "icon": "🪣"
+        "icon": "palette"
       },
       {
         "heading": "Match the Target",
-        "body": "The mystery colour is on the TV. Blend your paints to get as close as possible!",
+        "body": "The mystery colour is on the TV (on your phone too if the TV drops). Slide your paints until your mix matches it.",
         "bgClass": "bg-gradient-to-br from-cyan-900 via-teal-900 to-emerald-900",
         "headingColor": "text-cyan-300",
         "bodyColor": "text-cyan-100",
         "fontClass": "font-bold",
-        "icon": "📺"
+        "icon": "tv"
       },
       {
-        "heading": "Submit and Score",
-        "body": "Lock in your mix before time runs out. Closest colour match wins the most points!",
+        "heading": "Lock In and Score",
+        "body": "Lock in your mix before time runs out. Your score is your % match — the closest colour wins the round!",
         "bgClass": "bg-gradient-to-br from-violet-900 via-purple-900 to-indigo-900",
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-100",
         "fontClass": "font-black",
-        "icon": "🏆"
+        "icon": "trophy"
       }
     ]
   }

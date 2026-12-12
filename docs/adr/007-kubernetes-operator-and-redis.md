@@ -87,7 +87,9 @@ single-replica in-memory mode.
   between in-memory and Redis modes. Note this shares only the **room
   directory and presence** across pods — in-room game state (scores, phase,
   round data) lives in the Colyseus room process memory and is never written
-  to Redis, which is why server replicas are capped at 1.
+  to Redis, which is why server replicas were capped at 1. (ADR-009 lifts the
+  cap: per-pod routing sends each client to the pod hosting its room, and a
+  draining pod hands its rooms over between games.)
 - **Low latency.** Redis serves sub-millisecond reads/writes over a local
   cluster network, meeting the real-time requirements of room discovery,
   presence, and the TTS job queue.

@@ -1,0 +1,86 @@
+name: Mobile CI
+
+# Checks that the Capacitor shell still builds whenever the native projects,
+# their plugins or the client's dependencies change (docs/mobile/README.md).
+#
+# Security posture (mobile-app-design §14.5): this workflow holds NO secrets,
+# signs nothing and uploads no artifacts — it only proves that a debug APK
+# compiles and that the generated native files are committed in sync. Store
+# builds stay in mobile-release.yml (manual) and the private deploy repo.
+
+on:
+  pull_request:
+    paths:
+      - "mobile/**"
+      - "client/app/package.json"
+      - "client/app/src/lib/native.ts"
+      - "client/app/src/main.ts"
+      - "package-lock.json"
+      - ".github/workflows/mobile-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - "client/app/package.json"
+      - "package-lock.json"
+      - ".github/workflows/mobile-ci.yml"
+
+concurrency:
+  group: mobile-ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  android-debug:
+    name: Android debug build + native sync check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # @capacitor/cli 8 requires Node >= 22.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Same profile as the store build: hosted server default, phone-only audio.
+      - name: Build mobile client bundle
+        run: npm run build --workspace=client/app
+        env:
+          VITE_SERVER_URL: wss://gammagames.xyz
+          VITE_MOBILE_BUILD: "1"
+
+      # `cap sync` regenerates the plugin wiring for both platforms (Gradle
+      # includes, the iOS Swift package manifest). If that changes a tracked
+      # file, someone added or bumped a plugin without syncing — fail loudly.
+      - name: Sync native projects
+        working-directory: mobile
+        run: |
+          npx cap sync android
+          npx cap sync ios || echo "::notice::iOS sync ran without Xcode tooling (expected on Linux)"
+
+      - name: Native projects are committed in sync
+        run: |
+          if ! git diff --exit-code -- \
+              mobile/android/capacitor.settings.gradle \
+              mobile/android/app/capacitor.build.gradle \
+              mobile/ios/App/CapApp-SPM/Package.swift; then
+            echo "::error::Native projects are out of sync with package.json. Run 'cd mobile && npx cap sync' and commit the result."
+            exit 1
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Assemble debug APK
+        working-directory: mobile/android
+        run: ./gradlew --no-daemon assembleDebug

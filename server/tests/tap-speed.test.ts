@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import TapSpeedGame from "../src/games/registry-03-tap-speed";
-import { buildBracket, buildFixedBracket } from "../src/utils/bracket";
+import TapSpeedGame, { tapSpeedPoints } from "../src/games/registry-03-tap-speed";
+import { buildFixedBracket } from "../src/utils/bracket";
 
 function createPlayer(id: string, name: string) {
   return {
@@ -17,7 +17,7 @@ function createPlayer(id: string, name: string) {
   };
 }
 
-function createRoomStub(playerIds: string[] = ["p1", "p2"]) {
+function createRoomStub(playerIds: string[] = ["p1", "p2"], opts: { practice?: boolean } = {}) {
   const names = ["Alex", "Blair", "Casey", "Drew"];
   const players = new Map(
     playerIds.map((id, index) => [id, createPlayer(id, names[index] ?? id)]),
@@ -26,6 +26,7 @@ function createRoomStub(playerIds: string[] = ["p1", "p2"]) {
   return {
     state: {
       phase: "in_round",
+      roomCode: "TAPS",
       selectedGame: "registry-03-tap-speed",
       hostSessionId: playerIds[0] ?? "",
       phaseStartedAt: 0,
@@ -35,38 +36,101 @@ function createRoomStub(playerIds: string[] = ["p1", "p2"]) {
       gameConfig: {
         roundCount: 1,
         timeLimitSecs: 60,
-        practiceRoundEnabled: false,
+        practiceRoundEnabled: !!opts.practice,
         matchMode: "1v1_bracket",
       },
       players,
-      bracket: buildBracket(playerIds, 7),
+      bracket: buildFixedBracket(playerIds.length >= 2 ? playerIds : ["a", "b"], 7),
     },
     broadcast: vi.fn(),
     clients: playerIds.map((id) => ({ sessionId: id, send: vi.fn() })),
   } as any;
 }
 
-function getClient(room: ReturnType<typeof createRoomStub>, sessionId: string) {
-  return room.clients.find((client: { sessionId: string }) => client.sessionId === sessionId);
+type Sent = { type: string; payload: any };
+
+function createEnv(ids: string[], opts: { tv?: boolean; practice?: boolean } = {}) {
+  const room = createRoomStub(ids, opts);
+  const viewScreens = new Set<string>();
+  const all: Array<{ sessionId: string; sent: Sent[]; send: (t: string, p: unknown) => void }> = [];
+  const broadcasts: Sent[] = [];
+  const addClient = (sessionId: string) => {
+    const c = {
+      sessionId,
+      sent: [] as Sent[],
+      send(type: string, payload: unknown) {
+        c.sent.push({ type, payload });
+      },
+    };
+    all.push(c);
+    return c;
+  };
+  for (const id of ids) addClient(id);
+  if (opts.tv) {
+    viewScreens.add("tv");
+    addClient("tv");
+  }
+  room.clients = all;
+  room.broadcast = vi.fn((type: string, payload: unknown) => {
+    broadcasts.push({ type, payload });
+    for (const c of all) c.send(type, payload);
+  });
+  room.getViewScreenSessionIds = () => viewScreens;
+  const game = new TapSpeedGame(room) as any;
+  return {
+    room,
+    game,
+    addClient,
+    broadcasts,
+    client: (id: string) => all.find((c) => c.sessionId === id)!,
+  };
 }
 
-function createMatch(overrides: Record<string, unknown> = {}) {
+async function loaded(ids: string[], opts: { tv?: boolean; practice?: boolean } = {}) {
+  const env = createEnv(ids, opts);
+  await env.game.onLoad();
+  return env;
+}
+
+/** Simulate GammaRoom's reclaim: migrate the slot + bracket tree, then notify the game. */
+function reconnect(room: any, game: any, oldId: string, newId: string) {
+  const slot = room.state.players.get(oldId);
+  room.state.players.delete(oldId);
+  slot.id = newId;
+  room.state.players.set(newId, slot);
+  for (const round of room.state.bracket.rounds) {
+    for (const heat of round.heats) {
+      heat.playerIds.forEach((id: string, i: number) => {
+        if (id === oldId) heat.playerIds[i] = newId;
+      });
+    }
+  }
+  game.onPlayerReconnected(oldId, newId, { sessionId: newId });
+}
+
+function liveHeat(overrides: Record<string, unknown> = {}) {
   return {
+    heatId: "heat-1",
     matchId: "heat-1",
-    player1Id: "p1",
-    player2Id: "p2",
-    player1Taps: 0,
-    player2Taps: 0,
-    player1LastTapAt: 0,
-    player2LastTapAt: 0,
-    durationMs: 8_000,
+    practice: false,
+    advancerCount: 1,
+    isFinal: true,
+    players: [
+      { id: "p1", taps: 0, lastTapAt: 0, disconnectedAt: 0 },
+      { id: "p2", taps: 0, lastTapAt: 0, disconnectedAt: 0 },
+    ],
     startedAt: Date.now() - 1_000,
+    durationMs: 8_000,
+    endedAt: 0,
     ended: false,
-    player1DisconnectedAt: 0,
-    player2DisconnectedAt: 0,
     ...overrides,
   };
 }
+
+/** Preview (2.5 s) + countdown (3 s) and a hair, from the start of a wave. */
+const TO_TAPPING_MS = 5_600;
+
+const ids = (n: number) => Array.from({ length: n }, (_, i) => `p${i + 1}`);
 
 afterEach(() => {
   vi.useRealTimers();
@@ -78,203 +142,350 @@ describe("TapSpeedGame websocket cadence", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-04-22T00:00:00.000Z"));
 
-    const room = createRoomStub();
-    const game = new TapSpeedGame(room) as any;
-    const player1 = getClient(room, "p1");
-    const player2 = getClient(room, "p2");
+    const { game, room, client } = createEnv(["p1", "p2"]);
+    game.liveHeats = [liveHeat()];
 
-    game.currentMatch = createMatch();
-
-    game.handleInput(player1, { action: "tap" });
+    game.handleInput({ sessionId: "p1" }, { action: "tap" });
     vi.advanceTimersByTime(60);
-    game.handleInput(player2, { action: "tap" });
+    game.handleInput({ sessionId: "p2" }, { action: "tap" });
     vi.advanceTimersByTime(60);
-    game.handleInput(player1, { action: "tap" });
+    game.handleInput({ sessionId: "p1" }, { action: "tap" });
+    // Faster than the 25 ms debounce: ignored.
+    vi.advanceTimersByTime(10);
+    game.handleInput({ sessionId: "p1" }, { action: "tap" });
 
-    expect(player1.send).toHaveBeenNthCalledWith(1, "tap_confirmed", { tapCount: 1 });
-    expect(player1.send).toHaveBeenNthCalledWith(2, "tap_confirmed", { tapCount: 2 });
-    expect(player2.send).toHaveBeenNthCalledWith(1, "tap_confirmed", { tapCount: 1 });
-    expect(room.broadcast).not.toHaveBeenCalledWith("tap_counts", expect.anything());
+    expect(client("p1").sent).toEqual([
+      { type: "tap_confirmed", payload: { matchId: "heat-1", tapCount: 1 } },
+      { type: "tap_confirmed", payload: { matchId: "heat-1", tapCount: 2 } },
+    ]);
+    expect(client("p2").sent).toEqual([
+      { type: "tap_confirmed", payload: { matchId: "heat-1", tapCount: 1 } },
+    ]);
+    expect(room.broadcast).not.toHaveBeenCalled();
 
     game._flushLiveCountBroadcast();
-
     expect(room.broadcast).toHaveBeenCalledTimes(1);
     expect(room.broadcast).toHaveBeenCalledWith("tap_counts", {
-      matchId: "heat-1",
-      player1Id: "p1",
-      player1Taps: 2,
-      player2Id: "p2",
-      player2Taps: 1,
+      heats: [{
+        matchId: "heat-1",
+        players: [
+          { playerId: "p1", taps: 2 },
+          { playerId: "p2", taps: 1 },
+        ],
+      }],
     });
 
     game._flushLiveCountBroadcast();
     expect(room.broadcast).toHaveBeenCalledTimes(1);
   });
 
-  it("still ends disconnected matches without broadcasting timer ticks", () => {
+  it("ignores taps from players who are not in a live heat", () => {
+    const { game, client } = createEnv(["p1", "p2", "p3"]);
+    game.liveHeats = [liveHeat()];
+    game.handleInput({ sessionId: "p3" }, { action: "tap" });
+    game.handleInput({ sessionId: "p1" }, { action: "nope" });
+    game.handleInput({ sessionId: "p1" }, null);
+    expect(client("p3").sent).toEqual([]);
+    expect(client("p1").sent).toEqual([]);
+    expect(game.liveHeats[0].players.map((p: any) => p.taps)).toEqual([0, 0]);
+  });
+
+  it("ends a heat whose entrant stays disconnected, without timer-tick broadcasts", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-04-22T00:02:00.000Z"));
 
-    const room = createRoomStub();
-    const game = new TapSpeedGame(room) as any;
-
+    const { game, room } = createEnv(["p1", "p2"]);
     room.state.players.get("p1").isConnected = false;
-    game.currentMatch = createMatch({
-      player1DisconnectedAt: Date.now() - 61_000,
-      durationMs: 20_000,
-      startedAt: Date.now(),
-    });
+    const heat = liveHeat({ durationMs: 20_000, startedAt: Date.now() });
+    heat.players[0].disconnectedAt = Date.now() - 61_000;
+    game.liveHeats = [heat];
 
-    game._matchTimerTick();
+    game._waveMonitorTick();
 
-    expect(room.broadcast.mock.calls.map(([type]: [string]) => type)).not.toContain("tap_timer");
-    expect(room.broadcast).toHaveBeenCalledWith("tap_match_end", {
-      matchId: "heat-1",
-      player1Id: "p1",
-      player1Taps: 0,
-      player2Id: "p2",
-      player2Taps: 0,
-    });
-    expect(game.currentMatch.ended).toBe(true);
+    const types = room.broadcast.mock.calls.map(([type]: [string]) => type);
+    expect(types).not.toContain("tap_timer");
+    expect(types).toEqual(["tap_heat_result"]);
+    expect(heat.ended).toBe(true);
+    const result = room.broadcast.mock.calls[0][1];
+    expect(result.advancingIds).toEqual(["p2"]);
+    expect(result.standings.map((s: any) => [s.playerId, s.forfeited])).toEqual([
+      ["p2", false],
+      ["p1", true],
+    ]);
+  });
+});
+
+describe("TapSpeedGame concurrent waves (P1)", () => {
+  it("runs every heat of a wave at once, with one shared countdown and window", async () => {
+    vi.useFakeTimers();
+    const env = await loaded(ids(8));
+    const { game, room, broadcasts } = env;
+    const bracket = room.state.bracket;
+    const run = game.runRounds();
+
+    // in_round mount (0.5 s) + bracket overview (3 s)
+    await vi.advanceTimersByTimeAsync(3_600);
+    const waveStart = broadcasts.find((b) => b.type === "tap_wave_start")!;
+    expect(waveStart.payload.wave).toBe(1);
+    expect(waveStart.payload.heats).toHaveLength(bracket.rounds[0].heats.length);
+    expect(waveStart.payload.heats).toHaveLength(4);
+    expect(bracket.rounds[0].heats.every((h: any) => h.status === "in_progress")).toBe(true);
+    // Later waves wait for this one.
+    expect(bracket.rounds[1].heats.every((h: any) => h.status === "pending")).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(TO_TAPPING_MS);
+    expect(game.syncPhase).toBe("tapping");
+    expect(broadcasts.filter((b) => b.type === "tap_countdown")).toHaveLength(1);
+    expect(broadcasts.filter((b) => b.type === "tap_timer_start")).toHaveLength(1);
+
+    // Every entrant got exactly one tap_go, all with the same window.
+    const gos = ids(8).map((id) => env.client(id).sent.filter((m) => m.type === "tap_go"));
+    expect(gos.every((g) => g.length === 1)).toBe(true);
+    const endsAts = new Set(gos.map((g) => g[0].payload.endsAt));
+    expect(endsAts.size).toBe(1);
+
+    // A tap from each heat's first player counts in that player's own heat.
+    for (const heat of bracket.rounds[0].heats) {
+      const first = heat.playerIds[0];
+      game.handleInput({ sessionId: first }, { action: "tap" });
+      const last = env.client(first).sent.at(-1)!;
+      expect(last).toEqual({ type: "tap_confirmed", payload: { matchId: heat.id, tapCount: 1 } });
+    }
+    game._flushLiveCountBroadcast();
+    const counts = broadcasts.filter((b) => b.type === "tap_counts").at(-1)!;
+    expect(counts.payload.heats).toHaveLength(4);
+
+    // The window closes for every heat together; the leader of each advances.
+    await vi.advanceTimersByTimeAsync(20_500);
+    const results = broadcasts.filter((b) => b.type === "tap_heat_result");
+    expect(results).toHaveLength(4);
+    for (const heat of bracket.rounds[0].heats) {
+      expect(heat.status).toBe("complete");
+      expect([...heat.advancingIds]).toEqual([heat.playerIds[0]]);
+    }
+
+    // teardown clears the pending delays (they never resolve): don't await.
+    game.teardown();
+    void run;
   });
 
-  it("re-sends active match state when a reconnected phone asks for it (G03-1)", () => {
+  it("plays a 16-player tournament in four waves, far faster than heat-by-heat", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-04-22T00:03:00.000Z"));
+    const start = Date.now();
+    const env = await loaded(ids(16));
+    const { game, room, broadcasts } = env;
+    const bracket = room.state.bracket;
+    expect(bracket.totalWaves).toBe(4);
 
-    const room = createRoomStub(["old-p1", "p2"]);
-    const migratedPlayer = room.state.players.get("old-p1");
-    room.state.players.delete("old-p1");
-    migratedPlayer.id = "new-p1";
-    room.state.players.set("new-p1", migratedPlayer);
-    room.state.currentRound = 2;
-    room.clients = [
-      { sessionId: "new-p1", send: vi.fn() },
-      { sessionId: "p2", send: vi.fn() },
-    ];
-
-    const game = new TapSpeedGame(room) as any;
-    game.currentMatch = createMatch({
-      player1Id: "old-p1",
-      player1Taps: 4,
-      player2Taps: 3,
-      durationMs: 9_000,
-      startedAt: Date.now() - 1_500,
+    // At each window's start, every pending heat of the wave is live at once.
+    const original = room.broadcast;
+    room.broadcast = vi.fn((type: string, payload: any) => {
+      if (type === "tap_timer_start") {
+        const wave = bracket.rounds[bracket.currentRound];
+        expect(payload.matchIds).toHaveLength(wave.heats.length);
+        expect(wave.heats.every((h: any) => h.status === "in_progress")).toBe(true);
+      }
+      original(type, payload);
     });
-    game.currentHeat = { heatId: "heat-1", matchId: "heat-1", bracketRound: 2, multi: false, advancerCount: 1 };
-    game.syncPhase = "tapping";
 
-    game.onPlayerReconnected("old-p1", "new-p1", { sessionId: "new-p1" });
+    const run = game.runRounds();
+    for (let i = 0; i < 400 && game.syncPhase !== "champion"; i++) {
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    expect(game.syncPhase).toBe("champion");
+    const elapsed = Date.now() - start;
+    // 4 waves × (preview + countdown + ≤20 s + results) + 3 advances + intro.
+    expect(elapsed).toBeLessThan(150_000);
 
-    const reconnectedClient = getClient(room, "new-p1");
-    expect(game.currentMatch.player1Id).toBe("new-p1");
-    // Nothing is pushed from onJoin any more: the new client has no handlers yet.
-    expect(reconnectedClient.send).not.toHaveBeenCalled();
+    const waveStarts = broadcasts.filter((b) => b.type === "tap_wave_start");
+    expect(waveStarts.map((b) => b.payload.heats.length)).toEqual([8, 4, 2, 1]);
+    expect(broadcasts.filter((b) => b.type === "tap_heat_result")).toHaveLength(15);
+    expect(bracket.championId).toBeTruthy();
+    const champion = room.state.players.get(bracket.championId);
+    expect(champion.isEliminated).toBe(false);
+    // 4 heat wins + the champion bonus (nobody tapped).
+    expect(champion.score).toBe(4 * 100 + 500);
+    expect([...room.state.players.values()].filter((p: any) => p.isEliminated)).toHaveLength(15);
 
-    game.sendRoundStateSync(reconnectedClient);
-    expect(reconnectedClient.send.mock.calls.map(([type]: [string]) => type)).toEqual([
-      "tap_match_start",
-      "tap_go",
-      "tap_confirmed",
-      "tap_match_timer_start",
-      "tap_counts",
+    await vi.advanceTimersByTimeAsync(14_000);
+    await run;
+    expect(room.state.phase).toBe("scoreboard");
+  });
+
+  it("lists a waiting finalist as a bye while the other side plays (5 players)", async () => {
+    vi.useFakeTimers();
+    const { game, room, broadcasts } = await loaded(ids(5));
+    const bracket = room.state.bracket;
+    const run = game.runRounds();
+    for (let i = 0; i < 200 && bracket.currentRound < 1; i++) {
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    await vi.advanceTimersByTimeAsync(4_100); // the between-waves bracket view
+    const second = broadcasts.filter((b) => b.type === "tap_wave_start").at(-1)!;
+    expect(second.payload.wave).toBe(2);
+    expect(second.payload.heats).toHaveLength(1);
+    // The finalist already promoted into the grand final waits this wave out.
+    const final = bracket.rounds[bracket.totalWaves - 1].heats[0];
+    const promoted = [...final.playerIds].filter(Boolean);
+    expect(promoted).toHaveLength(1);
+    expect(second.payload.byeIds).toEqual(promoted);
+    expect(second.payload.heats[0].playerIds).not.toContain(promoted[0]);
+
+    game.teardown();
+    void run;
+  });
+});
+
+describe("TapSpeedGame practice + results", () => {
+  it("P3/P6: practice plays every opening heat (3-player ones too), unscored", async () => {
+    vi.useFakeTimers();
+    const env = await loaded(ids(5), { practice: true });
+    const { game, room, broadcasts } = env;
+    const opening = room.state.bracket.rounds[0].heats;
+    expect(opening.some((h: any) => h.playerIds.length === 3)).toBe(true);
+
+    const run = game.runRounds();
+    await vi.advanceTimersByTimeAsync(3_600);
+    const practice = broadcasts.find((b) => b.type === "tap_wave_start")!;
+    expect(practice.payload).toMatchObject({ wave: 0, practice: true, byeIds: [] });
+    expect(practice.payload.heats.map((h: any) => h.matchId)).toEqual(
+      opening.map((h: any) => `practice-${h.id}`),
+    );
+    expect(room.state.isPracticeRound).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(TO_TAPPING_MS);
+    // Everybody warms up — including all three of a 3-player heat.
+    for (const id of ids(5)) {
+      expect(env.client(id).sent.filter((m) => m.type === "tap_go")).toHaveLength(1);
+      game.handleInput({ sessionId: id }, { action: "tap" });
+    }
+    await vi.advanceTimersByTimeAsync(20_500);
+    const results = broadcasts.filter((b) => b.type === "tap_heat_result");
+    expect(results).toHaveLength(opening.length);
+    expect(results.every((r) => r.payload.practice && r.payload.matchId.startsWith("practice-"))).toBe(true);
+    // Nothing scored, nobody out, the bracket untouched.
+    expect([...room.state.players.values()].every((p: any) => p.score === 0 && !p.isEliminated)).toBe(true);
+    expect(opening.every((h: any) => h.status !== "complete" && h.advancingIds.length === 0)).toBe(true);
+
+    // After the warm-up the real opening wave starts.
+    await vi.advanceTimersByTimeAsync(4_600);
+    expect(room.state.isPracticeRound).toBe(false);
+    const real = broadcasts.filter((b) => b.type === "tap_wave_start").at(-1)!;
+    expect(real.payload).toMatchObject({ wave: 1, practice: false });
+
+    game.teardown();
+    void run;
+  });
+
+  it("P10: a 3-player heat's result has every standing, the advancers and the duration", async () => {
+    vi.useFakeTimers();
+    const { game, room, broadcasts } = await loaded(["p1", "p2", "p3"]);
+    const heat = room.state.bracket.rounds[0].heats[0];
+    expect(heat.playerIds.length).toBe(3);
+    const [a, b, c] = [...heat.playerIds];
+
+    const run = game._runWave(0, [heat], false);
+    await vi.advanceTimersByTimeAsync(TO_TAPPING_MS);
+    const durationMs = game.waveTimer.durationMs;
+    for (let i = 0; i < 3; i++) {
+      game.handleInput({ sessionId: a }, { action: "tap" });
+      if (i < 2) game.handleInput({ sessionId: b }, { action: "tap" });
+      if (i < 1) game.handleInput({ sessionId: c }, { action: "tap" });
+      vi.advanceTimersByTime(40);
+    }
+    await vi.advanceTimersByTimeAsync(21_000);
+    await run;
+
+    const result = broadcasts.find((m) => m.type === "tap_heat_result")!.payload;
+    expect(result.durationMs).toBe(durationMs);
+    expect(result.advancingIds).toEqual([a, b]);
+    expect(result.standings.map((s: any) => [s.playerId, s.taps, s.advanced])).toEqual([
+      [a, 3, true],
+      [b, 2, true],
+      [c, 1, false],
     ]);
-    expect(reconnectedClient.send).toHaveBeenCalledWith("tap_go", {
-      durationMs: 9_000,
-      endsAt: game.currentMatch.startedAt + game.currentMatch.durationMs,
-    });
-    expect(reconnectedClient.send).toHaveBeenCalledWith("tap_confirmed", { tapCount: 4 });
-    expect(reconnectedClient.send).toHaveBeenCalledWith("tap_counts", {
-      matchId: "heat-1",
-      player1Id: "new-p1",
-      player1Taps: 4,
-      player2Id: "p2",
-      player2Taps: 3,
-    });
+    expect(room.state.players.get(c).isEliminated).toBe(true);
+    // The two advancers fill the grand final.
+    const final = room.state.bracket.rounds[1].heats[0];
+    expect([...final.playerIds]).toEqual([a, b]);
+  });
+
+  it("P7: speed points depend on tap rate, not on how long the random timer ran", () => {
+    expect(tapSpeedPoints(40, 5_000)).toBe(80);
+    expect(tapSpeedPoints(80, 10_000)).toBe(80);
+    expect(tapSpeedPoints(160, 20_000)).toBe(80);
+    expect(tapSpeedPoints(0, 10_000)).toBe(0);
+    expect(tapSpeedPoints(5, 0)).toBe(0);
+    // A slow 20 s loser no longer outscores a fast 5 s winner.
+    const slowLoser = tapSpeedPoints(120, 20_000);
+    const fastWinner = 100 + tapSpeedPoints(45, 5_000);
+    expect(fastWinner).toBeGreaterThan(slowLoser);
   });
 });
 
 // ── Audit fixes (G03-1..5, GX-02/08/11) ─────────────────────────────────────
 
 describe("TapSpeedGame audit fixes", () => {
-  type Sent = { type: string; payload: any };
-
-  function createEnv(ids: string[], opts: { tv?: boolean } = {}) {
-    const room = createRoomStub(ids);
-    room.state.roomCode = "TAPS";
-    const viewScreens = new Set<string>();
-    const all: Array<{ sessionId: string; sent: Sent[]; send: (t: string, p: unknown) => void }> = [];
-    const addClient = (sessionId: string) => {
-      const c = {
-        sessionId,
-        sent: [] as Sent[],
-        send(type: string, payload: unknown) {
-          c.sent.push({ type, payload });
-        },
-      };
-      all.push(c);
-      return c;
-    };
-    for (const id of ids) addClient(id);
-    if (opts.tv) {
-      viewScreens.add("tv");
-      addClient("tv");
+  it("G03-1: a reconnected phone gets its heat back, under its new id", async () => {
+    vi.useFakeTimers();
+    const env = await loaded(["p1", "p2"]);
+    const { game, room } = env;
+    const heat = room.state.bracket.rounds[0].heats[0];
+    const [a, b] = [...heat.playerIds];
+    const run = game._runWave(0, [heat], false);
+    await vi.advanceTimersByTimeAsync(TO_TAPPING_MS);
+    for (let i = 0; i < 4; i++) {
+      game.handleInput({ sessionId: a }, { action: "tap" });
+      vi.advanceTimersByTime(30);
     }
-    room.clients = all;
-    room.broadcast = vi.fn((type: string, payload: unknown) => {
-      for (const c of all) c.send(type, payload);
-    });
-    room.getViewScreenSessionIds = () => viewScreens;
-    const game = new TapSpeedGame(room) as any;
-    return { room, game, addClient, client: (id: string) => all.find((c) => c.sessionId === id)! };
-  }
+    game.handleInput({ sessionId: b }, { action: "tap" });
 
-  /** Simulate GammaRoom's reclaim: migrate the slot + bracket tree, then notify the game. */
-  function reconnect(room: any, game: any, oldId: string, newId: string) {
-    const slot = room.state.players.get(oldId);
-    room.state.players.delete(oldId);
-    slot.id = newId;
-    room.state.players.set(newId, slot);
-    for (const round of room.state.bracket.rounds) {
-      for (const heat of round.heats) {
-        heat.playerIds.forEach((id: string, i: number) => {
-          if (id === oldId) heat.playerIds[i] = newId;
-        });
-      }
-    }
-    game.onPlayerReconnected(oldId, newId, { sessionId: newId });
-  }
+    reconnect(room, game, a, `${a}-new`);
+    const phone = env.addClient(`${a}-new`);
+    // Nothing is pushed from onJoin: the new client has no handlers yet.
+    expect(phone.sent).toEqual([]);
 
-  async function loaded(ids: string[], opts: { tv?: boolean } = {}) {
-    const env = createEnv(ids, opts);
-    await env.game.onLoad();
-    return env;
-  }
+    game.sendRoundStateSync(phone);
+    expect(phone.sent.map((m) => m.type)).toEqual([
+      "tap_wave_start",
+      "tap_go",
+      "tap_confirmed",
+      "tap_timer_start",
+      "tap_counts",
+    ]);
+    const { durationMs, endsAt } = game.waveTimer;
+    expect(phone.sent[1].payload).toEqual({ matchId: heat.id, durationMs, endsAt });
+    expect(phone.sent[2].payload).toEqual({ matchId: heat.id, tapCount: 4 });
+    expect(phone.sent[0].payload.heats[0].playerIds).toContain(`${a}-new`);
+    expect(phone.sent[4].payload.heats[0].players).toEqual(
+      expect.arrayContaining([{ playerId: `${a}-new`, taps: 4 }, { playerId: b, taps: 1 }]),
+    );
 
-  it("G03-2: a reconnect during the heat preview plays the match under the new session id", async () => {
+    game.teardown();
+    await run;
+  });
+
+  it("G03-2: a reconnect during the wave preview plays the heat under the new session id", async () => {
     vi.useFakeTimers();
     const env = await loaded(["p1", "p2"]);
     const { game, room } = env;
     const heat = room.state.bracket.rounds[0].heats[0];
     const [a, b] = [...heat.playerIds];
 
-    const run = game._run1v1Heat(heat, 0, false);
-    await vi.advanceTimersByTimeAsync(1_000); // inside the 2 s preview
+    const run = game._runWave(0, [heat], false);
+    await vi.advanceTimersByTimeAsync(1_000); // inside the preview
     reconnect(room, game, a, `${a}-new`);
     env.addClient(`${a}-new`);
-    await vi.advanceTimersByTimeAsync(4_100);
+    await vi.advanceTimersByTimeAsync(TO_TAPPING_MS - 1_000);
 
-    expect(game.currentMatch).not.toBeNull();
-    expect([game.currentMatch.player1Id, game.currentMatch.player2Id]).toEqual(
-      expect.arrayContaining([`${a}-new`, b]),
-    );
-    expect(game.currentMatch.player1Id).not.toBe(a);
-    expect(game.currentMatch.player2Id).not.toBe(a);
+    const live = game.liveHeats[0];
+    expect(live.players.map((p: any) => p.id)).toEqual(expect.arrayContaining([`${a}-new`, b]));
+    expect(live.players.map((p: any) => p.id)).not.toContain(a);
 
     // The new session's taps count.
     game.handleInput({ sessionId: `${a}-new` }, { action: "tap" });
     const newSent = env.client(`${a}-new`).sent;
-    expect(newSent[newSent.length - 1]).toEqual({ type: "tap_confirmed", payload: { tapCount: 1 } });
+    expect(newSent.at(-1)).toEqual({ type: "tap_confirmed", payload: { matchId: heat.id, tapCount: 1 } });
 
     await vi.advanceTimersByTimeAsync(21_000);
     await run;
@@ -286,9 +497,10 @@ describe("TapSpeedGame audit fixes", () => {
     const { game, room } = await loaded(["p1", "p2"]);
     const tournament = game.runRounds();
 
-    // bracket init (0.5 + 3 s) + preview (2 s) + countdown (3 s)
-    await vi.advanceTimersByTimeAsync(8_600);
+    // in_round mount (0.5 s) + bracket init (3 s) + preview (2.5 s) + countdown (3 s)
+    await vi.advanceTimersByTimeAsync(9_100);
     expect(game.syncPhase).toBe("tapping");
+    const durationMs = game.waveTimer.durationMs;
     game.handleInput({ sessionId: "p1" }, { action: "tap" });
     for (let i = 0; i < 80 && game.syncPhase !== "champion"; i++) {
       await vi.advanceTimersByTimeAsync(500);
@@ -296,8 +508,8 @@ describe("TapSpeedGame audit fixes", () => {
 
     expect(game.syncPhase).toBe("champion");
     expect(room.state.phase).toBe("in_round");
-    // 100 win + 1 tap + 500 champion, applied before the scoreboard.
-    expect(room.state.players.get("p1").score).toBe(601);
+    // 100 win + speed points for 1 tap + 500 champion, applied before the scoreboard.
+    expect(room.state.players.get("p1").score).toBe(100 + tapSpeedPoints(1, durationMs) + 500);
     expect(room.state.players.get("p2").score).toBe(200);
     expect(room.broadcast).toHaveBeenCalledWith(
       "tap_tournament_complete",
@@ -312,13 +524,13 @@ describe("TapSpeedGame audit fixes", () => {
     await tournament;
   });
 
-  it("G03-4: an entrant disconnected for 5 s forfeits within the match", async () => {
+  it("G03-4: an entrant disconnected for 5 s forfeits within the heat", async () => {
     vi.useFakeTimers();
-    const { game, room } = await loaded(["p1", "p2"]);
+    const { game, room, broadcasts } = await loaded(["p1", "p2"]);
     const heat = room.state.bracket.rounds[0].heats[0];
     const [a, b] = [...heat.playerIds];
-    const run = game._run1v1Heat(heat, 0, false);
-    await vi.advanceTimersByTimeAsync(5_100);
+    const run = game._runWave(0, [heat], false);
+    await vi.advanceTimersByTimeAsync(TO_TAPPING_MS);
     expect(game.syncPhase).toBe("tapping");
 
     // `a` builds a lead, then drops off.
@@ -331,65 +543,73 @@ describe("TapSpeedGame audit fixes", () => {
     await vi.advanceTimersByTimeAsync(5_300);
     await run;
 
-    expect(game.currentMatch.ended).toBe(true);
-    // Ended by the forfeit, well before the heat's own timer.
-    expect(Date.now() - game.currentMatch.startedAt).toBeLessThan(game.currentMatch.durationMs);
+    const live = game.liveHeats[0];
+    expect(live.ended).toBe(true);
+    // Ended by the forfeit, well before the wave's own timer.
+    expect(live.endedAt - live.startedAt).toBeLessThan(live.durationMs);
     expect(heat.advancingIds[0]).toBe(b);
-    expect(game.lastResult.payload).toMatchObject({ winnerId: b, loserId: a, forfeitedPlayerId: a });
+    const result = broadcasts.find((m) => m.type === "tap_heat_result")!.payload;
+    expect(result.advancingIds).toEqual([b]);
+    expect(result.standings.find((s: any) => s.playerId === a)).toMatchObject({ forfeited: true, taps: 5 });
   });
 
-  it("a match that ends early doesn't leave its timer to cut the next match short", async () => {
-    vi.useFakeTimers();
-    const { game } = await loaded(["p1", "p2"]);
-    // Durations are seeded per match id: m-a runs 13.2 s, m-c 17.9 s.
-    const first = game._runMatch("m-a", "p1", "p2");
-    await vi.advanceTimersByTimeAsync(1_000);
-    game._endMatch(); // e.g. a forfeit
-    await first;
-
-    const second = game._runMatch("m-c", "p1", "p2");
-    await vi.advanceTimersByTimeAsync(0);
-    const match = game.currentMatch;
-    expect(match.durationMs).toBeGreaterThan(15_000);
-    // m-a's stale timer would have fired ~12.2 s into this match.
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(match.ended).toBe(false);
-    await vi.advanceTimersByTimeAsync(match.durationMs);
-    await second;
-    expect(match.ended).toBe(true);
-  });
-
-  it("G03-4: a dropped entrant forfeits immediately, and a later heat with an absent entrant is a walkover", async () => {
+  it("a wave that ends early doesn't leave its timer armed for the next wave", async () => {
     vi.useFakeTimers();
     const { game, room } = await loaded(["p1", "p2"]);
     const heat = room.state.bracket.rounds[0].heats[0];
+    const first = game._runWave(0, [heat], true);
+    await vi.advanceTimersByTimeAsync(TO_TAPPING_MS + 1_000);
+    game._endAllHeats(); // e.g. every entrant forfeited
+    await first;
+    expect(game.matchEndTimer).toBeNull();
+    expect(game.matchMonitorInterval).toBeNull();
+    expect(game.liveCountInterval).toBeNull();
+
+    const second = game._runWave(0, [heat], true);
+    await vi.advanceTimersByTimeAsync(TO_TAPPING_MS);
+    const live = game.liveHeats[0];
+    await vi.advanceTimersByTimeAsync(live.durationMs - 600);
+    expect(live.ended).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await second;
+    expect(live.ended).toBe(true);
+  });
+
+  it("G03-4: a dropped entrant forfeits immediately, and a heat with an absent entrant is a walkover", async () => {
+    vi.useFakeTimers();
+    const { game, room, broadcasts } = await loaded(["p1", "p2"]);
+    const heat = room.state.bracket.rounds[0].heats[0];
     const [a, b] = [...heat.playerIds];
-    const run = game._run1v1Heat(heat, 0, false);
-    await vi.advanceTimersByTimeAsync(5_100);
+    const run = game._runWave(0, [heat], false);
+    await vi.advanceTimersByTimeAsync(TO_TAPPING_MS);
     game.onPlayerDropped(a);
     room.state.players.delete(a);
     await vi.advanceTimersByTimeAsync(0);
     await run;
     expect(heat.advancingIds[0]).toBe(b);
-    expect(game.lastResult.payload.loserName).not.toBe("Unknown");
+    const result = broadcasts.find((m) => m.type === "tap_heat_result")!.payload;
+    expect(result.standings[1].name).not.toBe("Unknown");
 
-    // Walkover: entrant already gone when the heat starts.
+    // Walkover: entrant already gone when the wave starts.
     const env2 = await loaded(["p1", "p2"]);
     const heat2 = env2.room.state.bracket.rounds[0].heats[0];
     const [c, d] = [...heat2.playerIds];
     env2.room.state.players.delete(d);
-    await env2.game._run1v1Heat(heat2, 0, false);
+    await env2.game._runWave(0, [heat2], false);
     expect(heat2.advancingIds[0]).toBe(c);
-    expect(env2.game.currentMatch).toBeNull();
+    expect(env2.game.liveHeats).toEqual([]);
+    const walkover = env2.broadcasts.find((m) => m.type === "tap_heat_result")!.payload;
+    expect(walkover).toMatchObject({ walkover: true, advancingIds: [c] });
+    expect(env2.room.state.players.get(c).score).toBe(100);
   });
 
-  it("G03-5: teardown mid-match ends the heat runner without a TypeError", async () => {
+  it("G03-5: teardown mid-wave ends the runner without a TypeError", async () => {
     vi.useFakeTimers();
     const { game, room } = await loaded(["p1", "p2"]);
     const heat = room.state.bracket.rounds[0].heats[0];
-    const run = game._run1v1Heat(heat, 0, false);
-    await vi.advanceTimersByTimeAsync(5_100);
-    expect(game.currentMatch).not.toBeNull();
+    const run = game._runWave(0, [heat], false);
+    await vi.advanceTimersByTimeAsync(TO_TAPPING_MS);
+    expect(game.liveHeats).toHaveLength(1);
     game.teardown();
     await expect(run).resolves.toBeUndefined();
     expect(heat.status).not.toBe("complete");
@@ -399,16 +619,11 @@ describe("TapSpeedGame audit fixes", () => {
     vi.useFakeTimers();
     const env = await loaded(["p1", "p2", "p3"], { tv: true });
     const { game, room } = env;
-    const bracketHeat = room.state.bracket.rounds[0].heats.find((h: any) => h.playerIds.length === 3);
-    // Not every seed draws a 3p opener — build one if needed.
-    const heat = bracketHeat ?? (() => {
-      room.state.bracket = buildFixedBracket(["p1", "p2", "p3"], 99);
-      return room.state.bracket.rounds[0].heats[0];
-    })();
+    const heat = room.state.bracket.rounds[0].heats[0];
     expect(heat.playerIds.length).toBe(3);
 
-    const run = game._runMultiHeat(heat, 0);
-    await vi.advanceTimersByTimeAsync(5_100);
+    const run = game._runWave(0, [heat], false);
+    await vi.advanceTimersByTimeAsync(TO_TAPPING_MS);
     expect(game.syncPhase).toBe("tapping");
     const entrant = heat.playerIds[1];
     game.handleInput({ sessionId: entrant }, { action: "tap" });
@@ -417,25 +632,24 @@ describe("TapSpeedGame audit fixes", () => {
     phone.sent = [];
     game.sendRoundStateSync(phone);
     expect(phone.sent.map((m) => m.type)).toEqual([
-      "tap_multi_start",
+      "tap_wave_start",
       "tap_go",
       "tap_confirmed",
-      "tap_match_timer_start",
+      "tap_timer_start",
       "tap_counts",
     ]);
-    expect(phone.sent[2].payload).toEqual({ tapCount: 1 });
+    expect(phone.sent[2].payload).toEqual({ matchId: heat.id, tapCount: 1 });
 
     const tv = env.client("tv");
     tv.sent = [];
     game.sendRoundStateSync(tv);
-    const tvTypes = tv.sent.map((m) => m.type);
-    expect(tvTypes).toEqual(["tap_multi_start", "tap_match_timer_start", "tap_counts"]);
+    expect(tv.sent.map((m) => m.type)).toEqual(["tap_wave_start", "tap_timer_start", "tap_counts"]);
 
     await vi.advanceTimersByTimeAsync(21_000);
     await run;
     tv.sent = [];
     game.sendRoundStateSync(tv);
-    expect(tv.sent.map((m) => m.type)).toEqual(["tap_multi_start", "tap_multi_result"]);
+    expect(tv.sent.map((m) => m.type)).toEqual(["tap_wave_start", "tap_heat_result"]);
   });
 
   it("GX-11: a bracket that could not be built tells clients the round was skipped", async () => {

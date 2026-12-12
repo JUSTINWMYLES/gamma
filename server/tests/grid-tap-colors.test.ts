@@ -3,19 +3,21 @@ import {
   getConcurrentPlayerCount,
   assignPhones,
   getPhonesForGroup,
-  generateColorSequence,
   getSpeedTapMetrics,
   scoreSpeedTapRound,
-  scoreColorSequenceRound,
-  countSequenceErrors,
+  scoreSpeedTapRoundDetailed,
+  rankPointsFor,
   buildPlayerGroups,
   getGridLayout,
+  laneGridLayout,
+  laneSizes,
   pickNextTarget,
+  planLaneGrid,
+  CATEGORY_BONUS,
   GRID_COLORS,
   LANE_COLORS,
+  RANK_POINTS,
   type SpeedTapPlayerResult,
-  type ColorSequencePlayerResult,
-  type ColorSequenceStep,
 } from "../src/games/registry-10-grid-tap-colors/gridTapLogic";
 import GridTapColorsGame from "../src/games/registry-10-grid-tap-colors";
 
@@ -135,75 +137,6 @@ describe("buildPlayerGroups", () => {
   });
 });
 
-// ── generateColorSequence ───────────────────────────────────────────────────
-
-describe("generateColorSequence", () => {
-  it("generates a sequence of the requested length", () => {
-    const seq = generateColorSequence(4, 8);
-    expect(seq.length).toBe(8);
-  });
-
-  it("uses phone indices within range", () => {
-    const seq = generateColorSequence(4, 20);
-    for (const step of seq) {
-      expect(step.phoneIndex).toBeGreaterThanOrEqual(0);
-      expect(step.phoneIndex).toBeLessThan(4);
-    }
-  });
-
-  it("assigns colors from GRID_COLORS based on phone index", () => {
-    const seq = generateColorSequence(3, 10);
-    for (const step of seq) {
-      expect(step.color).toBe(GRID_COLORS[step.phoneIndex % GRID_COLORS.length]);
-    }
-  });
-
-  it("is deterministic with a fixed RNG", () => {
-    let i = 0;
-    const rng = () => {
-      const vals = [0.1, 0.5, 0.9, 0.3, 0.7];
-      return vals[i++ % vals.length];
-    };
-    const seq1 = generateColorSequence(5, 5, rng);
-    i = 0;
-    const seq2 = generateColorSequence(5, 5, rng);
-    expect(seq1).toEqual(seq2);
-  });
-
-  it("handles single phone", () => {
-    const seq = generateColorSequence(1, 5);
-    expect(seq.every((s) => s.phoneIndex === 0)).toBe(true);
-  });
-});
-
-// ── countSequenceErrors ─────────────────────────────────────────────────────
-
-describe("countSequenceErrors", () => {
-  const correct: ColorSequenceStep[] = [
-    { phoneIndex: 0, color: GRID_COLORS[0] },
-    { phoneIndex: 1, color: GRID_COLORS[1] },
-    { phoneIndex: 2, color: GRID_COLORS[2] },
-  ];
-
-  it("returns 0 for perfect match", () => {
-    expect(countSequenceErrors([0, 1, 2], correct)).toBe(0);
-  });
-
-  it("counts wrong taps as errors", () => {
-    expect(countSequenceErrors([0, 2, 2], correct)).toBe(1); // index 1 is wrong
-    expect(countSequenceErrors([3, 3, 3], correct)).toBe(3); // all wrong
-  });
-
-  it("counts missing taps as errors", () => {
-    expect(countSequenceErrors([0], correct)).toBe(2); // 2 missing
-    expect(countSequenceErrors([], correct)).toBe(3); // all missing
-  });
-
-  it("returns 0 for empty sequence", () => {
-    expect(countSequenceErrors([], [])).toBe(0);
-  });
-});
-
 // ── scoreSpeedTapRound ──────────────────────────────────────────────────────
 
 describe("getSpeedTapMetrics", () => {
@@ -235,8 +168,8 @@ describe("getSpeedTapMetrics", () => {
   });
 });
 
-describe("scoreSpeedTapRound", () => {
-  it("awards one category win per speed metric", () => {
+describe("scoreSpeedTapRound (P8: place points + three +50 prizes)", () => {
+  it("pays place points on completion time and +50 per category prize", () => {
     const results: SpeedTapPlayerResult[] = [
       { playerId: "a", completionTimeMs: 4800, tapTimesMs: [100, 700], completed: true },
       { playerId: "b", completionTimeMs: 3000, tapTimesMs: [300, 300], completed: true },
@@ -244,105 +177,84 @@ describe("scoreSpeedTapRound", () => {
     ];
     const scores = scoreSpeedTapRound(results);
 
-    expect(scores.get("a")).toBe(100); // fastest individual tap
-    expect(scores.get("b")).toBe(100); // fastest completion
-    expect(scores.get("c")).toBe(100); // fastest average tap
+    expect(scores.get("b")).toBe(100 + CATEGORY_BONUS); // 1st + fastest run
+    expect(scores.get("a")).toBe(80 + CATEGORY_BONUS); // 2nd + quickest press
+    expect(scores.get("c")).toBe(65 + CATEGORY_BONUS); // 3rd + best average
   });
 
-  it("awards ties the full category bonus", () => {
-    const results: SpeedTapPlayerResult[] = [
+  it("names each category's winner with the winning value", () => {
+    const outcome = scoreSpeedTapRoundDetailed([
+      { playerId: "a", completionTimeMs: 4800, tapTimesMs: [100, 700], completed: true },
+      { playerId: "b", completionTimeMs: 3000, tapTimesMs: [300, 300], completed: true },
+      { playerId: "c", completionTimeMs: 5600, tapTimesMs: [160, 160], completed: true },
+    ]);
+    expect(outcome.categoryWinners).toEqual([
+      { category: "fastest_run", playerId: "b", valueMs: 3000 },
+      { category: "best_average", playerId: "c", valueMs: 160 },
+      { category: "fastest_press", playerId: "a", valueMs: 100 },
+    ]);
+    expect(outcome.placements.map((p) => [p.playerId, p.place, p.rankPoints, p.bonusPoints])).toEqual([
+      ["b", 1, 100, 50],
+      ["a", 2, 80, 50],
+      ["c", 3, 65, 50],
+    ]);
+  });
+
+  it("ties share the place and each tied player gets the full prize", () => {
+    const outcome = scoreSpeedTapRoundDetailed([
       { playerId: "a", completionTimeMs: 4000, tapTimesMs: [200, 200], completed: true },
       { playerId: "b", completionTimeMs: 4000, tapTimesMs: [200, 200], completed: true },
-    ];
-
-    const scores = scoreSpeedTapRound(results);
-
-    expect(scores.get("a")).toBe(300);
-    expect(scores.get("b")).toBe(300);
+      { playerId: "c", completionTimeMs: 5000, tapTimesMs: [300, 300], completed: true },
+    ]);
+    expect(outcome.scores.get("a")).toBe(100 + 3 * CATEGORY_BONUS);
+    expect(outcome.scores.get("b")).toBe(100 + 3 * CATEGORY_BONUS);
+    expect(outcome.placements.find((p) => p.playerId === "c")?.place).toBe(3);
+    expect(outcome.scores.get("c")).toBe(65);
+    expect(outcome.categoryWinners.filter((w) => w.category === "fastest_run").map((w) => w.playerId)).toEqual(["a", "b"]);
   });
 
-  it("ignores unfinished runs for completion and average categories", () => {
-    const results: SpeedTapPlayerResult[] = [
-      { playerId: "a", completionTimeMs: 2500, tapTimesMs: [120, 130], completed: false },
-      { playerId: "b", completionTimeMs: 3100, tapTimesMs: [300, 320], completed: true },
-    ];
+  it("ranks capped runs after every finisher, by taps landed; no taps scores 0", () => {
+    const outcome = scoreSpeedTapRoundDetailed([
+      { playerId: "slow", completionTimeMs: 19000, tapTimesMs: [1900, 1900], completed: true },
+      { playerId: "capped7", completionTimeMs: 20000, tapTimesMs: [120, 130, 900, 900, 900, 900, 900], completed: false },
+      { playerId: "capped3", completionTimeMs: 20000, tapTimesMs: [500, 500, 500], completed: false },
+      { playerId: "idle", completionTimeMs: 20000, tapTimesMs: [], completed: false },
+    ]);
+    const place = (id: string) => outcome.placements.find((p) => p.playerId === id)?.place;
+    expect(place("slow")).toBe(1);
+    expect(place("capped7")).toBe(2);
+    expect(place("capped3")).toBe(3);
+    expect(place("idle")).toBeNull();
+    // The quickest single press still pays even without finishing.
+    expect(outcome.scores.get("capped7")).toBe(80 + CATEGORY_BONUS);
+    expect(outcome.scores.get("idle")).toBe(0);
+    expect(outcome.placements[outcome.placements.length - 1].playerId).toBe("idle");
+  });
 
-    const scores = scoreSpeedTapRound(results);
+  it("awards no run or average prize when nobody finishes", () => {
+    const outcome = scoreSpeedTapRoundDetailed([
+      { playerId: "a", completionTimeMs: 20000, tapTimesMs: [120, 130], completed: false },
+      { playerId: "b", completionTimeMs: 20000, tapTimesMs: [300], completed: false },
+    ]);
+    expect(outcome.categoryWinners).toEqual([{ category: "fastest_press", playerId: "a", valueMs: 120 }]);
+    expect(outcome.scores.get("a")).toBe(100 + CATEGORY_BONUS);
+    expect(outcome.scores.get("b")).toBe(80);
+  });
 
-    expect(scores.get("a")).toBe(100); // fastest single tap only
-    expect(scores.get("b")).toBe(200); // fastest completion + fastest average
+  it("keeps paying the last table entry past the table", () => {
+    expect(rankPointsFor(1)).toBe(100);
+    expect(rankPointsFor(RANK_POINTS.length)).toBe(RANK_POINTS[RANK_POINTS.length - 1]);
+    expect(rankPointsFor(16)).toBe(RANK_POINTS[RANK_POINTS.length - 1]);
+    const many = Array.from({ length: 16 }, (_, i) => ({
+      playerId: `p${i}`, completionTimeMs: 5000 + i * 100, tapTimesMs: [400 + i], completed: true,
+    }));
+    const scores = scoreSpeedTapRound(many);
+    expect([...scores.values()].every((v) => v > 0)).toBe(true);
   });
 
   it("handles empty results", () => {
     const scores = scoreSpeedTapRound([]);
     expect(scores.size).toBe(0);
-  });
-});
-
-// ── scoreColorSequenceRound ─────────────────────────────────────────────────
-
-describe("scoreColorSequenceRound", () => {
-  const correct: ColorSequenceStep[] = [
-    { phoneIndex: 0, color: GRID_COLORS[0] },
-    { phoneIndex: 1, color: GRID_COLORS[1] },
-    { phoneIndex: 2, color: GRID_COLORS[2] },
-  ];
-
-  it("awards perfect sequence bonus", () => {
-    const results: ColorSequencePlayerResult[] = [
-      { playerId: "a", taps: [0, 1, 2], correctSequence: correct, completionTimeMs: 3000, submitted: true },
-    ];
-    const scores = scoreColorSequenceRound(results);
-    // Perfect: 500, correct taps: 3×20=60, fastest: +200
-    // Total: 500 + 60 + 200 = 760
-    expect(scores.get("a")).toBe(760);
-  });
-
-  it("deducts points for errors", () => {
-    const results: ColorSequencePlayerResult[] = [
-      { playerId: "a", taps: [0, 2, 2], correctSequence: correct, completionTimeMs: 3000, submitted: true },
-    ];
-    const scores = scoreColorSequenceRound(results);
-    // 1 error → 2 correct × 20 = 40, 1 error × -30 = -30
-    // No perfect bonus, fastest: +200
-    // Total: max(0, 40-30) + 200 = 210
-    expect(scores.get("a")).toBe(210);
-  });
-
-  it("awards completion order bonuses", () => {
-    const results: ColorSequencePlayerResult[] = [
-      { playerId: "a", taps: [0, 1, 2], correctSequence: correct, completionTimeMs: 5000, submitted: true },
-      { playerId: "b", taps: [0, 1, 2], correctSequence: correct, completionTimeMs: 3000, submitted: true },
-    ];
-    const scores = scoreColorSequenceRound(results);
-    // b is faster → gets first-place bonus (200)
-    // a gets second-place bonus (100)
-    expect(scores.get("b")!).toBeGreaterThan(scores.get("a")!);
-  });
-
-  it("handles player who did not submit", () => {
-    const results: ColorSequencePlayerResult[] = [
-      { playerId: "a", taps: [], correctSequence: correct, completionTimeMs: 30000, submitted: false },
-    ];
-    const scores = scoreColorSequenceRound(results);
-    // 0 correct, 3 errors → max(0, -90) = 0, no completion bonus
-    expect(scores.get("a")).toBe(0);
-  });
-
-  it("handles empty results", () => {
-    const scores = scoreColorSequenceRound([]);
-    expect(scores.size).toBe(0);
-  });
-
-  it("scores never go negative", () => {
-    const results: ColorSequencePlayerResult[] = [
-      { playerId: "a", taps: [3, 3, 3], correctSequence: correct, completionTimeMs: 30000, submitted: true },
-    ];
-    const scores = scoreColorSequenceRound(results);
-    // All wrong: 0 correct, 3 errors × -30 = -90 → clamped to 0
-    // No perfect bonus, but submitted → fastest bonus 200
-    // Total = max(0, -90) + 200 = 200
-    expect(scores.get("a")!).toBeGreaterThanOrEqual(0);
   });
 });
 
@@ -419,10 +331,98 @@ describe("getGridLayout", () => {
   });
 });
 
+// ── planLaneGrid (lane-aware layouts) ───────────────────────────────────────
+
+describe("planLaneGrid: every lane is a clean band of rows", () => {
+  const shape = (n: number) => {
+    const p = planLaneGrid(n, getConcurrentPlayerCount(n));
+    return `${p.cols}x${p.rows}`;
+  };
+
+  it("keeps the classic solo grids under 8 players", () => {
+    for (let n = 2; n <= 7; n++) {
+      const p = planLaneGrid(n, 1);
+      const classic = getGridLayout(n);
+      expect({ cols: p.cols, rows: p.rows }).toEqual(classic);
+      expect(p.lanes).toEqual([{ lane: 0, rowStart: 0, rowEnd: classic.rows - 1 }]);
+    }
+  });
+
+  it("picks a lane-friendly grid for every head-to-head count", () => {
+    expect(shape(8)).toBe("4x2");
+    expect(shape(9)).toBe("5x2");
+    expect(shape(10)).toBe("5x2");
+    expect(shape(11)).toBe("3x4");
+    expect(shape(12)).toBe("3x4");
+    expect(shape(13)).toBe("4x4");
+    expect(shape(14)).toBe("4x4");
+    expect(shape(15)).toBe("4x4");
+    expect(shape(16)).toBe("4x4");
+  });
+
+  it("never splits a row between racers, numbers in reading order, lanes match assignPhones (2–16)", () => {
+    for (let n = 2; n <= 16; n++) {
+      const lanes = getConcurrentPlayerCount(n);
+      const p = planLaneGrid(n, lanes);
+      expect(p.cells).toHaveLength(n);
+      // Unique, in bounds, reading order.
+      const keys = p.cells.map((c) => c.row * 100 + c.col);
+      expect(new Set(keys).size).toBe(n);
+      expect([...keys].sort((a, b) => a - b)).toEqual(keys);
+      for (const c of p.cells) {
+        expect(c.row).toBeGreaterThanOrEqual(0);
+        expect(c.row).toBeLessThan(p.rows);
+        expect(c.col).toBeGreaterThanOrEqual(0);
+        expect(c.col).toBeLessThan(p.cols);
+      }
+      // Each row belongs to exactly one lane, and each lane's band holds its cells.
+      for (let r = 0; r < p.rows; r++) {
+        const owners = new Set(p.cells.filter((c) => c.row === r).map((c) => c.lane));
+        expect(owners.size).toBe(1);
+      }
+      for (const band of p.lanes) {
+        const rows = p.cells.filter((c) => c.lane === band.lane).map((c) => c.row);
+        expect(Math.min(...rows)).toBe(band.rowStart);
+        expect(Math.max(...rows)).toBe(band.rowEnd);
+      }
+      // Bands stack top to bottom with no gaps.
+      p.lanes.forEach((band, i) => {
+        expect(band.rowStart).toBe(i === 0 ? 0 : p.lanes[i - 1].rowEnd + 1);
+      });
+      expect(p.lanes[p.lanes.length - 1].rowEnd).toBe(p.rows - 1);
+      // Lane sizes and the phones' groupIndex agree with assignPhones.
+      const ids = Array.from({ length: n }, (_, i) => `p${i}`);
+      const assigned = assignPhones(ids, lanes);
+      expect(assigned.map((a) => a.groupIndex)).toEqual(p.cells.map((c) => c.lane));
+      expect(assigned.map((a) => [a.row, a.col])).toEqual(p.cells.map((c) => [c.row, c.col]));
+      expect(laneSizes(n, lanes)).toEqual(p.lanes.map((b) => p.cells.filter((c) => c.lane === b.lane).length));
+      // A small floor: never more than 4 rows or 5 columns up to 16 players.
+      expect(p.rows).toBeLessThanOrEqual(4);
+      expect(p.cols).toBeLessThanOrEqual(5);
+    }
+  });
+
+  it("16 players: four lanes, one row each", () => {
+    const p = planLaneGrid(16, 4);
+    expect(p.lanes).toEqual([0, 1, 2, 3].map((lane) => ({ lane, rowStart: lane, rowEnd: lane })));
+  });
+
+  it("an uneven lane just ends its last row early (13 players: 7 + 6)", () => {
+    const p = planLaneGrid(13, 2);
+    expect(p.cells.filter((c) => c.lane === 0).map((c) => [c.row, c.col])).toEqual([
+      [0, 0], [0, 1], [0, 2], [0, 3], [1, 0], [1, 1], [1, 2],
+    ]);
+    expect(p.cells.filter((c) => c.lane === 1).map((c) => [c.row, c.col])).toEqual([
+      [2, 0], [2, 1], [2, 2], [2, 3], [3, 0], [3, 1],
+    ]);
+    expect(laneGridLayout(p)).toEqual({ cols: 4, rows: 4, lanes: p.lanes });
+  });
+});
+
 // ── Integration: full flow simulation ───────────────────────────────────────
 
 describe("integration: Grid Tap Colors game flow", () => {
-  it("end-to-end: assign phones → build groups → generate sequence → score", () => {
+  it("end-to-end: assign phones → build groups (solo racers under 8)", () => {
     const playerIds = ["p1", "p2", "p3", "p4", "p5", "p6"];
     const concurrent = getConcurrentPlayerCount(playerIds.length);
     expect(concurrent).toBe(1);
@@ -433,17 +433,6 @@ describe("integration: Grid Tap Colors game flow", () => {
 
     const groups = buildPlayerGroups(playerIds, concurrent);
     expect(groups.length).toBe(6); // 1 at a time
-
-    // Mode 2: generate sequence
-    const seq = generateColorSequence(assignments.length, 5);
-    expect(seq.length).toBe(5);
-
-    // Simulate player taps (perfect)
-    const errors = countSequenceErrors(
-      seq.map((s) => s.phoneIndex),
-      seq,
-    );
-    expect(errors).toBe(0);
   });
 
   it("end-to-end: 8+ players get 2 concurrent groups", () => {
@@ -735,7 +724,7 @@ describe("GridTapColorsGame audit fixes", () => {
     expect(runB.color).toBe(LANE_COLORS[1]);
     expect(game.phoneAssignments[runB.currentPhoneIndex].groupIndex).toBe(1);
     // The resync's lane list agrees with the lights.
-    expect(game._lanes(0)).toEqual([expect.objectContaining({ playerId: b, color: LANE_COLORS[1] })]);
+    expect(game._lanes(0)).toEqual([expect.objectContaining({ playerId: b, lane: 1, color: LANE_COLORS[1] })]);
 
     vi.advanceTimersByTime(25_000);
     await done;
@@ -809,8 +798,7 @@ describe("GridTapColorsGame audit fixes", () => {
     expect([stuckOwner, "p2"]).not.toContain(newOwner);
 
     // Finishing is still possible: the run completes before the 20 s cap.
-    tapFor(game, "p0");
-    tapFor(game, "p0");
+    while (run.tapTimesMs.length < run.totalTaps) tapFor(game, "p0");
     const results = await done;
     expect(results[0]).toMatchObject({ playerId: "p0", completed: true });
     game.teardown();
@@ -836,20 +824,21 @@ describe("GridTapColorsGame audit fixes", () => {
     const [a, b] = group;
     const done = game._runSpeedTapGroup(group, 1);
 
-    for (let i = 0; i < 5; i++) {
+    const taps = game.totalTaps;
+    for (let i = 0; i < taps; i++) {
       vi.advanceTimersByTime(100);
       tapFor(game, a);
     }
     vi.advanceTimersByTime(3_000);
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < taps; i++) {
       vi.advanceTimersByTime(100);
       tapFor(game, b);
     }
     const results: any[] = await done;
     const ra = results.find((r) => r.playerId === a);
     const rb = results.find((r) => r.playerId === b);
-    expect(ra.completionTimeMs).toBe(500);
-    expect(rb.completionTimeMs).toBe(4_000);
+    expect(ra.completionTimeMs).toBe(taps * 100);
+    expect(rb.completionTimeMs).toBe(2 * taps * 100 + 3_000);
     game.teardown();
   });
 
@@ -862,7 +851,7 @@ describe("GridTapColorsGame audit fixes", () => {
     const run = game.activeSpeedTaps.get("p0");
     const owner = client(game.phoneAssignments[run.currentPhoneIndex].phoneId);
     const light = [...owner.sent].reverse().find((m) => m.type === "grid_phone_light")!;
-    expect(light.payload).toMatchObject({ playerId: "p0", playerName: "P0", lit: true, tapNumber: 2, totalTaps: 5 });
+    expect(light.payload).toMatchObject({ playerId: "p0", playerName: "P0", lit: true, tapNumber: 2, totalTaps: 10 });
     // The confirmation goes to the racer's own phone.
     expect(client("p0").sent.filter((m) => m.type === "grid_tap_confirmed").length).toBe(2);
     game.teardown();
@@ -874,11 +863,12 @@ describe("GridTapColorsGame audit fixes", () => {
     game.gridSetupComplete = true;
     room.state.isPracticeRound = true;
     const practice = game.runRound(1);
-    await vi.advanceTimersByTimeAsync(12_500); // announce + group start for p0
-    for (let i = 0; i < 5; i++) tapFor(game, "p0");
+    await vi.advanceTimersByTimeAsync(15_500); // white (2 s) + announce (10 s) + 3·2·1 (3 s)
+    const first = game.playerGroups[0][0];
+    for (let i = 0; i < game.totalTaps; i++) tapFor(game, first);
     await vi.advanceTimersByTimeAsync(120_000);
     await practice;
-    expect(game.pendingScores.get("p0")).toBeGreaterThan(0);
+    expect(game.pendingScores.get(first)).toBeGreaterThan(0);
 
     // BaseGame skips scoreRound for practice; the next round resets the map.
     room.state.isPracticeRound = false;
@@ -894,7 +884,7 @@ describe("GridTapColorsGame audit fixes", () => {
     const { game, client } = await loadedGame(8, { tv: true });
     game.gridSetupComplete = true;
     void game.runRound(1);
-    await vi.advanceTimersByTimeAsync(12_500); // announce (10 s) + group start (2 s)
+    await vi.advanceTimersByTimeAsync(15_500); // white (2 s) + announce (10 s) + 3·2·1 (3 s)
     expect(game.syncPhase).toBe("playing");
     tapFor(game, game.playerGroups[0][0]);
 
@@ -927,5 +917,262 @@ describe("GridTapColorsGame audit fixes", () => {
     const game = new GridTapColorsGame(env.room) as any;
     await game.onLoad();
     expect(env.players.get("p0").score).toBe(450);
+  });
+
+  // ── 2026-12 fix-and-polish (review P1–P10) ────────────────────────────────
+
+  /** Bot: every 250 ms, finish any run whose light is on (all taps at once). */
+  async function playFor(game: any, ms: number) {
+    for (let t = 0; t < ms; t += 250) {
+      for (const [id, run] of game.activeSpeedTaps as Map<string, any>) {
+        while (!run.completed && run.currentPhoneIndex >= 0) tapFor(game, id);
+      }
+      await vi.advanceTimersByTimeAsync(250);
+    }
+  }
+
+  function lastBroadcast(room: any, type: string) {
+    const calls = room.broadcast.mock.calls.filter((c: unknown[]) => c[0] === type);
+    return calls[calls.length - 1]?.[1];
+  }
+
+  it("P3: a run is always 10 taps, whatever the lobby's time limit says", async () => {
+    for (const secs of [10, 20, 60, 300]) {
+      const env = createRoom(3);
+      env.room.state.gameConfig.timeLimitSecs = secs;
+      const game = new GridTapColorsGame(env.room) as any;
+      await game.onLoad();
+      expect(game.totalTaps).toBe(10);
+    }
+  });
+
+  it("P2: placement waits up to 90 s (with the time left sent), not 20 s", async () => {
+    vi.useFakeTimers();
+    const { game, room } = await loadedGame(4);
+    void game.runRound(1);
+    expect(game.syncPhase).toBe("waiting_admin");
+    expect(lastBroadcast(room, "grid_waiting_for_admin")).toMatchObject({ timeoutMs: 90_000 });
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(game.syncPhase).toBe("waiting_admin");
+    // A resync tells a remounted phone/TV how long is left.
+    const tv = { sessionId: "late", sent: [] as Sent[], send(type: string, payload: unknown) { tv.sent.push({ type, payload }); } };
+    game.sendRoundStateSync(tv);
+    expect(tv.sent.find((m) => m.type === "grid_waiting_for_admin")?.payload.timeoutMs).toBe(30_000);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(game.syncPhase).toBe("white_ready");
+    game.teardown();
+  });
+
+  it("P2: only the host's 'Phones are ready' ends placement early", async () => {
+    vi.useFakeTimers();
+    const { game } = await loadedGame(4);
+    void game.runRound(1);
+    game.handleInput({ sessionId: "p1" }, { action: "admin_grid_ready" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(game.syncPhase).toBe("waiting_admin");
+    game.handleInput({ sessionId: "p0" }, { action: "admin_grid_ready" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(game.syncPhase).toBe("white_ready");
+    game.teardown();
+  });
+
+  it("P10: every phone glows white for 2 s before the first racer is announced", async () => {
+    vi.useFakeTimers();
+    const { game } = await loadedGame(3);
+    game.gridSetupComplete = true;
+    void game.runRound(1);
+    expect(game.syncPhase).toBe("white_ready");
+    await vi.advanceTimersByTimeAsync(1_900);
+    expect(game.syncPhase).toBe("white_ready");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(game.syncPhase).toBe("player_announce");
+    game.teardown();
+  });
+
+  it("P7: group start carries the 3·2·1 delay and the run clock, relative to now", async () => {
+    vi.useFakeTimers();
+    const { game, room, client } = await loadedGame(3, { tv: true });
+    game.gridSetupComplete = true;
+    void game.runRound(1);
+    await vi.advanceTimersByTimeAsync(12_000); // white + announce
+    expect(game.syncPhase).toBe("playing");
+    expect(lastBroadcast(room, "grid_group_start")).toMatchObject({
+      startsInMs: 3_000, runCapMs: 20_000, runEndsInMs: 23_000,
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const tv = client("tv");
+    tv.sent = [];
+    game.sendRoundStateSync(tv);
+    expect(tv.sent.find((m) => m.type === "grid_group_start")?.payload).toMatchObject({
+      startsInMs: 2_000, runEndsInMs: 22_000,
+    });
+    game.teardown();
+  });
+
+  it("P6: the TV hears which unlight was a landed tap", async () => {
+    vi.useFakeTimers();
+    const { game, client } = await loadedGame(3, { tv: true });
+    void game._runSpeedTapGroup(["p0"], 1);
+    const tapped = game.activeSpeedTaps.get("p0").currentPhoneIndex;
+    tapFor(game, "p0");
+    const states = client("tv").sent.filter((m) => m.type === "grid_phone_state").map((m) => m.payload);
+    expect(states).toEqual(expect.arrayContaining([
+      expect.objectContaining({ phoneIndex: tapped, lit: false, tapped: true }),
+    ]));
+    // Plain lights carry no flag.
+    expect(states.filter((p: any) => p.lit).every((p: any) => p.tapped === undefined)).toBe(true);
+    game.teardown();
+  });
+
+  it("P4: the round's awards are broadcast and held 5 s before the round ends", async () => {
+    vi.useFakeTimers();
+    const { game, room } = await loadedGame(2);
+    game.gridSetupComplete = true;
+    let ended = false;
+    void game.runRound(1).then(() => { ended = true; });
+
+    await playFor(game, 40_000);
+    const scores = lastBroadcast(room, "grid_round_scores");
+    expect(scores).toBeDefined();
+    expect(ended).toBe(false);
+    expect(scores.displayMs).toBe(5_000);
+    const categories = scores.categoryWinners.map((w: any) => w.category);
+    expect(categories).toEqual(expect.arrayContaining(["fastest_run", "best_average", "fastest_press"]));
+    for (const w of scores.categoryWinners) {
+      expect(w).toMatchObject({ playerId: expect.any(String), playerName: expect.any(String), valueMs: expect.any(Number) });
+    }
+    expect(scores.placements).toHaveLength(2);
+    expect(scores.placements[0]).toMatchObject({ place: 1, rankPoints: 100 });
+
+    await vi.advanceTimersByTimeAsync(5_500);
+    expect(ended).toBe(true);
+    // Both racers finished: nobody scores 0 (P8).
+    for (const points of game.pendingScores.values()) expect(points).toBeGreaterThan(0);
+    game.teardown();
+  });
+
+  it("P4: a refreshed phone during the awards gets them again, with migrated ids", async () => {
+    vi.useFakeTimers();
+    const { game, addClient } = await loadedGame(2);
+    game.syncPhase = "round_scores";
+    game.lastRoundScores = { p0: 150 };
+    game.lastCategoryWinners = [{ category: "fastest_run", playerId: "p0", valueMs: 4000 }];
+    game.lastPlacements = [{ playerId: "p0", place: 1, rankPoints: 100, bonusPoints: 50, points: 150 }];
+    game.onPlayerReconnected("p0", "p0b");
+    const fresh = addClient("p0b");
+    game.sendRoundStateSync(fresh);
+    const payload = fresh.sent.find((m) => m.type === "grid_round_scores")?.payload;
+    expect(payload.categoryWinners[0]).toMatchObject({ category: "fastest_run", playerId: "p0b" });
+    expect(payload.placements[0]).toMatchObject({ playerId: "p0b", place: 1 });
+    expect(payload.scores).toEqual({ p0b: 150 });
+  });
+
+  it("P10: the turn order is reshuffled (seeded) each round, keeping everyone", async () => {
+    const { game } = await loadedGame(8);
+    const joinOrder = game.playerGroups.flat();
+    game._shuffleTurnOrder(1);
+    const r1 = game.playerGroups.flat();
+    game._shuffleTurnOrder(2);
+    const r2 = game.playerGroups.flat();
+    expect([...r1].sort()).toEqual([...joinOrder].sort());
+    expect([...r2].sort()).toEqual([...joinOrder].sort());
+    expect(r1).not.toEqual(r2);
+    expect(game.playerGroups.every((g: string[]) => g.length === 2)).toBe(true);
+
+    // Same room, same round → same order (seeded, never Math.random()).
+    const again = await loadedGame(8);
+    again.game._shuffleTurnOrder(1);
+    expect(again.game.playerGroups.flat()).toEqual(r1);
+  });
+
+  it("lanes: grid_setup and each phone's assignment carry the lane-aware grid", async () => {
+    const { game, clients, client } = await loadedGame(10, { tv: true });
+    game._syncGridSetupState();
+    const setup = client("tv").sent.find((m) => m.type === "grid_setup")!.payload;
+    expect(setup.gridLayout).toEqual({
+      cols: 5,
+      rows: 2,
+      lanes: [
+        { lane: 0, rowStart: 0, rowEnd: 0 },
+        { lane: 1, rowStart: 1, rowEnd: 1 },
+      ],
+    });
+    expect(setup.phoneAssignments[6]).toMatchObject({ displayNumber: 7, groupIndex: 1, row: 1, col: 1 });
+    // Each phone learns its own spot (row/col) for the mini-map.
+    for (const c of clients.filter((x) => x.sessionId !== "tv")) {
+      const a = c.sent.find((m) => m.type === "grid_phone_assignment")!.payload;
+      expect(a.gridLayout).toEqual(setup.gridLayout);
+      const mine = setup.phoneAssignments.find((x: any) => x.phoneId === c.sessionId);
+      expect(a).toMatchObject({ displayNumber: mine.displayNumber, row: mine.row, col: mine.col, groupIndex: mine.groupIndex });
+    }
+    // The announce payload (and so a resync) uses the same layout.
+    expect(game._announcePayload(0, 1000).gridLayout).toEqual(setup.gridLayout);
+  });
+
+  it("lanes: a racer's lights stay inside their own band of rows (13 players)", async () => {
+    vi.useFakeTimers();
+    const { game } = await loadedGame(13);
+    const band = (lane: number) => game.gridLayout.lanes[lane];
+    const group = game.playerGroups[0];
+    const done = game._runSpeedTapGroup(group, 1);
+    for (let i = 0; i < 6; i++) {
+      for (const racer of group) {
+        const run = game.activeSpeedTaps.get(racer);
+        const { row } = game.phoneAssignments[run.currentPhoneIndex];
+        expect(row).toBeGreaterThanOrEqual(band(run.lane).rowStart);
+        expect(row).toBeLessThanOrEqual(band(run.lane).rowEnd);
+        tapFor(game, racer);
+      }
+    }
+    vi.advanceTimersByTime(25_000);
+    await done;
+    game.teardown();
+  });
+
+  it("wrong cell: a slapped unlit phone mid-run is marked on the TV (after GO, rate-limited)", async () => {
+    vi.useFakeTimers();
+    const { game, client } = await loadedGame(8, { tv: true });
+    const group = game.playerGroups[0];
+    game.syncPhase = "playing";
+    game.groupGoAt = Date.now() + 3000;
+    const done = game._runSpeedTapGroup(group, 1);
+    const targeted = new Set([...game.activeSpeedTaps.values()].map((r: any) => r.currentPhoneIndex));
+    const idle = game.phoneAssignments.findIndex((_: unknown, i: number) => !targeted.has(i));
+    const slap = () => game.handleInput({ sessionId: game.phoneAssignments[idle].phoneId }, { action: "tap" });
+    const misses = () => client("tv").sent.filter((m) => m.type === "grid_miss");
+
+    slap(); // before GO: nothing
+    expect(misses()).toHaveLength(0);
+
+    vi.advanceTimersByTime(3000);
+    slap();
+    expect(misses().map((m) => m.payload)).toEqual([{ phoneIndex: idle }]);
+    slap(); // within the cooldown
+    expect(misses()).toHaveLength(1);
+    vi.advanceTimersByTime(400);
+    slap();
+    expect(misses()).toHaveLength(2);
+    // Phones never hear about it (display only), and nobody's run is touched.
+    expect(client(game.phoneAssignments[idle].phoneId).sent.some((m) => m.type === "grid_miss")).toBe(false);
+    for (const run of game.activeSpeedTaps.values()) expect(run.tapTimesMs).toEqual([]);
+
+    // A real target is a hit, not a miss.
+    tapFor(game, group[0]);
+    expect(misses()).toHaveLength(2);
+
+    vi.advanceTimersByTime(25_000);
+    await done;
+    game.teardown();
+  });
+
+  it("wrong cell: outside a race (announce, results) a slap is not a miss", async () => {
+    const { game, client } = await loadedGame(8, { tv: true });
+    game.syncPhase = "player_announce";
+    game.handleInput({ sessionId: "p3" }, { action: "tap" });
+    game.syncPhase = "group_results";
+    game.handleInput({ sessionId: "p3" }, { action: "tap" });
+    expect(client("tv").sent.some((m) => m.type === "grid_miss")).toBe(false);
   });
 });

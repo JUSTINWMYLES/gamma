@@ -1,97 +1,52 @@
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
 import { buildFixedBracket, type Finisher } from "../../utils/bracket";
-import { rankSorted, pickTopNSorted } from "../../utils/ranking";
-import { Heat } from "../../schema/BracketState";
 import { stringSeed } from "../../utils/rng";
+import {
+  GAINS,
+  LAST_CALL_MS,
+  MIN_SENSOR_GAP_MS,
+  STAGE_ACTIONS,
+  STAGE_CONFIGS,
+  STAGE_ORDER,
+  rankResults,
+  roundPoints,
+  shouldStartLastCall,
+  stageSensor,
+  stageTargetsForRound,
+  type FireResult,
+  type FireSensor,
+  type FireStage,
+} from "./fireLogic";
 
 const UPDATE_INTERVAL_MS = 250;
 const UPDATE_HEARTBEAT_MS = 1000;
+/** How long the race result stays up before the shared round-end screen. */
+const RESULTS_HOLD_MS = 4000;
 
-/** M37: grace period before a permission-locked stage is auto-skipped. */
-const PERMISSION_SKIP_GRACE_MS = 10_000;
-
-/** G17-1: sensors a phone can report as unusable mid-game. */
-type FireSensor = "mic" | "motion";
-
-type PlayerRoundResult = {
-  playerId: string;
-  finished: boolean;
-  stagesCompleted: number;
-  totalContribution: number;
-  finishedAt: number;
-};
-
-/**
- * The four sequential stages of the fire game.
- * Each player progresses through these independently.
- */
-type FireStage = "strike" | "blow" | "shake" | "extinguish";
-
-const STAGE_ORDER: FireStage[] = ["strike", "blow", "shake", "extinguish"];
-
-interface StageConfig {
-  /** Base target value (individual per player). */
-  baseTarget: number;
-  /** Extra target per round (0-indexed). */
-  perRound: number;
-  /** The accepted input action name(s). */
-  actions: string[];
-  /** Base gain per input. */
-  baseGain: number;
-  /** For extinguish: progress is inverted (fire level starts high, must reach 0). */
-  invertedProgress: boolean;
-}
-
-const STAGE_CONFIGS: Record<FireStage, StageConfig> = {
-  strike: {
-    baseTarget: 12,
-    perRound: 3,
-    actions: ["fire_strike"],
-    baseGain: 1,
-    invertedProgress: false,
-  },
-  blow: {
-    baseTarget: 18,
-    perRound: 4,
-    actions: ["fire_blow"],
-    baseGain: 1,
-    invertedProgress: false,
-  },
-  shake: {
-    baseTarget: 50,
-    perRound: 10,
-    actions: ["fire_shake"],
-    baseGain: 3,
-    invertedProgress: false,
-  },
-  extinguish: {
-    baseTarget: 30,
-    perRound: 8,
-    actions: ["fire_tap"],
-    baseGain: 1,
-    invertedProgress: true,
-  },
-};
+/** Why a round ended (shown as the TV results heading). */
+type RoundEndReason = "all_finished" | "last_call" | "time_up";
 
 /** Per-player state tracking their individual progression through stages. */
 interface PlayerProgress {
   /** Current stage index (0-3). 4 = finished all stages. */
   stageIndex: number;
-  /** Accumulated input toward current stage target. */
+  /** Progress toward the current stage's target. */
   current: number;
-  /** Target for current stage. */
+  /** Target for the current stage. */
   target: number;
-  /** Total contribution across all stages (for scoring). */
-  totalContribution: number;
   /** Whether this player finished all 4 stages. */
   finished: boolean;
-  /** Timestamp when they finished (for ranking). */
+  /** Server time they finished (for ranking). */
   finishedAt: number;
-  /** M37: when the current stage was entered, so a permission-locked player
-   * (blow without mic / shake without motion) can be auto-advanced after a
-   * grace period instead of being hard-stuck for the whole round. */
+  /** Finish place (1 = first; shared on an exact tie). 0 until finished. */
+  place: number;
+  /** When the current stage was entered. */
   stageEnteredAt: number;
+  /** The player used the tap fallback on the current (sensor) stage. */
+  tapping: boolean;
+  /** Last accepted blow/shake message (sensor messages are rate-capped). */
+  lastSensorInputAt: number;
 }
 
 export default class FireMatchBlowShakeGame extends BaseGame {
@@ -115,12 +70,15 @@ export default class FireMatchBlowShakeGame extends BaseGame {
   private playerProgress = new Map<string, PlayerProgress>();
 
   /** Per-round results for scoring. */
-  private roundResults = new Map<number, { playerResults: PlayerRoundResult[] }>();
+  private roundResults = new Map<number, { playerResults: FireResult[] }>();
 
   /** The single game timer interval. */
   private updateTimer: ReturnType<typeof setInterval> | null = null;
   private roundResolve: (() => void) | null = null;
   private roundEndAt = 0;
+  private roundStartedAt = 0;
+  /** When the "last call" started this round (0 = not yet). */
+  private lastCallAt = 0;
   /** The round the safety-net timer belongs to (see runRound). GX-05: a
    * monotonically increasing sequence, not the round number — the practice
    * round and round 1 both run as `runRound(1)`, so the practice round's
@@ -131,10 +89,13 @@ export default class FireMatchBlowShakeGame extends BaseGame {
   private stageTargets: number[] = [];
   /** G17-2: bracket mode — only the current wave's heat players take part. */
   private waveParticipants: Set<string> | null = null;
-  /** G17-1: sensors each phone reported as unusable this game (e.g. iOS
-   * motion permission lost on a mid-game refresh while PlayerState still
-   * says "granted"). Treated like a missing permission → auto-skip. */
+  /** G17-1: sensors each phone reported as unusable this game (e.g. a dead
+   * mic, or iOS motion lost on a refresh). Shown on the TV tile. */
   private sensorUnavailable = new Map<string, Set<FireSensor>>();
+  /** Sensors a phone enabled mid-game (it skipped the lobby consent, then
+   * turned the mic / motion on from the game screen). A game-scoped grant on
+   * top of the lobby answer in PlayerState. */
+  private sensorGranted = new Map<string, Set<FireSensor>>();
   /** `fire_round_end` payload once the round ended (resync during the
    * post-round hold shows the result instead of a live round). */
   private lastRoundEnd: unknown = null;
@@ -214,18 +175,14 @@ export default class FireMatchBlowShakeGame extends BaseGame {
         const finishersByHeat = new Map<string, Finisher[]>();
         for (const h of heats) {
           const heatPlayerIds = [...h.playerIds].filter((id): id is string => !!id);
-          // Composite score folds the multi-key ordering (finished→finishedAt
-          // →stagesCompleted→contribution) into one numeric key so
-          // `resolveHeatFixed`'s `pickTopN` reproduces `_pickHeatAdvancers`.
+          // Composite score folds the race order (finished → finishedAt →
+          // stages → progress in the current stage; see compareResults) into
+          // one numeric key for `resolveHeatFixed`'s `pickTopN`.
           const finishers: Finisher[] = heatPlayerIds.map((pid) => {
-            const pp = this.playerProgress.get(pid);
-            const finished = pp?.finished ?? false;
-            const finishedAt = pp?.finishedAt ?? Infinity;
-            const stages = pp ? Math.min(pp.stageIndex, STAGE_ORDER.length) : 0;
-            const contrib = pp?.totalContribution ?? 0;
-            const score = finished
-              ? 1e15 - finishedAt            // earlier finish ranks higher
-              : stages * 1e8 + contrib;      // more stages, then contribution
+            const r = this._resultFor(pid, this.playerProgress.get(pid));
+            const score = r.finished
+              ? 1e15 - r.finishedAt // earlier finish ranks higher
+              : r.stagesCompleted * 1e8 + Math.round(r.stageProgress * 1e6);
             return { playerId: pid, score };
           });
           finishersByHeat.set(h.id, finishers);
@@ -250,6 +207,7 @@ export default class FireMatchBlowShakeGame extends BaseGame {
     this.lastRoundStart = null;
     this.lastRoundEnd = null;
     this.roundResolve = null;
+    this.lastCallAt = 0;
     if (this.updateTimer) {
       clearInterval(this.updateTimer);
       this.updateTimer = null;
@@ -262,80 +220,43 @@ export default class FireMatchBlowShakeGame extends BaseGame {
       return;
     }
 
-    // Compute per-stage targets for this round.
-    const stageTargets = STAGE_ORDER.map((stage) => {
-      const cfg = STAGE_CONFIGS[stage];
-      return Math.round(cfg.baseTarget + (round - 1) * cfg.perRound);
-    });
+    const stageTargets = stageTargetsForRound(round);
     this.stageTargets = stageTargets;
 
-    // Initialize per-player progress.
+    const totalDurationMs = this.room.state.gameConfig.timeLimitSecs * 1000;
+    const startedAt = Date.now();
+    this.roundStartedAt = startedAt;
+    this.roundEndAt = startedAt + totalDurationMs;
+
     for (const p of players) {
       this.playerProgress.set(p.id, {
         stageIndex: 0,
         current: 0,
         target: stageTargets[0],
-        totalContribution: 0,
         finished: false,
         finishedAt: 0,
-        stageEnteredAt: Date.now(),
+        place: 0,
+        stageEnteredAt: startedAt,
+        tapping: false,
+        lastSensorInputAt: 0,
       });
     }
 
-    // Total time limit: use the configured timeLimitSecs from game config.
-    // Default is typically 60s, but host can set 10-120.
-    const totalDurationMs = this.room.state.gameConfig.timeLimitSecs * 1000;
-    const startedAt = Date.now();
-    this.roundEndAt = startedAt + totalDurationMs;
-
-    // Broadcast round start with per-player initial state.
-    const roundStartPayload = {
-      round,
-      totalStages: STAGE_ORDER.length,
-      stages: STAGE_ORDER,
-      stageTargets,
-      totalDurationMs,
-      serverTimestamp: startedAt,
-      players: players.map((p) => ({
-        playerId: p.id,
-        playerName: p.name,
-        stageIndex: 0,
-        stage: STAGE_ORDER[0],
-        current: 0,
-        target: stageTargets[0],
-        finished: false,
-      })),
-    };
-    this.broadcast("fire_round_start", roundStartPayload);
     this.lastRoundStart = {
       round,
       totalDurationMs,
       serverTimestamp: startedAt,
       stageTargets,
     };
+    this.broadcast("fire_round_start", this._roundStartPayload());
     this.updateDirty = false;
     this.lastUpdateBroadcastAt = startedAt;
 
-    // Wait for either all players to finish or time to run out.
+    // Wait for every racer to finish, the last call, or the clock.
     await new Promise<void>((resolve) => {
       this.roundResolve = resolve;
 
-      this.updateTimer = setInterval(() => {
-        this._broadcastUpdate();
-
-        // Check: all players finished?
-        const allFinished = [...this.playerProgress.values()].every((pp) => pp.finished);
-        if (allFinished) {
-          this._endRound(round, true);
-          return;
-        }
-
-        // Check: time's up?
-        if (Date.now() >= this.roundEndAt) {
-          this._endRound(round, false);
-          return;
-        }
-      }, UPDATE_INTERVAL_MS);
+      this.updateTimer = setInterval(() => this._tick(round), UPDATE_INTERVAL_MS);
 
       // Safety net timeout. CRITICAL: this fires totalDurationMs+2s after the
       // ROUND it was scheduled for, and `roundResolve` is reused by the next
@@ -346,50 +267,29 @@ export default class FireMatchBlowShakeGame extends BaseGame {
       // (GX-05: practice and round 1 share the round number 1).
       this.delay(totalDurationMs + 2000).then(() => {
         if (this.roundResolve && this.activeRound === seq) {
-          this._endRound(round, false);
+          this._endRound(round, "time_up");
         }
       });
     });
 
-    await this.delay(2000);
+    await this.delay(RESULTS_HOLD_MS);
   }
 
   protected override scoreRound(round: number): void {
     const result = this.roundResults.get(round);
     if (!result) return;
 
-    // Sort by: finished first (by finishedAt), then by stagesCompleted desc, then by totalContribution desc.
-    const sorted = [...result.playerResults].sort((a, b) => {
-      if (a.finished !== b.finished) return a.finished ? -1 : 1;
-      if (a.finished && b.finished) return a.finishedAt - b.finishedAt;
-      if (a.stagesCompleted !== b.stagesCompleted) return b.stagesCompleted - a.stagesCompleted;
-      return b.totalContribution - a.totalContribution;
-    });
-
-    // S58: byte-identical performances (equal on every sort key) now share a
-    // rank, so the rank bonus no longer differs by array order. Two players
-    // who finished at the same time both get the top rank bonus.
-    const samePerformance = (
-      a: (typeof sorted)[number],
-      b: (typeof sorted)[number],
-    ): boolean =>
-      a.finished === b.finished &&
-      a.finishedAt === b.finishedAt &&
-      a.stagesCompleted === b.stagesCompleted &&
-      a.totalContribution === b.totalContribution;
-    const ranks = rankSorted(sorted, samePerformance);
-
+    // Race order (finish time, then stages and progress). S58: identical
+    // performances share a rank, so the rank bonus never depends on array
+    // order. Only finishers get a rank bonus (roundPoints).
+    const { sorted, ranks } = rankResults(result.playerResults);
     const players = this._activePlayers();
     const n = sorted.length;
     for (let i = 0; i < n; i++) {
       const pr = sorted[i];
       const player = players.find((p) => p.id === pr.playerId);
       if (!player) continue;
-
-      // Points: completion bonus + rank bonus (shared rank → shared bonus)
-      const completionBonus = pr.finished ? 100 : pr.stagesCompleted * 20;
-      const rankBonus = Math.max(0, (n - ranks[i] + 1) * 15);
-      player.score += completionBonus + rankBonus;
+      player.score += roundPoints(pr.finished, pr.stagesCompleted, ranks[i], n);
     }
   }
 
@@ -418,131 +318,154 @@ export default class FireMatchBlowShakeGame extends BaseGame {
     if (!data || typeof data !== "object") return;
     const input = data as {
       action?: unknown;
-      power?: unknown;
       magnitude?: unknown;
       amplitude?: unknown;
+      swipe?: unknown;
       sensor?: unknown;
       available?: unknown;
     };
     if (typeof input.action !== "string") return;
 
-    const player = this.room.state.players.get(client.sessionId);
+    const playerId = client.sessionId;
+    const player = this.room.state.players.get(playerId);
     if (!player || !player.isConnected || player.isEliminated) return;
 
     if (input.action === "fire_sensor_status") {
-      this._handleSensorStatus(client.sessionId, input.sensor, input.available);
+      this._handleSensorStatus(playerId, input.sensor, input.available);
       return;
     }
 
-    const pp = this.playerProgress.get(client.sessionId);
+    const pp = this.playerProgress.get(playerId);
     if (!pp || pp.finished) return;
 
-    const stageIdx = pp.stageIndex;
-    if (stageIdx >= STAGE_ORDER.length) return;
-
-    const stage = STAGE_ORDER[stageIdx];
-    const cfg = STAGE_CONFIGS[stage];
-
+    const stage = STAGE_ORDER[pp.stageIndex];
+    if (!stage) return;
     // Only accept actions valid for the player's current stage.
-    if (!cfg.actions.includes(input.action)) return;
-    if (stage === "blow" && !this.hasMicPermission(player)) return;
-    if (stage === "shake" && !this.hasMotionPermission(player)) return;
-    // Real sensor input proves the sensor works again.
-    if (stage === "blow") this.sensorUnavailable.get(client.sessionId)?.delete("mic");
-    if (stage === "shake") this.sensorUnavailable.get(client.sessionId)?.delete("motion");
+    if (!STAGE_ACTIONS[stage].includes(input.action)) return;
 
+    const now = Date.now();
     let gain = 0;
 
     switch (input.action) {
       case "fire_strike":
-        gain = cfg.baseGain;
+        gain = input.swipe === true ? GAINS.strikeSwipe : GAINS.strikeTap;
         break;
       case "fire_blow": {
-        const amp = Number.isFinite(input.amplitude)
-          ? Math.max(0.3, Math.min(3, input.amplitude as number))
+        if (!this._sensorAllowed(playerId, "mic")) return;
+        if (now - pp.lastSensorInputAt < MIN_SENSOR_GAP_MS.fire_blow) return;
+        const amp = typeof input.amplitude === "number" && Number.isFinite(input.amplitude)
+          ? Math.max(GAINS.blowMinAmp, Math.min(GAINS.blowMaxAmp, input.amplitude))
           : 1;
-        gain = Math.round(cfg.baseGain * amp);
+        gain = amp;
+        pp.lastSensorInputAt = now;
+        // Real sensor input proves the sensor works again.
+        this.sensorUnavailable.get(playerId)?.delete("mic");
         break;
       }
       case "fire_shake": {
-        const mag = Number.isFinite(input.magnitude)
-          ? Math.max(0.5, Math.min(3, input.magnitude as number))
+        if (!this._sensorAllowed(playerId, "motion")) return;
+        if (now - pp.lastSensorInputAt < MIN_SENSOR_GAP_MS.fire_shake) return;
+        const mag = typeof input.magnitude === "number" && Number.isFinite(input.magnitude)
+          ? Math.max(GAINS.shakeMinMag, Math.min(GAINS.shakeMaxMag, input.magnitude))
           : 1;
-        gain = Math.round(cfg.baseGain * mag);
+        gain = GAINS.shakePerG * mag;
+        pp.lastSensorInputAt = now;
+        this.sensorUnavailable.get(playerId)?.delete("motion");
         break;
       }
+      case "fire_blow_tap":
+        // Fallback for a missing / dead mic: anyone can tap, but it's slower.
+        gain = GAINS.blowTap;
+        pp.tapping = true;
+        break;
+      case "fire_shake_tap":
+        gain = GAINS.shakeTap;
+        pp.tapping = true;
+        break;
       case "fire_tap":
-        gain = cfg.baseGain;
+        gain = GAINS.extinguishTap;
         break;
     }
 
-    if (gain <= 0) return;
+    if (!(gain > 0)) return;
 
-    pp.current += gain;
-    pp.totalContribution += gain;
+    pp.current = Math.round((pp.current + gain) * 100) / 100;
     this.updateDirty = true;
 
-    // Check if player completed their current stage.
-    const completed = cfg.invertedProgress
-      ? pp.current >= pp.target   // For extinguish: current >= target means fire is out
-      : pp.current >= pp.target;
-
-    if (completed) {
-      this._advanceStage(client.sessionId, pp);
+    if (pp.current >= pp.target) {
+      this._advanceStage(playerId, pp, now);
     }
   }
 
   /**
-   * G17-1: a phone reports a sensor it can't use (or that works again).
-   * Unusable sensors count as a missing permission, so the M37 grace
-   * auto-skip moves the player on instead of leaving them stuck all round.
+   * A phone reports a sensor it can or can't use. `available: true` also
+   * counts as a game-scoped grant, so a player who skipped the lobby consent
+   * can turn the mic / motion on from the game screen (GammaRoom only takes
+   * `update_permissions` in the lobby). The grant only lets that phone's own
+   * blow / shake messages through — the same trust the lobby answer has.
    */
   private _handleSensorStatus(playerId: string, sensor: unknown, available: unknown): void {
     if (sensor !== "mic" && sensor !== "motion") return;
     if (typeof available !== "boolean") return;
-    let set = this.sensorUnavailable.get(playerId);
     if (available) {
-      set?.delete(sensor);
-      return;
+      this.sensorUnavailable.get(playerId)?.delete(sensor);
+      let granted = this.sensorGranted.get(playerId);
+      if (!granted) {
+        granted = new Set();
+        this.sensorGranted.set(playerId, granted);
+      }
+      granted.add(sensor);
+    } else {
+      let set = this.sensorUnavailable.get(playerId);
+      if (!set) {
+        set = new Set();
+        this.sensorUnavailable.set(playerId, set);
+      }
+      set.add(sensor);
     }
-    if (!set) {
-      set = new Set();
-      this.sensorUnavailable.set(playerId, set);
-    }
-    set.add(sensor);
+    this.updateDirty = true;
   }
 
-  /** True when the player can't provide input for `stage`. */
-  private _isStageBlocked(playerId: string, stage: FireStage): boolean {
+  /** Lobby permission or a game-scoped grant. */
+  private _sensorAllowed(playerId: string, sensor: FireSensor): boolean {
     const player = this.room.state.players.get(playerId);
-    const unavailable = this.sensorUnavailable.get(playerId);
-    if (stage === "blow") return !this.hasMicPermission(player) || !!unavailable?.has("mic");
-    if (stage === "shake") return !this.hasMotionPermission(player) || !!unavailable?.has("motion");
-    return false;
+    const lobby = sensor === "mic" ? this.hasMicPermission(player) : this.hasMotionPermission(player);
+    return lobby || !!this.sensorGranted.get(playerId)?.has(sensor);
   }
 
-  /**
-   * Complete the player's current stage and move them on. Shared by real
-   * completions and the M37 auto-skip. (GX-11: the `fire_player_advanced` /
-   * `fire_player_done` broadcasts had no listener — `fire_update` already
-   * carries every player's stage to the TV.)
-   */
-  private _advanceStage(playerId: string, pp: PlayerProgress): void {
+  /** Complete the player's current stage and move them on. */
+  private _advanceStage(playerId: string, pp: PlayerProgress, now: number): void {
     const stageIdx = pp.stageIndex;
     const stage = STAGE_ORDER[stageIdx];
     if (!stage) return;
 
-    this.send(playerId, "fire_player_stage_complete", { stage, stageIndex: stageIdx });
+    this.send(playerId, "fire_player_stage_complete", {
+      stage,
+      stageIndex: stageIdx,
+      stageMs: Math.max(0, now - pp.stageEnteredAt),
+    });
 
     pp.stageIndex = stageIdx + 1;
     pp.current = 0;
-    pp.stageEnteredAt = Date.now();
+    pp.stageEnteredAt = now;
+    pp.tapping = false;
+    pp.lastSensorInputAt = 0;
     this.updateDirty = true;
 
     if (pp.stageIndex >= STAGE_ORDER.length) {
       pp.finished = true;
-      pp.finishedAt = Date.now();
-      this.send(playerId, "fire_player_finished", {});
+      pp.finishedAt = now;
+      // Exact same-millisecond finishes share the place.
+      let ahead = 0;
+      for (const other of this.playerProgress.values()) {
+        if (other !== pp && other.finished && other.finishedAt < now) ahead++;
+      }
+      pp.place = ahead + 1;
+      this.send(playerId, "fire_player_finished", {
+        place: pp.place,
+        timeMs: Math.max(0, now - this.roundStartedAt),
+        racers: this.playerProgress.size,
+      });
     } else {
       pp.target = this._stageTarget(pp.stageIndex);
     }
@@ -554,16 +477,6 @@ export default class FireMatchBlowShakeGame extends BaseGame {
     const round = this.room.state.isPracticeRound ? 1 : Math.max(1, this.room.state.currentRound);
     const cfg = STAGE_CONFIGS[STAGE_ORDER[stageIndex]];
     return Math.round(cfg.baseTarget + (round - 1) * cfg.perRound);
-  }
-
-  /**
-   * M37: advance a permission-locked player past their current stage with no
-   * contribution (they can't provide the required input). Mirrors the
-   * completion path in handleInput so the TV and the player's phone stay in
-   * sync.
-   */
-  private _autoAdvanceStage(playerId: string, pp: PlayerProgress): void {
-    this._advanceStage(playerId, pp);
   }
 
   override teardown(): void {
@@ -581,6 +494,7 @@ export default class FireMatchBlowShakeGame extends BaseGame {
     this.lastRoundEnd = null;
     this.waveParticipants = null;
     this.sensorUnavailable.clear();
+    this.sensorGranted.clear();
   }
 
   override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
@@ -590,7 +504,7 @@ export default class FireMatchBlowShakeGame extends BaseGame {
       this.playerProgress.set(newId, pp);
     }
     // GX-08: the bracket wave's participant list and the stored round results
-    // (scored after the round's 2 s post-round hold) also hold session ids —
+    // (scored after the round's post-round hold) also hold session ids —
     // a refresh in that window used to forfeit the player's points / heat.
     if (this.waveParticipants?.delete(oldId)) this.waveParticipants.add(newId);
     for (const result of this.roundResults.values()) {
@@ -598,12 +512,20 @@ export default class FireMatchBlowShakeGame extends BaseGame {
         if (pr.playerId === oldId) pr.playerId = newId;
       }
     }
-    // A refreshed phone re-reports its sensors on mount.
+    // A refreshed phone re-reports its sensors on mount; an in-game grant
+    // carries over (the browser remembers it).
     this.sensorUnavailable.delete(oldId);
+    const granted = this.sensorGranted.get(oldId);
+    this.sensorGranted.delete(oldId);
+    if (granted) this.sensorGranted.set(newId, granted);
   }
 
+  /** The reconnect grace expired: stop waiting for them and drop their fire
+   * from the TV. */
   override onPlayerDropped(sessionId: string): void {
     this.sensorUnavailable.delete(sessionId);
+    this.sensorGranted.delete(sessionId);
+    if (this.playerProgress.delete(sessionId)) this.updateDirty = true;
   }
 
   /**
@@ -615,33 +537,8 @@ export default class FireMatchBlowShakeGame extends BaseGame {
     // room on a mid-round join) gets the same snapshot as a phone.
     if (this.room.state.phase !== "in_round" || !this.lastRoundStart) return;
 
-    const players = [...this.playerProgress.entries()].map(([pid, pp]) => {
-      const player = this.room.state.players.get(pid);
-      const stage =
-        pp.stageIndex < STAGE_ORDER.length
-          ? STAGE_ORDER[pp.stageIndex]
-          : STAGE_ORDER[STAGE_ORDER.length - 1];
-      return {
-        playerId: pid,
-        playerName: player?.name ?? "???",
-        stageIndex: pp.stageIndex,
-        stage,
-        current: pp.current,
-        target: pp.target,
-        finished: pp.finished,
-      };
-    });
-
-    client.send("fire_round_start", {
-      round: this.lastRoundStart.round,
-      totalStages: STAGE_ORDER.length,
-      stages: STAGE_ORDER,
-      stageTargets: this.lastRoundStart.stageTargets,
-      totalDurationMs: this.lastRoundStart.totalDurationMs,
-      serverTimestamp: this.lastRoundStart.serverTimestamp,
-      players,
-    });
-    // The round already ended (2 s post-round hold): show the result, not a
+    client.send("fire_round_start", this._roundStartPayload());
+    // The round already ended (post-round hold): show the result, not a
     // live round.
     if (this.lastRoundEnd) client.send("fire_round_end", this.lastRoundEnd);
   }
@@ -654,48 +551,81 @@ export default class FireMatchBlowShakeGame extends BaseGame {
     return [...this.room.state.players.values()].filter((p) => this.isPlayerActive(p));
   }
 
-  /**
-   * Pick exactly `advanceCount` advancers from a heat by round performance,
-   * breaking ties at the cut deterministically with the bracket seed (S58).
-   * Ordering: finished first (by finishedAt), then stagesCompleted desc, then
-   * totalContribution desc.
-   */
-  private _pickHeatAdvancers(
-    heatId: string,
-    playerIds: string[],
-    advanceCount: number,
-  ): string[] {
-    const results = playerIds.map((pid) => {
-      const pp = this.playerProgress.get(pid);
-      return {
-        playerId: pid,
-        finished: pp?.finished ?? false,
-        stagesCompleted: pp ? Math.min(pp.stageIndex, STAGE_ORDER.length) : 0,
-        totalContribution: pp?.totalContribution ?? 0,
-        finishedAt: pp?.finishedAt ?? Infinity,
-      };
-    });
+  /** Progress entries of players the round still waits for: a player who
+   * has been gone longer than the wait tolerance (or was dropped) no longer
+   * holds the round open. */
+  private _racers(): PlayerProgress[] {
+    const out: PlayerProgress[] = [];
+    for (const [pid, pp] of this.playerProgress) {
+      if (this.isPlayerBlockingWait(this.room.state.players.get(pid))) out.push(pp);
+    }
+    return out;
+  }
 
-    results.sort((a, b) => {
-      if (a.finished !== b.finished) return a.finished ? -1 : 1;
-      if (a.finished && b.finished) return a.finishedAt - b.finishedAt;
-      if (a.stagesCompleted !== b.stagesCompleted)
-        return b.stagesCompleted - a.stagesCompleted;
-      return b.totalContribution - a.totalContribution;
-    });
+  private _tick(round: number): void {
+    const now = Date.now();
+    const racers = this._racers();
+    const finished = racers.filter((pp) => pp.finished).length;
 
-    const samePerformance = (
-      a: (typeof results)[number],
-      b: (typeof results)[number],
-    ): boolean =>
-      a.finished === b.finished &&
-      a.finishedAt === b.finishedAt &&
-      a.stagesCompleted === b.stagesCompleted &&
-      a.totalContribution === b.totalContribution;
+    // Last call: everyone but the stragglers is done — give them a short,
+    // visible countdown instead of the rest of the round timer.
+    if (!this.lastCallAt && shouldStartLastCall(finished, racers.length)) {
+      this.lastCallAt = now;
+      this.roundEndAt = Math.min(this.roundEndAt, now + LAST_CALL_MS);
+      this.updateDirty = true;
+    }
 
-    const seed = this.bracketSeed + stringSeed(heatId);
-    const picked = pickTopNSorted(results, samePerformance, advanceCount, seed);
-    return picked.map((r) => r.playerId);
+    this._broadcastUpdate();
+
+    if (finished === racers.length) {
+      this._endRound(round, racers.length > 0 ? "all_finished" : "time_up");
+      return;
+    }
+    if (now >= this.roundEndAt) {
+      this._endRound(round, this.lastCallAt ? "last_call" : "time_up");
+    }
+  }
+
+  /** One player's live state, as sent in `fire_round_start` / `fire_update`. */
+  private _snapshot(pid: string, pp: PlayerProgress) {
+    const player = this.room.state.players.get(pid);
+    const stage: FireStage = STAGE_ORDER[Math.min(pp.stageIndex, STAGE_ORDER.length - 1)];
+    const sensor = pp.finished ? null : stageSensor(stage);
+    return {
+      playerId: pid,
+      playerName: player?.name ?? "???",
+      stageIndex: pp.stageIndex,
+      stage,
+      current: pp.current,
+      target: pp.target,
+      finished: pp.finished,
+      place: pp.finished ? pp.place : 0,
+      timeMs: pp.finished ? Math.max(0, pp.finishedAt - this.roundStartedAt) : 0,
+      /** On a sensor stage and tapping instead (fallback). */
+      tapping: !!sensor && pp.tapping,
+      /** On a sensor stage whose sensor is off or reported dead. */
+      sensorOff:
+        !!sensor &&
+        !pp.tapping &&
+        (!this._sensorAllowed(pid, sensor) || !!this.sensorUnavailable.get(pid)?.has(sensor)),
+    };
+  }
+
+  private _roundStartPayload() {
+    const start = this.lastRoundStart!;
+    return {
+      round: start.round,
+      totalStages: STAGE_ORDER.length,
+      stages: STAGE_ORDER,
+      stageTargets: start.stageTargets,
+      totalDurationMs: start.totalDurationMs,
+      serverTimestamp: start.serverTimestamp,
+      /** Time left right now — phones and TVs count down from receipt, so a
+       * device whose clock is off still shows the right time. */
+      timeLeftMs: Math.max(0, this.roundEndAt - Date.now()),
+      lastCall: this.lastCallAt > 0,
+      players: [...this.playerProgress].map(([pid, pp]) => this._snapshot(pid, pp)),
+    };
   }
 
   private _broadcastUpdate(force = false): void {
@@ -704,48 +634,27 @@ export default class FireMatchBlowShakeGame extends BaseGame {
       return;
     }
 
-    // M37: a player without the permission for their current stage (blow needs
-    // mic, shake needs motion) can't register any input and would be hard-stuck
-    // for the whole round. Auto-advance them after a short grace period so they
-    // keep playing (they score less — no contribution — but aren't locked out).
-    for (const [pid, pp] of this.playerProgress) {
-      if (pp.finished) continue;
-      const stage = pp.stageIndex < STAGE_ORDER.length ? STAGE_ORDER[pp.stageIndex] : null;
-      if (!stage) continue;
-      const blocked = this._isStageBlocked(pid, stage);
-      if (blocked && now - pp.stageEnteredAt >= PERMISSION_SKIP_GRACE_MS) {
-        this._autoAdvanceStage(pid, pp);
-        this.updateDirty = true;
-      }
-    }
-
-    const timeLeftMs = Math.max(0, this.roundEndAt - now);
-    const playerStates = [...this.playerProgress.entries()].map(([pid, pp]) => {
-      const player = this.room.state.players.get(pid);
-      const stage = pp.stageIndex < STAGE_ORDER.length ? STAGE_ORDER[pp.stageIndex] : null;
-      const cfg = stage ? STAGE_CONFIGS[stage] : null;
-      return {
-        playerId: pid,
-        playerName: player?.name ?? "???",
-        stageIndex: pp.stageIndex,
-        stage,
-        current: pp.current,
-        target: pp.target,
-        totalContribution: pp.totalContribution,
-        finished: pp.finished,
-        invertedProgress: cfg?.invertedProgress ?? false,
-      };
-    });
-
     this.broadcast("fire_update", {
-      timeLeftMs,
-      players: playerStates,
+      timeLeftMs: Math.max(0, this.roundEndAt - now),
+      lastCall: this.lastCallAt > 0,
+      players: [...this.playerProgress].map(([pid, pp]) => this._snapshot(pid, pp)),
     });
     this.updateDirty = false;
     this.lastUpdateBroadcastAt = now;
   }
 
-  private _endRound(round: number, allFinished: boolean): void {
+  private _resultFor(pid: string, pp: PlayerProgress | undefined): FireResult {
+    if (!pp) return { playerId: pid, finished: false, finishedAt: 0, stagesCompleted: 0, stageProgress: 0 };
+    return {
+      playerId: pid,
+      finished: pp.finished,
+      finishedAt: pp.finished ? pp.finishedAt : 0,
+      stagesCompleted: Math.min(pp.stageIndex, STAGE_ORDER.length),
+      stageProgress: pp.finished || !(pp.target > 0) ? 0 : Math.min(1, pp.current / pp.target),
+    };
+  }
+
+  private _endRound(round: number, reason: RoundEndReason): void {
     if (this.updateTimer) {
       clearInterval(this.updateTimer);
       this.updateTimer = null;
@@ -754,25 +663,20 @@ export default class FireMatchBlowShakeGame extends BaseGame {
     // Final update.
     this._broadcastUpdate(true);
 
-    const playerResults = [...this.playerProgress.entries()].map(([pid, pp]) => ({
-      playerId: pid,
-      finished: pp.finished,
-      stagesCompleted: Math.min(pp.stageIndex, STAGE_ORDER.length),
-      totalContribution: pp.totalContribution,
-      finishedAt: pp.finishedAt,
-    }));
-
+    const playerResults = [...this.playerProgress].map(([pid, pp]) => this._resultFor(pid, pp));
     this.roundResults.set(round, { playerResults });
 
+    const { sorted, ranks } = rankResults(playerResults);
     const roundEndPayload = {
-      allFinished,
-      playerResults: playerResults.map((pr) => {
-        const player = this.room.state.players.get(pr.playerId);
-        return {
-          ...pr,
-          playerName: player?.name ?? "???",
-        };
-      }),
+      allFinished: reason === "all_finished",
+      reason,
+      // Best first; `rank` is the race place (exact ties share it).
+      playerResults: sorted.map((pr, i) => ({
+        ...pr,
+        rank: ranks[i],
+        timeMs: pr.finished ? Math.max(0, pr.finishedAt - this.roundStartedAt) : 0,
+        playerName: this.room.state.players.get(pr.playerId)?.name ?? "???",
+      })),
     };
     this.lastRoundEnd = roundEndPayload;
     this.broadcast("fire_round_end", roundEndPayload);

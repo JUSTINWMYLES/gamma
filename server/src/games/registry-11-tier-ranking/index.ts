@@ -5,54 +5,67 @@
  *
  * Mechanic
  * ───────
- * 1. One random player is selected to choose a category (30 s window).
- *    If they do not respond in time, the server picks a random suggestion.
+ * 1. A chooser picks a category (30 s window). Choosers are dealt like a
+ *    seeded shuffle — everyone chooses once before anyone chooses twice — and
+ *    the 8 suggestions leave out categories this game has already played. If
+ *    the chooser runs out of time, the server picks one of those suggestions.
  * 2. All players submit one unique entry for the category (30 s window).
- *    Duplicate entries are rejected.
- * 3. All submitted entries are shown. Each player has 90 s to assign every
- *    entry to a tier (S / A / B / C / D). Round ends early when all submit.
- * 4. The server tallies votes per entry (majority wins; ties → higher tier).
- *    Players who predicted the consensus tier earn points weighted by tier.
+ *    Duplicate entries are rejected. Fewer than 2 entries skips the round.
+ * 3. All submitted entries are shown. Each player tiers every entry
+ *    (S / A / B / C / D) before the ranking clock (the lobby time limit,
+ *    90 s by default) runs out. Phones send a draft as the player works, so
+ *    picks placed before 0 s count even without pressing Submit. The phase
+ *    ends early once everyone has submitted.
+ * 4. Each entry's consensus is every tier tied for the most votes, if that's
+ *    at least 2 votes (`consensusTiers`). A pick in the consensus scores
+ *    TIER_POINTS[pick]. The reveal runs on a schedule the server sends, so
+ *    the TV and phones step through the same item together.
  *
  * Server messages → clients:
- *   "tr_category_phase"   { chooserId, chooserName, suggestions, durationMs, roundToken }
- *   "tr_category_chosen"  { category }
- *   "tr_entry_phase"      { category, durationMs, roundToken, currentEntryCount, expectedCount }
- *   "tr_entry_ack"        { accepted, reason?, currentEntryCount, entry? }   (submitter only)
- *   "tr_entry_progress"   { currentEntryCount, expectedCount }               (everyone — G11-2)
- *   "tr_ranking_phase"    { items, category, durationMs, roundToken }
- *   "tr_rankings_ack"     { rankings? }                                      (submitter only)
- *   "tr_round_result"     { finalTiers, scores, category, revealStepMs, elapsedMs? }
- *   "round_skipped"       { reason }
+ *   "tr_category_phase"    { chooserId, chooserName, suggestions, durationMs, roundToken }
+ *   "tr_category_rejected" { reason }                                         (chooser only)
+ *   "tr_category_chosen"   { category, chooserId, auto }
+ *   "tr_entry_phase"       { category, durationMs, roundToken, ...entry progress }
+ *   "tr_entry_ack"         { accepted, reason?, currentEntryCount, entry? }    (submitter only)
+ *   "tr_entry_progress"    { currentEntryCount, expectedCount, submittedIds, expectedIds }
+ *   "tr_ranking_phase"     { items, category, durationMs, roundToken, draft? } (draft: resync only)
+ *   "tr_ranking_progress"  { submittedIds, expectedIds }
+ *   "tr_rankings_ack"      { rankings }                                        (submitter only)
+ *   "tr_round_result"      see `_resultPayload`
+ *   "round_skipped"        { reason }
  *
  * Client messages ← players (`roundToken` is echoed from the phase payloads):
  *   { action: "tr_set_category", category: string }
  *   { action: "tr_submit_entry", entry: string, roundToken: number }
- *   { action: "tr_submit_rankings", rankings: { item: string; tier: string }[], roundToken: number }
+ *   { action: "tr_ranking_draft", rankings: { item, tier }[], roundToken: number }
+ *   { action: "tr_submit_rankings", rankings: { item, tier }[], roundToken: number }
  */
 
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
 import {
-  selectCategoryChooser,
+  nextCategoryChooser,
+  roundSuggestions,
   pickRandomSuggestion,
+  normalizeCategory,
   normalizeEntry,
   isDuplicateEntry,
+  isTier,
   haveAllExpectedPlayersResponded,
   aggregateVotes,
-  getResultsDisplayMs,
-  RESULT_REVEAL_STEP_MS,
+  buildRevealSchedule,
   orderResultsForReveal,
   scoreRound,
-  CATEGORY_SUGGESTIONS,
+  rankingDurationSecs,
   CATEGORY_PICK_DURATION_SECS,
   ENTRY_SUBMIT_DURATION_SECS,
   TIER_RANK_DURATION_SECS,
-  TIERS,
+  MIN_ENTRIES,
   MAX_CATEGORY_LENGTH,
   MAX_ENTRY_LENGTH,
   type Tier,
   type ItemResult,
+  type RevealSchedule,
 } from "./tierRankingLogic";
 import { seededRng, stringSeed } from "../../utils/rng";
 
@@ -91,21 +104,33 @@ interface RoundData {
    */
   playerIds: string[];
   chooserId: string;
+  /** The suggestions the chooser was shown (the auto-pick draws from these). */
+  suggestions: string[];
   category: string | null;
+  /** True when the server picked the category because the chooser didn't. */
+  categoryAuto: boolean;
   /** Accepted unique entries (original casing for display). */
   entries: string[];
   /** Players who have submitted an entry. */
   entryPlayersSubmitted: Set<string>;
   /** G11-4: each player's accepted entry, re-sent on a mid-round resync. */
   entryByPlayer: Map<string, string>;
-  /** Per-player tier votes: Map<playerId, Map<item, Tier>> */
+  /** Counted tier votes: Map<playerId, Map<item, Tier>> (submissions, then drafts at 0 s). */
   playerVotes: Map<string, Map<string, Tier>>;
+  /** P2: each player's latest unsubmitted picks, used if the clock runs out. */
+  drafts: Map<string, Map<string, Tier>>;
   /** Players who have submitted their rankings. */
   rankingsSubmitted: Set<string>;
+  /** The ranking window for this round (ms). */
+  rankingDurationMs: number;
+  /** True when everyone submitted before the clock ran out. */
+  rankingEndedEarly: boolean;
+  /** Results in reveal order. */
   results: ItemResult[] | null;
+  schedule: RevealSchedule | null;
   /** Per-player points for the results screen (also set in the practice round). */
   scores: Map<string, number>;
-  /** When the results reveal started (TV resync skips already-revealed items). */
+  /** When the results reveal started (resync resumes the reveal clock). */
   resultsStartedAt: number;
   /** Set when the round was skipped, so a resync shows the same notice. */
   skipReason: string;
@@ -124,6 +149,8 @@ export default class TierRankingGame extends BaseGame {
   static override maxRounds = 10;
   static override hasInstructionsPhase = true;
   static override instructionsDelivery = "broadcast" as const;
+  /** P10: the lobby's time limit is the ranking window (default 90 s). */
+  static override defaultTimeLimitSecs = TIER_RANK_DURATION_SECS;
   /** Mirror GameMeta bounds (2/16) so GammaRoom's S17 lobby gating enforces them. */
   static override minPlayers = 2;
   static override maxPlayers = 16;
@@ -141,14 +168,19 @@ export default class TierRankingGame extends BaseGame {
   /** Absolute server timestamp (ms) when the current phase's window closes. */
   private phaseEndsAt = 0;
 
+  /** P7: who has chosen a category in the current chooser cycle (whole game). */
+  private choseThisCycle = new Set<string>();
+  /** P7: normalized categories this game has played (never suggested or auto-picked again). */
+  private usedCategories = new Set<string>();
+
   /** Resolves when the category chooser submits (or timeout fires). */
   private categoryResolve: ((category: string) => void) | null = null;
 
   /** Resolves when entry submission phase ends. */
   private entryPhaseResolve: (() => void) | null = null;
 
-  /** Resolves when all players have submitted rankings (or timeout fires). */
-  private rankingResolve: (() => void) | null = null;
+  /** Resolves when the ranking phase ends: `true` when everyone submitted early. */
+  private rankingResolve: ((endedEarly: boolean) => void) | null = null;
 
   private expectedEntryPlayerIds: string[] = [];
   private expectedRankingPlayerIds: string[] = [];
@@ -183,26 +215,27 @@ export default class TierRankingGame extends BaseGame {
     const roundToken = ++this.roundSeq;
     const players = this._activePlayers();
     const playerIds = players.map((p) => p.id);
-
-    // ── 1. Select category chooser ─────────────────────────────────────────
     const seedKey = this.roundSeedKey(roundNum);
-    const chooserRng = seededRng(stringSeed(`${this.seedPrefix}:${seedKey}:chooser`));
-    const chooserId = playerIds.length > 0 ? selectCategoryChooser(playerIds, chooserRng) : "";
-    const chooserName = this.room.state.players.get(chooserId)?.name ?? "Unknown";
 
     const rd: RoundData = {
       roundToken,
       roundNum,
       seedKey,
       playerIds: [...playerIds],
-      chooserId,
+      chooserId: "",
+      suggestions: [],
       category: null,
+      categoryAuto: false,
       entries: [],
       entryPlayersSubmitted: new Set(),
       entryByPlayer: new Map(),
       playerVotes: new Map(),
+      drafts: new Map(),
       rankingsSubmitted: new Set(),
+      rankingDurationMs: rankingDurationSecs(this.room.state.gameConfig?.timeLimitSecs) * 1000,
+      rankingEndedEarly: false,
       results: null,
+      schedule: null,
       scores: new Map(),
       resultsStartedAt: 0,
       skipReason: "",
@@ -214,23 +247,28 @@ export default class TierRankingGame extends BaseGame {
       return;
     }
 
-    // Notify all players of the category-pick phase
+    // ── 1. Category chooser + suggestions (P7) ─────────────────────────────
+    const chooserRng = seededRng(stringSeed(`${this.seedPrefix}:${seedKey}:chooser`));
+    const { chooserId, newCycle } = nextCategoryChooser(playerIds, this.choseThisCycle, chooserRng);
+    if (newCycle) this.choseThisCycle.clear();
+    this.choseThisCycle.add(chooserId);
+    rd.chooserId = chooserId;
+    rd.suggestions = roundSuggestions(
+      this.usedCategories,
+      seededRng(stringSeed(`${this.seedPrefix}:${seedKey}:suggestions`)),
+    );
+
     this.phase = "category";
     this.phaseEndsAt = Date.now() + CATEGORY_PICK_DURATION_SECS * 1000;
-    this.broadcast("tr_category_phase", {
-      chooserId,
-      chooserName,
-      suggestions: CATEGORY_SUGGESTIONS,
-      durationMs: CATEGORY_PICK_DURATION_SECS * 1000,
-      roundToken,
-    });
+    this.broadcast("tr_category_phase", this._categoryPhasePayload(rd, CATEGORY_PICK_DURATION_SECS * 1000));
 
     // ── 2. Wait for category choice (or timeout) ───────────────────────────
-    const category = await this._waitForCategory(seedKey);
+    const category = await this._waitForCategory(rd);
     if (this.isCancelled() || this.round !== rd) return;
     rd.category = category;
+    this.usedCategories.add(normalizeCategory(category));
 
-    this.broadcast("tr_category_chosen", { category });
+    this.broadcast("tr_category_chosen", this._categoryChosenPayload(rd));
 
     // ── 3. Entry submission phase ──────────────────────────────────────────
     this.phase = "entry";
@@ -240,8 +278,7 @@ export default class TierRankingGame extends BaseGame {
       category,
       durationMs: ENTRY_SUBMIT_DURATION_SECS * 1000,
       roundToken,
-      currentEntryCount: 0,
-      expectedCount: this.expectedEntryPlayerIds.length,
+      ...this._entryProgressPayload(rd),
     });
 
     await this._waitForEntries(rd.playerIds);
@@ -249,32 +286,48 @@ export default class TierRankingGame extends BaseGame {
 
     const entries = rd.entries;
 
-    if (entries.length < 1) {
-      this._skipRound(rd, "No entries were submitted");
+    // P6: nothing to compare with fewer than 2 entries (design doc).
+    if (entries.length < MIN_ENTRIES) {
+      this._skipRound(
+        rd,
+        entries.length === 0
+          ? "No entries were submitted"
+          : "Only one entry came in. Ranking needs at least 2.",
+      );
       return;
     }
 
     // ── 4. Tier ranking phase ──────────────────────────────────────────────
     this.phase = "ranking";
-    this.phaseEndsAt = Date.now() + TIER_RANK_DURATION_SECS * 1000;
+    this.phaseEndsAt = Date.now() + rd.rankingDurationMs;
     this.expectedRankingPlayerIds = [...rd.playerIds];
     this.broadcast("tr_ranking_phase", {
       items: entries,
       category,
-      durationMs: TIER_RANK_DURATION_SECS * 1000,
+      durationMs: rd.rankingDurationMs,
       roundToken,
     });
+    this.broadcast("tr_ranking_progress", this._rankingProgressPayload(rd));
 
-    this.room.state.roundDurationSecs = TIER_RANK_DURATION_SECS;
+    this.room.state.roundDurationSecs = Math.round(rd.rankingDurationMs / 1000);
 
-    await this._waitForRankings(rd.playerIds);
+    rd.rankingEndedEarly = await this._waitForRankings(rd.playerIds, rd.rankingDurationMs);
     if (this.isCancelled() || this.round !== rd) return;
 
     // ── 5. Aggregate results ───────────────────────────────────────────────
-    const results = aggregateVotes(rd.playerVotes, entries);
+    // P2: a player who ran out of time still counts with every item they
+    // placed (their latest draft). Unplaced items simply don't count.
+    for (const [id, draft] of rd.drafts) {
+      if (!rd.playerVotes.has(id) && draft.size > 0) rd.playerVotes.set(id, draft);
+    }
+    rd.drafts.clear();
+
+    const results = orderResultsForReveal(aggregateVotes(rd.playerVotes, entries));
     rd.results = results;
+    rd.schedule = buildRevealSchedule(results);
 
     const scores = scoreRound(rd.playerVotes, results);
+    for (const id of rd.playerIds) if (!scores.has(id)) scores.set(id, 0);
     rd.scores = scores;
 
     // Store for scoreRound(). GX-05: the practice round is never scored, so
@@ -288,10 +341,10 @@ export default class TierRankingGame extends BaseGame {
 
     this.phase = "results";
     rd.resultsStartedAt = Date.now();
-    this.phaseEndsAt = rd.resultsStartedAt + getResultsDisplayMs(results.length);
+    this.phaseEndsAt = rd.resultsStartedAt + rd.schedule.displayMs;
     this.broadcast("tr_round_result", this._resultPayload(rd));
 
-    await this.delay(getResultsDisplayMs(results.length));
+    await this.delay(rd.schedule.displayMs);
   }
 
   private _skipRound(rd: RoundData, reason: string): void {
@@ -301,16 +354,50 @@ export default class TierRankingGame extends BaseGame {
     this.broadcast("round_skipped", { reason });
   }
 
-  private _resultPayload(rd: RoundData, elapsedMs = 0) {
+  private _categoryPhasePayload(rd: RoundData, durationMs: number) {
     return {
-      finalTiers: orderResultsForReveal(rd.results ?? []).map((r) => ({
+      chooserId: rd.chooserId,
+      chooserName: this.room.state.players.get(rd.chooserId)?.name ?? "Unknown",
+      suggestions: rd.suggestions,
+      durationMs,
+      roundToken: rd.roundToken,
+    };
+  }
+
+  private _categoryChosenPayload(rd: RoundData) {
+    return { category: rd.category, chooserId: rd.chooserId, auto: rd.categoryAuto };
+  }
+
+  /**
+   * The results: items in reveal order with their consensus and every
+   * player's counted pick, the round scores, how many items each player's
+   * counted ballot placed (and who pressed Submit), and the reveal clock.
+   */
+  private _resultPayload(rd: RoundData, elapsedMs = 0) {
+    const results = rd.results ?? [];
+    const ranked: Record<string, number> = {};
+    for (const id of new Set([...rd.playerIds, ...rd.playerVotes.keys()])) {
+      ranked[id] = rd.playerVotes.get(id)?.size ?? 0;
+    }
+    const schedule = rd.schedule ?? buildRevealSchedule(results);
+    return {
+      category: rd.category,
+      finalTiers: results.map((r) => ({
         item: r.item,
+        tiers: r.tiers,
         tier: r.tier,
         voteCounts: r.voteCounts,
+        picks: r.picks,
       })),
       scores: Object.fromEntries(rd.scores),
-      category: rd.category,
-      revealStepMs: RESULT_REVEAL_STEP_MS,
+      itemCount: results.length,
+      ranked,
+      finishedIds: [...rd.rankingsSubmitted],
+      endedEarly: rd.rankingEndedEarly,
+      practice: this.isPracticeRoundNow(),
+      revealAtMs: schedule.revealAtMs,
+      revealEndMs: schedule.revealEndMs,
+      displayMs: schedule.displayMs,
       elapsedMs,
     };
   }
@@ -319,9 +406,21 @@ export default class TierRankingGame extends BaseGame {
   // the pool to rank but leaves the expected count, and counting entries
   // could then show "3 / 2".
   private _entryProgressPayload(rd: RoundData) {
+    const expectedIds = [...this.expectedEntryPlayerIds];
     return {
       currentEntryCount: rd.entryPlayersSubmitted.size,
-      expectedCount: this.expectedEntryPlayerIds.length,
+      expectedCount: expectedIds.length,
+      submittedIds: [...rd.entryPlayersSubmitted],
+      expectedIds,
+    };
+  }
+
+  /** P5: who has submitted their rankings (TV ticks, phone "5 / 7 done"). */
+  private _rankingProgressPayload(rd: RoundData) {
+    const expectedIds = [...this.expectedRankingPlayerIds];
+    return {
+      submittedIds: [...rd.rankingsSubmitted].filter((id) => expectedIds.includes(id)),
+      expectedIds,
     };
   }
 
@@ -352,6 +451,9 @@ export default class TierRankingGame extends BaseGame {
       case "tr_submit_entry":
         this._handleSubmitEntry(client, input.entry, input.roundToken);
         break;
+      case "tr_ranking_draft":
+        this._handleRankingDraft(client, input.rankings, input.roundToken);
+        break;
       case "tr_submit_rankings":
         this._handleSubmitRankings(client, input.rankings, input.roundToken);
         break;
@@ -368,6 +470,8 @@ export default class TierRankingGame extends BaseGame {
     this.expectedEntryPlayerIds = [];
     this.expectedRankingPlayerIds = [];
     this.pendingScores.clear();
+    this.choseThisCycle.clear();
+    this.usedCategories.clear();
     this.phase = "idle";
     this.phaseEndsAt = 0;
   }
@@ -388,6 +492,7 @@ export default class TierRankingGame extends BaseGame {
       map.delete(oldId);
       map.set(newId, value);
     };
+    remapSet(this.choseThisCycle);
     if (this.round) {
       if (this.round.chooserId === oldId) this.round.chooserId = newId;
       const i = this.round.playerIds.indexOf(oldId);
@@ -396,7 +501,15 @@ export default class TierRankingGame extends BaseGame {
       remapSet(this.round.rankingsSubmitted);
       remapMap(this.round.entryByPlayer);
       remapMap(this.round.playerVotes);
+      remapMap(this.round.drafts);
       remapMap(this.round.scores);
+      // Results already sent keep the old id in `picks`; remap for resyncs.
+      for (const r of this.round.results ?? []) {
+        if (Object.prototype.hasOwnProperty.call(r.picks, oldId)) {
+          r.picks[newId] = r.picks[oldId];
+          delete r.picks[oldId];
+        }
+      }
     }
     for (let i = 0; i < this.expectedEntryPlayerIds.length; i++) {
       if (this.expectedEntryPlayerIds[i] === oldId) this.expectedEntryPlayerIds[i] = newId;
@@ -423,27 +536,16 @@ export default class TierRankingGame extends BaseGame {
     if (!rd) return;
 
     const remainingMs = Math.max(0, this.phaseEndsAt - Date.now());
-    const chooserName = this.room.state.players.get(rd.chooserId)?.name ?? "Unknown";
     // GX-02: displays get the same shared snapshot; the per-player extras
-    // below (own entry / own rankings) only apply to phones.
+    // below (own entry / own rankings / draft) only apply to phones.
     const isPlayer = !this.isViewScreenClient(client) && this.room.state.players.has(client.sessionId);
-    const sendOwnRankings = () => {
-      if (!isPlayer || !rd.rankingsSubmitted.has(client.sessionId)) return;
-      client.send("tr_rankings_ack", { rankings: this._rankingsFor(rd, client.sessionId) });
-    };
 
     switch (this.phase) {
       case "category":
-        client.send("tr_category_phase", {
-          chooserId: rd.chooserId,
-          chooserName,
-          suggestions: CATEGORY_SUGGESTIONS,
-          durationMs: remainingMs,
-          roundToken: rd.roundToken,
-        });
+        client.send("tr_category_phase", this._categoryPhasePayload(rd, remainingMs));
         break;
       case "entry":
-        client.send("tr_category_chosen", { category: rd.category });
+        client.send("tr_category_chosen", this._categoryChosenPayload(rd));
         client.send("tr_entry_phase", {
           category: rd.category,
           durationMs: remainingMs,
@@ -461,25 +563,27 @@ export default class TierRankingGame extends BaseGame {
           });
         }
         break;
-      case "ranking":
-        client.send("tr_category_chosen", { category: rd.category });
+      case "ranking": {
+        client.send("tr_category_chosen", this._categoryChosenPayload(rd));
+        const draft = isPlayer ? rd.drafts.get(client.sessionId) : undefined;
         client.send("tr_ranking_phase", {
           items: rd.entries,
           category: rd.category,
           durationMs: remainingMs,
           roundToken: rd.roundToken,
+          // P2: a refresh mid-ranking gets back the picks it had placed.
+          ...(draft ? { draft: [...draft.entries()].map(([item, tier]) => ({ item, tier })) } : {}),
         });
+        client.send("tr_ranking_progress", this._rankingProgressPayload(rd));
         // G11-4: a phone that already submitted goes straight back to the
         // "Rankings submitted" screen instead of an editable (dead) form.
-        sendOwnRankings();
+        if (isPlayer && rd.rankingsSubmitted.has(client.sessionId)) {
+          client.send("tr_rankings_ack", { rankings: this._rankingsFor(rd, client.sessionId) });
+        }
         break;
+      }
       case "results":
-        // Own rankings first so the phone can mark its ✓/✕ per item.
-        sendOwnRankings();
-        client.send(
-          "tr_round_result",
-          this._resultPayload(rd, Math.max(0, Date.now() - rd.resultsStartedAt)),
-        );
+        client.send("tr_round_result", this._resultPayload(rd, Math.max(0, Date.now() - rd.resultsStartedAt)));
         break;
       case "skipped":
         client.send("round_skipped", { reason: rd.skipReason });
@@ -503,10 +607,11 @@ export default class TierRankingGame extends BaseGame {
     // If the chooser drops mid-category-pick, resolve immediately with a seeded
     // fallback instead of making everyone wait out the full timeout.
     if (this.round?.chooserId === sessionId && this.categoryResolve) {
-      const suggestionRng = seededRng(stringSeed(`${this.seedPrefix}:${this.round.seedKey}:suggestion`));
-      this.categoryResolve(pickRandomSuggestion(suggestionRng));
+      this.round.categoryAuto = true;
+      this.categoryResolve(this._autoCategory(this.round));
     }
     const entryCountBefore = this.expectedEntryPlayerIds.length;
+    const rankingCountBefore = this.expectedRankingPlayerIds.length;
 
     // Trim expected-responder lists so `.every()` completion checks no longer
     // wait on a player who will never respond.
@@ -521,10 +626,14 @@ export default class TierRankingGame extends BaseGame {
     // Their partial votes shouldn't count once they're gone.
     if (this.round) {
       this.round.playerVotes.delete(sessionId);
+      this.round.drafts.delete(sessionId);
       this.round.rankingsSubmitted.delete(sessionId);
       this.round.entryPlayersSubmitted.delete(sessionId);
       if (this.phase === "entry" && this.expectedEntryPlayerIds.length !== entryCountBefore) {
         this.broadcast("tr_entry_progress", this._entryProgressPayload(this.round));
+      }
+      if (this.phase === "ranking" && this.expectedRankingPlayerIds.length !== rankingCountBefore) {
+        this.broadcast("tr_ranking_progress", this._rankingProgressPayload(this.round));
       }
       this._checkEntryPhaseComplete(this.expectedEntryPlayerIds);
       this._checkRankingPhaseComplete(this.expectedRankingPlayerIds);
@@ -564,14 +673,20 @@ export default class TierRankingGame extends BaseGame {
     return finish;
   }
 
-  private _waitForCategory(seedKey: string): Promise<string> {
+  /** P7: the auto-pick comes from the suggestions the chooser was shown. */
+  private _autoCategory(rd: RoundData): string {
+    const rng = seededRng(stringSeed(`${this.seedPrefix}:${rd.seedKey}:suggestion`));
+    return pickRandomSuggestion(rng, rd.suggestions);
+  }
+
+  private _waitForCategory(rd: RoundData): Promise<string> {
     return new Promise<string>((resolve) => {
       const finish = this._armPhaseTimeout<string>(
         resolve,
         CATEGORY_PICK_DURATION_SECS * 1000,
         (done) => {
-          const suggestionRng = seededRng(stringSeed(`${this.seedPrefix}:${seedKey}:suggestion`));
-          done(pickRandomSuggestion(suggestionRng));
+          rd.categoryAuto = true;
+          done(this._autoCategory(rd));
         },
         (done) => {
           if (this.categoryResolve === done) this.categoryResolve = null;
@@ -609,13 +724,14 @@ export default class TierRankingGame extends BaseGame {
     }
   }
 
-  private _waitForRankings(playerIds: string[]): Promise<void> {
-    return new Promise<void>((resolve) => {
+  /** Resolves `true` when everyone submitted early, `false` when the clock ran out. */
+  private _waitForRankings(playerIds: string[], durationMs: number): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
       this.expectedRankingPlayerIds = [...playerIds];
-      const finish = this._armPhaseTimeout<void>(
+      const finish = this._armPhaseTimeout<boolean>(
         resolve,
-        TIER_RANK_DURATION_SECS * 1000,
-        (done) => done(),
+        durationMs,
+        (done) => done(false),
         (done) => {
           if (this.rankingResolve === done) this.rankingResolve = null;
         },
@@ -632,7 +748,7 @@ export default class TierRankingGame extends BaseGame {
     if (!rd || !this.rankingResolve) return;
 
     if (haveAllExpectedPlayersResponded(playerIds, rd.rankingsSubmitted)) {
-      this.rankingResolve();
+      this.rankingResolve(true);
     }
   }
 
@@ -647,10 +763,18 @@ export default class TierRankingGame extends BaseGame {
     const normalized = category.trim();
     if (normalized.length === 0) return;
     // S26: hard server-side cap. A raw-WS client can bypass the UI maxlength.
+    // P10: the chooser screen shows this reason (it used to go out as a
+    // `tr_entry_ack` the chooser screen never displayed).
     if (normalized.length > MAX_CATEGORY_LENGTH) {
-      this.send(client.sessionId, "tr_entry_ack", {
-        accepted: false,
+      this.send(client.sessionId, "tr_category_rejected", {
         reason: `Category is too long (max ${MAX_CATEGORY_LENGTH} characters).`,
+      });
+      return;
+    }
+    // P7: no replaying a category this game has already ranked.
+    if (this.usedCategories.has(normalizeCategory(normalized))) {
+      this.send(client.sessionId, "tr_category_rejected", {
+        reason: "You've already ranked that one this game. Pick something new!",
       });
       return;
     }
@@ -724,12 +848,43 @@ export default class TierRankingGame extends BaseGame {
     this._checkEntryPhaseComplete(this.expectedEntryPlayerIds);
   }
 
-  private _handleSubmitRankings(client: Client, rankings: unknown, roundToken: unknown): void {
+  /** Validated `{ item, tier }` picks for this round's entries (untrusted input). */
+  private _parseRankings(rd: RoundData, rankings: unknown[]): Map<string, Tier> {
+    const votes = new Map<string, Tier>();
+    for (const ranking of rankings.slice(0, MAX_RANKINGS_PER_SUBMISSION)) {
+      if (!ranking || typeof ranking !== "object") continue;
+      const { item, tier } = ranking as { item?: unknown; tier?: unknown };
+      if (typeof item !== "string" || !isTier(tier)) continue;
+      if (rd.entries.includes(item)) votes.set(item, tier);
+    }
+    return votes;
+  }
+
+  /** Common gate for draft and final ranking inputs from a phone. */
+  private _rankingInputRound(client: Client, rankings: unknown, roundToken: unknown): RoundData | null {
     const rd = this.round;
-    if (!rd || !this.rankingResolve) return;
-    if (!Array.isArray(rankings)) return;
+    if (!rd || !this.rankingResolve) return null;
+    if (!Array.isArray(rankings)) return null;
     // M4/S28: reject a submission for a stale/different round.
-    if (roundToken !== rd.roundToken) return;
+    if (roundToken !== rd.roundToken) return null;
+    if (!this.room.state.players.has(client.sessionId)) return null;
+    return rd;
+  }
+
+  /**
+   * P2: the phone sends its picks as the player works (debounced). Nothing is
+   * acked or broadcast; the latest draft counts if the clock runs out before
+   * the player presses Submit.
+   */
+  private _handleRankingDraft(client: Client, rankings: unknown, roundToken: unknown): void {
+    const rd = this._rankingInputRound(client, rankings, roundToken);
+    if (!rd || rd.rankingsSubmitted.has(client.sessionId)) return;
+    rd.drafts.set(client.sessionId, this._parseRankings(rd, rankings as unknown[]));
+  }
+
+  private _handleSubmitRankings(client: Client, rankings: unknown, roundToken: unknown): void {
+    const rd = this._rankingInputRound(client, rankings, roundToken);
+    if (!rd) return;
 
     // Already submitted — re-ack (with the stored votes) so a phone that lost
     // its ack still lands on the "submitted" screen.
@@ -738,20 +893,12 @@ export default class TierRankingGame extends BaseGame {
       return;
     }
 
-    const votes = new Map<string, Tier>();
-    for (const ranking of rankings.slice(0, MAX_RANKINGS_PER_SUBMISSION)) {
-      if (!ranking || typeof ranking !== "object") continue;
-      const { item, tier } = ranking as { item?: unknown; tier?: unknown };
-      if (typeof item !== "string" || typeof tier !== "string") continue;
-      if ((TIERS as readonly string[]).includes(tier) && rd.entries.includes(item)) {
-        votes.set(item, tier as Tier);
-      }
-    }
-
-    rd.playerVotes.set(client.sessionId, votes);
+    rd.playerVotes.set(client.sessionId, this._parseRankings(rd, rankings as unknown[]));
+    rd.drafts.delete(client.sessionId);
     rd.rankingsSubmitted.add(client.sessionId);
 
     this.send(client.sessionId, "tr_rankings_ack", { rankings: this._rankingsFor(rd, client.sessionId) });
+    this.broadcast("tr_ranking_progress", this._rankingProgressPayload(rd));
 
     // Check if all connected players have submitted
     this._checkRankingPhaseComplete(this.expectedRankingPlayerIds);

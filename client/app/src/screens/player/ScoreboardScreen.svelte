@@ -12,7 +12,7 @@
 </script>
 
 <div class="relative z-10 flex flex-1 flex-col items-center gap-6 overflow-y-auto p-6 pb-[calc(env(safe-area-inset-bottom)+1.5rem)]" data-testid="phone-scoreboard">
-  <div class="panel w-full max-w-xs p-6 text-center animate-rise-in">
+  <div class="panel w-full max-w-xs p-6 text-center animate-pop-in">
     <p class="eyebrow">{allTied ? "Everyone's tied" : "You're ranked"}</p>
     <p class="rank wordmark">{allTied ? "TIE" : `#${rank}`}</p>
     <p class="text-lg font-bold text-app-secondary">{myScore} pts</p>
@@ -26,7 +26,7 @@
     font-size: 4.5rem;
     line-height: 1;
     margin: 0.25rem 0;
-    background-image: var(--brand-gradient);
+    background-image: var(--pop-gradient);
     -webkit-background-clip: text;
     background-clip: text;
     color: transparent;

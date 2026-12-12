@@ -85,3 +85,28 @@ Review the colors for the instructions part across all games, light mode has lig
 ## s-tier
 
 - the light mode just has a dark background block behind it. I want that gone and I want the system to actually just display proper light mode text colors
+# Production launch
+
+Before the App Store launch on a cloud Kubernetes cluster (DigitalOcean DOKS, two nodes, is the plan). The steps only you can do are written out in `docs/launch-runbook.md`; the open boxes below are those.
+
+## Done in code
+
+- [x] **Replace the retired ingress controller.** The operator now has `spec.networking.mode`: `tunnel` (Cloudflare Tunnel: the operator runs cloudflared and writes its routing, including the per-pod `/ws/p/<n>` paths; no load balancer, ingress controller or cert-manager), `gateway` (Gateway API HTTPRoutes on a Gateway you run, WebSocket timeouts off), and the old nginx `ingress` kept as deprecated. Cookie affinity is no longer needed: clients reach a room's pod through its own address (ADR-009).
+- [x] **Tell old apps to update.** The app sends its version on every create, join and reconnect; the server refuses builds below `spec.server.clientUpdate.minVersion` (code 4013), and the app shows "Please update Gamma" with a store button (`appStoreUrl` / `playStoreUrl`). Builds that send no version are let in. Raise the minimum only once the new build is live in both stores (`docs/developers/releasing.md`).
+- [x] **Keep the two game servers on different nodes.** Topology spread on the node (`maxSkew: 1`, `DoNotSchedule`) for server pods and cloudflared; more pods than nodes still schedules.
+- [x] **Pass the player's real address through.** `CLIENT_IP_HEADER` / `TRUSTED_PROXY_CIDRS`, set by the operator per mode (CF-Connecting-IP in tunnel mode).
+- [x] **Limit room creation per address.** `spec.server.roomCreateLimit` (production example: 10 rooms per 10 minutes, counted across pods in Redis; code 4014 "You've started a lot of rooms"). Joining is never limited.
+- [x] **Cap rooms per game server.** `spec.server.maxRoomsPerPod` (production example: 40). Full pods are skipped; when all are full, new rooms get "Servers are busy" (code 4015). Joins, reconnects and room hand-offs are never refused.
+- [x] **Drop SeaweedFS.** The production example points the object store at Cloudflare R2 (or leave it out: Audio Overlay then sends audio inline and speech is made just in time), so no stateful object-store pod or volume runs in the cluster.
+- [x] **Uptime check you can run by hand.** `node scripts/uptime-check.mjs https://<host>` loads the web app and creates a room as a player would. The alerts themselves come from an external monitor (below).
+- [x] **Privacy policy page.** `client/app/public/privacy.html`, published at `/privacy.html` for the store listings.
+
+## Your steps (see `docs/launch-runbook.md`)
+
+- [ ] **Cluster, Cloudflare and the tunnel.** Create the DOKS cluster, put the domain on Cloudflare (free plan), `cloudflared tunnel create` + `route dns`, the tunnel Secret, Always Use HTTPS, and the one free rate-limiting rule on `/ws/matchmake/` (`docs/deployment-architecture.md`, "Going live on DigitalOcean with Cloudflare").
+- [ ] **Choose the speech provider and set its key.** Azure F0 (free) or Google; the key in the `gamma-tts` Secret; `requestsPerMinute: 18` on F0, a budget alert on Google. Listen to the eight voices with `npm run tts:audition --workspace=server` and swap any in `server/src/tts/voices.ts`.
+- [ ] **(Optional) R2 buckets.** Create `gamma-tts-clips` and `gamma-audio-overlay-clips`, an object read/write token, and a 1-day lifecycle rule on each.
+- [ ] **Uptime alerts.** A DigitalOcean Uptime check (one is free) on `https://<host>/ws/health` with an email alert.
+- [ ] **Privacy policy contact.** Replace "[add a contact email]" in `privacy.html`, check the "Children" paragraph, then use `https://<host>/privacy.html` in App Store Connect and Google Play.
+- [ ] **Measure the room cap on the real nodes.** Load-test one server pod and set `maxRoomsPerPod` to about 70% of the rooms it carries at one core (40 is the starting guess).
+- [ ] **Store links.** Once the app is listed, set `clientUpdate.appStoreUrl` and `playStoreUrl`.

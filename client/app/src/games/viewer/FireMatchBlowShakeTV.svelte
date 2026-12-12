@@ -1,363 +1,555 @@
 <script lang="ts">
+  /**
+   * Camp Fire — TV. Display only (never room.send): every racer's fire in a
+   * grid that fits up to 16 on a 720p screen, live per-input effects (sparks,
+   * gusts, shakes, steam), a stage-done flash and a finish-place medal on each
+   * tile, then the race result in finish order with times.
+   */
   import { onDestroy, onMount } from "svelte";
   import type { Room } from "colyseus.js";
   import type { RoomState } from "../../../../shared/types";
   import CampfireCanvas from "../shared/CampfireCanvas.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
-  import { fitCampfires, CAMPFIRE_GAP_X, CAMPFIRE_GAP_Y } from "./campfireLayout";
+  import Confetti from "../../components/Confetti.svelte";
+  import Icon from "../../components/Icon.svelte";
+  import IconTile from "../../components/IconTile.svelte";
+  import type { IconName } from "../../lib/icons";
+  import {
+    campfireFireHeight,
+    campfireLabelHeight,
+    fitCampfires,
+    CAMPFIRE_GAP_X,
+    CAMPFIRE_GAP_Y,
+  } from "./campfireLayout";
+  import {
+    FIRE_STAGES,
+    STAGE_META,
+    clamp01,
+    formatSecs,
+    initialRemainingMs,
+    ordinal,
+    reanchorEnd,
+    stageVisual,
+    type FireEndReason,
+    type FirePlayerSnapshot,
+    type FireResultEntry,
+    type FireRoundEndMsg,
+    type FireRoundStartMsg,
+    type FireUpdateMsg,
+  } from "../shared/campfire";
 
   export let room: Room;
   export let state: RoomState;
 
-  interface Unsubscribe { (): void; }
-  let unsubs: Unsubscribe[] = [];
-
-  type FireStage = "strike" | "blow" | "shake" | "extinguish";
   type GamePhase = "waiting" | "active" | "round_end";
 
+  /** One-shot effect keys per tile (see CampfireCanvas). */
+  interface TileFx {
+    sparkKey: number;
+    gustKey: number;
+    shakeKey: number;
+    dropKey: number;
+    puffKey: number;
+    flashKey: number;
+    flashWord: string;
+  }
+
+  let unsubs: Array<() => void> = [];
   let phase: GamePhase = "waiting";
-  let totalStages = 4;
+  let players: FirePlayerSnapshot[] = [];
+  let fx: Record<string, TileFx> = {};
+  let results: FireResultEntry[] = [];
+  let endReason: FireEndReason = "time_up";
 
-  // Timer
-  let timeLeft = 0;
-  let timer: ReturnType<typeof setInterval> | null = null;
   let endAt = 0;
+  let timeLeftMs = 0;
+  let lastCall = false;
+  let timer: ReturnType<typeof setInterval> | null = null;
 
-  // Per-player states from server updates.
-  interface PlayerDisplay {
-    playerId: string;
-    playerName: string;
-    stageIndex: number;
-    stage: FireStage | null;
-    current: number;
-    target: number;
-    totalContribution: number;
-    finished: boolean;
-  }
-  let players: PlayerDisplay[] = [];
-  const playersById = new Map<string, PlayerDisplay>();
-
-  // Round-end results.
-  interface RoundResult {
-    playerId: string;
-    playerName: string;
-    finished: boolean;
-    stagesCompleted: number;
-    totalContribution: number;
-  }
-  let roundResults: RoundResult[] = [];
-  let allFinished = false;
-
-  // Per-player campfire intensity calculation
-  const STAGE_INTENSITY: Record<FireStage, [number, number]> = {
-    strike:     [0.0,  0.25],
-    blow:       [0.25, 0.60],
-    shake:      [0.60, 1.0],
-    extinguish: [1.0,  0.0],
-  };
-
-  /** Compute fire intensity for a single player. */
-  function playerIntensity(p: PlayerDisplay): number {
-    if (p.finished) return 0;
-    if (!p.stage) return 0;
-    const [from, to] = STAGE_INTENSITY[p.stage] ?? [0, 0];
-    const pct = p.target > 0 ? Math.min(1, p.current / p.target) : 0;
-    return from + (to - from) * pct;
-  }
-
-  // A TV can't scroll, so the fires are sized to the space the grid actually
-  // has (up to 16 players). Fixed sizes per player count overflowed: with 4
-  // players the second row ran off the bottom of a 720p screen.
+  let innerHeight = 720;
   let gridW = 0;
   let gridH = 0;
-  $: layout = fitCampfires(players.length, gridW, gridH);
-  $: campfireSize = layout.size;
+  $: labelH = campfireLabelHeight(innerHeight);
+  $: layout = fitCampfires(players.length, gridW, gridH, labelH);
+  $: size = layout.size;
+  $: fireH = campfireFireHeight(size);
+  $: iconPx = Math.max(16, Math.round(innerHeight * 0.03));
+  $: badgePx = Math.max(26, Math.round(size * 0.3));
+  $: secs = Math.ceil(timeLeftMs / 1000);
+  $: finishedCount = players.filter((p) => p.finished).length;
 
-  const STAGE_LABELS: Record<FireStage, string> = {
-    strike: "Strike",
-    blow: "Blow",
-    shake: "Shake",
-    extinguish: "Extinguish",
-  };
+  $: winner = results.find((r) => r.finished && (r.rank ?? 0) === 1) ?? null;
+  $: winnerPlayer = winner ? state.players.get(winner.playerId) : undefined;
+  $: resultsHeading =
+    endReason === "all_finished" ? "Every fire is out!" : endReason === "last_call" ? "Last call's over!" : "Time's up!";
 
-  const STAGE_EMOJIS: Record<FireStage, string> = {
-    strike: "🔥",
-    blow: "💨",
-    shake: "📳",
-    extinguish: "🧯",
-  };
-
-  function startTimer(totalDurationMs: number, serverTimestamp: number) {
-    endAt = serverTimestamp + totalDurationMs;
-    if (timer) clearInterval(timer);
-    timer = setInterval(() => {
-      timeLeft = Math.max(0, (endAt - Date.now()) / 1000);
-    }, 100);
+  function medalIcon(place: number): IconName {
+    return place === 1 ? "medal-1" : place === 2 ? "medal-2" : "medal-3";
   }
 
-  function clearTimerInterval() {
-    if (timer) { clearInterval(timer); timer = null; }
+  function newFx(): TileFx {
+    return { sparkKey: 0, gustKey: 0, shakeKey: 0, dropKey: 0, puffKey: 0, flashKey: 0, flashWord: "" };
   }
 
-  function resetPlayers(nextPlayers: {
-    playerId: string;
-    playerName: string;
-    stageIndex: number;
-    stage: string | null;
-    current: number;
-    target: number;
-    totalContribution?: number;
-    finished: boolean;
-  }[]) {
-    playersById.clear();
-    players = nextPlayers.map((p) => {
-      const player: PlayerDisplay = {
-        playerId: p.playerId,
-        playerName: p.playerName,
-        stageIndex: p.stageIndex,
-        stage: p.stage as FireStage | null,
-        current: p.current,
-        target: p.target,
-        totalContribution: p.totalContribution ?? 0,
-        finished: p.finished,
-      };
-      playersById.set(player.playerId, player);
-      return player;
-    });
+  function progressOf(p: FirePlayerSnapshot): number {
+    return p.target > 0 ? clamp01(p.current / p.target) : 0;
   }
 
-  function applyPlayerUpdate(nextPlayers: {
-    playerId: string;
-    playerName: string;
-    stageIndex: number;
-    stage: string | null;
-    current: number;
-    target: number;
-    totalContribution: number;
-    finished: boolean;
-  }[]) {
-    const seenIds = new Set<string>();
-    const canReusePlayerOrder =
-      players.length === nextPlayers.length &&
-      players.every((player, index) => player.playerId === nextPlayers[index]?.playerId);
+  /** Fill (0–1) of stage segment `i` on a tile's four-part bar. */
+  function segFill(p: FirePlayerSnapshot, i: number): number {
+    if (p.finished || i < p.stageIndex) return 1;
+    return i === p.stageIndex ? progressOf(p) : 0;
+  }
 
-    if (canReusePlayerOrder) {
-      for (let i = 0; i < nextPlayers.length; i++) {
-        const next = nextPlayers[i];
-        seenIds.add(next.playerId);
-        const player = players[i];
-        playersById.set(next.playerId, player);
-        player.playerName = next.playerName;
-        player.stageIndex = next.stageIndex;
-        player.stage = next.stage as FireStage | null;
-        player.current = next.current;
-        player.target = next.target;
-        player.totalContribution = next.totalContribution;
-        player.finished = next.finished;
+  /** Effects for what changed since the last update on each tile. */
+  function diffEffects(prev: FirePlayerSnapshot[], next: FirePlayerSnapshot[]): void {
+    const before = new Map(prev.map((p) => [p.playerId, p]));
+    for (const p of next) {
+      let f = fx[p.playerId];
+      if (!f) {
+        f = newFx();
+        fx[p.playerId] = f;
       }
-
-      for (const id of [...playersById.keys()]) {
-        if (!seenIds.has(id)) {
-          playersById.delete(id);
-        }
-      }
-
-      players = players;
-      return;
-    }
-
-    const nextList: PlayerDisplay[] = new Array(nextPlayers.length);
-
-    for (let i = 0; i < nextPlayers.length; i++) {
-      const next = nextPlayers[i];
-      seenIds.add(next.playerId);
-      let player = playersById.get(next.playerId);
-
-      if (!player) {
-        player = {
-          playerId: next.playerId,
-          playerName: next.playerName,
-          stageIndex: next.stageIndex,
-          stage: next.stage as FireStage | null,
-          current: next.current,
-          target: next.target,
-          totalContribution: next.totalContribution,
-          finished: next.finished,
-        };
-        playersById.set(next.playerId, player);
-      } else {
-        player.playerName = next.playerName;
-        player.stageIndex = next.stageIndex;
-        player.stage = next.stage as FireStage | null;
-        player.current = next.current;
-        player.target = next.target;
-        player.totalContribution = next.totalContribution;
-        player.finished = next.finished;
-      }
-
-      nextList[i] = player;
-    }
-
-    for (const id of [...playersById.keys()]) {
-      if (!seenIds.has(id)) {
-        playersById.delete(id);
+      const was = before.get(p.playerId);
+      if (!was) continue;
+      if (p.finished && !was.finished) {
+        f.puffKey++;
+        f.flashKey++;
+        f.flashWord = STAGE_META.extinguish.done;
+      } else if (p.stageIndex > was.stageIndex) {
+        const doneStage = FIRE_STAGES[Math.min(was.stageIndex, FIRE_STAGES.length - 1)];
+        f.flashKey++;
+        f.flashWord = STAGE_META[doneStage].done;
+      } else if (p.current > was.current && !p.finished) {
+        // Someone's working their fire right now: show it on their tile.
+        if (p.stage === "strike") f.sparkKey++;
+        else if (p.stage === "blow") f.gustKey++;
+        else if (p.stage === "shake") f.shakeKey++;
+        else f.dropKey++;
       }
     }
-
-    players = nextList;
+    fx = fx;
   }
 
-  const stageNames: FireStage[] = ["strike", "blow", "shake", "extinguish"];
+  function tick(): void {
+    timeLeftMs = endAt > 0 ? Math.max(0, endAt - Date.now()) : 0;
+  }
 
   onMount(() => {
     // GX-02: display-only — a TV that remounted mid-round is re-synced by the
     // server pushing `fire_round_start` (never call room.send from a TV).
-
-    unsubs.push(room.onMessage("fire_round_start", (d: {
-      totalStages: number;
-      totalDurationMs: number;
-      serverTimestamp: number;
-      players: { playerId: string; playerName: string; stageIndex: number; stage: string; current: number; target: number; finished: boolean }[];
-    }) => {
+    unsubs.push(room.onMessage("fire_round_start", (d: FireRoundStartMsg) => {
+      const now = Date.now();
+      endAt = now + initialRemainingMs(d, now);
+      lastCall = !!d.lastCall;
       phase = "active";
-      totalStages = d.totalStages;
-      roundResults = [];
-      allFinished = false;
-
-      resetPlayers(d.players);
-
-      startTimer(d.totalDurationMs, d.serverTimestamp);
+      results = [];
+      players = d.players.map((p) => ({ ...p }));
+      const next: Record<string, TileFx> = {};
+      for (const p of players) next[p.playerId] = newFx();
+      fx = next;
+      tick();
     }));
 
-    unsubs.push(room.onMessage("fire_update", (d: {
-      timeLeftMs: number;
-      players: { playerId: string; playerName: string; stageIndex: number; stage: string | null; current: number; target: number; totalContribution: number; finished: boolean }[];
-    }) => {
-      timeLeft = Math.max(0, d.timeLeftMs / 1000);
-      applyPlayerUpdate(d.players);
+    unsubs.push(room.onMessage("fire_update", (d: FireUpdateMsg) => {
+      endAt = reanchorEnd(endAt, Date.now(), d.timeLeftMs);
+      lastCall = !!d.lastCall;
+      if (phase !== "active") return;
+      const next = d.players.map((p) => ({ ...p }));
+      diffEffects(players, next);
+      players = next;
     }));
 
-    unsubs.push(room.onMessage("fire_round_end", (d: {
-      allFinished: boolean;
-      playerResults: { playerId: string; playerName: string; finished: boolean; stagesCompleted: number; totalContribution: number }[];
-    }) => {
+    unsubs.push(room.onMessage("fire_round_end", (d: FireRoundEndMsg) => {
       phase = "round_end";
-      allFinished = d.allFinished;
-      roundResults = d.playerResults.sort((a, b) => {
-        if (a.finished !== b.finished) return a.finished ? -1 : 1;
-        return b.stagesCompleted - a.stagesCompleted || b.totalContribution - a.totalContribution;
-      });
-      clearTimerInterval();
+      endAt = 0;
+      endReason = d.reason ?? (d.allFinished ? "all_finished" : "time_up");
+      // The server sends the race order (finish time, then stages); sort by
+      // its rank defensively.
+      results = d.playerResults
+        .map((r, i) => ({ r, i }))
+        .sort((a, b) => (a.r.rank ?? a.i + 1) - (b.r.rank ?? b.i + 1) || a.i - b.i)
+        .map(({ r }) => r);
+      tick();
     }));
+
+    timer = setInterval(tick, 250);
   });
 
   onDestroy(() => {
-    clearTimerInterval();
+    if (timer) clearInterval(timer);
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
 </script>
 
-<div class="flex-1 min-h-0 flex flex-col items-center justify-center px-6 py-4 gap-3" style="--game-accent: #fb923c; --game-accent-strong: #f97316;">
-  <h1 class="text-3xl font-black text-orange-400">Camp Fire</h1>
+<svelte:window bind:innerHeight />
+
+<div
+  class="cf-tv theme-dark"
+  style="--game-accent: #ffc94a; --game-accent-strong: #f59e0b;"
+  data-testid="fire-tv"
+  data-phase={phase}
+>
+  <header class="cf-tv-head">
+    <div class="cf-tv-brand">
+      <Icon name="mark-fire-match-blow-shake" size="1em" />
+      <h1 class="cf-tv-title">Camp Fire</h1>
+    </div>
+    {#if phase === "active"}
+      <div class="cf-tv-status">
+        <span class="cf-tv-count" data-testid="fire-tv-finished-count"><Icon name="flag" size="1em" /> {finishedCount}/{players.length} done</span>
+        {#if lastCall}<span class="cf-tv-lastcall" data-testid="fire-tv-last-call">Last call!</span>{/if}
+        <span class="cf-tv-timer" class:low={secs <= 10} class:last={lastCall} data-testid="fire-tv-timer">
+          <Icon name="timer" size="0.85em" /><span class="cf-tv-timer-num">{secs}</span>
+        </span>
+      </div>
+    {/if}
+  </header>
 
   {#if phase === "active"}
-    <!-- Timer -->
-    <p class="text-6xl leading-none font-mono font-black {timeLeft < 10 ? 'text-red-400 animate-pulse' : 'text-app-primary'}">
-      {Math.ceil(timeLeft)}
-    </p>
-
-    <!-- Individual campfires for each player -->
-    <div class="flex-1 min-h-0 w-full" bind:clientWidth={gridW} bind:clientHeight={gridH}>
+    <div class="cf-tv-grid-area" bind:clientWidth={gridW} bind:clientHeight={gridH}>
       <div
-        class="grid h-full content-center justify-center"
-        style="grid-template-columns: repeat({layout.cols}, {campfireSize}px); column-gap: {CAMPFIRE_GAP_X}px; row-gap: {CAMPFIRE_GAP_Y}px;"
+        class="cf-tv-grid"
+        style="grid-template-columns: repeat({layout.cols}, {size}px); column-gap: {CAMPFIRE_GAP_X}px; row-gap: {CAMPFIRE_GAP_Y}px;"
       >
         {#each players as p (p.playerId)}
-        <div class="flex min-w-0 flex-col items-center gap-1.5 {p.finished ? 'opacity-60' : ''}">
-          <!-- Player campfire -->
-          <CampfireCanvas bleed intensity={playerIntensity(p)} width={campfireSize} height={Math.round(campfireSize * 1.15)} />
-
-          <!-- Player name + status -->
-          <div class="text-center">
-            <p class="font-bold text-app-primary text-sm truncate" style="max-width: {campfireSize + CAMPFIRE_GAP_X}px">{p.playerName}</p>
-            {#if p.finished}
-              <p class="text-green-400 text-xs font-bold uppercase">Done!</p>
-            {:else if p.stage}
-              <p class="text-orange-300 text-xs">
-                {STAGE_EMOJIS[p.stage]} {STAGE_LABELS[p.stage]}
-              </p>
-            {/if}
-          </div>
-
-          <!-- Stage dots -->
-          <div class="flex items-center gap-1">
-            {#each Array.from(stageNames.keys()) as i}
-              <div class="w-2.5 h-2.5 rounded-full transition-all
-                {i < p.stageIndex ? 'bg-green-400' :
-                 i === p.stageIndex && !p.finished ? 'bg-orange-400 animate-pulse' :
-                 p.finished ? 'bg-green-400' : 'bg-app-surface-dim'}"></div>
-              {#if i < stageNames.length - 1}
-                <div class="w-2 h-px {i < p.stageIndex ? 'bg-green-400' : 'bg-app-surface-dim'}"></div>
+          {@const f = fx[p.playerId]}
+          {@const v = stageVisual(p.stage, progressOf(p), p.finished)}
+          {@const player = state.players.get(p.playerId)}
+          {@const place = p.place ?? 0}
+          <div
+            class="cf-tile"
+            class:done={p.finished}
+            class:first={p.finished && place === 1}
+            style="--tile:{size}px"
+            data-testid="fire-tv-tile-{p.playerId}"
+            data-stage={p.stage}
+            data-finished={p.finished}
+          >
+            <div class="cf-tile-fire" style="width:{size}px; height:{fireH}px">
+              <CampfireCanvas
+                bleed
+                maxDpr={1}
+                intensity={v.intensity}
+                kindling={v.kindling}
+                steam={v.steam}
+                width={size}
+                height={fireH}
+                sparkKey={f?.sparkKey ?? 0}
+                gustKey={f?.gustKey ?? 0}
+                shakeKey={f?.shakeKey ?? 0}
+                dropKey={f?.dropKey ?? 0}
+                puffKey={f?.puffKey ?? 0}
+              />
+              {#if p.finished && place > 0}
+                <span class="cf-place animate-pop-in" data-testid="fire-tv-place" data-place={place}>
+                  {#if place <= 3}
+                    <IconTile name={medalIcon(place)} size="{badgePx}px" label="{ordinal(place)} place" />
+                  {:else}
+                    <span class="cf-place-chip" style="font-size:{Math.round(badgePx * 0.42)}px">{ordinal(place)}</span>
+                  {/if}
+                </span>
               {/if}
-            {/each}
+              {#if f && f.flashKey > 0}
+                {#key f.flashKey}
+                  <span class="cf-tile-flash" aria-hidden="true">{f.flashWord}</span>
+                {/key}
+              {/if}
+            </div>
+
+            <div class="cf-tile-label" style="height:{labelH}px">
+              <div class="cf-tile-name">
+                {#if player}<PlayerIcon {player} size={iconPx} />{/if}
+                <span class="cf-tile-name-text">{p.playerName}</span>
+              </div>
+              <div class="cf-tile-stage">
+                {#if p.finished}
+                  <Icon name="check" size="1.1em" /><span class="cf-tile-time">{formatSecs(p.timeMs ?? 0)}</span>
+                {:else}
+                  <Icon name={STAGE_META[p.stage].icon} size="1.1em" /><span>{STAGE_META[p.stage].short}</span>
+                  {#if p.tapping}
+                    <span class="cf-mode" data-testid="fire-tv-tapping"><Icon name="tap" size="1em" label="Tapping" />{#if size >= 170}tapping{/if}</span>
+                  {:else if p.sensorOff}
+                    <span class="cf-mode" data-testid="fire-tv-sensor-off">{p.stage === "blow" ? "no mic" : size >= 170 ? "no motion" : "off"}</span>
+                  {/if}
+                {/if}
+              </div>
+              <div class="cf-seg" aria-hidden="true">
+                {#each FIRE_STAGES as st, i (st)}
+                  <span class="cf-seg-cell">
+                    <span class="cf-seg-fill" class:water={st === "extinguish"} style="transform: scaleX({segFill(p, i)})"></span>
+                  </span>
+                {/each}
+              </div>
+            </div>
           </div>
-
-          <!-- Progress bar -->
-          {#if !p.finished && p.target > 0}
-            {@const pct = Math.min(100, (p.current / p.target) * 100)}
-            <div class="w-full max-w-[180px] h-2 bg-app-surface-dim rounded-full overflow-hidden">
-              <div
-                class="h-full transition-all duration-150 rounded-full bg-gradient-to-r from-orange-500 to-yellow-400"
-                style="width:{pct}%"
-              ></div>
-            </div>
-          {:else if p.finished}
-            <div class="w-full max-w-[180px] h-2 bg-green-500/30 rounded-full overflow-hidden">
-              <div class="h-full bg-green-400 rounded-full" style="width:100%"></div>
-            </div>
-          {/if}
-
-          <p class="text-[10px] text-app-faint">Effort: {p.totalContribution}</p>
-        </div>
-      {/each}
+        {/each}
       </div>
     </div>
 
   {:else if phase === "round_end"}
-    <!-- Round results -->
-    <div class="flex items-center gap-10 w-full max-w-5xl">
-      <div class="flex-shrink-0">
-        <CampfireCanvas intensity={allFinished ? 0 : 0.3} width={roundResults.length > 8 ? 200 : 260} height={roundResults.length > 8 ? 230 : 300} />
-      </div>
-
-      <div class="flex-1 space-y-4">
-        <h2 class="text-3xl font-black {allFinished ? 'text-green-400' : 'text-red-400'} text-center">
-          {allFinished ? 'Everyone finished!' : "Time's up!"}
-        </h2>
-
-        <div class="bg-app-surface-alt border border-app rounded-xl p-5">
-          <p class="text-xs uppercase tracking-widest text-app-muted mb-3">Results</p>
-          <div class="grid gap-x-8 {roundResults.length > 8 ? 'grid-cols-2 gap-y-2' : 'gap-y-3'}">
-          {#each roundResults as r, rank (r.playerId)}
-            {@const player = state.players.get(r.playerId)}
-            <div class="flex items-center gap-3">
-              <span class="w-6 text-right font-mono text-app-faint text-sm">{rank + 1}.</span>
-              {#if player}<PlayerIcon player={player} size={22} />{/if}
-              <span class="flex-1 font-semibold {r.finished ? 'text-green-300' : 'text-app-secondary'} truncate">{r.playerName}</span>
-              <span class="text-xs text-app-muted">{r.stagesCompleted}/{totalStages} stages</span>
-              {#if r.finished}
-                <span class="text-green-400 text-xs font-bold">DONE</span>
-              {/if}
+    <div class="cf-tv-results" data-testid="fire-tv-results" data-reason={endReason}>
+      <h2 class="cf-tv-results-head">{resultsHeading}</h2>
+      <div class="cf-tv-results-body">
+        <div class="cf-tv-winner">
+          {#if winner}
+            <div class="cf-tv-winner-card animate-pop-in" data-testid="fire-tv-winner">
+              <IconTile name="medal-1" size="clamp(3rem, 12vh, 7rem)" label="1st place" />
+              {#if winnerPlayer}<PlayerIcon player={winnerPlayer} size={Math.round(innerHeight * 0.1)} />{/if}
+              <p class="cf-tv-winner-name">{winner.playerName}</p>
+              <p class="cf-tv-winner-time">{formatSecs(winner.timeMs ?? 0)}</p>
             </div>
-          {/each}
-          </div>
+          {:else}
+            <CampfireCanvas maxDpr={1} intensity={0.3} kindling={1} width={Math.round(innerHeight * 0.3)} height={Math.round(innerHeight * 0.32)} />
+            <p class="cf-tv-nowinner">Nobody put their fire out in time</p>
+          {/if}
         </div>
+
+        <ol class="cf-tv-list" class:two={results.length > 8} aria-label="Race results">
+          {#each results as r, i (r.playerId)}
+            {@const rp = state.players.get(r.playerId)}
+            {@const rank = r.rank ?? i + 1}
+            <li class="cf-tv-row" class:fin={r.finished} data-testid="fire-tv-result-row">
+              <span class="cf-tv-rank">
+                {#if r.finished && rank <= 3}<Icon name={medalIcon(rank)} size="1.35em" />{:else}{rank}{/if}
+              </span>
+              {#if rp}<PlayerIcon player={rp} size={iconPx} />{/if}
+              <span class="cf-tv-row-name">{r.playerName}</span>
+              <span class="cf-tv-row-val">
+                {#if r.finished}{formatSecs(r.timeMs ?? 0)}{:else}{r.stagesCompleted}/{FIRE_STAGES.length} stages{/if}
+              </span>
+            </li>
+          {/each}
+        </ol>
       </div>
     </div>
+    {#if winner}<Confetti count={50} />{/if}
 
   {:else}
-    <p class="text-2xl text-app-muted">Get ready...</p>
-    <CampfireCanvas intensity={0} width={280} height={320} />
+    <div class="cf-tv-waiting" data-testid="fire-tv-waiting">
+      <p class="cf-tv-ready">Get ready to light your fire…</p>
+      <CampfireCanvas maxDpr={1} intensity={0} width={Math.round(innerHeight * 0.36)} height={Math.round(innerHeight * 0.4)} />
+    </div>
   {/if}
 </div>
+
+<style>
+  .cf-tv {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1.2vh;
+    padding: 1.6vh 2.4vh 2vh;
+    overflow: hidden;
+    color: var(--text-primary);
+    background:
+      radial-gradient(circle at 12% 8%, rgba(255, 243, 196, 0.8) 0 1px, transparent 1.8px),
+      radial-gradient(circle at 31% 15%, rgba(255, 243, 196, 0.55) 0 1px, transparent 1.6px),
+      radial-gradient(circle at 63% 6%, rgba(255, 243, 196, 0.7) 0 1px, transparent 1.8px),
+      radial-gradient(circle at 84% 13%, rgba(255, 243, 196, 0.6) 0 1px, transparent 1.6px),
+      radial-gradient(circle at 93% 4%, rgba(255, 243, 196, 0.5) 0 0.8px, transparent 1.4px),
+      radial-gradient(ellipse 80% 50% at 50% 70%, rgba(255, 140, 50, 0.12), transparent 70%),
+      linear-gradient(180deg, #14163f 0%, #241638 55%, #2c1408 100%);
+  }
+
+  .cf-tv-head { display: flex; align-items: center; justify-content: space-between; gap: 2vh; flex: none; }
+  .cf-tv-brand { display: flex; align-items: center; gap: 1.2vh; font-size: clamp(1.8rem, 6vh, 4rem); }
+  .cf-tv-title { font-family: var(--font-display); font-weight: 400; letter-spacing: 0.04em; line-height: 1; color: #ffd98a; }
+  .cf-tv-status { display: flex; align-items: center; gap: 1.6vh; }
+  .cf-tv-count {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6vh;
+    font-size: clamp(0.95rem, 2.6vh, 1.8rem);
+    font-weight: 700;
+    color: var(--text-secondary);
+  }
+  .cf-tv-lastcall {
+    padding: 0.5vh 1.6vh;
+    border-radius: 9999px;
+    font-family: var(--font-display);
+    font-size: clamp(1.2rem, 3.6vh, 2.4rem);
+    letter-spacing: 0.05em;
+    color: #1c1305;
+    background: var(--pop-orange);
+    animation: cf-tv-pulse 0.9s ease-in-out infinite alternate;
+  }
+  .cf-tv-timer {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.8vh;
+    padding: 0.4vh 2vh;
+    border-radius: 9999px;
+    font-size: clamp(1.8rem, 6.5vh, 4.5rem);
+    font-weight: 900;
+    line-height: 1.1;
+    font-variant-numeric: tabular-nums;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+  }
+  .cf-tv-timer-num { min-width: 2ch; text-align: right; }
+  .cf-tv-timer.low .cf-tv-timer-num { color: #ffb4a8; }
+  .cf-tv-timer.last { border-color: var(--pop-orange); background: rgba(255, 138, 61, 0.2); }
+
+  .cf-tv-grid-area { flex: 1 1 auto; min-height: 0; width: 100%; }
+  .cf-tv-grid { display: grid; height: 100%; align-content: center; justify-content: center; }
+
+  .cf-tile { position: relative; display: flex; flex-direction: column; align-items: center; min-width: 0; }
+  .cf-tile-fire { position: relative; flex: none; border-radius: calc(var(--tile) * 0.12); }
+  .cf-tile.done .cf-tile-fire { box-shadow: 0 0 0 2px var(--pop-lime); }
+  .cf-tile.first .cf-tile-fire { box-shadow: 0 0 0 3px var(--pop-yellow), 0 0 calc(var(--tile) * 0.2) rgba(255, 216, 77, 0.35); }
+
+  .cf-place { position: absolute; top: 4%; right: 4%; line-height: 0; z-index: 2; }
+  .cf-place-chip {
+    display: inline-grid;
+    place-items: center;
+    padding: 0.35em 0.6em;
+    border-radius: 9999px;
+    font-weight: 900;
+    line-height: 1;
+    color: #ffd98a;
+    background: rgba(18, 14, 40, 0.85);
+    border: 2px solid rgba(255, 201, 74, 0.55);
+  }
+
+  .cf-tile-flash {
+    position: absolute;
+    left: 50%;
+    top: 30%;
+    z-index: 3;
+    font-family: var(--font-display);
+    font-size: max(14px, calc(var(--tile) * 0.16));
+    letter-spacing: 0.04em;
+    line-height: 1;
+    white-space: nowrap;
+    color: var(--pop-lime);
+    text-shadow: 0 2px 0 rgba(0, 0, 0, 0.55), 0 0 12px rgba(182, 242, 74, 0.5);
+    pointer-events: none;
+    animation: cf-tv-flash 1.1s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+  }
+
+  .cf-tile-label {
+    display: grid;
+    grid-template-rows: 3.4vh 2.6vh 1.2vh;
+    row-gap: 0.7vh;
+    align-content: start;
+    width: 100%;
+    padding-top: 0.8vh;
+    overflow: hidden;
+  }
+  .cf-tile-name { display: flex; align-items: center; justify-content: center; gap: 0.6vh; min-width: 0; }
+  .cf-tile-name-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 800;
+    font-size: clamp(11px, 2.2vh, 30px);
+    color: var(--text-primary);
+  }
+  .cf-tile-stage {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5vh;
+    min-width: 0;
+    white-space: nowrap;
+    font-size: clamp(10px, 1.85vh, 24px);
+    font-weight: 700;
+    color: #ffd0a8;
+  }
+  .cf-tile-time { color: var(--pop-lime); font-variant-numeric: tabular-nums; }
+  .cf-mode {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3vh;
+    padding: 0 0.6vh;
+    border-radius: 9999px;
+    font-size: 0.85em;
+    color: var(--text-secondary);
+    background: rgba(255, 255, 255, 0.1);
+  }
+  .cf-seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.5vh; width: 100%; max-width: 100%; }
+  .cf-seg-cell { position: relative; overflow: hidden; border-radius: 9999px; background: rgba(255, 255, 255, 0.12); }
+  .cf-seg-fill {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, #ff5a1f, #ffc94a);
+    transform-origin: left;
+    transition: transform 240ms ease-out;
+  }
+  .cf-seg-fill.water { background: linear-gradient(90deg, #1d6fe0, #3cf2dc); }
+  .cf-tile.done .cf-seg-fill { background: var(--pop-lime); }
+
+  .cf-tv-results { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 2vh; }
+  .cf-tv-results-head {
+    text-align: center;
+    font-family: var(--font-display);
+    font-weight: 400;
+    font-size: clamp(2rem, 7vh, 4.5rem);
+    letter-spacing: 0.04em;
+    line-height: 1;
+    color: var(--pop-lime);
+  }
+  .cf-tv-results-body { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; gap: 5vh; }
+  .cf-tv-winner { display: flex; flex-direction: column; align-items: center; gap: 1.2vh; flex: none; }
+  .cf-tv-winner-card { display: flex; flex-direction: column; align-items: center; gap: 1.2vh; }
+  .cf-tv-winner-name { font-size: clamp(1.4rem, 4.6vh, 3.2rem); font-weight: 900; color: var(--text-primary); }
+  .cf-tv-winner-time { font-family: var(--font-display); font-size: clamp(1.6rem, 5.5vh, 3.8rem); letter-spacing: 0.04em; line-height: 1; color: #ffd98a; }
+  .cf-tv-nowinner { font-size: clamp(1rem, 2.8vh, 1.8rem); color: var(--text-muted); }
+
+  .cf-tv-list {
+    display: grid;
+    gap: 0.9vh;
+    margin: 0;
+    padding: 2vh 2.6vh;
+    list-style: none;
+    border-radius: 2.4vh;
+    background: rgba(18, 14, 40, 0.6);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    min-width: min(46vw, 34rem);
+  }
+  .cf-tv-list.two { grid-template-columns: 1fr 1fr; column-gap: 4vh; min-width: min(62vw, 56rem); }
+  .cf-tv-row {
+    display: flex;
+    align-items: center;
+    gap: 1.2vh;
+    min-width: 0;
+    font-size: clamp(0.9rem, 2.6vh, 1.8rem);
+    color: var(--text-secondary);
+  }
+  .cf-tv-row.fin { color: var(--text-primary); }
+  .cf-tv-rank {
+    display: inline-flex;
+    justify-content: center;
+    width: 2.2em;
+    flex: none;
+    font-weight: 900;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-faint);
+  }
+  .cf-tv-row-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 800; }
+  .cf-tv-row-val { flex: none; font-variant-numeric: tabular-nums; font-weight: 700; color: var(--text-muted); }
+  .cf-tv-row.fin .cf-tv-row-val { color: #ffd98a; }
+
+  .cf-tv-waiting { flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2vh; }
+  .cf-tv-ready { font-size: clamp(1.2rem, 4vh, 2.6rem); font-weight: 800; color: var(--text-secondary); }
+
+  @keyframes cf-tv-pulse { from { transform: scale(1); } to { transform: scale(1.06); } }
+  @keyframes cf-tv-flash {
+    0% { opacity: 0; transform: translateX(-50%) scale(0.6); }
+    20% { opacity: 1; transform: translateX(-50%) scale(1.1); }
+    35% { transform: translateX(-50%) scale(1); }
+    80% { opacity: 1; transform: translateX(-50%) translateY(0); }
+    100% { opacity: 0; transform: translateX(-50%) translateY(-30%); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .cf-tv-lastcall { animation: none; }
+    /* The global rule would snap the flash to its faded end state. */
+    .cf-tile-flash { display: none; }
+  }
+</style>

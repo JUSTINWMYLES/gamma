@@ -2,16 +2,20 @@
  * server/tests/news-broadcast-tts-flow.test.ts
  *
  * Tests for the News Broadcast game's TTS async flow (Q3), with the
- * ttsApiClient module mocked: job creation (submit), status polling
+ * speech module (src/tts) mocked: job creation (submit), status polling
  * (poll-until-ready), buffering/presentation timeouts, and the
  * captions-only fallback when no artifact is ready by presentation time.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// ── Part B: game-level TTS flow (ttsApiClient module mocked) ────────────────
+// ── Game-level TTS flow (src/tts mocked) ────────────────────────────────────
 
-vi.mock("../src/games/registry-45-news-broadcast/ttsApiClient", () => ({
+vi.mock("../src/tts", () => ({
+  VOICE_PREVIEW_ROOM_ID: "gamma-voice-previews",
+  ttsAudioPath: vi.fn((id: string) => `/ws/p/1/api/tts/audio/${id}`),
+  waitForTTSJob: vi.fn(),
+  fetchTTSArtifact: vi.fn(),
   isTTSEnabled: vi.fn(() => true),
   fetchAvailableVoices: vi.fn(async () => [
     { id: "anchor_classic_a", label: "Classic Anchor", available: true },
@@ -20,6 +24,7 @@ vi.mock("../src/games/registry-45-news-broadcast/ttsApiClient", () => ({
   getTTSJob: vi.fn(),
   updateTTSJobPriority: vi.fn(async () => null),
   deleteRoomArtifacts: vi.fn(async () => undefined),
+  releaseTTSJob: vi.fn(async () => undefined),
 }));
 
 import NewsBroadcastGame from "../src/games/registry-45-news-broadcast";
@@ -29,7 +34,8 @@ import {
   getTTSJob as mockGetTTSJob,
   deleteRoomArtifacts as mockDeleteRoomArtifacts,
   isTTSEnabled as mockIsTTSEnabled,
-} from "../src/games/registry-45-news-broadcast/ttsApiClient";
+  releaseTTSJob as mockReleaseTTSJob,
+} from "../src/tts";
 
 function createPlayer(id: string, name: string) {
   return {
@@ -131,6 +137,7 @@ describe("NewsBroadcastGame TTS flow", () => {
     vi.mocked(mockCreateTTSJob).mockReset();
     vi.mocked(mockGetTTSJob).mockReset();
     vi.mocked(mockDeleteRoomArtifacts).mockClear();
+    vi.mocked(mockReleaseTTSJob).mockClear();
   });
 
   afterEach(() => {
@@ -143,7 +150,7 @@ describe("NewsBroadcastGame TTS flow", () => {
       const game = new NewsBroadcastGame(room) as any;
       game.session = makeSession(["p1", "p2"]);
       vi.mocked(mockCreateTTSJob).mockResolvedValue({
-        id: "job-1", status: "queued", durationMs: 4100, mimeType: "audio/mpeg",
+        id: "job-1", status: "queued", voicePresetId: "anchor_classic_a", durationMs: 4100, mimeType: "audio/mpeg",
       });
 
       const submission = makeSubmission("p1");
@@ -197,7 +204,7 @@ describe("NewsBroadcastGame TTS flow", () => {
       const game = new NewsBroadcastGame(room) as any;
       const submission = { ...makeSubmission("p1"), ttsJobId: "job-1", ttsStatus: "processing" };
       vi.mocked(mockGetTTSJob).mockResolvedValue({
-        id: "job-1", status: "ready", durationMs: 3800, mimeType: "audio/mpeg",
+        id: "job-1", status: "ready", voicePresetId: "anchor_classic_a", durationMs: 3800, mimeType: "audio/mpeg",
       });
 
       await game._refreshEntryTTSStatus(submission);
@@ -237,7 +244,7 @@ describe("NewsBroadcastGame TTS flow", () => {
       game.session = makeSession(["p1", "p2"]);
       game.session.broadcastSubmissions.set("p1", { ...makeSubmission("p1"), ttsJobId: "j1", ttsStatus: "processing" });
       game.session.broadcastSubmissions.set("p2", { ...makeSubmission("p2"), ttsJobId: "j2", ttsStatus: "processing" });
-      vi.mocked(mockGetTTSJob).mockResolvedValue({ id: "j", status: "ready" });
+      vi.mocked(mockGetTTSJob).mockResolvedValue({ id: "j", status: "ready", voicePresetId: "anchor_classic_a" });
 
       const waitPromise = game._waitForInitialReady(game.session);
       await vi.advanceTimersByTimeAsync(1_000);
@@ -253,7 +260,7 @@ describe("NewsBroadcastGame TTS flow", () => {
       game.session = makeSession(["p1", "p2"]);
       game.session.broadcastSubmissions.set("p1", { ...makeSubmission("p1"), ttsJobId: "j1", ttsStatus: "processing" });
       game.session.broadcastSubmissions.set("p2", { ...makeSubmission("p2"), ttsJobId: "j2", ttsStatus: "processing" });
-      vi.mocked(mockGetTTSJob).mockResolvedValue({ id: "j", status: "failed_final" });
+      vi.mocked(mockGetTTSJob).mockResolvedValue({ id: "j", status: "failed_final", voicePresetId: "anchor_classic_a" });
 
       const start = Date.now();
       const waitPromise = game._waitForInitialReady(game.session);
@@ -271,7 +278,7 @@ describe("NewsBroadcastGame TTS flow", () => {
       game.session = makeSession(["p1", "p2"]);
       game.session.broadcastSubmissions.set("p1", { ...makeSubmission("p1"), ttsJobId: "j1", ttsStatus: "processing" });
       game.session.broadcastSubmissions.set("p2", { ...makeSubmission("p2"), ttsJobId: "j2", ttsStatus: "processing" });
-      vi.mocked(mockGetTTSJob).mockResolvedValue({ id: "j", status: "processing" });
+      vi.mocked(mockGetTTSJob).mockResolvedValue({ id: "j", status: "processing", voicePresetId: "anchor_classic_a" });
 
       // Capture the virtual clock at resolution — the clock always reads the
       // full advance amount after advanceTimersByTimeAsync, so measure here.
@@ -295,7 +302,7 @@ describe("NewsBroadcastGame TTS flow", () => {
       const game = new NewsBroadcastGame(room) as any;
       let jobCounter = 0;
       vi.mocked(mockCreateTTSJob).mockImplementation(async () => ({
-        id: `job-${++jobCounter}`, status: "processing",
+        id: `job-${++jobCounter}`, status: "processing", voicePresetId: "anchor_classic_a",
       }));
       vi.mocked(mockGetTTSJob).mockImplementation(getTTSJobImpl);
 
@@ -318,6 +325,7 @@ describe("NewsBroadcastGame TTS flow", () => {
         expect(p.entry.artifactReady).toBe(false);
         expect(p.entry.captionsOnly).toBe(true);
         expect(p.entry.artifactJobId).toBeNull();
+        expect(p.entry.artifactPath).toBeNull();
       }
       // Round still completes: voting, results, and artifact cleanup.
       expect(broadcastPayloads(room, "voting_start")).toHaveLength(1);
@@ -336,7 +344,12 @@ describe("NewsBroadcastGame TTS flow", () => {
         expect(p.entry.artifactReady).toBe(true);
         expect(p.entry.captionsOnly).toBe(false);
         expect(p.entry.artifactJobId).toMatch(/^job-/);
+        // Per-pod routing: the TV fetches the clip through this pod's path.
+        expect(p.entry.artifactPath).toBe(`/ws/p/1/api/tts/audio/${p.entry.artifactJobId}`);
       }
+      // Each clip is freed once its segment has aired, not held to round end.
+      const aired = presentations.map((p: any) => p.entry.artifactJobId);
+      expect(vi.mocked(mockReleaseTTSJob).mock.calls.map(([id]) => id).sort()).toEqual([...aired].sort());
       expect(mockDeleteRoomArtifacts).toHaveBeenCalledWith("room-tts");
     });
   });
@@ -467,3 +480,50 @@ describe("NewsBroadcastGame teardown during in-flight TTS job creation (G45-1)",
   });
 });
 
+
+// ── The visual stage no longer waits on TTS job creation ────────────────────
+
+describe("NewsBroadcastGame script deadline with a slow TTS API", () => {
+  beforeEach(() => {
+    vi.mocked(mockIsTTSEnabled).mockReturnValue(true);
+    vi.mocked(mockCreateTTSJob).mockReset();
+    vi.mocked(mockGetTTSJob).mockReset();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("starts the visual stage at once; buffering picks the job ids up later", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new NewsBroadcastGame(room) as any;
+    const resolvers: Array<(value: unknown) => void> = [];
+    vi.mocked(mockCreateTTSJob).mockImplementation(
+      () => new Promise((resolve) => { resolvers.push(resolve); }) as any,
+    );
+    vi.mocked(mockGetTTSJob).mockResolvedValue({ id: "j", status: "ready", durationMs: 5_000 } as any);
+
+    void game.runRound(1);
+    room.clients.forEach((c: any, i: number) => game.handleInput(c, { action: "nb_submit_headline", text: `Raccoon number ${i} elected mayor` }));
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(game.session.stage).toBe("script_voice_submission");
+
+    // Nobody submits: at the deadline both drafts are filed and their TTS
+    // jobs are requested, but the API never answers yet.
+    await vi.advanceTimersByTimeAsync(90_500);
+    expect(game.session.stage).toBe("gif_selection");
+    expect(game.session.pendingJobCreations.size).toBe(2);
+    expect(broadcastPayloads(room, "gif_selection_start")).toHaveLength(1);
+
+    // The spoken text starts with the headline.
+    const spoken = vi.mocked(mockCreateTTSJob).mock.calls.map((call: any[]) => call[0].text as string);
+    for (const text of spoken) expect(text).toMatch(/^Raccoon number \d elected mayor\. /);
+
+    resolvers.forEach((resolve, i) => resolve({ id: `job-${i}`, status: "queued" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(game.session.pendingJobCreations.size).toBe(0);
+    expect([...game.session.broadcastSubmissions.values()].every((s: any) => s.ttsJobId)).toBe(true);
+    game.teardown();
+  });
+});

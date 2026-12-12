@@ -16,6 +16,7 @@
    */
   import { createEventDispatcher, onDestroy, onMount, tick } from "svelte";
   import { portal } from "../lib/portal";
+  import { pushBackHandler } from "../lib/native";
 
   export let title: string;
   export let description = "";
@@ -69,6 +70,14 @@
     }
   }
 
+  // Android back closes the top dialog (and never navigates the screen behind
+  // a non-dismissible one).
+  const releaseBack = pushBackHandler(() => {
+    if (!isTop()) return false;
+    close();
+    return true;
+  });
+
   onMount(async () => {
     modalStack.push(token);
     opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -79,6 +88,7 @@
   });
 
   onDestroy(() => {
+    releaseBack();
     const index = modalStack.indexOf(token);
     if (index !== -1) modalStack.splice(index, 1);
     if (opener && document.contains(opener)) opener.focus();
@@ -101,8 +111,9 @@
     tabindex="-1"
     data-testid={testId}
   >
+    <div class="sheet-handle" aria-hidden="true"></div>
     <div class="flex items-start justify-between gap-3">
-      <h2 id={`${id}-title`} class="text-lg font-extrabold tracking-tight text-app-primary">{title}</h2>
+      <h2 id={`${id}-title`} class="text-xl font-extrabold tracking-tight text-app-primary">{title}</h2>
       {#if dismissible}
         <button type="button" class="icon-btn -mr-2 -mt-2 shrink-0" aria-label="Close" on:click={close}>
           <svg viewBox="0 0 20 20" fill="currentColor" class="h-5 w-5" aria-hidden="true">
@@ -149,6 +160,34 @@
     animation: modal-pop 200ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
   }
   .modal-panel:focus { outline: none; }
+  .sheet-handle { display: none; }
   @keyframes modal-fade { from { opacity: 0; } to { opacity: 1; } }
   @keyframes modal-pop { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: none; } }
+
+  /* Phones: a bottom sheet — thumb-reachable actions, slides up like a
+   * native sheet, clears the home indicator. */
+  @media (max-width: 639px) {
+    .modal-backdrop {
+      align-items: flex-end;
+      padding: max(1rem, env(safe-area-inset-top)) 0 0;
+    }
+    .modal-panel {
+      max-width: none;
+      max-height: calc(100dvh - max(1rem, env(safe-area-inset-top)));
+      padding: 0.6rem 1.25rem calc(env(safe-area-inset-bottom) + 1.25rem);
+      border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+      border-bottom: none;
+      animation: sheet-up 280ms cubic-bezier(0.2, 0.9, 0.25, 1);
+    }
+    .sheet-handle {
+      display: block;
+      width: 2.75rem;
+      height: 0.3rem;
+      margin: 0 auto 0.9rem;
+      border-radius: 9999px;
+      background: var(--text-dim);
+      opacity: 0.45;
+    }
+  }
+  @keyframes sheet-up { from { transform: translateY(100%); } to { transform: none; } }
 </style>

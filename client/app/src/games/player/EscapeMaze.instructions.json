@@ -4,115 +4,160 @@
     "default": [
       {
         "heading": "Escape Maze",
-        "body": "Navigate the maze and find your way out!",
+        "body": "Everyone races through the same maze to the exit. The whole maze is on the TV.",
         "bgClass": "bg-gradient-to-br from-slate-900 via-gray-900 to-zinc-900",
         "headingColor": "text-sky-300",
         "bodyColor": "text-sky-100",
         "fontClass": "font-black",
-        "icon": "🗺️"
+        "icon": "mark-escape-maze"
       },
       {
-        "heading": "Use the Controls",
-        "body": "Tap the edge of your phone screen to move — top for up, bottom for down, left and right sides for their directions.",
+        "heading": "Find Yourself",
+        "body": "The top of your phone shows your colour. Look for that colour disc with your initial on the TV. Your phone also shows a close-up map around you.",
+        "bgClass": "bg-gradient-to-br from-rose-900 via-fuchsia-900 to-violet-900",
+        "headingColor": "text-rose-300",
+        "bodyColor": "text-rose-100",
+        "fontClass": "font-bold",
+        "icon": "walk"
+      },
+      {
+        "heading": "Tap, Hold or Tilt",
+        "body": "Tap the top, bottom, left or right side of the pad to step that way, or hold it to keep walking. Prefer tilting? Pick Tilt from the controls button at the top. Your phone buzzes when you hit a wall.",
         "bgClass": "bg-gradient-to-br from-indigo-900 via-blue-900 to-cyan-900",
         "headingColor": "text-indigo-300",
         "bodyColor": "text-indigo-100",
         "fontClass": "font-bold",
-        "icon": "🕹️"
+        "icon": "dpad"
       },
       {
-        "heading": "Race to the Exit",
-        "body": "Find and reach the exit before other players. Faster times earn more points!",
+        "heading": "Race to the Flag",
+        "body": "Reach the flag first for the most points, and finish fast for a time bonus. Still stuck when time runs out? The closer you got, the more you score.",
         "bgClass": "bg-gradient-to-br from-green-900 via-emerald-900 to-lime-900",
         "headingColor": "text-green-300",
         "bodyColor": "text-green-100",
         "fontClass": "font-bold",
-        "icon": "🏁"
+        "icon": "flag"
       },
       {
-        "heading": "New Maze Each Round",
-        "body": "Every round generates a fresh maze. Memorization won't help, so stay sharp!",
+        "heading": "Bigger Every Round",
+        "body": "Each round brings a new, bigger maze, and the start and exit move to different corners.",
         "bgClass": "bg-gradient-to-br from-purple-900 via-violet-900 to-fuchsia-900",
         "headingColor": "text-purple-300",
         "bodyColor": "text-purple-100",
         "fontClass": "font-black",
-        "icon": "🔄"
+        "icon": "refresh"
+      },
+      {
+        "heading": "Final Round: Lights Out",
+        "body": "In a game of two or more rounds, the last one is played in the dark. Your map shows only where you've been, and the TV lights up the maze as everyone explores it. The flag still glows, so head for it.",
+        "bgClass": "bg-gradient-to-br from-slate-900 via-gray-900 to-zinc-900",
+        "headingColor": "text-amber-300",
+        "bodyColor": "text-amber-100",
+        "fontClass": "font-black",
+        "icon": "torch"
       }
     ],
     "individual": [
       {
         "heading": "Escape Maze",
-        "body": "Navigate the maze and find your way out!",
+        "body": "Everyone races through the same maze to the exit. The whole maze is on the TV.",
         "bgClass": "bg-gradient-to-br from-slate-900 via-gray-900 to-zinc-900",
         "headingColor": "text-sky-300",
         "bodyColor": "text-sky-100",
         "fontClass": "font-black",
-        "icon": "🗺️"
+        "icon": "mark-escape-maze"
       },
       {
-        "heading": "Use the Controls",
-        "body": "Tap the edge of your phone screen to move — top for up, bottom for down, left and right sides for their directions.",
+        "heading": "Find Yourself",
+        "body": "The top of your phone shows your colour. Look for that colour disc with your initial on the TV. Your phone also shows a close-up map around you.",
+        "bgClass": "bg-gradient-to-br from-rose-900 via-fuchsia-900 to-violet-900",
+        "headingColor": "text-rose-300",
+        "bodyColor": "text-rose-100",
+        "fontClass": "font-bold",
+        "icon": "walk"
+      },
+      {
+        "heading": "Tap, Hold or Tilt",
+        "body": "Tap the top, bottom, left or right side of the pad to step that way, or hold it to keep walking. Prefer tilting? Pick Tilt from the controls button at the top. Your phone buzzes when you hit a wall.",
         "bgClass": "bg-gradient-to-br from-indigo-900 via-blue-900 to-cyan-900",
         "headingColor": "text-indigo-300",
         "bodyColor": "text-indigo-100",
         "fontClass": "font-bold",
-        "icon": "🕹️"
+        "icon": "dpad"
       },
       {
-        "heading": "Race to the Exit",
-        "body": "Find and reach the exit before other players. Faster times earn more points!",
+        "heading": "Race to the Flag",
+        "body": "Reach the flag first for the most points, and finish fast for a time bonus. Still stuck when time runs out? The closer you got, the more you score.",
         "bgClass": "bg-gradient-to-br from-green-900 via-emerald-900 to-lime-900",
         "headingColor": "text-green-300",
         "bodyColor": "text-green-100",
         "fontClass": "font-bold",
-        "icon": "🏁"
+        "icon": "flag"
       },
       {
-        "heading": "New Maze Each Round",
-        "body": "Every round generates a fresh maze. Memorization won't help, so stay sharp!",
+        "heading": "Bigger Every Round",
+        "body": "Each round brings a new, bigger maze, and the start and exit move to different corners.",
         "bgClass": "bg-gradient-to-br from-purple-900 via-violet-900 to-fuchsia-900",
         "headingColor": "text-purple-300",
         "bodyColor": "text-purple-100",
         "fontClass": "font-black",
-        "icon": "🔄"
+        "icon": "refresh"
+      },
+      {
+        "heading": "Final Round: Lights Out",
+        "body": "In a game of two or more rounds, the last one is played in the dark. Your map shows only where you've been, and the TV lights up the maze as everyone explores it. The flag still glows, so head for it.",
+        "bgClass": "bg-gradient-to-br from-slate-900 via-gray-900 to-zinc-900",
+        "headingColor": "text-amber-300",
+        "bodyColor": "text-amber-100",
+        "fontClass": "font-black",
+        "icon": "torch"
       }
     ],
     "team": [
       {
-        "heading": "Escape Maze Team Mode",
-        "body": "Teams of four share one maze runner, so every move needs coordination.",
+        "heading": "Escape Maze: Team Mode",
+        "body": "Teams of four share one runner, so every move needs teamwork. Watch your runner on the TV.",
         "bgClass": "bg-gradient-to-br from-slate-900 via-gray-900 to-zinc-900",
         "headingColor": "text-sky-300",
         "bodyColor": "text-sky-100",
         "fontClass": "font-black",
-        "icon": "🧭"
+        "icon": "mark-escape-maze"
       },
       {
         "heading": "One Direction Each",
-        "body": "Every teammate gets one job: up, down, left, or right.",
+        "body": "Each teammate gets one direction: up, down, left or right. Your phone shows yours.",
         "bgClass": "bg-gradient-to-br from-violet-900 via-indigo-900 to-blue-900",
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-100",
         "fontClass": "font-bold",
-        "icon": "↕️"
+        "icon": "dpad"
       },
       {
         "heading": "Shake to Move",
-        "body": "When your direction is needed, shake your phone to push the shared runner that way.",
+        "body": "When your team needs your direction, shake your phone hard to push the runner that way. No motion sensor? A tap button appears instead.",
         "bgClass": "bg-gradient-to-br from-emerald-900 via-teal-900 to-cyan-900",
         "headingColor": "text-emerald-300",
         "bodyColor": "text-emerald-100",
         "fontClass": "font-bold",
-        "icon": "📳"
+        "icon": "motion"
+      },
+      {
+        "heading": "Final Round: Map Pieces",
+        "body": "In a game of two or more rounds, the last one is played in the dark: the TV only shows where teams have been. Each of you holds a different quarter of the real map, so piece it together out loud.",
+        "bgClass": "bg-gradient-to-br from-slate-900 via-gray-900 to-zinc-900",
+        "headingColor": "text-amber-300",
+        "bodyColor": "text-amber-100",
+        "fontClass": "font-black",
+        "icon": "compass"
       },
       {
         "heading": "Talk It Out",
-        "body": "Call out walls, corners, and openings. The fastest coordinated team reaches the exit first.",
+        "body": "Call out walls, corners and openings. The first team to the flag scores the most. Teams that don't make it score by how close they got.",
         "bgClass": "bg-gradient-to-br from-amber-900 via-orange-900 to-red-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
         "fontClass": "font-black",
-        "icon": "🏁"
+        "icon": "team"
       }
     ]
   }

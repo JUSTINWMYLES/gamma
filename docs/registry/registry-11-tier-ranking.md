@@ -16,20 +16,23 @@ One player picks a category, everyone submits an entry, then all players tier-ra
 
 ## Long Description
 
-At the start of each round, one random player is selected as the Category Chooser. They are presented with a list of suggested categories but may also type in their own. All other players wait while the chooser decides. If the chooser does not submit a category within 30 seconds, the server automatically selects one of the suggestions at random.
+At the start of each round, one player is selected as the Category Chooser. Choosers are dealt like a seeded shuffle: every player chooses once before anyone chooses twice. The chooser sees 8 shuffled suggestions (never a category this game has already played) and may also type their own; a typed category that was already played is refused with a message. All other players wait while the chooser decides. If the chooser does not submit a category within 30 seconds, the server picks one of the 8 suggestions they were shown.
 
 Once a category is announced, every player — including the chooser — has 30 seconds to submit one unique entry that fits the category. The server rejects duplicate entries and prompts the submitting player to try again. If a player does not submit in time, they are skipped for that round.
 
-After all entries have been collected, the full list is revealed to every player. Each player then has 90 seconds to place every entry into one of five tiers: S, A, B, C, or D. Players may submit their rankings at any time before the timer expires; once everyone has submitted, the ranking phase ends early.
+After all entries have been collected (fewer than 2 entries skips the round), the full list is revealed to every player. Each player then has 90 seconds (the lobby's time limit, 10–300 s) to place every entry into one of five tiers: S, A, B, C, or D. Phones rank one item at a time, with the player's own tier list building up underneath. The phone sends the picks as a draft while the player works, so everything placed before the clock runs out counts even if the player never presses Submit; items left unplaced simply don't count. Players may submit at any time; everyone sees who is done, and once everyone has submitted, the ranking phase ends early.
 
-When the ranking phase ends, the server tallies the votes for each entry. For each entry, the tier that received the most votes becomes its consensus tier (ties broken in favour of the higher tier). The results are revealed on the main display, showing each entry's final tier placement and the vote distribution. Players who predicted an entry's consensus tier earn points — the higher the consensus tier, the more points are awarded (S = 5 pts, A = 4 pts, B = 3 pts, C = 2 pts, D = 1 pt).
+When the ranking phase ends, the server tallies the votes for each entry. An entry's consensus is the tier with the most votes, provided at least 2 players picked it. A tie keeps every tied tier ("S/A tie"); an entry where no tier got 2 votes has no agreement. One function (`consensusTiers`) decides this for the TV board, the phones and the scoring, so what the room is shown is exactly what everyone is scored against. A player whose pick is one of an entry's consensus tiers earns that tier's points (S = 5 pts, A = 4 pts, B = 3 pts, C = 2 pts, D = 1 pt). The 2-vote minimum means nobody can score by agreeing with themselves: in a 2-player room, S vs D is "no agreement" and neither scores.
+
+The results are revealed on the main display one entry at a time on a clock the server sends (no agreement first, then D up to S; D and C quickly, B and A a little slower, S with a drum-roll and confetti), each entry flying into its row of the tier board. Phones follow the same clock when a TV is connected ("the room vs you" for the entry on screen) and show the full list once the TV has revealed everything; without a TV, phones show the full list at once. A round-score podium follows the reveal, noting anyone who ran out of time.
 
 **Example — category: Best Cereal**
 
 - Each player submits one cereal brand; duplicates are blocked.
 - All submitted cereals are shown and each player tier-ranks every one.
 - If 5 of 6 players place Frosted Flakes in B tier, its consensus is B tier.
-- If votes are split (e.g., 2 B, 2 A, 1 S, 1 C), B tier still wins because it has the most votes.
+- If votes are split 3 B, 2 A, 1 S, B tier wins because it has the most votes.
+- If votes are split 2 B, 2 A, 1 S, 1 C, it is an "A/B tie": B voters earn 3 points and A voters earn 4.
 - Players who voted B for Frosted Flakes earn 3 points; players who voted differently earn 0 for that entry.
 
 ## Target Platforms
@@ -39,17 +42,18 @@ When the ranking phase ends, the server tallies the votes for each entry. For ea
 
 ## Core Mechanics
 
-- Random category chooser selection per round
-- Player-driven category selection with curated suggestions and free-text input
+- Category chooser dealt per round without repeats (each player once per cycle)
+- Player-driven category selection with 8 fresh, shuffled suggestions and free-text input
 - Unique entry submission with duplicate detection
-- Per-player tier assignment for all entries (S / A / B / C / D) within a 90-second window
-- Majority-vote consensus aggregation per entry
+- Per-player tier assignment for all entries (S / A / B / C / D) within the ranking window (90 s default)
+- Plurality consensus per entry (2+ votes; ties keep every tied tier)
 - Tier-weighted scoring (higher consensus tier = more points for correct voters)
 
 ## Player Interactions
 
-- Controls: touch only — tap/select a category, type an entry, tap tier buttons to place each entry
-- Feedback: entry accepted / duplicate rejected notification, live submission count during entry phase, early-end indicator when all players have ranked, animated tier reveal on TV
+- Controls: touch only — tap/select a category, type an entry, tap tier buttons to place each entry (one at a time; tap a placed entry to move it)
+- Feedback: entry accepted / duplicate rejected notification, live submission stickers during the entry phase, "x / y ranked" and "players done" during ranking (TV stickers tick as players submit), an "Everyone's in!" beat when the phase ends early, animated tier reveal on TV followed on phones
+- Sound (synthesised with WebAudio, no audio files; `games/shared/tierRankingFx.ts`): a soft thunk on the phone each time an item is dropped into a tier; on the TV a tick as each item's tier stamp lands (pitch climbs D → S, S gets a double tick), a whoosh as each chip flies into its row, and a short fanfare when the podium appears with a scorer. Phone (ranking header) and TV (bottom-right corner) each have a Sound on/off switch, remembered per device; the TV's never sends anything
 
 ## Required Inputs / Sensors
 
@@ -59,19 +63,23 @@ When the ranking phase ends, the server tallies the votes for each entry. For ea
 
 - Local display: category prompt, entry submission field, tier-assignment grid, per-entry results
 - Network messages:
-  - `tr_category_phase` — server notifies all players that category selection has begun: `{chooserId, chooserName, suggestions, durationMs}`
-  - `tr_category_chosen` — server broadcasts the chosen category: `{category}`
-  - `tr_entry_phase` — server opens entry submission: `{category, durationMs}`
-  - `tr_entry_ack` — server acknowledges a submitted entry: `{accepted, reason?, currentEntryCount}`
-  - `tr_ranking_phase` — server distributes the full item list for ranking: `{items, category, durationMs}`
-  - `tr_rankings_ack` — server acknowledges submitted rankings: `{}`
-  - `tr_round_result` — server broadcasts consensus tiers and scores: `{finalTiers: [{item, tier, voteCounts}], scores: {playerId: points}, category}`
-  - `round_skipped` — round skipped due to insufficient players: `{reason}`
+  - `tr_category_phase` — category selection has begun: `{chooserId, chooserName, suggestions (8), durationMs, roundToken}`
+  - `tr_category_rejected` — to the chooser: a too-long or already-played category: `{reason}`
+  - `tr_category_chosen` — the chosen category: `{category, chooserId, auto}`
+  - `tr_entry_phase` — entry submission opens: `{category, durationMs, roundToken, currentEntryCount, expectedCount, submittedIds, expectedIds}`
+  - `tr_entry_ack` — to the submitter: `{accepted, reason?, currentEntryCount, entry?}`
+  - `tr_entry_progress` — to everyone after each accepted entry: `{currentEntryCount, expectedCount, submittedIds, expectedIds}`
+  - `tr_ranking_phase` — the full item list for ranking: `{items, category, durationMs, roundToken, draft?}` (`draft` only on a phone's resync)
+  - `tr_ranking_progress` — who has submitted: `{submittedIds, expectedIds}`
+  - `tr_rankings_ack` — to the submitter: `{rankings}`
+  - `tr_round_result` — `{category, finalTiers: [{item, tiers, tier, voteCounts, picks}], scores, itemCount, ranked, finishedIds, endedEarly, practice, revealAtMs, revealEndMs, displayMs, elapsedMs}` (`finalTiers` in reveal order; `tier` is the board row, null for no agreement; `picks` is every player's counted pick)
+  - `round_skipped` — round skipped (fewer than 2 players or entries): `{reason}`
+- Phone → server (`game_input`): `tr_set_category {category}`, `tr_submit_entry {entry, roundToken}`, `tr_ranking_draft {rankings, roundToken}` (debounced while ranking), `tr_submit_rankings {rankings, roundToken}`
 
 ## TV Requirement
 
 - `requiresTV`: false
-- A TV/secondary display is optional. When connected, the TV shows the category prompt, a live entry count during submission, the tier-ranking countdown, and the animated results reveal. The game is fully playable on phones alone.
+- A TV/secondary display is optional. When connected, the TV shows the chooser and a slot machine of suggestions, the category and who has submitted, the ranking countdown and who is done, and the animated results reveal (phones follow it rather than spoiling it). The game is fully playable on phones alone; phones then show the full results at once.
 
 ## Round Configuration
 
@@ -91,10 +99,10 @@ When the ranking phase ends, the server tallies the votes for each entry. For ea
 1. **Lobby / Join** — Players join; host starts the game.
 2. **Instructions** — Broadcast rules to all players; each taps "Got it".
 3. **Countdown (3-2-1)** — Phones show the countdown simultaneously.
-4. **Category Pick** — One randomly chosen player sees a category selector (suggestions + free text). Others see a waiting screen naming the chooser. Auto-picks after 30 seconds.
-5. **Entry Submission** — All players see the chosen category and submit one entry (30 seconds). Duplicate entries are rejected in real time.
-6. **Tier Ranking** — All collected entries are shown. Each player assigns every entry to a tier (S / A / B / C / D) within 90 seconds. Players can submit early; round ends when all have submitted.
-7. **Results Reveal** — TV and phones display each entry's consensus tier and vote breakdown. Players see their personal score for the round.
+4. **Category Pick** — The chooser sees 8 suggestions and a free-text field. Others see a waiting screen naming the chooser. Auto-picks one of the 8 after 30 seconds.
+5. **Entry Submission** — All players see the chosen category and submit one entry (30 seconds). Duplicate entries are rejected in real time. Fewer than 2 entries skips the round.
+6. **Tier Ranking** — Each player tiers the entries one at a time (S / A / B / C / D) within the ranking window (90 s default). Placed entries count even without pressing Submit. The round ends early when all have submitted.
+7. **Results Reveal** — The TV reveals one entry at a time (vote bars, consensus stamp, who matched) and drops it into the tier board; phones follow with "the room vs you" for that entry, then show the full list and the round score. A round-score podium closes the reveal.
 8. **Round End / Scoreboard** — Cumulative scores are displayed before the next round begins.
 
 ## State Machine
@@ -107,8 +115,9 @@ When the ranking phase ends, the server tallies the votes for each entry. For ea
   - `countdown` → `in_round` — countdown reaches 0
   - `in_round/category_pick` → `in_round/entry_submit` — chooser submits category or 30 s timeout
   - `in_round/entry_submit` → `in_round/tier_rank` — all players submit entries or 30 s timeout
-  - `in_round/tier_rank` → `in_round/results` — all players submit rankings or 90 s timeout
-  - `in_round/results` → `round_end` — results displayed for 10 s
+  - `in_round/entry_submit` → `round_end` — fewer than 2 entries (round skipped)
+  - `in_round/tier_rank` → `in_round/results` — all players submit rankings or the ranking window (90 s default) runs out
+  - `in_round/results` → `round_end` — 2 s intro + one step per entry (2.2–5 s by tier, the whole reveal capped at 40 s) + 8 s for the final board and podium
   - `round_end` → `countdown` — next round begins
   - `round_end` → `scoreboard` — final round complete
   - `scoreboard` → `game_over` — scoreboard displayed for 6 s
@@ -136,9 +145,11 @@ When the ranking phase ends, the server tallies the votes for each entry. For ea
 - Tier panel labels (S / A / B / C / D) with distinct colour coding
 - Entry submission text field
 - Category suggestion list UI
-- Vote-count bar chart for results reveal
-- Animated entry placement on the tier list
-- Round score summary card
+- Vote-count bar chart for results reveal (`games/shared/TierVoteBars.svelte`)
+- Animated entry placement on the tier list (centre stage → board row)
+- Round score podium
+- Confetti in `--pop-yellow` gold on an S stamp and on the podium (TV)
+- Synthesised sound effects (`games/shared/tierRankingFx.ts`): tier-drop thunk (phone), reveal tick, landing whoosh, podium fanfare (TV)
 
 ## Performance & Constraints
 
@@ -153,8 +164,10 @@ When the ranking phase ends, the server tallies the votes for each entry. For ea
 - **Category chooser disconnects** — server auto-selects a random suggestion and advances to entry submission
 - **Player disconnects during entry phase** — they are skipped; their slot is left empty
 - **Player disconnects during ranking phase** — their partial or absent rankings are excluded from the vote tally; the phase ends early if all remaining players have submitted
+- **Player runs out of time while ranking** — their latest draft counts (only the entries they placed); results name who didn't finish
+- **Player refreshes mid-ranking** — the resync returns their draft, or the submitted screen if they had submitted
 - **All players submit duplicate entries** — server accepts the first submission per unique value and rejects subsequent identical entries; if fewer than 2 unique entries are collected, the round is skipped
-- **No votes cast for an item** — consensus defaults to C tier
+- **No tier gets 2 votes for an item** — no agreement: it reveals first, sits in a "no pick" row, and scores nobody
 
 ## AI Integration Guide
 
@@ -189,17 +202,19 @@ Return: {"suggestions":["...","...","...","...","..."]}
 
 ## Test Cases / Acceptance Criteria
 
-- Exactly one player per round is selected as the category chooser.
+- Exactly one player per round is selected as the category chooser; nobody chooses twice until everyone has chosen once.
+- Suggestions and the auto-pick never repeat a category already played this game.
 - Chooser can submit a free-text category or select from suggestions within 30 seconds.
 - If the chooser does not submit in time, the server auto-selects a suggestion.
 - Duplicate entry submissions are rejected; player is prompted to resubmit.
 - Ranking phase distributes the full and deduplicated entry list to all players.
 - Ranking phase ends immediately if all players submit before the 90-second timer expires.
-- For each entry, the consensus tier is the tier with the most votes; ties favour the higher tier (S > A > B > C > D).
-- Players earn `TIER_POINTS[consensusTier]` points for each entry they placed in the consensus tier.
-- Players earn 0 points for entries they placed in a non-consensus tier.
+- For each entry, the consensus is every tier tied for the most votes, if that is at least 2 votes; otherwise there is no agreement.
+- Players earn `TIER_POINTS[theirTier]` points for each entry where their tier is one of the consensus tiers.
+- Players earn 0 points for entries they placed outside the consensus, or left unplaced.
+- A player who never presses Submit is scored on the entries they placed before the timer expired.
 - Score totals are correct for a known set of votes.
-- Round is skipped with a message if fewer than 2 players are connected.
+- Round is skipped with a message if fewer than 2 players are connected or fewer than 2 entries arrive.
 
 ## Implementation Tasks
 

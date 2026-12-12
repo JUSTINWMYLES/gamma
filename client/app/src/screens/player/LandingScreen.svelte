@@ -3,7 +3,7 @@
    * client/app/src/screens/player/LandingScreen.svelte
    *
    * Player home: this phone's saved profile, quick rejoin, and the two main
-   * actions (join / create). 2026 refresh: design-system panels and buttons.
+   * actions (join / create). 2026-12 party refresh: tactile action tiles, gradient avatar ring.
    */
   import { createEventDispatcher } from "svelte";
   import GammaTitle from "../../components/GammaTitle.svelte";
@@ -31,13 +31,13 @@
 </script>
 
 <div class="relative z-10 flex flex-1 flex-col">
-  <div class="flex flex-1 flex-col items-center justify-center gap-6 px-6 pb-8 pt-20">
+  <div class="flex flex-1 flex-col items-center justify-center gap-6 px-5 pb-6 pt-[calc(env(safe-area-inset-top)+4.25rem)]">
     <div class="animate-rise-in">
       <GammaTitle subtitle="Party games for your phone" size="md" />
     </div>
 
     {#if showProfileEditor}
-      <div class="panel w-full max-w-sm p-4 animate-rise-in">
+      <div class="panel w-full max-w-sm p-4 animate-pop-in">
         <PlayerProfileEditor
           name={savedName}
           drawing={savedDrawing}
@@ -50,14 +50,14 @@
         />
       </div>
     {:else}
-      <div class="w-full max-w-sm space-y-3">
+      <div class="w-full max-w-sm space-y-4">
         <!-- Profile card -->
         <div class="panel flex items-center gap-4 p-4 animate-rise-in" style="animation-delay: 60ms">
-          <PlayerIcon player={previewPlayer} size={56} />
+          <span class="avatar-ring" aria-hidden="true"><PlayerIcon player={previewPlayer} size={56} /></span>
           <div class="min-w-0 flex-1">
-            <p class="eyebrow">This phone</p>
-            <p class="truncate text-lg font-extrabold text-app-primary">{savedName || "No profile yet"}</p>
-            <p class="text-xs text-app-muted">{hasSavedProfile ? "Your name and drawing are reused in every room." : "Set a name and draw your icon."}</p>
+            <p class="eyebrow">{hasSavedProfile ? "Playing as" : "This phone"}</p>
+            <p class="truncate text-xl font-extrabold tracking-tight text-app-primary">{savedName || "No profile yet"}</p>
+            <p class="text-xs text-app-muted">{hasSavedProfile ? "Used in every room you join." : "Pick a name and draw your icon."}</p>
           </div>
           <button
             type="button"
@@ -70,37 +70,70 @@
         {#if canRejoin}
           <button
             type="button"
-            class="rejoin-card panel w-full p-4 text-left animate-rise-in"
+            class="tile-btn tile-surface rejoin-tile animate-pop-in"
             style="animation-delay: 100ms"
             on:click={() => dispatch("rejoin")}
             data-testid="landing-rejoin-btn"
           >
-            <span class="chip chip-success">Quick rejoin</span>
-            <span class="mt-2 block text-lg font-extrabold text-app-primary">Back to room <span class="wordmark tracking-[0.18em] text-xl">{cachedRoomCode}</span></span>
-            <span class="block text-sm text-app-muted">as {savedName}</span>
+            <span class="tile-icon rejoin-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /></svg>
+            </span>
+            <span class="min-w-0 flex-1">
+              <span class="tile-sub !mt-0 rejoin-label">Quick rejoin</span>
+              <span class="tile-title">Back to <span class="wordmark tracking-[0.14em]">{cachedRoomCode}</span></span>
+              <span class="tile-sub">as {savedName}</span>
+            </span>
           </button>
         {/if}
 
-        <div class="grid gap-3 pt-2 animate-rise-in" style="animation-delay: 140ms">
-          <button type="button" class="btn btn-primary btn-lg btn-block" on:click={() => dispatch("join")} data-testid="landing-join-btn">
-            <svg viewBox="0 0 20 20" fill="currentColor" class="h-5 w-5" aria-hidden="true"><path fill-rule="evenodd" d="M3 10a.75.75 0 0 1 .75-.75h10.638L10.23 5.29a.75.75 0 1 1 1.04-1.08l5.5 5.25a.75.75 0 0 1 0 1.08l-5.5 5.25a.75.75 0 1 1-1.04-1.08l4.158-3.96H3.75A.75.75 0 0 1 3 10Z" clip-rule="evenodd"/></svg>
-            Join a room
+        <div class="grid gap-4 pt-1">
+          <button
+            type="button"
+            class="tile-btn tile-pop animate-pop-in"
+            style="animation-delay: 140ms"
+            on:click={() => dispatch("join")}
+            data-testid="landing-join-btn"
+          >
+            <span class="tile-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" /><path d="m10 17 5-5-5-5" /><path d="M15 12H3" /></svg>
+            </span>
+            <span class="min-w-0 flex-1">
+              <span class="tile-title">Join a room</span>
+              <span class="tile-sub">Got a code? Jump in.</span>
+            </span>
+            <svg class="tile-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M7.21 14.77a.75.75 0 0 1 .02-1.06L11.17 10 7.23 6.29a.75.75 0 1 1 1.04-1.08l4.5 4.25a.75.75 0 0 1 0 1.08l-4.5 4.25a.75.75 0 0 1-1.06-.02Z" clip-rule="evenodd"/></svg>
           </button>
-          <button type="button" class="btn btn-secondary btn-lg btn-block" on:click={() => dispatch("host")} data-testid="landing-host-btn">
-            <svg viewBox="0 0 20 20" fill="currentColor" class="h-5 w-5" aria-hidden="true"><path d="M10.75 4.75a.75.75 0 0 0-1.5 0v4.5h-4.5a.75.75 0 0 0 0 1.5h4.5v4.5a.75.75 0 0 0 1.5 0v-4.5h4.5a.75.75 0 0 0 0-1.5h-4.5v-4.5Z"/></svg>
-            Create a room
+
+          <button
+            type="button"
+            class="tile-btn tile-surface animate-pop-in"
+            style="animation-delay: 200ms"
+            on:click={() => dispatch("host")}
+            data-testid="landing-host-btn"
+          >
+            <span class="tile-icon host-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14" /></svg>
+            </span>
+            <span class="min-w-0 flex-1">
+              <span class="tile-title">Create a room</span>
+              <span class="tile-sub">Host from this phone and pick the games.</span>
+            </span>
+            <svg class="tile-chevron text-app-faint" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M7.21 14.77a.75.75 0 0 1 .02-1.06L11.17 10 7.23 6.29a.75.75 0 1 1 1.04-1.08l4.5 4.25a.75.75 0 0 1 0 1.08l-4.5 4.25a.75.75 0 0 1-1.06-.02Z" clip-rule="evenodd"/></svg>
           </button>
         </div>
       </div>
 
       <p class="max-w-xs text-center text-sm leading-relaxed text-app-muted">
-        Your phone is the controller. One shared screen — a TV or laptop — shows the game. Friends join with the room code.
+        Your phone is the controller. A TV or laptop shows the game for everyone.
       </p>
     {/if}
   </div>
 
   <footer class="flex items-center justify-center gap-1 px-6 pb-[calc(env(safe-area-inset-bottom)+1.25rem)]">
-    <button type="button" class="btn btn-ghost btn-sm" on:click={() => dispatch("server")} aria-label="Server settings">Server</button>
+    <button type="button" class="btn btn-ghost btn-sm" on:click={() => dispatch("server")} aria-label="Server settings">
+      <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4" aria-hidden="true"><path fill-rule="evenodd" d="M7.84 1.8A1 1 0 0 1 8.82 1h2.36a1 1 0 0 1 .98.8l.28 1.4c.5.2.96.47 1.38.79l1.36-.45a1 1 0 0 1 1.18.45l1.18 2.04a1 1 0 0 1-.2 1.25l-1.08.95a6.6 6.6 0 0 1 0 1.54l1.08.95a1 1 0 0 1 .2 1.25l-1.18 2.04a1 1 0 0 1-1.18.45l-1.36-.45c-.42.32-.88.58-1.38.79l-.28 1.4a1 1 0 0 1-.98.8H8.82a1 1 0 0 1-.98-.8l-.28-1.4a6.3 6.3 0 0 1-1.38-.79l-1.36.45a1 1 0 0 1-1.18-.45L2.46 13a1 1 0 0 1 .2-1.25l1.08-.95a6.6 6.6 0 0 1 0-1.54l-1.08-.95A1 1 0 0 1 2.46 7l1.18-2.04a1 1 0 0 1 1.18-.45l1.36.45c.42-.32.88-.58 1.38-.79l.28-1.4ZM10 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" clip-rule="evenodd"/></svg>
+      Server
+    </button>
     <span aria-hidden="true" class="text-app-dim">·</span>
     <a href="https://github.com/JUSTINWMYLES/gamma" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm" aria-label="View source on GitHub">
       <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -111,12 +144,28 @@
 </div>
 
 <style>
-  .rejoin-card {
-    display: block;
-    border-color: rgba(34, 197, 94, 0.35);
-    transition: border-color 160ms ease, transform 120ms ease;
+  /* Gradient ring around the profile avatar. */
+  .avatar-ring {
+    flex: none;
+    display: grid;
+    place-items: center;
+    padding: 3px;
+    border-radius: 9999px;
+    background: conic-gradient(from 200deg, var(--pop-teal), var(--accent), var(--pop-pink), var(--pop-yellow), var(--pop-teal));
   }
-  .rejoin-card:hover { border-color: rgba(34, 197, 94, 0.6); }
-  .rejoin-card:active { transform: scale(0.98); }
-  .rejoin-card:focus-visible { outline: none; box-shadow: var(--ring-focus); }
+  .avatar-ring > :global(*) { box-shadow: 0 0 0 3px var(--bg-base); border-radius: 9999px; }
+
+  .rejoin-tile { border-color: rgba(34, 197, 94, 0.4); }
+  .rejoin-tile .rejoin-icon { background: rgba(34, 197, 94, 0.16); color: #22c55e; }
+  .rejoin-label {
+    font-size: 0.7rem !important;
+    font-weight: 800 !important;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: #22c55e !important;
+  }
+  :global(.light) .rejoin-tile .rejoin-icon,
+  :global(.light) .rejoin-label { color: #15803d !important; }
+  .host-icon { background: color-mix(in srgb, var(--pop-teal) 16%, transparent) !important; color: var(--brand-teal) !important; }
+  :global(.light) .host-icon { color: #0f766e !important; }
 </style>

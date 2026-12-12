@@ -5,12 +5,12 @@
  *
  * Responsibilities:
  *   1. Subtractive colour mixing  — blend five paint buckets (red, yellow,
- *      blue, white, black) into an RGB colour using a simplified
- *      RYB-to-RGB subtractive model.
+ *      blue, white, black) into an RGB colour using an RYB-cube paint model
+ *      (mirrored on the phone by client/app/src/games/shared/paintMix.ts).
  *   2. Perceptual colour distance  — CIE76 deltaE computed in CIELAB space.
  *   3. Scoring and ranking         — convert distance to points; rank players.
- *   4. Target colour generation    — random RGB target with minimum distance
- *      from previous targets.
+ *   4. Target colour generation    — a saturated, mixable target (seeded RNG)
+ *      at a minimum distance from previous targets.
  *
  * This module is imported by both the game plugin (server) and the test suite.
  * It has zero dependencies on Colyseus or Node.
@@ -53,8 +53,16 @@ export function isEmptyMix(mix: PaintMix): boolean {
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
-/** Maximum possible deltaE (rough upper bound used for scoring). */
-const MAX_DELTA_E = 150;
+/**
+ * The CIE76 distance at which a mix earns half marks (500 of 1000).
+ *
+ * The old curve fell linearly to 0 at ΔE 150, but real misses sit between
+ * ΔE 10 and 60, so everyone scored 700-950 and a player who set red, yellow
+ * and blue to 50 without looking at the TV averaged 802. The bell-shaped
+ * curve below is forgiving at the top (ΔE 5 still reads 95 %), steep through
+ * the range where players actually land, and never quite reaches 0.
+ */
+export const HALF_SCORE_DELTA_E = 22;
 
 /** Maximum score for a perfect (distance = 0) match. */
 const PERFECT_SCORE = 1000;
@@ -69,6 +77,10 @@ export const MIN_TARGET_DISTANCE = 30;
 const MAX_GEN_ATTEMPTS = 50;
 
 // ── Subtractive (RYB → RGB) colour mixing ───────────────────────────────────
+//
+// KEEP IN SYNC with client/app/src/games/shared/paintMix.ts — the phone's live
+// preview runs the same maths (the client build can't import server code).
+// server/tests/paint-match.test.ts compares the two over thousands of mixes.
 
 /**
  * Convert a PaintMix to an RGB colour.
@@ -78,21 +90,26 @@ const MAX_GEN_ATTEMPTS = 50;
  *   white              — lightens (tint)
  *   black              — darkens (shade)
  *
- * We use the Gosset & Chen trilinear interpolation for RYB→RGB
- * (simplified version) — the canonical cube corners are:
+ * Hue comes from Gosset & Chen's trilinear interpolation across an RYB cube,
+ * with the red/yellow/blue amounts normalised by the LARGEST of them — so
+ * equal yellow and blue land on the green corner, equal red and yellow on
+ * orange, and all three together on near-black, the way paint behaves. (The
+ * previous version normalised by the sum, which only ever sampled the
+ * r+y+b = 1 plane of the cube: yellow + blue came out grey-sage and all three
+ * came out tan.) The corners are paint-like colours rather than RGB primaries:
  *
- *   RYB (0,0,0) → RGB (255,255,255)  white
- *   RYB (1,0,0) → RGB (255,0,0)      red
- *   RYB (0,1,0) → RGB (255,255,0)    yellow
- *   RYB (0,0,1) → RGB (0,0,255)      blue
- *   RYB (1,1,0) → RGB (255,128,0)    orange
- *   RYB (1,0,1) → RGB (128,0,128)    purple
- *   RYB (0,1,1) → RGB (0,128,0)      green
- *   RYB (1,1,1) → RGB (0,0,0)        dark (near black)
+ *   RYB (0,0,0) → (255,255,255) white canvas
+ *   RYB (1,0,0) → (230, 30, 40) red
+ *   RYB (0,1,0) → (255,220, 20) yellow
+ *   RYB (0,0,1) → ( 30, 90,215) blue
+ *   RYB (1,1,0) → (255,130,  0) orange
+ *   RYB (1,0,1) → (120, 30,140) purple
+ *   RYB (0,1,1) → ( 20,160, 70) green
+ *   RYB (1,1,1) → ( 40, 30, 40) near-black
  *
- * Small chromatic amounts intentionally stay pastel instead of immediately
- * snapping to a fully saturated hue. This keeps slider movement expressive
- * across the full range and matches player expectations on mobile.
+ * The largest primary amount is also the pigment strength over the white
+ * canvas, so a little paint on its own stays pastel. White then tints by its
+ * share of (pigment + white) and black shades by its share of everything.
  */
 export function mixToRGB(mix: PaintMix): RGB {
   // Clamp each channel to [0, 1]
@@ -102,58 +119,39 @@ export function mixToRGB(mix: PaintMix): RGB {
   const w = clamp01(mix.white);
   const k = clamp01(mix.black);
 
-  const chromatic = r + y + b;
-  const total = chromatic + w + k;
-  if (total === 0) return [255, 255, 255];
+  const pigment = Math.max(r, y, b);
+  if (pigment + w + k === 0) return [255, 255, 255];
 
-  let baseR: number, baseG: number, baseB: number;
-
-  if (chromatic === 0) {
-    // Only white / black present
-    baseR = 255;
-    baseG = 255;
-    baseB = 255;
-  } else {
-    // Normalised RYB coordinates control hue only; chromatic amount controls saturation.
-    const rn = r / chromatic;
-    const yn = y / chromatic;
-    const bn = b / chromatic;
-
-    // Trilinear interpolation across the RYB cube corners
-    const hueR = cubicInterp(rn, yn, bn, RYB_CUBE_R);
-    const hueG = cubicInterp(rn, yn, bn, RYB_CUBE_G);
-    const hueB = cubicInterp(rn, yn, bn, RYB_CUBE_B);
-    const pigmentStrength = clamp01(chromatic);
-
-    baseR = lerp(255, hueR, pigmentStrength);
-    baseG = lerp(255, hueG, pigmentStrength);
-    baseB = lerp(255, hueB, pigmentStrength);
+  let baseR = 255;
+  let baseG = 255;
+  let baseB = 255;
+  if (pigment > 0) {
+    const rn = r / pigment;
+    const yn = y / pigment;
+    const bn = b / pigment;
+    baseR = lerp(255, cubicInterp(rn, yn, bn, RYB_CUBE_R), pigment);
+    baseG = lerp(255, cubicInterp(rn, yn, bn, RYB_CUBE_G), pigment);
+    baseB = lerp(255, cubicInterp(rn, yn, bn, RYB_CUBE_B), pigment);
   }
 
-  const whiteWeight = chromatic + w > 0 ? w / (chromatic + w) : 0;
-  const withWhiteR = lerp(baseR, 255, whiteWeight);
-  const withWhiteG = lerp(baseG, 255, whiteWeight);
-  const withWhiteB = lerp(baseB, 255, whiteWeight);
-
-  const blackWeight = total > 0 ? k / total : 0;
-  const finalR = lerp(withWhiteR, 0, blackWeight);
-  const finalG = lerp(withWhiteG, 0, blackWeight);
-  const finalB = lerp(withWhiteB, 0, blackWeight);
+  const whiteWeight = pigment + w > 0 ? w / (pigment + w) : 0;
+  const blackWeight = k / (pigment + w + k);
 
   return [
-    clamp255(finalR),
-    clamp255(finalG),
-    clamp255(finalB),
+    clamp255(lerp(lerp(baseR, 255, whiteWeight), 0, blackWeight)),
+    clamp255(lerp(lerp(baseG, 255, whiteWeight), 0, blackWeight)),
+    clamp255(lerp(lerp(baseB, 255, whiteWeight), 0, blackWeight)),
   ];
 }
 
 /**
  * RYB cube corner values for each RGB output channel.
  * Index order: [R0Y0B0, R1Y0B0, R0Y1B0, R1Y1B0, R0Y0B1, R1Y0B1, R0Y1B1, R1Y1B1]
+ *              [white,  red,    yellow, orange, blue,   purple, green,  black]
  */
-const RYB_CUBE_R = [255, 255, 255, 255, 0, 128, 0, 0];
-const RYB_CUBE_G = [255, 0, 255, 128, 0, 0, 200, 0];
-const RYB_CUBE_B = [255, 0, 0, 0, 255, 128, 0, 0];
+const RYB_CUBE_R = [255, 230, 255, 255, 30, 120, 20, 40];
+const RYB_CUBE_G = [255, 30, 220, 130, 90, 30, 160, 30];
+const RYB_CUBE_B = [255, 40, 20, 0, 215, 140, 70, 40];
 
 /** Trilinear interpolation inside a unit cube. */
 function cubicInterp(r: number, y: number, b: number, corners: number[]): number {
@@ -240,13 +238,15 @@ export function rgbToLab(rgb: RGB): Lab {
 // ── Scoring ──────────────────────────────────────────────────────────────────
 
 /**
- * Compute a score from 0–1000 based on the deltaE distance.
- * A perfect match (distance=0) gives 1000; the score drops linearly to 0
- * at MAX_DELTA_E, then stays at 0.
+ * Compute a score from 0–1000 based on the deltaE distance:
+ * 1000 / (1 + (ΔE / HALF_SCORE_DELTA_E)²). A perfect match gives 1000,
+ * ΔE 5 about 950, ΔE 22 exactly 500 and ΔE 60 about 120 — the phones and TV
+ * show it as "% match" (score / 10).
  */
 export function computeScore(distance: number): number {
-  const ratio = Math.min(1, Math.max(0, distance / MAX_DELTA_E));
-  return Math.round(PERFECT_SCORE * (1 - ratio));
+  if (!Number.isFinite(distance)) return 0;
+  const ratio = Math.max(0, distance) / HALF_SCORE_DELTA_E;
+  return Math.round(PERFECT_SCORE / (1 + ratio * ratio));
 }
 
 // ── Ranking ──────────────────────────────────────────────────────────────────
@@ -275,64 +275,87 @@ export function rankResults(results: RoundResult[]): RoundResult[] {
 
 // ── Target colour generation ─────────────────────────────────────────────────
 
-/**
- * Build a random paint mix used to seed in-gamut target generation.
- *
- * C8: targets are generated by mixing a random mix rather than picking a raw
- * RGB. This guarantees the target is reachable with the five buckets — the
- * subtractive RYB model cannot produce out-of-gamut colours like pure neon
- * green (rgb(0,255,0)) or cyan, so the old random-RGB generator could hand
- * the player an unwinnable round. White/black are biased low so generated
- * targets stay reasonably saturated rather than washing out to pastel.
- */
-export function randomMix(rng: () => number = Math.random): PaintMix {
-  return {
-    red: rng(),
-    yellow: rng(),
-    blue: rng(),
-    white: rng() * 0.4,
-    black: rng() * 0.3,
-  };
+const PRIMARIES = ["red", "yellow", "blue"] as const;
+
+/** Round to the phone sliders' 1 % steps so every target is exactly mixable. */
+function toSliderStep(v: number): number {
+  return Math.round(clamp01(v) * 100) / 100;
 }
 
 /**
- * Generate a random target RGB colour that is at least MIN_TARGET_DISTANCE
- * (in deltaE) from every colour in `previousTargets`.
+ * Build the secret paint mix behind a round's target colour.
  *
- * C8: candidates come from `mixToRGB(randomMix(rng))` so every target is
- * mixer-reachable (in-gamut) by construction — the player can always achieve
- * a perfect (distance 0) match with the right bucket combination. The old
- * generator picked raw RGB and could request unreachable neon green/cyan.
+ * C8: targets are mixed, not picked as raw RGB, so every one is reachable
+ * with the five paints (exactly: amounts sit on the sliders' 1 % steps).
  *
- * If the maximum attempts are exhausted, returns the best candidate found.
+ * P1: the old generator drew red, yellow and blue uniformly from 0..1, so
+ * most targets were muddy beige, khaki or grey (average Lab chroma 32, a
+ * quarter near-grey) and a lazy 50/50/50 mix scored well. A target is now
+ * one dominant primary (70-100 %), a second at up to 90 % of it, a third at
+ * most a 12 % dash, and white (30 % of rounds) or black (25 %) only some of
+ * the time — clear, saturated colours a player can read and reason about.
  */
-export function generateTargetColor(
-  previousTargets: RGB[] = [],
-  rng: () => number = Math.random,
-): RGB {
-  // Empty history: any in-gamut colour is acceptable — return the first mix.
-  if (previousTargets.length === 0) {
-    return mixToRGB(randomMix(rng));
-  }
+export function randomTargetMix(rng: () => number): PaintMix {
+  const mix: PaintMix = { red: 0, yellow: 0, blue: 0, white: 0, black: 0 };
+  const dominant = Math.min(2, Math.floor(rng() * 3));
+  const second = (dominant + 1 + Math.min(1, Math.floor(rng() * 2))) % 3;
+  const third = 3 - dominant - second;
 
-  let bestCandidate: RGB = mixToRGB(randomMix(rng));
-  let bestMinDist = minDistanceToPrevious(bestCandidate, previousTargets);
+  const lead = 0.7 + rng() * 0.3;
+  mix[PRIMARIES[dominant]] = lead;
+  mix[PRIMARIES[second]] = rng() * 0.9 * lead;
+  mix[PRIMARIES[third]] = rng() < 0.5 ? 0 : rng() * 0.12;
+
+  const shade = rng();
+  if (shade < 0.3) mix.white = 0.1 + rng() * 0.7;
+  else if (shade < 0.55) mix.black = 0.05 + rng() * 0.3;
+
+  return {
+    red: toSliderStep(mix.red),
+    yellow: toSliderStep(mix.yellow),
+    blue: toSliderStep(mix.blue),
+    white: toSliderStep(mix.white),
+    black: toSliderStep(mix.black),
+  };
+}
+
+/** A round's target: the secret mix (server-only) and the colour it makes. */
+export interface Target {
+  mix: PaintMix;
+  rgb: RGB;
+}
+
+/**
+ * Generate a target that is at least MIN_TARGET_DISTANCE (in deltaE) from
+ * every colour in `previousTargets`. If the attempts run out, returns the
+ * candidate farthest from them.
+ */
+export function generateTarget(previousTargets: RGB[], rng: () => number): Target {
+  const candidate = (): Target => {
+    const mix = randomTargetMix(rng);
+    return { mix, rgb: mixToRGB(mix) };
+  };
+
+  let best = candidate();
+  if (previousTargets.length === 0) return best;
+  let bestMinDist = minDistanceToPrevious(best.rgb, previousTargets);
+  if (bestMinDist >= MIN_TARGET_DISTANCE) return best;
 
   for (let i = 0; i < MAX_GEN_ATTEMPTS; i++) {
-    const candidate = mixToRGB(randomMix(rng));
-    const minDist = minDistanceToPrevious(candidate, previousTargets);
-
-    if (minDist >= MIN_TARGET_DISTANCE) {
-      return candidate;
-    }
-
+    const next = candidate();
+    const minDist = minDistanceToPrevious(next.rgb, previousTargets);
+    if (minDist >= MIN_TARGET_DISTANCE) return next;
     if (minDist > bestMinDist) {
-      bestCandidate = candidate;
+      best = next;
       bestMinDist = minDist;
     }
   }
+  return best;
+}
 
-  return bestCandidate;
+/** The target colour only (see generateTarget). */
+export function generateTargetColor(previousTargets: RGB[], rng: () => number): RGB {
+  return generateTarget(previousTargets, rng).rgb;
 }
 
 /** Return the minimum deltaE from `color` to any colour in `targets`. */

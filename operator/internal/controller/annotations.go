@@ -139,10 +139,14 @@ func (r *GammaInstanceReconciler) authChecksum(ctx context.Context, instance *ga
 }
 
 // operatorObjectStoreSecretNames returns the operator-GENERATED object-store
-// credential Secret when the instance uses it. A user-supplied SecretRef is
-// deliberately excluded: the operator never reads user Secrets (INF-09).
+// credential Secret when the instance uses it. A user-supplied SecretRef (or
+// an external object store's) is deliberately excluded: the operator never
+// reads user Secrets (INF-09).
 func operatorObjectStoreSecretNames(instance *gammav1alpha1.GammaInstance) []string {
-	if ref := instance.Spec.TTS.ObjectStore.Credentials.SecretRef; ref != nil && ref.Name != "" {
+	if instance.Spec.ObjectStore.IsExternal() {
+		return nil
+	}
+	if ref := instance.Spec.ObjectStore.Credentials.SecretRef; ref != nil && ref.Name != "" {
 		return nil
 	}
 	return []string{objectStoreAuthSecretName(instance)}

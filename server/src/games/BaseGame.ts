@@ -32,7 +32,7 @@ import { PlayerState } from "../schema/PlayerState";
 import { BracketState, Heat } from "../schema/BracketState";
 import { resolveHeatFixed, advanceWave, isWaveComplete, type Finisher } from "../utils/bracket";
 import { meter, tracer } from "../telemetry";
-import { RECONNECT_GRACE_MS, ACTIVE_WAIT_TOLERANCE_MS } from "../config";
+import { RECONNECT_GRACE_MS, ACTIVE_WAIT_TOLERANCE_MS, ROOM_EMPTY_KEEPALIVE_MS } from "../config";
 
 // ── OTEL metrics (shared across all game plugin instances) ────────────────────
 /** Games constructed per room, held weakly so it goes away with the room. */
@@ -359,6 +359,14 @@ export abstract class BaseGame {
     const total = this.room.state.gameConfig.roundCount;
     const gameId = this.room.state.selectedGame ?? "unknown";
 
+    // RES-03: if every player has dropped (venue Wi-Fi blip, all phones
+    // locked), hold here instead of playing rounds to an empty room. The room
+    // keeps itself alive meanwhile; anyone coming back resumes the game.
+    await this.waitWhileNobodyConnected();
+    if (this.isCancelled()) return;
+    // RES-02: players who came back after dropping out join in again now.
+    this.clearSittingOut();
+
     this.room.state.currentRound = displayRound;
     this.room.state.isPracticeRound = !shouldScore;
     this.room.state.roundDurationSecs = this.room.state.gameConfig.timeLimitSecs;
@@ -447,6 +455,9 @@ export abstract class BaseGame {
       if (this.isCancelled()) return;
       const round = bracket.rounds[w];
       if (!round) break;
+      // RES-03: don't play heats out to an empty room.
+      await this.waitWhileNobodyConnected();
+      if (this.isCancelled()) return;
 
       const heats = [...round.heats].filter((h): h is Heat => !!h);
       if (heats.length === 0) {
@@ -571,12 +582,27 @@ export abstract class BaseGame {
     return new Promise((resolve) => {
       const t = setTimeout(() => {
         // SRV-27: drop fired timers so long games don't grow the list forever.
-        const i = this._timers.indexOf(t);
-        if (i !== -1) this._timers.splice(i, 1);
+        this.untrackTimer(t);
         resolve();
       }, ms);
       this._timers.push(t);
     });
+  }
+
+  /**
+   * Register a raw timeout/interval so `teardown()` clears it. Pair with
+   * `untrackTimer` once it has fired or been cleared, so the list only ever
+   * holds live timers.
+   */
+  protected trackTimer(t: ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>): void {
+    this._timers.push(t as ReturnType<typeof setTimeout>);
+  }
+
+  /** Forget a timer registered with `trackTimer` (does not clear it). */
+  protected untrackTimer(t: ReturnType<typeof setTimeout> | ReturnType<typeof setInterval> | null | undefined): void {
+    if (!t) return;
+    const i = this._timers.indexOf(t as ReturnType<typeof setTimeout>);
+    if (i !== -1) this._timers.splice(i, 1);
   }
 
   protected isCancelled(): boolean {
@@ -584,7 +610,7 @@ export abstract class BaseGame {
   }
 
   protected isPlayerActive(player: PlayerState | null | undefined): boolean {
-    if (!player || player.isEliminated) return false;
+    if (!player || player.isEliminated || player.sittingOut) return false;
     if (player.isConnected) return true;
     return player.disconnectedAt > 0 && Date.now() - player.disconnectedAt < RECONNECT_GRACE_MS;
   }
@@ -604,7 +630,7 @@ export abstract class BaseGame {
    * Used by waitForAllReady and similar blocking waits.
    */
   protected isPlayerBlockingWait(player: PlayerState | null | undefined): boolean {
-    if (!player || player.isEliminated) return false;
+    if (!player || player.isEliminated || player.sittingOut) return false;
     if (player.isConnected) return true;
     return player.disconnectedAt > 0 && Date.now() - player.disconnectedAt < ACTIVE_WAIT_TOLERANCE_MS;
   }
@@ -631,6 +657,57 @@ export abstract class BaseGame {
       if (this.isPlayerReconnectEligible(p)) result.push(p);
     }
     return result;
+  }
+
+  /**
+   * RES-02: should a player who comes back after being dropped join in again
+   * at the next round? Games that fix their teams or groups once per game
+   * (in `onLoad`) return false, so the returner watches until the game ends
+   * instead of being "active" without a team.
+   */
+  protected readmitsReturningPlayers(): boolean {
+    return true;
+  }
+
+  /**
+   * RES-02: a player who dropped out for longer than the reconnect grace
+   * (the game ran `onPlayerDropped` for them and GammaRoom parked their
+   * slot) comes back under a new session with `sittingOut = true`:
+   * `isPlayerActive` / `isPlayerBlockingWait` are false for them and
+   * GammaRoom ignores their game input. They join in again when the next
+   * round starts, unless `readmitsReturningPlayers()` says otherwise.
+   */
+  protected clearSittingOut(): void {
+    if (!this.readmitsReturningPlayers()) return;
+    for (const p of this.room.state.players.values()) {
+      if (p.sittingOut) p.sittingOut = false;
+    }
+  }
+
+  /**
+   * RES-03: resolve once at least one player is connected (immediately in
+   * the normal case). Used between rounds so a game whose every player has
+   * dropped waits for them rather than playing on to an empty room. Bounded
+   * by the room's empty keep-alive; teardown cancels it.
+   */
+  protected async waitWhileNobodyConnected(maxMs: number = ROOM_EMPTY_KEEPALIVE_MS): Promise<void> {
+    const deadline = Date.now() + maxMs;
+    while (!this.isCancelled() && Date.now() < deadline && this._nobodyConnected()) {
+      await this.delay(500);
+    }
+  }
+
+  private _nobodyConnected(): boolean {
+    let any = false;
+    for (const p of this.room.state.players.values()) {
+      any = true;
+      if (p.isConnected) return false;
+    }
+    if (any) return true;
+    // Every slot is gone: "away" only if the room still remembers dropped
+    // players who may come back (RES-01). A bare harness has none.
+    const room = this.room as unknown as { getParkedPlayerCount?: () => number };
+    return (room.getParkedPlayerCount?.() ?? 0) > 0;
   }
 
   protected hasMicPermission(player: PlayerState | null | undefined): boolean {
@@ -662,20 +739,23 @@ export abstract class BaseGame {
 
       if (check()) { resolve(); return; }
 
-      const interval = setInterval(() => {
-        if (check()) {
-          clearInterval(interval);
-          resolve();
-        }
-      }, 200);
-      this._timers.push(interval as unknown as ReturnType<typeof setTimeout>);
-
-      const timeout = setTimeout(() => {
+      // Perf: whichever way the wait ends, stop BOTH timers and drop them
+      // from `_timers`. The timeout used to stay armed (and both handles
+      // listed) after everyone readied up early — every instructions phase,
+      // and every Odd One Out round, left a 15–30 s timer behind.
+      const finish = (): void => {
         clearInterval(interval);
+        clearTimeout(timeout);
+        this.untrackTimer(interval);
+        this.untrackTimer(timeout);
         resolve();
-      }, timeoutMs);
-
-      this._timers.push(timeout);
+      };
+      const interval = setInterval(() => {
+        if (check()) finish();
+      }, 200);
+      const timeout = setTimeout(finish, timeoutMs);
+      this.trackTimer(interval);
+      this.trackTimer(timeout);
     });
   }
 
@@ -688,10 +768,14 @@ export abstract class BaseGame {
   /** Send a private message to one client. */
   protected send(sessionId: string, type: string, payload: unknown): void {
     if (this._cancelled) return;
-    const client = [...(this.room.clients as Iterable<Client>)].find(
-      (c) => c.sessionId === sessionId,
-    );
-    if (client) client.send(type, payload);
+    // Perf: scan in place — this used to copy the whole client list on every
+    // private send (per tap / per move reply in the real-time games).
+    for (const client of this.room.clients as Iterable<Client>) {
+      if (client.sessionId === sessionId) {
+        client.send(type, payload);
+        return;
+      }
+    }
   }
 
   /**

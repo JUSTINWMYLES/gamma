@@ -4,39 +4,39 @@
     "default": [
       {
         "heading": "Sound Replication",
-        "body": "Listen. Replicate. Match.",
+        "body": "Listen. Copy. Match.",
         "bgClass": "bg-gradient-to-br from-purple-900 via-violet-900 to-indigo-900",
         "headingColor": "text-purple-300",
         "bodyColor": "text-purple-100",
         "fontClass": "font-black",
-        "icon": "🔊"
+        "icon": "mark-sound-replication"
       },
       {
         "heading": "Listen Up!",
-        "body": "A target sound plays for everyone to hear: on the TV, or on your phones if there is no TV. Listen closely because you will need to replicate it.",
+        "body": "Each round has a new sound: a clap, a shout, a whoosh, a whip crack. It plays 2 or 3 times on the TV, or on your phones if there is no TV.",
         "bgClass": "bg-gradient-to-br from-cyan-900 via-teal-900 to-blue-900",
         "headingColor": "text-cyan-300",
         "bodyColor": "text-cyan-100",
         "fontClass": "font-bold",
-        "icon": "👂"
+        "icon": "speaker"
       },
       {
         "heading": "Your Turn to Record",
-        "body": "When it is your turn, record your best imitation using your phone's mic.",
+        "body": "Take turns: 3, 2, 1, GO! Make the sound into your phone. The meter shows the mic hears you. Listen back, then Submit, or Retry once.",
         "bgClass": "bg-gradient-to-br from-red-900 via-rose-900 to-pink-900",
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
         "fontClass": "font-bold",
-        "icon": "🎤"
+        "icon": "mic"
       },
       {
-        "heading": "Get Scored!",
-        "body": "Your recording is analyzed for similarity. Closer matches earn more points, but no recording means no points.",
+        "heading": "Match the Shape",
+        "body": "Your take is scored on how its loudness rises and falls compared with the sound. A little faster or slower is fine. Silence or extra noise costs points.",
         "bgClass": "bg-gradient-to-br from-emerald-900 via-green-900 to-teal-900",
         "headingColor": "text-emerald-300",
         "bodyColor": "text-emerald-100",
         "fontClass": "font-black",
-        "icon": "📊"
+        "icon": "chart"
       }
     ]
   }

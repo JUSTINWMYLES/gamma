@@ -8,127 +8,151 @@ registry-06-sound-replication
 
 ## One-line Summary
 
-Players hear a sound on the main display and take turns replicating it; closeness is measured acoustically.
+Players hear a short sound, then take turns copying it into their phone; each take is scored on how its loudness rises and falls compared with the real sound.
 
 ## Long Description
 
-A random player is chosen to select the category (for example: vehicles, animals, weather, instruments). The viewer (host/TV) plays a short target sound from a curated sound library. Players take turns replicating the sound using their phone microphone; each turn shows an explicit per-player UI on the phone (countdown, visual recording meter, playback controls) and a synchronized view on the central display.
+Each round has one target sound from a small built-in library (a hand clap, a shouted "Hey!", a whoosh, a whip crack), getting trickier across rounds. The TV plays it 2–3 times while drawing its real waveform with a playhead; with no TV the phones play it. Players with the microphone on then take turns. The current player gets a "Your turn" screen (with "Hear it again"), a real 3-2-1-GO, and a recording window with a live level meter. Their level is relayed live to the TV and the other phones. They can listen back to their take and Submit it, or Retry once.
 
-Playback and recording are coordinated with a strict per-turn flow: the viewer plays the target, the next player sees a ready/prepare prompt, a short countdown, and then a recording segment. After the recording finishes the player may preview and optionally re-take (within limits) or submit. Once all players have submitted attempts the system performs feature extraction (on-device or server-side), compares embeddings to compute perceptual similarity (pitch, timbre, rhythm and coarse spectral features), and then displays scored results one player at a time on the viewer with a simple waveform overlay comparing the attempt to the original.
+While recording, the phone measures two things per 40 ms frame (25 values per second), read from a Web Audio analyser on the mic:
 
-Privacy note: record locally and upload only the minimal representation required for scoring (e.g., feature vectors or short samples) unless explicit consent is given. Consider on-device feature extraction to avoid transferring raw audio.
+- the **loudness envelope**: the frame's RMS
+- the **brightness**: the frame's spectral centroid, placed on a log scale from 100 Hz (0) to 8 kHz (1). A clap or a hiss is bright, a shouted vowel is darker, and a whoosh is darker still.
+
+It sends both with the audio. The server sanity-checks them and compares them with the target clip's real envelope and brightness, which were measured once from the sound file with the same code and are stored with the game. The comparison finds the take's best-matching moment, allows the take to be a little faster or slower, and scores:
+
+- **shape**: how closely the rise and fall match
+- **timbre**: how close the brightness is, frame by frame
+- **timing**: about the same speed
+- **clean**: no extra sound around the imitation
+
+A take whose average brightness is far from the target's is scaled down (to at most 30), so a clap can't pass for a shout however well its loudness lines up. Silence, a steady hum, random noise or talking score low; a take that sounds like the target scores high. The length of the recording itself doesn't matter. The audio is only used for playback: the player listens back on their phone, and the TV plays each take during its reveal.
+
+The results are revealed one player at a time, worst to best. The TV draws the target's loudness and the take's on the same frames, plays the take, then counts the % up. The best match gets confetti and +200. A capped round leaderboard follows.
+
+Not implemented from the original design: a category pick by a random player, and a large curated library. Pitch is not compared (see Limitations).
 
 ## Target Platforms
 
-- Primary: mobile with microphone
+- Primary: mobile with microphone; TV optional (plays the target and the takes, shows the reveal)
 
 ## Core Mechanics
 
-- Playback on host device
-- Per-player audio recording and feature extraction
-- Similarity scoring and ranking
+- One target per round (seeded): round 1 is an easy one (clap or "Hey!"), round 2 the whoosh, round 3 the whip crack, round 4 the other easy one. The practice round uses a different easy sound than round 1.
+- Target plays 3 times when ≤ 1 s, otherwise 2 times, 0.75 s apart.
+- Recording window per target: `clamp(duration × 1.6 + 2.5 s, 3.5 s, 6 s)`. Review window: 10 s (one shared deadline for record + review). 1 retry.
+- Scoring (server, `envelopeScore.ts`), for every offset × stretch (0.67–1.5); the best candidate wins:
+  - loudness in dB relative to the take's own peak over a 30 dB range, noise-gated
+  - shape = √(Pearson × Ruzicka), calibrated
+  - timbre = weighted mean of exp(−(Δbrightness / 0.08)²) over the frames where both sounds are within 20 dB of their peaks
+  - timing is 1 within ±15 % and falls to 0.5 at 1.5×
+  - clean = penalty for loud frames outside the matched sound
+  - brightness factor: the take's average brightness (over the frames lined up with the target's loud ones) vs the whole target's. ×1 within ±0.055 (about ⅓ octave); falls linearly to ×0.3 at ±0.11 and beyond. It scales rather than clamps, so two wrong-sounding takes still rank by how well they match otherwise.
+  - score = 100 × factor × (0.65 × shape + 0.35 × timbre) × timing × clean^0.8
+  - no brightness sent (older client): timbre counts as 0.3 and no brightness factor, so the best possible score is about 76
+  - hints, in order: extra_noise; too_bright / too_dark when the colour is clearly off; too_slow / too_fast; shape
+- Target brightness: measured from each clip with the phone's offline code (`brightnessFromSamples`), set to 0 where the clip is more than 30 dB below its peak (`targets.ts` explains how to re-measure).
+  - clap ≈ 0.64–0.69, "Hey!" ≈ 0.47–0.59, whoosh ≈ 0.26–0.36
+  - whip: a darker swish (0.17–0.46), then a bright crack (≈ 0.73)
+- Points: similarity × 10, +50 for an audible take (not silent or flat), +200 to the best match (ties share).
 
 ## Player Interactions
 
-- Controls: record button, playback of own attempt
-- Feedback: waveform preview, similarity score
+- Listening: the target's waveform, label and hint; "Hear it on my phone"; the turn order and your place in it
+- Your turn: "Hear it again" → 3-2-1 → GO (haptic) → recording with a live meter (ring + level trace), a "Louder!" hint when the mic hears almost nothing, and Done
+- Review: your take's loudness drawn, "Play my take", silent/flat/quiet warnings, a deadline bar, Submit / Retry
+- Mic failure: "Couldn't open the microphone" with a Retry that asks for the mic from the tap
+- Others' turns: the recorder's live level, "is listening back…", "Take submitted!", "Up next"
+- After submitting: "Submitted!" until the next turn starts
+- Results: target vs take chart, % count-up, verdict and a plain-words hint ("Right shape, a bit too slow", "Extra sound around it cost points", "Sounded sharper or hissier than the target — go deeper")
 
 ## Required Inputs / Sensors
 
-- `microphone`, `touch`, optional `speaker` for playback
+- `microphone`, `touch`; speaker for playback (TV or phone)
 
 ## Outputs / Network
 
-- Transfer either raw audio or embeddings: {playerId, audioHash, features, score}
+Server → clients (all broadcast unless noted):
+
+- `sound_target_play {round, practice, target:{id,label,hint,file,durationMs,waveform}, plays, gapMs, leadInMs, durationMs, turnOrder, sittingOut}` (no scoring data is sent)
+- `sound_turn_start {playerId, playerName, turnIndex, totalTurns, nextPlayerId, nextPlayerName}`
+- `sound_prepare {durationMs}` and `sound_countdown {durationMs}` (turn player), `sound_recording_countdown {playerId, playerName, durationMs}`
+- `sound_record_start {durationMs, maxRetries, retriesUsed, reviewDurationMs, endsAt, remainingMs}` (turn player; also re-sent on retry and on a mid-turn refresh)
+- `sound_recording_active {playerId, playerName, durationMs, reviewDurationMs}`
+- `sound_level {playerId, v}` (0–15, relayed from the recorder at ≤ ~14 /s)
+- `sound_player_reviewing {playerId, playerName, remainingMs}`, `sound_player_retry {playerId, playerName, retriesUsed, durationMs}`
+- `sound_submit_confirmed {}` / `sound_submit_rejected {reason}` (turn player), `sound_player_submitted {playerId, playerName}`
+- `sound_turn_complete {playerId, playerName, turnIndex, submitted, skipped, nextPlayerId, nextPlayerName}` (`skipped` = offline when their turn came)
+- `sound_scoring {}`
+- `sound_result_reveal {playerId, playerName, similarityScore, points, rank, totalPlayers, hasAudio, revealIndex, isLast, revealMs, playToMs, countUpAtMs, targetLabel, targetCurve, takeCurve, matchStartSec, matchEndSec, hint, shape, timing, clean, timbre}` (`shape`, `timing`, `clean` and `timbre` are 0–100; `timbre` is −1 when the take had no brightness)
+- `sound_reveal_audio {playerId, revealIndex, mimeType, audioBase64}` (view screens only, when a TV is connected)
+- `sound_round_leaderboard {round, results}`, `round_skipped {reason}`
+- `sound_round_sync` (snapshot for a refreshed phone or a display that joins mid-round)
+
+Phone → server (`game_input`):
+
+- `submit_recording {envelope:number[], brightness?:number[], durationSecs, audioBase64?, mimeType?}`
+  - `envelope`: ≥ 8 values in [0, 1] at 25/s, with a length that matches `durationSecs` within 0.5 s
+  - `brightness`: optional, one value in [0, 1] per envelope frame (same length), 0 = too quiet to measure. Anything else is rejected ("Invalid sound data" / "Sound data doesn't match the recording length"). If it is missing, the take is scored with a low timbre credit.
+  - the audio is optional, ≥ 256 bytes and ≤ 500 KB base64
+- `retry_recording`, `recording_stopped`, `level {v}`
 
 ## UI Flow
 
-1. Random user selects category (or category is auto-selected)
-2. Viewer plays target sound (visual cue + small waveform preview on TV)
-3. Turn order shown on viewer; current player is highlighted on phones
-4. Current player: "Prepare" screen → 3..2..1 countdown → recording window (with live volume meter)
-5. Preview & re-take option (limited retries) or submit
-6. Repeat steps 3–5 until all players have a submitted attempt
-7. Feature extraction & scoring (server or client-side) — compute similarity scores and optional embeddings
-8. Viewer displays results sequentially: for each player, show their waveform vs target, similarity score, and short commentary
-9. Final leaderboard/summary and optional replay of best attempts
+1. Target: the TV plays the clip 2–3 times with its waveform and a playhead; phones show the label, the hint and the turn order
+2. For each mic-ready player in a seeded order: prepare (3 s) → 3-2-1 (3 s) → record → review → submit / retry / timeout → 1.5 s
+3. Scoring pause (2 s)
+4. Reveals, worst to best: 5–8.5 s each (longer when the TV plays the take)
+5. Round leaderboard (6 s, at most 6 rows on the TV, plus "+N more")
 
 ## State Machine
 
-The previous state machine was simplified; replace with these more explicit states that match the updated UI flow:
+Server `stage` (exposed in `sound_round_sync`):
 
-- `idle` — lobby / waiting for host to start
-- `category_selection` — chosen player (or system) picks the category/sound
-- `host_playback` — viewer plays the target sound and shows visual preview
-- `turn_start` — viewer highlights next player; phones show "Prepare" screen
-- `countdown` — short 3..2..1 countdown before recording
-- `recording` — active recording window on the phone (meter + timer)
-- `review` — player previews attempt, optionally retries or submits
-- `turn_end` — finalize and store the attempt, advance to next player or next phase
-- `scoring` — extract features/embeddings and compute similarity scores
-- `result_display` — show each player's comparison and score on the viewer sequentially
-- `finished` — show leaderboard / summary and offer replay or return to lobby
+`idle → target → (prepare → countdown → recording → turn_complete)* → scoring → reveal* → leaderboard`, or `skipped` when no player has the mic on.
 
 ## Data Structures
 
-Attempt: {
-	playerId: string,
-	audioUrl?: string,           // optional: stored sample URL (short clip) when allowed
-	duration: number,           // seconds
-	rawAudioHash?: string,      // optional content-hash if storing raw audio
-	features: Record<string, number | number[]>, // extracted features (MFCCs, spectral centroid, tempo, etc.)
-	embedding?: number[],       // numeric embedding for perceptual similarity (optional)
-	similarityScore?: number,   // computed score against target
-	submittedAt: number,
-	retries?: number,
-}
+- `SoundTarget {id, label, hint, file, tier, durationMs, envelope (25 Hz RMS, peak 1), brightness (25 Hz, 0–1, same length), waveform (64 display peaks)}` (`targets.ts`)
+- `PlayerAttempt {playerId, playerName, envelope, brightness (or null), durationSecs, audioBase64, mimeType, match, similarityScore, retriesUsed}`
 
 ## Assets
 
-Required assets and components:
-- Sound library (short target clips)
-- Recording UI (phone) with live volume meter and countdown
-- Visualizer for viewer (waveform overlay + comparison view)
-- On-device or server-side feature extractor (e.g., Meyda, Tensor models, or native WebAudio DSP)
-- Optional short sample storage (if raw audio retention is permitted)
+- `audio/disco_clap.wav`, `audio/men_shouting_hey.wav`, `audio/whoosh.flac`, `audio/whip_crack.wav` (CC0 / CC BY, see `audio/ATTRIBUTION.txt`). Their envelopes, brightness contours and waveforms are baked into `targets.ts`. If a clip changes, re-measure it (the tests re-measure the WAV clips and fail on drift).
+- The native app bundle must include all four (`MOBILE_ONLY_AUDIO` in `client/app/vite.config.ts`).
 
 ## Performance & Constraints
 
-- Prefer on-device feature extraction when possible for privacy and reduced upload latency; if server-side scoring is used aim for <3s score turnaround time under normal network conditions
-- Recordings should be short (1–5s) to keep feature extraction and transfer lightweight
+- The envelope and the brightness are at most 6.5 s × 25 = 163 numbers each; the audio (≤ 500 KB) is only for playback.
+- Brightness costs the phone one analyser FFT read (1024 points) every 20 ms while recording.
+- Scoring is a brute-force search (every offset × 9 stretches) over ≤ 163 frames: a few milliseconds per take at most.
 
 ## Failure Modes & Recovery
 
-- Noisy environment → implement a noise/level threshold detector and allow re-take when signal quality is low
-- Network failure → queue compressed features locally and retry upload; allow offline scoring if feasible
-- Privacy opt-out → if a user declines upload of raw audio, fall back to client-side feature extraction and upload features only
+- Quiet room or a far-away mic: the take is scored relative to its own peak, so level doesn't matter. The phone warns when it hears almost nothing ("Louder!", "a bit quiet").
+- Silence, a steady tone or noise: rejected as "silent"/"flat" by the scorer (0, or close to it, and no participation points).
+- Web Audio blocked or unavailable: the phone measures the envelope and the brightness by decoding the recorded clip instead, with the same maths (a 1024-point Blackman FFT, like the analyser).
+- Mic can't open: retry from a tap; otherwise the turn times out.
+- Autoplay blocked on the TV: a banner asks for a click/key and the clip replays; phones can always tap "Hear it on my phone".
+- A player offline when their turn comes is skipped and shown as skipped; a refresh mid-turn resumes the turn.
 
-## AI Integration Guide
+## Limitations
 
-Purpose: compute perceptual similarity using embeddings or ML models; you can use lightweight DSP features (MFCCs, chroma, spectral centroid) or learned embeddings from a small model tuned for audio similarity.
-
-Input example (minimal):
-```
-{ "playerId": "abc123", "features": { "mfcc": [...], "centroid": 123.4 } }
-```
-
-Output example:
-```
-{ "embedding": [...], "score": 0.82 }
-```
+- Timbre is reduced to one number per frame (brightness). Pitch, noisiness and vowel colour are not compared, so two different sounds of the same shape and brightness still match.
+- The brightness thresholds are tuned on synthetic takes and the clips themselves, not yet on real phone recordings. A real imitation that is off by more than about ⅓ octave in brightness starts losing points; for example, a "shhh" for the dark whoosh, or a palm clap against the drum-machine clap. Phone noise suppression and echo cancellation may also change noisy sounds. The constants (`TIMBRE_SIGMA`, `TIMBRE_CAP_FROM/TO/MIN`) are at the top of `envelopeScore.ts`.
+- Older clients that send no brightness score at most about 76.
+- A scripted client could send a made-up envelope. Clients are never sent the target's scoring envelope, only a 64-bar display waveform.
 
 ## Test Cases / Acceptance Criteria
 
-- Scores correlate with perceptual similarity across sample set
-
-## Implementation Tasks
-
-1. Add viewer-side playback controls and short target preview (safe autoplay handling)
-2. Implement phone recording UI: prepare/countdown/record/review/submit with retry limits
-3. Integrate on-device feature extraction (Meyda or WebAudio-based DSP) and produce compact feature payloads
-4. Define server APIs to receive attempts (or features) and to return scoring results
-5. Implement scoring pipeline (embedding comparison, normalization, ranking)
-6. Viewer result UI: waveform overlay, per-player reveal, and final leaderboard
-7. Add privacy controls and consent UI; support feature-only submission to avoid raw audio uploads
-8. Add automated tests for timing, recording lifecycle, and scoring pipeline
-
+- Silence, a steady tone, random noise and talking score low, whatever brightness they claim. An imitation (the target's shape and brightness) scores high (≥ 85), also at ±15 % speed (`server/tests/sound-replication.test.ts`, synthetic takes).
+- Different sounds are told apart:
+  - a clap-shaped, clap-bright take scores ≤ 40 against "Hey!" and the whoosh
+  - a shout scores ≤ 40 against the clap
+  - a whip take scores ≥ 40 points lower against the whoosh than against the whip
+  - the real WAV clips, measured the phone's way, match themselves (≥ 85) and not each other
+- Small brightness differences (±0.03) are tolerated; a far-off brightness scales the score to at most 30 and gives a too_bright / too_dark hint.
+- A take without brightness is accepted but scored lower; brightness of the wrong length or out of range is rejected.
+- Extra sound around an imitation costs points; stopping early or late does not change the score.
+- Fake or broken envelopes are rejected: wrong length for the duration, values out of range, too short or too long.
+- The phone's binning and silent/flat thresholds match the server, and its brightness maths places pure tones at their own frequency (`soundReplicationEnvelope.ts` parity tests).

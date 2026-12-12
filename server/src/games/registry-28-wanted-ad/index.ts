@@ -2,10 +2,13 @@ import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
 import { seededRng, stringSeed } from "../../utils/rng";
 import {
-  CHARACTER_CREATION_DURATION_SECS,
-  computeRoundPoints,
-  createRoundAssignments,
   buildCharacterAssignments,
+  characterWindowSecs,
+  computeOutlawPoints,
+  computeRoundPoints,
+  CREATOR_VOTE_POINTS,
+  dealOutlaws,
+  DEFAULT_TIME_LIMIT_SECS,
   haveAllExpectedPlayersResponded,
   MAX_BOUNTY_LENGTH,
   MIN_PLAYERS,
@@ -15,14 +18,16 @@ import {
   normalizeCondition,
   normalizeReason,
   POSTER_REVEAL_MS,
-  POSTER_SUBMISSION_DURATION_SECS,
+  posterHasContent,
+  posterWindowSecs,
   RESULTS_DISPLAY_MS,
+  shuffleWithRng,
   tallyPosterVotes,
   type WantedCharacterAssignment,
   type WantedCharacterSubmission,
   type WantedPosterResult,
   type WantedPosterSubmission,
-  VOTING_DURATION_SECS,
+  votingWindowSecs,
 } from "./wantedAdLogic";
 
 const NO_ASSIGNMENT_REASON =
@@ -68,6 +73,8 @@ interface RoundData {
   votingPosters: WantedPosterSubmission[];
   /** Points earned this round, keyed by author id (migrated on reconnect). */
   roundScores: Map<string, number>;
+  /** True when this round re-dealt the outlaw pool instead of creating outlaws. */
+  redeal: boolean;
 }
 
 export default class WantedAdGame extends BaseGame {
@@ -78,6 +85,8 @@ export default class WantedAdGame extends BaseGame {
   static override maxRounds = 6;
   static override hasInstructionsPhase = true;
   static override instructionsDelivery = "broadcast" as const;
+  /** The poster window; outlaw creation gets a third more (wantedAdLogic). */
+  static override defaultTimeLimitSecs = DEFAULT_TIME_LIMIT_SECS;
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = false;
@@ -86,6 +95,13 @@ export default class WantedAdGame extends BaseGame {
   static override maxPlayers = 12;
 
   private round: RoundData | null = null;
+  /**
+   * Outlaws invented in the creation round, keyed by creator id. Players
+   * invent outlaws once per game; later rounds re-deal this pool.
+   */
+  private characterPool: Map<string, WantedCharacterSubmission> = new Map();
+  /** Author id → creator ids of the outlaws they have written up (avoid repeats). */
+  private pairHistory: Map<string, Set<string>> = new Map();
   /** Reason the current round was skipped (replayed by the state sync). */
   private skipReason: string | null = null;
   private pendingScores: Map<string, number> = new Map();
@@ -107,6 +123,8 @@ export default class WantedAdGame extends BaseGame {
       player.isReady = false;
       player.isEliminated = false;
     }
+    this.characterPool = new Map();
+    this.pairHistory = new Map();
   }
 
   protected override async runRound(roundNum: number): Promise<void> {
@@ -122,6 +140,7 @@ export default class WantedAdGame extends BaseGame {
     }
 
     const playerIds = players.map((player) => player.id);
+    const redeal = this.characterPool.size >= MIN_PLAYERS;
     this.round = {
       characterAssignments: new Map(),
       characters: new Map(),
@@ -131,40 +150,63 @@ export default class WantedAdGame extends BaseGame {
       votes: new Map(),
       votedPlayers: new Set(),
       results: null,
-      phase: "character",
+      phase: redeal ? "poster" : "character",
       phaseEndsAt: 0,
       revealIndex: 0,
       revealTotal: 0,
       currentRevealPoster: null,
       votingPosters: [],
       roundScores: new Map(),
+      redeal,
     };
 
-    await this.runCharacterCreationPhase(playerIds);
-    if (this.isCancelled() || !this.round) return;
+    // M35: seed the deal so it's deterministic per (room run, round) instead
+    // of Math.random (AGENTS.md ban). The practice round gets its own seed so
+    // it doesn't preview round 1's pairings.
+    const seedRound = this.roundSeedKey(roundNum);
+    const assignmentRng = seededRng(stringSeed(`${this.seedPrefix}:${seedRound}:wa-assign`));
 
-    const createdCharacters = [...this.round.characters.values()].sort((a, b) => a.submittedAt - b.submittedAt);
-    if (createdCharacters.length < MIN_PLAYERS) {
-      this.skipRound("Not enough outlaw characters were submitted");
-      return;
+    if (!redeal) {
+      // Outlaws are invented once per game, in the first round that runs.
+      await this.runCharacterCreationPhase(playerIds);
+      if (this.isCancelled() || !this.round) return;
+
+      const createdCharacters = [...this.round.characters.values()].sort((a, b) => a.submittedAt - b.submittedAt);
+      if (createdCharacters.length < MIN_PLAYERS) {
+        this.skipRound("Not enough outlaw characters were submitted");
+        return;
+      }
+      this.characterPool = new Map(createdCharacters.map((character) => [character.creatorId, character]));
+      this.round.characterAssignments = buildCharacterAssignments(createdCharacters, assignmentRng);
+    } else {
+      // Later rounds: the same outlaws, a fresh seeded deal to everyone
+      // here — nobody gets their own outlaw or (where possible) a repeat.
+      const pool = [...this.characterPool.values()].sort((a, b) => a.submittedAt - b.submittedAt);
+      this.round.characterAssignments = dealOutlaws(playerIds, pool, this.pairHistory, assignmentRng);
     }
 
-    // M35: seed the assignment shuffle so it's deterministic per (room, round)
-    // instead of Math.random (AGENTS.md ban). The practice round gets its own
-    // seed so it doesn't preview round 1's pairings.
-    const seedRound = this.isPracticeRoundNow() ? "practice" : String(roundNum);
-    const assignmentRng = seededRng(stringSeed(`${this.seedPrefix}:${seedRound}:wa-assign`));
-    this.round.characterAssignments = buildCharacterAssignments(createdCharacters, assignmentRng);
+    for (const [authorId, assignment] of this.round.characterAssignments) {
+      const seen = this.pairHistory.get(authorId) ?? new Set<string>();
+      seen.add(assignment.creatorId);
+      this.pairHistory.set(authorId, seen);
+    }
 
     const posterAuthorIds = [...this.round.characterAssignments.keys()];
     await this.runPosterCreationPhase(posterAuthorIds);
     if (this.isCancelled() || !this.round) return;
 
-    const posters = [...this.round.posters.values()].sort((a, b) => a.submittedAt - b.submittedAt);
-    if (posters.length === 0) {
+    const submitted = [...this.round.posters.values()].sort((a, b) => a.submittedAt - b.submittedAt);
+    if (submitted.length === 0) {
       this.skipRound("No wanted posters were submitted");
       return;
     }
+    // A seeded wall order (not submit order, which the TV's "turned in"
+    // tiles would give away). Numbers are shared by the reveal and the ballot.
+    const revealRng = seededRng(stringSeed(`${this.seedPrefix}:${seedRound}:wa-reveal`));
+    const posters = shuffleWithRng(submitted, revealRng);
+    posters.forEach((poster, index) => {
+      poster.number = index + 1;
+    });
 
     this.round.phase = "reveal";
     this.round.revealTotal = posters.length;
@@ -196,19 +238,24 @@ export default class WantedAdGame extends BaseGame {
       // than one poster exists (any poster not authored by `playerId`); the
       // no-self-vote rule is enforced per-vote in handleVote. Kept as-is so a
       // poster author who dropped still leaves the rest able to vote.
-      const eligibleVoterIds = playerIds.filter((playerId) => posters.some((poster) => poster.authorId !== playerId));
+      // RES: read who is here now, not the round-start list: a player who
+      // reclaimed their slot under a new session id since then would be
+      // turned away, and one who dropped would hold the vote open.
+      const voterPool = this.activePlayers().map((player) => player.id);
+      const eligibleVoterIds = voterPool.filter((playerId) => posters.some((poster) => poster.authorId !== playerId));
+      const votingMs = votingWindowSecs(posters.length) * 1000;
 
       this.round.phase = "voting";
-      this.round.phaseEndsAt = Date.now() + VOTING_DURATION_SECS * 1000;
+      this.round.phaseEndsAt = Date.now() + votingMs;
       this.round.votingPosters = posters;
       this.broadcast("wa_voting_start", {
         posters,
-        durationMs: VOTING_DURATION_SECS * 1000,
+        durationMs: votingMs,
         serverTimestamp: Date.now(),
         totalVoters: eligibleVoterIds.length,
       });
 
-      await this.waitForVotes(eligibleVoterIds);
+      await this.waitForVotes(eligibleVoterIds, votingMs);
       if (this.isCancelled() || !this.round) return;
       results = tallyPosterVotes(posters, this.round.votes);
     }
@@ -314,6 +361,22 @@ export default class WantedAdGame extends BaseGame {
       }
     }
 
+    // The game-wide outlaw pool and deal history are keyed by session id too.
+    const pooled = this.characterPool.get(oldId);
+    if (pooled) {
+      this.characterPool.delete(oldId);
+      pooled.creatorId = newId;
+      this.characterPool.set(newId, pooled);
+    }
+    const history = this.pairHistory.get(oldId);
+    if (history) {
+      this.pairHistory.delete(oldId);
+      this.pairHistory.set(newId, history);
+    }
+    for (const seen of this.pairHistory.values()) {
+      if (seen.delete(oldId)) seen.add(newId);
+    }
+
     this.expectedCharacterPlayerIds = this.expectedCharacterPlayerIds.map((id) => id === oldId ? newId : id);
     this.expectedPosterPlayerIds = this.expectedPosterPlayerIds.map((id) => id === oldId ? newId : id);
     this.expectedVotingPlayerIds = this.expectedVotingPlayerIds.map((id) => id === oldId ? newId : id);
@@ -328,18 +391,10 @@ export default class WantedAdGame extends BaseGame {
     // remapped id so a refreshed player doesn't show as still working.
     const rd = this.round;
     if (rd?.phase === "character" && this.expectedCharacterPlayerIds.length > 0) {
-      this.broadcast("wa_character_progress", {
-        submittedCount: rd.characterSubmittedPlayers.size,
-        submittedIds: [...rd.characterSubmittedPlayers],
-        totalPlayers: this.expectedCharacterPlayerIds.length,
-      });
+      this.broadcast("wa_character_progress", this.characterProgressPayload(rd));
     }
     if (rd?.phase === "poster" && this.expectedPosterPlayerIds.length > 0) {
-      this.broadcast("wa_submission_progress", {
-        submittedCount: rd.posterSubmittedPlayers.size,
-        submittedIds: [...rd.posterSubmittedPlayers],
-        totalPlayers: this.expectedPosterPlayerIds.length,
-      });
+      this.broadcast("wa_submission_progress", this.posterProgressPayload(rd));
     }
   }
 
@@ -368,14 +423,11 @@ export default class WantedAdGame extends BaseGame {
       case "character": {
         client.send("wa_character_creation_start", {
           totalPlayers: this.expectedCharacterPlayerIds.length,
+          expectedIds: [...this.expectedCharacterPlayerIds],
           durationMs: remainingMs,
           serverTimestamp: now,
         });
-        client.send("wa_character_progress", {
-          submittedCount: rd.characterSubmittedPlayers.size,
-          submittedIds: [...rd.characterSubmittedPlayers],
-          totalPlayers: this.expectedCharacterPlayerIds.length,
-        });
+        client.send("wa_character_progress", this.characterProgressPayload(rd));
         const character = isPlayer ? rd.characters.get(id) : undefined;
         if (character) {
           client.send("wa_character_ack", { accepted: true, character, alreadySubmitted: true });
@@ -386,15 +438,13 @@ export default class WantedAdGame extends BaseGame {
       case "poster": {
         client.send("wa_submission_start", {
           totalPlayers: this.expectedPosterPlayerIds.length,
+          expectedIds: [...this.expectedPosterPlayerIds],
+          redeal: rd.redeal,
           durationMs: remainingMs,
           serverTimestamp: now,
           maxBountyLength: MAX_BOUNTY_LENGTH,
         });
-        client.send("wa_submission_progress", {
-          submittedCount: rd.posterSubmittedPlayers.size,
-          submittedIds: [...rd.posterSubmittedPlayers],
-          totalPlayers: this.expectedPosterPlayerIds.length,
-        });
+        client.send("wa_submission_progress", this.posterProgressPayload(rd));
         if (!isPlayer) break;
         const assignment = rd.characterAssignments.get(id);
         if (!assignment) {
@@ -465,6 +515,11 @@ export default class WantedAdGame extends BaseGame {
     this.expectedPosterPlayerIds = this.expectedPosterPlayerIds.filter((id) => id !== sessionId);
     this.expectedVotingPlayerIds = this.expectedVotingPlayerIds.filter((id) => id !== sessionId);
 
+    // Their outlaw leaves the pool for later rounds (a poster already
+    // written about it stays on this round's wall).
+    this.characterPool.delete(sessionId);
+    this.pairHistory.delete(sessionId);
+
     const rd = this.round;
     if (rd) {
       rd.characterAssignments.delete(sessionId);
@@ -480,18 +535,10 @@ export default class WantedAdGame extends BaseGame {
     // across phases, and a late character count would overwrite the poster
     // count on the TV).
     if (rd?.phase === "character" && this.expectedCharacterPlayerIds.length > 0) {
-      this.broadcast("wa_character_progress", {
-        submittedCount: rd?.characterSubmittedPlayers.size ?? 0,
-        submittedIds: rd ? [...rd.characterSubmittedPlayers] : [],
-        totalPlayers: this.expectedCharacterPlayerIds.length,
-      });
+      this.broadcast("wa_character_progress", this.characterProgressPayload(rd));
     }
     if (rd?.phase === "poster" && this.expectedPosterPlayerIds.length > 0) {
-      this.broadcast("wa_submission_progress", {
-        submittedCount: rd?.posterSubmittedPlayers.size ?? 0,
-        submittedIds: rd ? [...rd.posterSubmittedPlayers] : [],
-        totalPlayers: this.expectedPosterPlayerIds.length,
-      });
+      this.broadcast("wa_submission_progress", this.posterProgressPayload(rd));
     }
     if (this.expectedVotingPlayerIds.length > 0) {
       this.broadcast("wa_vote_update", {
@@ -547,7 +594,29 @@ export default class WantedAdGame extends BaseGame {
       posters: results,
       winnerAuthorIds: results.filter((result) => result.isWinner).map((result) => result.authorId),
       scores: Object.fromEntries(rd.roundScores),
+      /** The outlaw-inventor share of `scores` (CREATOR_VOTE_POINTS per vote). */
+      outlawPoints: Object.fromEntries(computeOutlawPoints(results)),
+      creatorVotePoints: CREATOR_VOTE_POINTS,
       totalVotes: rd.votes.size,
+    };
+  }
+
+  /** Progress for the TV tiles and phones; `expectedIds` lets the TV mark who is sitting out. */
+  private characterProgressPayload(rd: RoundData) {
+    return {
+      submittedCount: rd.characterSubmittedPlayers.size,
+      submittedIds: [...rd.characterSubmittedPlayers],
+      totalPlayers: this.expectedCharacterPlayerIds.length,
+      expectedIds: [...this.expectedCharacterPlayerIds],
+    };
+  }
+
+  private posterProgressPayload(rd: RoundData) {
+    return {
+      submittedCount: rd.posterSubmittedPlayers.size,
+      submittedIds: [...rd.posterSubmittedPlayers],
+      totalPlayers: this.expectedPosterPlayerIds.length,
+      expectedIds: [...this.expectedPosterPlayerIds],
     };
   }
 
@@ -556,7 +625,7 @@ export default class WantedAdGame extends BaseGame {
   }
 
   private async runCharacterCreationPhase(playerIds: string[]) {
-    const durationMs = CHARACTER_CREATION_DURATION_SECS * 1000;
+    const durationMs = characterWindowSecs(this.room.state.gameConfig.timeLimitSecs) * 1000;
     const serverTimestamp = Date.now();
 
     if (this.round) {
@@ -566,15 +635,16 @@ export default class WantedAdGame extends BaseGame {
 
     this.broadcast("wa_character_creation_start", {
       totalPlayers: playerIds.length,
+      expectedIds: [...playerIds],
       durationMs,
       serverTimestamp,
     });
 
-    await this.waitForCharacters(playerIds);
+    await this.waitForCharacters(playerIds, durationMs);
   }
 
   private async runPosterCreationPhase(playerIds: string[]) {
-    const durationMs = POSTER_SUBMISSION_DURATION_SECS * 1000;
+    const durationMs = posterWindowSecs(this.room.state.gameConfig.timeLimitSecs) * 1000;
     const serverTimestamp = Date.now();
 
     if (this.round) {
@@ -584,6 +654,8 @@ export default class WantedAdGame extends BaseGame {
 
     this.broadcast("wa_submission_start", {
       totalPlayers: playerIds.length,
+      expectedIds: [...playerIds],
+      redeal: this.round?.redeal ?? false,
       durationMs,
       serverTimestamp,
       maxBountyLength: MAX_BOUNTY_LENGTH,
@@ -606,11 +678,12 @@ export default class WantedAdGame extends BaseGame {
       }
     }
 
-    await this.waitForPosters(playerIds);
+    await this.waitForPosters(playerIds, durationMs);
   }
 
-  private waitForCharacters(playerIds: string[]): Promise<void> {
+  private waitForCharacters(playerIds: string[], durationMs: number): Promise<void> {
     this.expectedCharacterPlayerIds = [...playerIds];
+    if (playerIds.length === 0) return Promise.resolve();
     return new Promise((resolve) => {
       const finish = () => {
         clearTimeout(timeout);
@@ -620,13 +693,14 @@ export default class WantedAdGame extends BaseGame {
 
       this.characterResolve = () => finish();
 
-      const timeout = setTimeout(() => finish(), CHARACTER_CREATION_DURATION_SECS * 1000);
+      const timeout = setTimeout(() => finish(), durationMs);
       this.extraTimers.push(timeout);
     });
   }
 
-  private waitForPosters(playerIds: string[]): Promise<void> {
+  private waitForPosters(playerIds: string[], durationMs: number): Promise<void> {
     this.expectedPosterPlayerIds = [...playerIds];
+    if (playerIds.length === 0) return Promise.resolve();
     return new Promise((resolve) => {
       const finish = () => {
         clearTimeout(timeout);
@@ -636,12 +710,12 @@ export default class WantedAdGame extends BaseGame {
 
       this.posterResolve = () => finish();
 
-      const timeout = setTimeout(() => finish(), POSTER_SUBMISSION_DURATION_SECS * 1000);
+      const timeout = setTimeout(() => finish(), durationMs);
       this.extraTimers.push(timeout);
     });
   }
 
-  private waitForVotes(playerIds: string[]): Promise<void> {
+  private waitForVotes(playerIds: string[], durationMs: number): Promise<void> {
     this.expectedVotingPlayerIds = [...playerIds];
     if (playerIds.length === 0) return Promise.resolve();
 
@@ -654,7 +728,7 @@ export default class WantedAdGame extends BaseGame {
 
       this.votingResolve = () => finish();
 
-      const timeout = setTimeout(() => finish(), VOTING_DURATION_SECS * 1000);
+      const timeout = setTimeout(() => finish(), durationMs);
       this.extraTimers.push(timeout);
     });
   }
@@ -698,11 +772,7 @@ export default class WantedAdGame extends BaseGame {
       accepted: true,
       character,
     });
-    this.broadcast("wa_character_progress", {
-      submittedCount: this.round.characterSubmittedPlayers.size,
-      submittedIds: [...this.round.characterSubmittedPlayers],
-      totalPlayers: this.expectedCharacterPlayerIds.length,
-    });
+    this.broadcast("wa_character_progress", this.characterProgressPayload(this.round));
 
     if (haveAllExpectedPlayersResponded(this.round.characterSubmittedPlayers, this.expectedCharacterPlayerIds)) {
       this.characterResolve?.();
@@ -737,6 +807,14 @@ export default class WantedAdGame extends BaseGame {
       reason: normalizeReason(str(input.reason)),
       submittedAt: Date.now(),
     };
+    // Every line is optional, but a poster with none of them is blank.
+    if (!posterHasContent(poster)) {
+      this.send(client.sessionId, "wa_submit_ack", {
+        accepted: false,
+        reason: "Fill in at least one line: the condition, the bounty or why they're wanted.",
+      });
+      return;
+    }
 
     this.round.posters.set(client.sessionId, poster);
     this.round.posterSubmittedPlayers.add(client.sessionId);
@@ -745,11 +823,7 @@ export default class WantedAdGame extends BaseGame {
       accepted: true,
       poster,
     });
-    this.broadcast("wa_submission_progress", {
-      submittedCount: this.round.posterSubmittedPlayers.size,
-      submittedIds: [...this.round.posterSubmittedPlayers],
-      totalPlayers: this.expectedPosterPlayerIds.length,
-    });
+    this.broadcast("wa_submission_progress", this.posterProgressPayload(this.round));
 
     if (haveAllExpectedPlayersResponded(this.round.posterSubmittedPlayers, this.expectedPosterPlayerIds)) {
       this.posterResolve?.();
@@ -758,7 +832,10 @@ export default class WantedAdGame extends BaseGame {
 
   private handleVote(client: Client, targetAuthorId: string): void {
     if (!this.round || !this.votingResolve || !targetAuthorId) return;
-    if (!this.expectedVotingPlayerIds.includes(client.sessionId)) return;
+    if (!this.expectedVotingPlayerIds.includes(client.sessionId)) {
+      this.send(client.sessionId, "wa_vote_ack", { accepted: false, reason: "You'll vote in the next round." });
+      return;
+    }
     if (this.round.votedPlayers.has(client.sessionId)) {
       // G28-1: idempotent repeat — re-confirm the recorded vote.
       const existing = this.round.votes.get(client.sessionId);

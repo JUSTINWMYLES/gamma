@@ -4,39 +4,48 @@
     "default": [
       {
         "heading": "Western Standoff",
-        "body": "Face off in a one-on-one quick-draw bracket. First clean shot wins the duel.",
+        "body": "One-on-one quick-draw duels in a knockout bracket on the TV. First clean shot wins the duel; last cowboy standing wins it all.",
         "bgClass": "bg-gradient-to-br from-amber-950 via-orange-950 to-red-950",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
         "fontClass": "font-black",
-        "icon": "🤠"
+        "icon": "mark-western-standoff"
       },
       {
-        "heading": "Calibrate Back-to-Back",
-        "body": "When your duel starts, stand back-to-back with your rival and tap the calibration button while facing away.",
+        "heading": "Back-to-Back, Phone Up",
+        "body": "When your duel is called, stand back-to-back with your rival. Hold your phone up in front of you, screen facing you, and tap Lock direction.",
         "bgClass": "bg-gradient-to-br from-yellow-950 via-amber-900 to-orange-950",
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
         "fontClass": "font-bold",
-        "icon": "🧭"
+        "icon": "compass"
       },
       {
         "heading": "Wait For The Draw",
-        "body": "Take three paces apart. When the TV calls the draw, turn around, raise your phone sideways like a revolver, then tap to fire.",
+        "body": "Take three paces, then hold steady: the draw comes at a random moment. On DRAW! turn all the way around, keep the phone up facing your rival, and hit FIRE. Turn before the draw and it's a false start: the duel restarts, and a second one loses it.",
         "bgClass": "bg-gradient-to-br from-stone-900 via-orange-950 to-amber-950",
         "headingColor": "text-orange-300",
         "bodyColor": "text-orange-100",
         "fontClass": "font-black",
-        "icon": "🔫"
+        "icon": "target"
+      },
+      {
+        "heading": "Not Dueling? Call It",
+        "body": "Everyone else picks the winner on their phone until the duelists hold steady. Call it right for +10, even after you're knocked out. The TV shows who the crowd is backing.",
+        "bgClass": "bg-gradient-to-br from-amber-950 via-stone-900 to-orange-950",
+        "headingColor": "text-amber-300",
+        "bodyColor": "text-amber-100",
+        "fontClass": "font-bold",
+        "icon": "vote"
       },
       {
         "heading": "Clean Shot Only",
-        "body": "Shots only count after the draw and only when you're fully turned and aiming in a landscape pose. No motion sensor? You can still lock in and fire, after a short handicap. Every duel you win (or bye you get) is a point.",
+        "body": "A shot only counts after the draw, turned all the way around with your phone raised. No motion sensor? Lock in without it and fire after a 2-second handicap. Duel win 100, bye 50, champion +200, runner-up +100, right call +10.",
         "bgClass": "bg-gradient-to-br from-red-950 via-orange-950 to-zinc-950",
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
         "fontClass": "font-bold",
-        "icon": "🏆"
+        "icon": "trophy"
       }
     ]
   }

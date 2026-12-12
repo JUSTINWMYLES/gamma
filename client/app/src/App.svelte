@@ -21,6 +21,7 @@
   import {
     saveSession,
     loadSession,
+    loadLastRoomHint,
     clearSession,
     describeError,
     wireRoom,
@@ -34,14 +35,30 @@
     saveSavedPlayerDrawing,
     loadSavedPlayerProfile,
     applySavedPlayerDrawingToRoom,
+    isUpdateRequiredError,
     type LeaveReason,
   } from "./lib/roomConnector";
+  import { fetchClientConfig, type ClientConfigInfo } from "../../shared/colyseusClient";
+  import { buildUpdatePrompt, type ClientUpdatePrompt } from "./lib/clientUpdate";
   import { MusicManager, type TrackId } from "./lib/musicManager";
-  import { vibrate } from "./lib/haptics";
+  import { vibrate, errorHaptic, successHaptic } from "./lib/haptics";
+  import {
+    pushBackHandler,
+    onJoinLink,
+    onAppResume,
+    syncSystemBars,
+    setPortraitLock,
+    nativePlatform,
+  } from "./lib/native";
   import { setZoomLock } from "./lib/deviceLockdown";
   import { prefetchPlayerGame } from "./games/player/registry";
   import { prefetchViewerGame } from "./games/viewer/registry";
-  import { isServerVersionCompatible, MIN_SERVER_VERSION } from "../../shared/version";
+  import {
+    CLIENT_VERSION,
+    isClientUpdateRequired,
+    isServerVersionCompatible,
+    MIN_SERVER_VERSION,
+  } from "../../shared/version";
 
   // ── Shared components ─────────────────────────────────────────────
   import FloatingBackground from "./components/FloatingBackground.svelte";
@@ -55,6 +72,7 @@
   // ── Role selection ────────────────────────────────────────────────
   import RoleSelectScreen from "./screens/RoleSelectScreen.svelte";
   import ServerSettingsScreen from "./screens/ServerSettingsScreen.svelte";
+  import UpdateRequiredScreen from "./screens/UpdateRequiredScreen.svelte";
 
   // ── Viewer screens ────────────────────────────────────────────────
   import ViewerJoinCode from "./screens/viewer/JoinCodeScreen.svelte";
@@ -77,6 +95,7 @@
   import PlayerRoundEnd from "./screens/player/RoundEndScreen.svelte";
   import PlayerScoreboard from "./screens/player/ScoreboardScreen.svelte";
   import PlayerGameOver from "./screens/player/GameOverScreen.svelte";
+  import Icon from "./components/Icon.svelte";
 
   // ── App state ─────────────────────────────────────────────────────
 
@@ -85,9 +104,16 @@
   type PlayerView = "landing" | "join" | "host" | "room";
   type ViewerView = "join_code" | "room";
 
-  /** How long to keep trying to get back into a room after a drop. Kept
-   *  under the server's 30 s reconnect grace (RECONNECT_GRACE_SECONDS). */
-  const RECONNECT_WINDOW_MS = 25_000;
+  /** RES-09: how long a phone keeps trying to get back in after a drop.
+   *  Past the server's 30 s reconnect grace the slot is parked, so a return
+   *  by name + device key still works; the first 25 s also try the token.
+   *  A TV keeps trying until it is told the room is gone. */
+  const PLAYER_RECONNECT_WINDOW_MS = 180_000;
+  const VIEWER_RECONNECT_WINDOW_MS = Number.POSITIVE_INFINITY;
+  /** Back online / in the foreground while reconnecting: allow at least this long more. */
+  const RECONNECT_NUDGE_MS = 30_000;
+  /** "Room not found" only ends the reconnect after this many in a row (restart, pod move). */
+  const NOT_FOUND_LIMIT = 2;
   /** Fatal errors return to the start screen after this long (C14). */
   const ERROR_AUTO_RETURN_MS = 6_000;
 
@@ -106,13 +132,28 @@
   let viewerJoinError: string = "";
   // §14.7: set when the connected server is older than MIN_SERVER_VERSION.
   let serverVersionError: string = "";
+  // LAUNCH-04: the reverse — this build is older than the server's
+  // MIN_CLIENT_VERSION ("Please update Gamma"). Never shown on a display.
+  let updatePrompt: ClientUpdatePrompt | null = null;
+  /** GET /api/client-config, once read (minimum version + store links). */
+  let clientConfig: ClientConfigInfo | null = null;
   let connecting = false;
   let joinBusy = false;
   let hostBusy = false;
   let leavingVoluntarily = false;
   let showLeaveConfirm = false;
   let reconnecting = false;
+  /** "moved": following a room to another server rather than recovering a drop. */
+  let reconnectReason: "dropped" | "moved" = "dropped";
   let reconnectAttempt = 0;
+  /** RES-09: the device is offline; the reconnect waits for the network. */
+  let reconnectOffline = false;
+  /** RES-09: reconnecting gave up for now — "Try again" / "Leave", session kept. */
+  let reconnectFailed = "";
+  let reconnectDeadline = 0;
+  let reconnectWake: (() => void) | null = null;
+  /** Why the last reconnect stopped for good (room gone, name taken…), if it did. */
+  let reconnectFatal: unknown = null;
   let reconnectionToken = "";
   let viewerRoomCode = "";
   let errorReturnTimer: ReturnType<typeof setTimeout> | undefined;
@@ -133,6 +174,7 @@
   let musicAudio: HTMLAudioElement | null = null;
   const gamesWithViewerMusicOverrides = new Set([
     "registry-26-audio-overlay",
+    "registry-44-western-standoff",
     "registry-45-news-broadcast",
   ]);
   const handleMusicInteraction = () => music.onUserInteraction();
@@ -207,13 +249,6 @@
     hostBusy = false;
   }
 
-  function wait(ms: number, signal: AbortSignal): Promise<void> {
-    return new Promise((resolve) => {
-      const t = setTimeout(resolve, ms);
-      signal.addEventListener("abort", () => { clearTimeout(t); resolve(); }, { once: true });
-    });
-  }
-
   /**
    * Wire a freshly joined room and wait for its first real state (CLI-01).
    * Returns false (and leaves the room) when the attempt was cancelled.
@@ -233,7 +268,9 @@
       first = await waitForFirstState(r);
     } catch (e) {
       cleanup();
-      void r.leave(true);
+      // RES-07: not consented — mid-game a consented leave deletes the slot
+      // and the next attempt is refused ("Game already in progress").
+      void r.leave(false);
       throw e;
     }
     if (signal.aborted) {
@@ -248,6 +285,7 @@
     myId = r.sessionId;
     reconnectionToken = r.reconnectionToken ?? "";
     error = "";
+    reconnectFailed = "";
     handleRoomState(first, first.phase);
     return true;
   }
@@ -325,6 +363,38 @@
     }
   }
 
+  // ── App update required (LAUNCH-04) ──────────────────────────────
+
+  /** "Please update Gamma": store button in the app, Reload on the web. */
+  function showUpdatePrompt() {
+    if (role === "viewer") return; // displays are never version-checked
+    updatePrompt = buildUpdatePrompt(nativePlatform, clientConfig, CLIENT_VERSION);
+    // Fresh store links (the server may have changed since start-up).
+    void fetchClientConfig().then((cfg) => {
+      if (!cfg) return;
+      clientConfig = cfg;
+      if (updatePrompt) updatePrompt = buildUpdatePrompt(nativePlatform, cfg, CLIENT_VERSION);
+    });
+  }
+
+  /** "Not now". After a refused rejoin the session is kept, so the player
+   *  can get back into the room once the app is updated. */
+  function dismissUpdatePrompt() {
+    updatePrompt = null;
+    if (!room && role === "player" && playerView === "room") {
+      resetToPlayerLanding({ clearSession: false, clearCachedRoomCode: false });
+    }
+  }
+
+  /** On start-up: is this build older than the server's minimum? */
+  async function checkClientVersionAtStart() {
+    const cfg = await fetchClientConfig();
+    if (!cfg) return;
+    clientConfig = cfg;
+    // Already in a room: the server let this build in, so don't cover it.
+    if (!updatePrompt && !room && isClientUpdateRequired(cfg.minClientVersion)) showUpdatePrompt();
+  }
+
   // ── Viewer flow ───────────────────────────────────────────────────
 
   async function viewerJoinRoom(roomCode: string) {
@@ -363,9 +433,14 @@
       playerView = "room";
       rememberActivePlayerSession(code, trimmedName);
       maybeApplySavedDrawing(r);
+      successHaptic();
       return true;
     } catch (e) {
-      if (!signal.aborted) joinError = describeError(e);
+      if (!signal.aborted) {
+        if (isUpdateRequiredError(e)) showUpdatePrompt();
+        else joinError = describeError(e);
+        errorHaptic();
+      }
       return false;
     } finally {
       if (!signal.aborted) joinBusy = false;
@@ -387,9 +462,15 @@
       // CLI-01: state is real now, so the host's session is actually saved.
       rememberActivePlayerSession(r.state.roomCode, trimmedName);
       maybeApplySavedDrawing(r);
+      successHaptic();
     } catch (e) {
       // CLI-24: stay on the host screen with the reason, instead of bouncing.
-      if (!signal.aborted) hostError = describeError(e);
+      // 4014 / 4015 read as "try again in a few minutes" / "servers are busy".
+      if (!signal.aborted) {
+        if (isUpdateRequiredError(e)) showUpdatePrompt();
+        else hostError = describeError(e);
+        errorHaptic();
+      }
     } finally {
       if (!signal.aborted) hostBusy = false;
     }
@@ -426,6 +507,11 @@
       rememberActivePlayerSession(code, name);
     } catch (e) {
       if (signal.aborted) return;
+      if (isUpdateRequiredError(e)) {
+        // Keep the session: once the app is updated it can still get back in.
+        showUpdatePrompt();
+        return;
+      }
       // CLI-24: say why, on the join screen, with the code ready to retry.
       void clearSession();
       cachedPlayerRoomCode = "";
@@ -438,6 +524,7 @@
   }
 
   function resetToRoleSelect() {
+    reconnectFailed = "";
     cleanupConnectedRoom();
     role = "none";
     playerView = "landing";
@@ -450,6 +537,7 @@
   }
 
   function showFatalError(message: string) {
+    errorHaptic();
     cancelPendingConnection();
     cleanupRoomListeners?.();
     cleanupRoomListeners = null;
@@ -467,7 +555,16 @@
     if (leavingVoluntarily) return;
     cleanupRoomListeners?.();
     cleanupRoomListeners = null;
+    const previous = room;
     room = null;
+
+    if (reason === "moved") {
+      // The server is shutting down and has already moved the room to another
+      // server under the same code: drop the old connection and rejoin there.
+      void previous?.leave(true);
+      await recoverConnection("moved", message);
+      return;
+    }
 
     if (reason !== "dropped") {
       // CLI-24: clear the session right away so a refresh doesn't rejoin.
@@ -479,13 +576,82 @@
       return;
     }
 
+    await recoverConnection("dropped", message);
+  }
+
+  /**
+   * Run the reconnect loop and settle the outcome: back in, a definite end
+   * (room gone, kicked, name taken) on the error panel, or "Couldn't get back
+   * in" with Try again / Leave — keeping the session and room code (RES-09).
+   */
+  async function recoverConnection(reason: "dropped" | "moved", message = "") {
+    reconnectFailed = "";
+    if (reason === "moved") {
+      const recovered = await runReconnectLoop("moved");
+      if (recovered && message) showToast(message, "info", 7000);
+      if (!recovered && !leavingVoluntarily && !error) {
+        if (isUpdateRequiredError(reconnectFatal)) showUpdatePrompt();
+        else if (reconnectFatal) showFatalError("The game server restarted and we couldn't get you back into the room.");
+        else reconnectFailed = "The game server restarted and we couldn't get you back into the room yet.";
+      }
+      return;
+    }
     const recovered = await runReconnectLoop();
     if (!recovered && !leavingVoluntarily && !error) {
-      showFatalError(`${message} We couldn't get you back into the room.`);
+      if (isUpdateRequiredError(reconnectFatal)) showUpdatePrompt();
+      else if (reconnectFatal) showFatalError(describeReconnectEnd(reconnectFatal));
+      else reconnectFailed = message ? `${message} We couldn't get you back in yet.` : "We couldn't get you back in yet.";
     }
   }
 
-  async function runReconnectLoop(): Promise<boolean> {
+  function describeReconnectEnd(e: unknown): string {
+    if (isRoomNotFound(e)) return "This room has closed. The game may have ended, or the server restarted.";
+    return describeError(e);
+  }
+
+  function isRoomNotFound(e: unknown): boolean {
+    return /not found/i.test(describeError(e));
+  }
+
+  function isOffline(): boolean {
+    return typeof navigator !== "undefined" && navigator.onLine === false;
+  }
+
+  /** Wait `ms`, or less if aborted or nudged (back online / foreground). */
+  function waitOrWake(ms: number, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", done);
+        if (reconnectWake === done) reconnectWake = null;
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      signal.addEventListener("abort", done, { once: true });
+      reconnectWake = done;
+    });
+  }
+
+  /** RES-09: the network or the app came back: retry now, with more time. */
+  function nudgeReconnect() {
+    reconnectDeadline = Math.max(reconnectDeadline, Date.now() + RECONNECT_NUDGE_MS);
+    reconnectWake?.();
+  }
+
+  /** "Try again" on the Couldn't-get-back-in panel (also on resume / back online). */
+  function retryReconnect() {
+    if (reconnecting || error) return;
+    void recoverConnection("dropped");
+  }
+
+  /**
+   * Get back into the room: after a drop (token first, then name + device
+   * key), or after the room moved to another server ("moved": by code only —
+   * the token belongs to the old server's copy of the room). RES-09: waits
+   * for the network while offline, retries at once when nudged, and treats
+   * "room not found" as final only when it repeats.
+   */
+  async function runReconnectLoop(reason: "dropped" | "moved" = "dropped"): Promise<boolean> {
     const isPlayer = role === "player";
     const canRejoin = isPlayer
       ? Boolean(cachedPlayerRoomCode && savedPlayerName)
@@ -493,12 +659,22 @@
     if (!canRejoin) return false;
 
     const signal = beginConnection();
-    const token = reconnectionToken;
-    const deadline = Date.now() + RECONNECT_WINDOW_MS;
+    const token = reason === "moved" ? "" : reconnectionToken;
+    const startedAt = Date.now();
+    reconnectDeadline = startedAt + (isPlayer ? PLAYER_RECONNECT_WINDOW_MS : VIEWER_RECONNECT_WINDOW_MS);
     reconnecting = true;
+    reconnectReason = reason;
     reconnectAttempt = 0;
+    reconnectFatal = null;
+    let notFoundInARow = 0;
     try {
-      while (!signal.aborted && Date.now() < deadline) {
+      while (!signal.aborted && Date.now() < reconnectDeadline) {
+        if (isOffline()) {
+          reconnectOffline = true;
+          await waitOrWake(5000, signal);
+          continue;
+        }
+        reconnectOffline = false;
         reconnectAttempt += 1;
         try {
           const r = isPlayer
@@ -507,16 +683,35 @@
           if (!(await attachRoom(r, signal))) return false;
           if (isPlayer) rememberActivePlayerSession(cachedPlayerRoomCode, savedPlayerName);
           else rememberViewerSession(viewerRoomCode);
-          showToast("Reconnected", "success", 2500);
+          if (reason === "dropped") showToast("Reconnected", "success", 2500);
           return true;
         } catch (e) {
-          if (signal.aborted || isFatalJoinError(e)) return false;
-          await wait(Math.min(1000 * reconnectAttempt, 4000), signal);
+          if (signal.aborted) return false;
+          // LAUNCH-04: this build is too old for the server — no retry helps.
+          if (isUpdateRequiredError(e)) {
+            reconnectFatal = e;
+            return false;
+          }
+          // A moving room is briefly in neither place, and a restarting
+          // server briefly knows no rooms: "not found" is only final once it
+          // repeats (and, for a move, after a few seconds to appear).
+          const settling = reason === "moved" && Date.now() - startedAt < 6000;
+          if (isFatalJoinError(e) && !settling) {
+            notFoundInARow = isRoomNotFound(e) ? notFoundInARow + 1 : NOT_FOUND_LIMIT;
+            if (notFoundInARow >= NOT_FOUND_LIMIT) {
+              reconnectFatal = e;
+              return false;
+            }
+          } else {
+            notFoundInARow = 0;
+          }
+          await waitOrWake(Math.min((reason === "moved" ? 400 : 1000) * reconnectAttempt, 5000), signal);
         }
       }
       return false;
     } finally {
       reconnecting = false;
+      reconnectOffline = false;
     }
   }
 
@@ -542,12 +737,84 @@
     }
   }
 
+  // ── Native shell (lib/native.ts — all no-ops on the web) ─────────
+
+  /**
+   * Android back button, after any open dialog has had its turn: step back
+   * through the app's own screens. In a room it asks before leaving; on the
+   * start screen it falls through and the app is minimised.
+   */
+  function handleAppBack(): boolean {
+    if (showServerSettings) { showServerSettings = false; return true; }
+    if (updatePrompt && role !== "viewer") { dismissUpdatePrompt(); return true; }
+    if (showLeaveConfirm) { showLeaveConfirm = false; return true; }
+    if (serverVersionError || error || reconnectFailed) { resetToRoleSelect(); return true; }
+    if (reconnecting) return true; // the panel's own "Give up" button decides
+    if (role === "player") {
+      if (inRoom) { showLeaveConfirm = true; return true; }
+      if (connecting) { resetToPlayerLanding(); return true; }
+      if (playerView === "join" || playerView === "host") {
+        cancelPendingConnection();
+        playerView = "landing";
+        joinError = "";
+        hostError = "";
+        return true;
+      }
+      resetToRoleSelect();
+      return true;
+    }
+    if (role === "viewer") {
+      if (inViewerRoom) { showLeaveConfirm = true; return true; }
+      resetToRoleSelect();
+      return true;
+    }
+    return false;
+  }
+
+  /** The app was opened from a join link (QR code, invite, gammaparty://). */
+  function handleJoinLink(code: string) {
+    if (state?.roomCode?.toUpperCase() === code && (inRoom || reconnecting)) return;
+    if (inRoom || reconnecting) {
+      showToast(`Leave room ${state?.roomCode ?? ""} first, then join ${code}.`, "info");
+      return;
+    }
+    cancelPendingConnection();
+    error = "";
+    joinError = "";
+    role = "player";
+    playerView = "join";
+    joinRoomCodePrefill = code;
+  }
+
+  /**
+   * Back from the background: if the OS closed the socket while the app was
+   * suspended and no close event has reached us yet, start the reconnect flow
+   * now instead of waiting for the next message to fail.
+   */
+  function handleAppResume() {
+    if (leavingVoluntarily) return;
+    // RES-09: mid-reconnect, retry now instead of finishing a long backoff
+    // (and don't let time spent asleep use up the window).
+    if (reconnecting) { nudgeReconnect(); return; }
+    if (reconnectFailed) { retryReconnect(); return; }
+    if (!room) return;
+    if (room.connection && !room.connection.isOpen) {
+      void handleRoomLeave("Connection lost.", "dropped");
+    }
+  }
+
+  const releaseBackHandler = pushBackHandler(handleAppBack);
+  const releaseJoinLinks = onJoinLink(handleJoinLink);
+  const releaseResume = onAppResume(handleAppResume);
+
   onMount(async () => {
     music.bind(musicAudio);
 
     window.addEventListener("pointerdown", handleMusicInteraction);
     window.addEventListener("keydown", handleMusicInteraction);
     window.addEventListener("touchstart", handleMusicInteraction, { passive: true });
+    // RES-09: back online is as good a moment to retry as back in the foreground.
+    window.addEventListener("online", handleAppResume);
 
     refreshSavedPlayerProfile();
 
@@ -568,14 +835,28 @@
       // shows "Connecting…" instead of flashing the manual join form.
       connecting = true;
       void viewerJoinRoom(saved.roomCode);
+    } else if (!saved) {
+      // RES-08: the tab was closed (sessionStorage gone) — offer "Back to CODE".
+      const hint = loadLastRoomHint();
+      if (hint) {
+        cachedPlayerRoomCode = hint.roomCode.toUpperCase();
+        joinRoomCodePrefill = cachedPlayerRoomCode;
+        rememberSavedPlayerProfile(hint.name);
+      }
     }
+    // LAUNCH-04: tell an outdated build to update before anyone tries to join.
+    void checkClientVersionAtStart();
   });
 
   onDestroy(() => {
+    releaseBackHandler();
+    releaseJoinLinks();
+    releaseResume();
     clearTimeout(tvChromeTimer);
     window.removeEventListener("pointerdown", handleMusicInteraction);
     window.removeEventListener("keydown", handleMusicInteraction);
     window.removeEventListener("touchstart", handleMusicInteraction);
+    window.removeEventListener("online", handleAppResume);
     clearTimeout(errorReturnTimer);
     music.cleanup();
     leavingVoluntarily = true;
@@ -594,7 +875,7 @@
     : [];
   $: isPlayerHost = role === "player" && !!me && me.id === state?.hostSessionId;
   $: showHostEndToLobby = isPlayerHost && phase !== "lobby";
-  $: inRoom = !!room && !!state && !error && !reconnecting;
+  $: inRoom = !!room && !!state && !error && !reconnecting && !reconnectFailed;
   $: inViewerRoom = role === "viewer" && viewerView === "room" && inRoom;
 
   $: if (viewerTrackOverride !== undefined && !gamesWithViewerMusicOverrides.has(state?.selectedGame ?? "")) {
@@ -664,19 +945,29 @@
     else prefetchPlayerGame(selectedGameId);
   }
 
+  // Native: status-bar icons follow the app theme; phone controllers stay
+  // in portrait (tilt games read the sensors, not the screen rotation).
+  $: syncSystemBars($isDark);
+  $: setPortraitLock(role === "player");
+
   // CLI-19: pinch-zoom is blocked only while a phone is actually playing.
   $: setZoomLock(role === "player" && inRoom && (phase === "countdown" || phase === "in_round"));
 
   // On a TV the floating chrome (room badge, theme, disconnect) sat on top of
-  // the game — over the map corner and the timer. Nobody is at a TV's
-  // controls mid-round, so fade the chrome out after a few idle seconds
-  // during a round and bring it back on any mouse/remote/keyboard input.
+  // the game — over the map corner, the timer and every game's top-left
+  // title. Nobody is at a TV's controls mid-round, so the chrome fades out as
+  // a round starts and only comes back, for a few idle seconds, on mouse/
+  // remote/keyboard input.
   const TV_CHROME_IDLE_MS = 3000;
   let tvChromeIdle = false;
   let tvChromeTimer: ReturnType<typeof setTimeout> | undefined;
   $: tvChromeAutoHide = inViewerRoom && phase === "in_round";
-  $: if (tvChromeAutoHide) wakeTvChrome();
+  $: if (tvChromeAutoHide) hideTvChrome();
   else resetTvChrome();
+  function hideTvChrome() {
+    clearTimeout(tvChromeTimer);
+    tvChromeIdle = true;
+  }
   function wakeTvChrome() {
     tvChromeIdle = false;
     clearTimeout(tvChromeTimer);
@@ -780,8 +1071,12 @@
     </Modal>
   {/if}
 
+  <!-- ── This app build is too old for the server (LAUNCH-04) ──────── -->
+  {#if updatePrompt && role !== "viewer"}
+    <UpdateRequiredScreen prompt={updatePrompt} on:dismiss={dismissUpdatePrompt} />
+
   <!-- ── Server version mismatch (14.7) ────────────────────────────── -->
-  {#if serverVersionError}
+  {:else if serverVersionError}
     <StatusPanel tone="error" title="Server out of date" message={serverVersionError}>
       <svelte:fragment slot="actions">
         <button type="button" class="btn btn-primary" on:click={() => (showServerSettings = true)}>Change server</button>
@@ -793,13 +1088,31 @@
   {:else if reconnecting}
     <StatusPanel
       tone="loading"
-      title="Reconnecting…"
-      message={role === "viewer" ? "Connection lost — reconnecting this display." : "Connection lost — getting your spot back."}
+      title={reconnectReason === "moved" ? "Switching servers…" : "Reconnecting…"}
+      message={reconnectReason === "moved"
+        ? "The game server is restarting — moving your room. One moment."
+        : reconnectOffline
+          ? "This device is offline. We'll reconnect as soon as it's back on Wi-Fi or mobile data."
+          : role === "viewer" ? "Connection lost — reconnecting this display." : "Connection lost — getting your spot back."}
       testId="reconnecting-panel"
     >
-      {#if reconnectAttempt > 1}<p class="mt-3 text-xs font-semibold text-app-faint">Attempt {reconnectAttempt}</p>{/if}
+      {#if reconnectAttempt > 1 && !reconnectOffline}<p class="mt-3 text-xs font-semibold text-app-faint">Attempt {reconnectAttempt}</p>{/if}
       <svelte:fragment slot="actions">
         <button type="button" class="btn btn-ghost btn-sm" on:click={resetToRoleSelect}>Give up and leave</button>
+      </svelte:fragment>
+    </StatusPanel>
+
+  <!-- ── Couldn't reconnect yet (RES-09): no auto-return, session kept ── -->
+  {:else if reconnectFailed}
+    <StatusPanel tone="error" title="Couldn't get back in" message={reconnectFailed} testId="reconnect-failed-panel">
+      <p class="mt-2 text-sm text-app-muted">
+        {role === "viewer"
+          ? "Check this display's connection, then try again."
+          : "Your spot and score are kept. Check your Wi-Fi or mobile data, then try again."}
+      </p>
+      <svelte:fragment slot="actions">
+        <button type="button" class="btn btn-primary" on:click={retryReconnect} data-testid="reconnect-retry-btn">Try again</button>
+        <button type="button" class="btn btn-secondary" on:click={resetToRoleSelect}>Leave</button>
       </svelte:fragment>
     </StatusPanel>
 
@@ -871,7 +1184,7 @@
 
         {#if showViewerAttributionBanner}
           <div class="flex-shrink-0 px-3 py-2 text-[11px] text-app-muted bg-app-overlay border-t border-app text-center">
-            <span aria-hidden="true">♪</span> {activeTrackAttribution.replace(/^Music:\s*/, "")}
+            <Icon name="music" size="1.1em" /> {activeTrackAttribution.replace(/^Music:\s*/, "")}
           </div>
         {/if}
       </div>

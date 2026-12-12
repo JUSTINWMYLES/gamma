@@ -98,20 +98,25 @@ func (r *GammaInstanceReconciler) reconcileClientDeployment(ctx context.Context,
 	})
 }
 
+// runtimeClientServerURL is the server URL browsers use (GAMMA_SERVER_URL):
+// client.serverUrl when set, else ws(s)://<public host>/ws from the
+// networking mode (NetworkingSpec.PublicHost: tunnel always wss, gateway per
+// gateway.tls, ingress per ingress.tls). It is also the base of each server
+// pod's public address (serverPublicBase). Empty when there is no public host.
 func runtimeClientServerURL(instance *gammav1alpha1.GammaInstance) string {
 	if instance.Spec.Client.ServerURL != "" {
 		return instance.Spec.Client.ServerURL
 	}
 
-	if instance.Spec.Networking.Ingress.Enabled && instance.Spec.Networking.Ingress.Host != "" {
-		protocol := "ws"
-		if instance.Spec.Networking.Ingress.TLS.Enabled {
-			protocol = "wss"
-		}
-		return fmt.Sprintf("%s://%s/ws", protocol, instance.Spec.Networking.Ingress.Host)
+	host, tls := instance.Spec.Networking.PublicHost()
+	if host == "" {
+		return ""
 	}
-
-	return ""
+	protocol := "ws"
+	if tls {
+		protocol = "wss"
+	}
+	return fmt.Sprintf("%s://%s/ws", protocol, host)
 }
 
 // reconcileClientService ensures the client Service exists.
@@ -132,7 +137,7 @@ func (r *GammaInstanceReconciler) reconcileClientService(ctx context.Context, in
 			Ports: []corev1.ServicePort{
 				{
 					Name:       "http",
-					Port:       80,
+					Port:       clientServicePort,
 					TargetPort: intstr.FromInt32(8080),
 					Protocol:   corev1.ProtocolTCP,
 				},

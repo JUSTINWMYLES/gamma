@@ -1,7 +1,7 @@
 # ADR-008: Async TTS Service for News Broadcast
 
 **Date:** 2026-04
-**Status:** Active
+**Status:** Superseded by [ADR-010](010-in-server-tts.md) (2026-12): speech now comes from a cloud engine called by the game server; the TTS API, worker and queue below were removed.
 
 ## Context
 

@@ -26,6 +26,15 @@ export class PlayerState extends Schema {
   /** Epoch ms when the current disconnect window started. Zero while connected. */
   @type("number") disconnectedAt: number = 0;
 
+  /**
+   * RES-02: the player dropped for longer than the reconnect grace while a
+   * game was running and has since come back. Their slot (score, icon) is
+   * theirs again, but the round in progress was already settled without them,
+   * so they sit it out and join in from the next round. Cleared by BaseGame
+   * at the start of every round and when the room returns to the lobby.
+   */
+  @type("boolean") sittingOut: boolean = false;
+
   /** True once the player has been eliminated in the current game. */
   @type("boolean") isEliminated: boolean = false;
 
@@ -34,6 +43,13 @@ export class PlayerState extends Schema {
 
   /** Opponent session ID for the current 1v1 match. Empty string when FFA. */
   @type("string") currentMatchOpponentId: string = "";
+
+  /**
+   * The player's team for this game, set by team games (Word Build's "Team A",
+   * a Bird Flight bird's name). Teammates share it, so game over can announce
+   * a team win instead of a tie between players. Empty when not on a team.
+   */
+  @type("string") teamName: string = "";
 
   // ── Player customization (icon / avatar) ──────────────────────────────────
   /** Selected emoji for the player's icon circle. */

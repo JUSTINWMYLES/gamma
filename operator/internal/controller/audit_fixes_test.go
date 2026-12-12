@@ -137,23 +137,23 @@ func TestReconcile_HPAManagedReplicasArePreserved(t *testing.T) {
 // NetworkPolicy to the instance's own pods.
 func TestReconcile_ObjectStoreRecreateCredentialsAndNetworkPolicy(t *testing.T) {
 	instance := newTestInstance("my-gamma", "default")
-	instance.Spec.TTS.Enabled = true
+	instance.Spec.AudioOverlay.ObjectStore.Enabled = true
 	r, c := newFakeReconciler(instance)
 	reconcileOnce(t, r, "my-gamma")
 
 	deploy := &appsv1.Deployment{}
-	getObj(t, c, "my-gamma-tts-object-store", deploy)
+	getObj(t, c, "my-gamma-object-store", deploy)
 	assert.Equal(t, appsv1.RecreateDeploymentStrategyType, deploy.Spec.Strategy.Type)
 	env := deploy.Spec.Template.Spec.Containers[0].Env
-	assertCredSecretRef(t, env, "AWS_ACCESS_KEY_ID", "my-gamma-tts-object-store-auth", objectStoreAccessKey)
-	assertCredSecretRef(t, env, "AWS_SECRET_ACCESS_KEY", "my-gamma-tts-object-store-auth", objectStoreSecretKey)
+	assertCredSecretRef(t, env, "AWS_ACCESS_KEY_ID", "my-gamma-object-store-auth", objectStoreAccessKey)
+	assertCredSecretRef(t, env, "AWS_SECRET_ACCESS_KEY", "my-gamma-object-store-auth", objectStoreSecretKey)
 	for _, e := range env {
 		assert.False(t, strings.HasPrefix(e.Name, "WEED_S3_"), "SeaweedFS ignores %s", e.Name)
 	}
 
 	policy := &networkingv1.NetworkPolicy{}
-	getObj(t, c, "my-gamma-tts-object-store", policy)
-	assert.Equal(t, selectorLabelsForComponent(instance, "tts-object-store"), policy.Spec.PodSelector.MatchLabels)
+	getObj(t, c, "my-gamma-object-store", policy)
+	assert.Equal(t, selectorLabelsForComponent(instance, objectStoreComponent), policy.Spec.PodSelector.MatchLabels)
 	require.Len(t, policy.Spec.Ingress, 1)
 	require.Len(t, policy.Spec.Ingress[0].From, 1)
 	assert.Equal(t, "my-gamma", policy.Spec.Ingress[0].From[0].PodSelector.MatchLabels["app.kubernetes.io/instance"])
@@ -163,19 +163,23 @@ func TestReconcile_ObjectStoreRecreateCredentialsAndNetworkPolicy(t *testing.T) 
 	// Disabling the object store removes the policy too.
 	fresh := &gammav1alpha1.GammaInstance{}
 	getObj(t, c, "my-gamma", fresh)
-	fresh.Spec.TTS.Enabled = false
+	fresh.Spec.AudioOverlay.ObjectStore.Enabled = false
 	require.NoError(t, c.Update(context.Background(), fresh))
 	reconcileOnce(t, r, "my-gamma")
-	err := c.Get(context.Background(), types.NamespacedName{Name: "my-gamma-tts-object-store", Namespace: "default"}, &networkingv1.NetworkPolicy{})
+	err := c.Get(context.Background(), types.NamespacedName{Name: "my-gamma-object-store", Namespace: "default"}, &networkingv1.NetworkPolicy{})
 	assert.True(t, apierrors.IsNotFound(err))
 }
 
 // INF-11: an error condition recorded by transientError is cleared once the
-// resource reconciles successfully, and TTSDependenciesReady is persisted.
+// resource reconciles successfully. Conditions only the old TTS stack wrote
+// are dropped too.
 func TestReconcile_RecoveredErrorConditionsAreCleared(t *testing.T) {
 	s := newScheme()
 	instance := newTestInstance("my-gamma", "default")
-	instance.Spec.TTS.Enabled = true
+	instance.Status.Conditions = []metav1.Condition{
+		{Type: "TTSDependenciesReady", Status: metav1.ConditionTrue, Reason: "DependenciesSatisfied", LastTransitionTime: metav1.Now()},
+		{Type: "TTSReady", Status: metav1.ConditionFalse, Reason: "ComponentStatus", LastTransitionTime: metav1.Now()},
+	}
 	base := fake.NewClientBuilder().WithScheme(s).WithObjects(instance).WithStatusSubresource(instance).Build()
 
 	failing := interceptor.NewClient(base, interceptor.Funcs{
@@ -195,14 +199,15 @@ func TestReconcile_RecoveredErrorConditionsAreCleared(t *testing.T) {
 	cond := meta.FindStatusCondition(updated.Status.Conditions, "ServerDeploymentReady")
 	require.NotNil(t, cond)
 	assert.Equal(t, "ReconcileError", cond.Reason)
+	require.NotNil(t, meta.FindStatusCondition(updated.Status.Conditions, "TTSDependenciesReady"), "precondition: legacy condition seeded")
 
 	reconcileOnce(t, &GammaInstanceReconciler{Client: base, Scheme: s}, "my-gamma")
 	getObj(t, base, "my-gamma", updated)
 	assert.Nil(t, meta.FindStatusCondition(updated.Status.Conditions, "ServerDeploymentReady"),
 		"a recovered resource must not keep reporting its old error")
-	deps := meta.FindStatusCondition(updated.Status.Conditions, "TTSDependenciesReady")
-	require.NotNil(t, deps, "TTSDependenciesReady must be persisted")
-	assert.Equal(t, metav1.ConditionTrue, deps.Status)
+	for _, legacy := range []string{"TTSDependenciesReady", "TTSReady"} {
+		assert.Nil(t, meta.FindStatusCondition(updated.Status.Conditions, legacy), "legacy condition %s must be dropped", legacy)
+	}
 }
 
 // INF-12: maxmemory never exceeds the container's memory limit.
@@ -267,62 +272,17 @@ func TestReconcile_RedisPasswordRotationRollsConsumers(t *testing.T) {
 	assert.Equal(t, after, server.Spec.Template.Annotations[authChecksumAnnotation], "rotation must roll the server too")
 }
 
-// INF-14: the TTS worker outlasts its SIGTERM drain, uses a 90s lease, keeps
-// its model on a volume, and has a startupProbe covering the model download.
-func TestReconcile_TTSWorkerDrainLeaseAndStartup(t *testing.T) {
-	instance := newTestInstance("my-gamma", "default")
-	instance.Spec.TTS.Enabled = true
-	readyObjectStore := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-gamma-tts-object-store", Namespace: "default"},
-		Status:     appsv1.DeploymentStatus{ReadyReplicas: 1},
-	}
-	r, c := newFakeReconciler(instance, readyObjectStore)
-	reconcileOnce(t, r, "my-gamma")
-
-	deploy := &appsv1.Deployment{}
-	getObj(t, c, "my-gamma-tts-worker", deploy)
-	pod := deploy.Spec.Template.Spec
-	require.NotNil(t, pod.TerminationGracePeriodSeconds)
-	assert.Greater(t, *pod.TerminationGracePeriodSeconds, int64(ttsWorkerDrainTimeoutSeconds))
-
-	container := pod.Containers[0]
-	env := map[string]string{}
-	for _, e := range container.Env {
-		env[e.Name] = e.Value
-	}
-	assert.Equal(t, "90s", env["TTS_WORKER_LEASE_DURATION"])
-	assert.Equal(t, fmt.Sprintf("%ds", ttsWorkerDrainTimeoutSeconds), env["TTS_WORKER_DRAIN_TIMEOUT"])
-	assert.Equal(t, ttsWorkerModelDir, env["TTS_MODEL_DIR"])
-
-	require.NotNil(t, container.StartupProbe)
-	assert.GreaterOrEqual(t, container.StartupProbe.PeriodSeconds*container.StartupProbe.FailureThreshold, int32(600),
-		"startupProbe must allow a slow model download")
-	require.Len(t, container.VolumeMounts, 1)
-	assert.Equal(t, ttsWorkerModelDir, container.VolumeMounts[0].MountPath)
-	require.Len(t, pod.Volumes, 1)
-	assert.NotNil(t, pod.Volumes[0].EmptyDir)
-
-	// runAsNonRoot needs a numeric uid the kubelet can verify (the images
-	// declare a named user).
-	require.NotNil(t, container.SecurityContext.RunAsUser)
-	assert.Equal(t, ttsImageUID, *container.SecurityContext.RunAsUser)
-	api := &appsv1.Deployment{}
-	getObj(t, c, "my-gamma-tts-api", api)
-	require.NotNil(t, api.Spec.Template.Spec.Containers[0].SecurityContext.RunAsUser)
-	assert.Equal(t, ttsImageUID, *api.Spec.Template.Spec.Containers[0].SecurityContext.RunAsUser)
-}
-
 // INF-15: disabling a feature must not delete a same-named object the
 // instance does not control.
 func TestReconcile_CleanupSkipsObjectsNotControlledByInstance(t *testing.T) {
 	instance := newTestInstance("my-gamma", "default")
 	foreignIngress := &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: "my-gamma", Namespace: "default"}}
-	foreignService := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "my-gamma-tts-api", Namespace: "default"}}
+	foreignService := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "my-gamma-object-store", Namespace: "default"}}
 	r, c := newFakeReconciler(instance, foreignIngress, foreignService)
 	reconcileOnce(t, r, "my-gamma")
 
 	getObj(t, c, "my-gamma", &networkingv1.Ingress{})
-	getObj(t, c, "my-gamma-tts-api", &corev1.Service{})
+	getObj(t, c, "my-gamma-object-store", &corev1.Service{})
 }
 
 // INF-18: the operator RoleBinding is not owner-referenced (foreground GC

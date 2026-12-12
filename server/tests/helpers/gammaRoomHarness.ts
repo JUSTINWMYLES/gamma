@@ -28,6 +28,12 @@ export function initGammaRoomFields<T extends object>(room: T): T {
     _startInProgress: () => false,
     activeGameRunId: () => 0,
     gameSessionSpan: () => null,
+    _movedTo: () => null,
+    _handoffInProgress: () => false,
+    _handoffPhaseSeen: () => ({ phase: "", since: 0 }),
+    _parkedPlayers: () => new Map(),
+    _emptyRoomHold: () => null,
+    _handoffRestoreHold: () => false,
   };
   for (const [key, make] of Object.entries(defaults)) {
     if (!(key in r) || r[key] === undefined) r[key] = make();

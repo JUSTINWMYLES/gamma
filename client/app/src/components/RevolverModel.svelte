@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import Icon from "./Icon.svelte";
+  import type { IconName } from "../lib/icons";
 
   // 2.12: three.js (~1.2 MB) is lazy-loaded only when this component mounts,
   // so phones that never play Western Standoff never download it. The type
@@ -11,6 +13,13 @@
   export let spinning = true;
 
   const LOAD_TIMEOUT_MS = 8_000;
+  /** Turntable speed, frame-rate independent (it used to spin 2× on 120 Hz phones). */
+  const SPIN_RAD_PER_SEC = 0.6;
+  /**
+   * Fallback art when WebGL or the model fails (the platform 🔫 emoji
+   * renders as a water pistol on most phones, so it has its own icon).
+   */
+  const FALLBACK_ICON: IconName = "revolver";
 
   let container: HTMLDivElement;
   let renderer: import("three").WebGLRenderer | null = null;
@@ -23,6 +32,13 @@
   let loadError = "";
   let loadTimeout: ReturnType<typeof setTimeout> | null = null;
   let destroyed = false;
+  let lastFrameAt = 0;
+  let reducedMotion = false;
+
+  $: shouldSpin = spinning && !reducedMotion;
+  // Restart the loop when spinning resumes; render a still frame when it stops.
+  $: if (shouldSpin) startLoop();
+  $: if (!shouldSpin) renderOnce();
 
   /** Free a material and any textures it references (GPU memory). */
   function disposeMaterial(material: import("three").Material) {
@@ -74,23 +90,44 @@
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
+    renderOnce();
   }
 
-  function animate() {
+  function renderOnce() {
+    if (!renderer || !scene || !camera) return;
+    renderer.render(scene, camera);
+  }
+
+  function startLoop() {
+    if (frameId || !renderer) return;
+    lastFrameAt = 0;
+    frameId = requestAnimationFrame(animate);
+  }
+
+  function animate(now: number) {
+    frameId = 0;
     if (!renderer || !scene || !camera) return;
 
-    if (revolver && spinning) {
-      revolver.rotation.y += 0.01;
+    const dt = lastFrameAt ? Math.min(0.1, (now - lastFrameAt) / 1000) : 0;
+    lastFrameAt = now;
+    if (revolver && shouldSpin) {
+      revolver.rotation.y += SPIN_RAD_PER_SEC * dt;
     }
 
     renderer.render(scene, camera);
-    frameId = requestAnimationFrame(animate);
+    // Idle (not spinning): stop the loop instead of re-rendering a still frame.
+    if (shouldSpin) frameId = requestAnimationFrame(animate);
   }
 
   onMount(async () => {
     destroyed = false;
     isLoading = true;
     loadError = "";
+    try {
+      reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    } catch {
+      reducedMotion = false;
+    }
 
     if (!container) {
       setLoadError("3D viewport unavailable");
@@ -188,6 +225,7 @@
         scene.add(revolver);
         clearLoadState();
         resizeRenderer();
+        if (shouldSpin) startLoop();
       },
       undefined,
       () => {
@@ -199,13 +237,15 @@
     resizeRenderer();
     resizeObserver = new ResizeObserver(() => resizeRenderer());
     resizeObserver.observe(container);
-    frameId = requestAnimationFrame(animate);
+    if (shouldSpin) startLoop();
+    else renderOnce();
   });
 
   onDestroy(() => {
     destroyed = true;
     clearLoadTimeout();
     if (frameId) cancelAnimationFrame(frameId);
+    lastFrameAt = 0;
     resizeObserver?.disconnect();
 
     frameId = 0;
@@ -241,12 +281,19 @@
   {/if}
 
   {#if loadError}
-    <div class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/30 px-6 text-center">
-      <div class="text-6xl">🔫</div>
-      <div class="max-w-xs rounded-2xl border border-amber-300/35 bg-stone-950/80 px-4 py-3 text-sm font-medium text-amber-50 shadow-sm">
-        {loadError}
-      </div>
-      <p class="max-w-xs text-xs uppercase tracking-[0.2em] text-amber-100/90">Using fallback art while the duel loads</p>
+    <div class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/30 px-6 text-center" data-testid="revolver-fallback">
+      <Icon name={FALLBACK_ICON} size={compact ? 72 : 96} label="Revolver" />
+      <p class="revolver-note">{loadError} — the duel plays the same.</p>
     </div>
   {/if}
 </div>
+
+<style>
+  .revolver-note {
+    max-width: 18rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.3;
+    color: rgba(254, 243, 199, 0.85);
+  }
+</style>

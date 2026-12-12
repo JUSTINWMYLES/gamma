@@ -1,42 +1,61 @@
 /**
  * server/src/games/registry-43-medical-story/index.ts
  *
- * "Medical Story" — collaborative medical comedy game.
+ * "Medical Story" — the room writes one patient's ER story together.
  *
  * Mechanic
  * ───────
- * A patient arrives by ambulance and the lobby votes to assign roles:
- * patient, doctor, and nurse. The remaining players are bystanders (purely
- * cosmetic — roles don't affect gameplay). The group then works through
- * four creative submission + voting phases:
+ * An ambulance brings in a patient (a short intro) and the room votes on
+ * roles: patient, doctor and nurse; everyone else is a bystander. Roles
+ * matter: the patient's vote counts double in the complaint phase, the
+ * nurse's in the diagnosis and the doctor's in the catchphrase
+ * (`getPhaseVoteWeight`). Then four creative phases, each a submission
+ * window followed by a vote:
  *
- *   1. Complaint  — describe the patient's primary complaint + select a body part
- *   2. Diagnosis  — invent a fake medical term + select a body part
- *   3. Procedure  — devise an emergency procedure name + pick an action
- *   4. Catchphrase — complete "That's why they call me ___." (matches the
- *      player prompt in MedicalStory.svelte; the design doc words it as
- *      "well that's why they call me the ___ doctor in the country").
+ *   1. Complaint   — what's wrong with the patient + a body part (required)
+ *   2. Diagnosis   — a fake medical term + up to 3 optional funny tests
+ *   3. Procedure   — an emergency procedure + a preset action (required)
+ *   4. Catchphrase — the doctor's brag: "That's why they call me ___."
+ *      (open-ended on purpose; the design doc's "the ___ doctor in the
+ *      country" frame was dropped)
  *
- * After each submission phase, all players vote for the funniest entry.
- * The winning author earns points.
+ * Each phase's winning entry becomes canon: the next prompt builds on it,
+ * phones and TV show the story so far, and the recap reads the four winners
+ * as one story. With no votes at all the story takes a seeded pick from the
+ * entries (`canon`) and nobody scores. Entries are voted on anonymously in a
+ * seeded shuffle; authors are revealed with the result. A winner earns 100
+ * (every tied winner gets the full 100); with 4+ players the runner-up(s) 25.
  *
- * Server messages → clients:
+ * Timing: the lobby "Time limit" is the submission window (clamped 20–90 s,
+ * default 45 s), voting is about half of it, and both end early once everyone
+ * is in. A vote can be changed until voting closes. The practice round
+ * assigns roles at random and plays the complaint phase only.
+ *
+ * Server messages → clients. Every phase message carries `roles`
+ * (playerId → role, empty before the vote), `history` (revealed phases only:
+ * `{phase, winner, canon}`) and `phases` (this round's phase list):
+ *   "ms_intro"              { durationMs, serverTimestamp, practice }
  *   "ms_role_phase"         { playerList, durationMs, serverTimestamp }
- *   "ms_roles_assigned"     { roles }
- *   "ms_phase_preview"      { phase, durationMs, serverTimestamp, history }
- *   "ms_submission_phase"   { phase, durationMs, serverTimestamp, bodyParts?, actions?, tests?, history, promptExamples? }
+ *   "ms_role_vote_ack"      { accepted, reason?, playerList? }
+ *   "ms_roles_assigned"     { practice, durationMs, serverTimestamp }
+ *   "ms_phase_preview"      { phase, durationMs, serverTimestamp }
+ *   "ms_submission_phase"   { phase, durationMs, serverTimestamp, bodyParts?, actions?, tests?, promptExamples? }
  *   "ms_submit_ack"         { accepted, reason? }
- *   "ms_voting_phase"       { phase, submissions, durationMs, serverTimestamp, history }
- *   "ms_vote_ack"           {}
- *   "ms_results_pending"    { phase, history }
- *   "ms_phase_result"       { phase, results, phaseWinner, phaseWinners, points, history }
- *   "ms_role_vote_ack"      {}                 (resync only: role vote already cast)
- *   "ms_round_recap"        { phaseWinners, scores, history, recapTimeline }
+ *   "ms_voting_phase"       { phase, submissions (shuffled), durationMs, serverTimestamp }
+ *   "ms_vote_ack"           { targetPlayerId, reason?, removedId? }  (a rejection keeps the current vote)
+ *   "ms_entry_removed"      { phase, stage: "vote" | "pending", removedId, removedIds, entryCount, submissions? }
+ *                           (an author left for good mid-vote or mid-drumroll: their card leaves
+ *                           every ballot; `removedIds` is every id they had this round, `submissions`
+ *                           the remaining ballot during the vote)
+ *   "ms_progress"           { stage: "role" | "submit" | "vote", doneIds, expectedIds }
+ *   "ms_results_pending"    { phase, entryCount, durationMs, serverTimestamp }  (never the winner)
+ *   "ms_phase_result"       { phase, results, phaseWinner, phaseWinners, canon, points, roundScores }
+ *   "ms_round_recap"        { phaseWinners, scores, recapTimeline, stepMs, durationMs, serverTimestamp }
  *   "round_skipped"         { reason }
  *
  * Client messages ← players:
  *   { action: "ms_role_vote", patient: string, doctor: string, nurse: string }
- *   { action: "ms_submit", text: string, bodyPart?: string, action?: string, tests?: string[] }
+ *   { action: "ms_submit", text: string, bodyPart?: string, actionName?: string, tests?: string[] }
  *   { action: "ms_vote", targetPlayerId: string }
  */
 
@@ -52,6 +71,8 @@ import {
   haveAllExpectedPlayersResponded,
   tallySubmissionVotes,
   computePhasePoints,
+  submissionSecsFor,
+  votingSecsFor,
   BODY_PARTS,
   ACTIONS,
   FUNNY_TESTS,
@@ -60,17 +81,20 @@ import {
   SUBMISSION_DURATION_SECS,
   PHASE_PREVIEW_SECS,
   VOTING_DURATION_SECS,
+  INTRO_MS,
+  ROLES_REVEAL_MS,
   RESULTS_PENDING_MS,
   RESULTS_DISPLAY_MS,
   RECAP_DISPLAY_MS,
   RECAP_STEP_MS,
+  ROUND_SKIPPED_HOLD_MS,
   getPhaseVoteWeight,
   type Phase as GamePhase,
   type Role,
   type Submission,
   type VoteResult,
 } from "./medicalStoryLogic";
-import { seededRng, stringSeed } from "../../utils/rng";
+import { seededRng, seededShuffle, stringSeed } from "../../utils/rng";
 
 // ── Input types ───────────────────────────────────────────────────────────────
 
@@ -108,16 +132,43 @@ function replaceIdDeep<T>(value: T, oldId: string, newId: string): T {
   return value;
 }
 
+/** Told to a voter whose pick was withdrawn mid-vote (its writer left). */
+export const ENTRY_WITHDRAWN_REVOTE = "The entry you voted for was withdrawn: its writer left. Vote again.";
+
+/** Catchphrase examples shown under the prompt. */
+const CATCHPHRASE_EXAMPLES = [
+  "the coupon surgeon",
+  "Dr. Oops-But-It-Worked",
+  "the allergic-to-bad-vibes specialist",
+];
+
 interface PhaseHistoryEntry {
   phase: GamePhase;
+  /** The top-voted entry; null when nobody voted (or its author left). */
   winner: VoteResult | null;
+  /**
+   * The entry the story uses: the winner, or — when nobody voted — a seeded
+   * pick from the entries (it scores nothing). Null only with no entries.
+   */
+  canon: VoteResult | null;
 }
 
 interface RecapTimelineEntry {
   phase: GamePhase;
   revealAtMs: number;
   winner: VoteResult | null;
+  canon: VoteResult | null;
 }
+
+/** Which "who's in" list `ms_progress` is reporting. */
+type ProgressStage = "role" | "submit" | "vote";
+
+/** The phase broadcast each progress stage belongs to (for resyncs). */
+const PROGRESS_SYNC_TYPE: Record<ProgressStage, string> = {
+  role: "ms_role_phase",
+  submit: "ms_submission_phase",
+  vote: "ms_voting_phase",
+};
 
 // ── Per-round tracking ────────────────────────────────────────────────────────
 
@@ -138,7 +189,7 @@ interface RoundData {
   votedPlayers: Set<string>;
   /** Winners per phase. */
   phaseWinners: Map<GamePhase, VoteResult | null>;
-  /** Ordered history of revealed phase winners for the round. */
+  /** Ordered history of revealed phases for the round (the story so far). */
   history: PhaseHistoryEntry[];
 }
 
@@ -154,6 +205,8 @@ export default class MedicalStoryGame extends BaseGame {
   static override maxRounds = 6;
   static override hasInstructionsPhase = true;
   static override instructionsDelivery = "broadcast" as const;
+  /** The lobby "Time limit" is the submission window (clamped 20–90 s). */
+  static override defaultTimeLimitSecs = SUBMISSION_DURATION_SECS;
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = false;
@@ -176,6 +229,14 @@ export default class MedicalStoryGame extends BaseGame {
   private expectedSubmissionPlayerIds: string[] = [];
   private expectedVotingPlayerIds: string[] = [];
   private roundPlayerIds: string[] = [];
+
+  /** M4: this round's windows, from the lobby time limit. */
+  private submissionSecs = SUBMISSION_DURATION_SECS;
+  private votingSecs = VOTING_DURATION_SECS;
+  /** M13: the phases this round plays (the practice round: complaint only). */
+  private roundPhases: GamePhase[] = [...PHASES];
+  /** M3: the wait `ms_progress` currently reports, if any. */
+  private progressStage: ProgressStage | null = null;
 
   /**
    * M21 (theme #1): most recent one-shot phase broadcast (type + payload) so a
@@ -209,19 +270,25 @@ export default class MedicalStoryGame extends BaseGame {
     this.round = null;
     this.lastSync = null;
     this.idAliases.clear();
+    this.progressStage = null;
+
+    const practice = this.isPracticeRoundNow();
+    this.roundPhases = practice ? ["complaint"] : [...PHASES];
+    this.submissionSecs = submissionSecsFor(this.room.state.gameConfig?.timeLimitSecs);
+    this.votingSecs = votingSecsFor(this.submissionSecs);
 
     const players = this._activePlayers();
 
     if (players.length < 3) {
-      const payload = { reason: "Not enough connected players (need 3+)" };
-      this.lastSync = { type: "round_skipped", payload };
-      this.broadcast("round_skipped", payload);
+      this._publish("round_skipped", { reason: "Not enough connected players (need 3+)" });
+      // M14: hold the message long enough to read before round_end replaces it.
+      await this.delay(ROUND_SKIPPED_HOLD_MS);
       return;
     }
 
     this.roundPlayerIds = players.map((p) => p.id);
 
-    this.round = {
+    const rd: RoundData = {
       roles: new Map(),
       roleVotes: new Map(),
       currentPhase: null,
@@ -232,205 +299,191 @@ export default class MedicalStoryGame extends BaseGame {
       phaseWinners: new Map(),
       history: [],
     };
+    this.round = rd;
 
-    // ── 1. Role voting ──────────────────────────────────────────────────────
+    // ── 0. The ambulance arrives (M6 / V3) ──────────────────────────────────
+    this._publish("ms_intro", {
+      durationMs: INTRO_MS,
+      serverTimestamp: Date.now(),
+      practice,
+      ...this._storyPayload(),
+    });
+    await this.delay(INTRO_MS);
+    if (this.round !== rd) return;
 
-    const playerList = players.map((p) => ({ id: p.id, name: p.name }));
-
-    this.lastSync = {
-      type: "ms_role_phase",
-      payload: {
-        playerList,
-        durationMs: ROLE_VOTE_DURATION_SECS * 1000,
-        serverTimestamp: Date.now(),
-      },
-    };
-    this.broadcast("ms_role_phase", this.lastSync.payload);
-
-    await this._waitForRoleVotes(this._currentRoundPlayerIds());
-
-    // Tally or assign randomly if not enough votes
-    let roles: Map<string, Role>;
-    const roleVotePlayerIds = this._currentRoundPlayerIds();
-    const rolesRng = seededRng(stringSeed(`${this.seedPrefix}:${this.roundSeedKey(roundNum)}:roles`));
-    if (this.round.roleVotes.size > 0) {
-      roles = tallyRoleVotes(this.round.roleVotes, roleVotePlayerIds, rolesRng);
-    } else {
-      roles = assignRolesRandomly(roleVotePlayerIds, rolesRng);
-    }
-    this.round.roles = roles;
-
-    // Broadcast assigned roles
-    const rolesObj: Record<string, Role> = {};
-    for (const [id, role] of roles.entries()) {
-      rolesObj[id] = role;
-    }
-    this.lastSync = { type: "ms_roles_assigned", payload: { roles: rolesObj } };
-    this.broadcast("ms_roles_assigned", this.lastSync.payload);
-    await this.delay(3000);
+    // ── 1. Roles ────────────────────────────────────────────────────────────
+    await this._assignRoles(roundNum, practice);
+    if (this.round !== rd) return;
 
     // ── 2–5. Creative phases ────────────────────────────────────────────────
-
-    for (const phase of PHASES) {
-      this.round.currentPhase = phase;
-      this.round.submissions.clear();
-      this.round.phaseVotes.clear();
-      this.round.submittedPlayers.clear();
-      this.round.votedPlayers.clear();
-
-      // ── Phase preview (10-second info screen before countdown) ────────
-      this.lastSync = {
-        type: "ms_phase_preview",
-        payload: {
-          phase,
-          durationMs: PHASE_PREVIEW_SECS * 1000,
-          serverTimestamp: Date.now(),
-          history: this._getPhaseHistory(),
-        },
-      };
-      this.broadcast("ms_phase_preview", this.lastSync.payload);
-      await this.delay(PHASE_PREVIEW_SECS * 1000);
-
-      // ── Submission phase ──────────────────────────────────────────────
-      this.lastSync = {
-        type: "ms_submission_phase",
-        payload: {
-          phase,
-          durationMs: SUBMISSION_DURATION_SECS * 1000,
-          serverTimestamp: Date.now(),
-          bodyParts: phase === "complaint" ? [...BODY_PARTS] : undefined,
-          actions: phase === "procedure" ? [...ACTIONS] : undefined,
-          tests: phase === "diagnosis" ? [...FUNNY_TESTS] : undefined,
-          promptExamples: phase === "catchphrase"
-            ? [
-                "the coupon surgeon",
-                "Dr. Oops-But-It-Worked",
-                "the allergic-to-bad-vibes specialist",
-              ]
-            : undefined,
-          history: this._getPhaseHistory(),
-          // 3D scene placeholder: body part selector, action animation viewer
-          scene3dPlaceholder: this._get3DPlaceholder(phase, "submission"),
-        },
-      };
-      this.broadcast("ms_submission_phase", this.lastSync.payload);
-
-      const phasePlayerIds = this._currentRoundPlayerIds();
-      await this._waitForSubmissions(phasePlayerIds);
-
-      const phasePlayerIdsAfterSubmission = this._currentRoundPlayerIds();
-      const submissions = [...this.round.submissions.values()];
-
-      if (submissions.length === 0) {
-        // Skip voting if no submissions
-        this.round.phaseWinners.set(phase, null);
-        this.round.history.push({ phase, winner: null });
-        continue;
-      }
-
-      // ── Voting phase ──────────────────────────────────────────────────
-      const submissionList = submissions.map((s) => ({
-        playerId: s.playerId,
-        text: s.text,
-        bodyPart: s.bodyPart,
-        action: s.action,
-        tests: s.tests,
-      }));
-
-      const expectedVoterIds = phasePlayerIdsAfterSubmission.filter((playerId) => submissions.some((submission) => submission.playerId !== playerId));
-
-      this.lastSync = {
-        type: "ms_voting_phase",
-        payload: {
-          phase,
-          submissions: submissionList,
-          durationMs: VOTING_DURATION_SECS * 1000,
-          serverTimestamp: Date.now(),
-          history: this._getPhaseHistory(),
-          // 3D scene placeholder: action preview animations
-          scene3dPlaceholder: this._get3DPlaceholder(phase, "voting"),
-        },
-      };
-      this.broadcast("ms_voting_phase", this.lastSync.payload);
-
-      await this._waitForVotes(expectedVoterIds);
-
-      const finalSubmissions = [...this.round.submissions.values()];
-      if (finalSubmissions.length === 0) {
-        this.round.phaseWinners.set(phase, null);
-        this.round.history.push({ phase, winner: null });
-        continue;
-      }
-
-      // ── Tally and score ───────────────────────────────────────────────
-      const results = tallySubmissionVotes(finalSubmissions, this.round.phaseVotes, this._getVoteWeights(phase));
-      const points = computePhasePoints(results, phasePlayerIdsAfterSubmission.length);
-
-      // Accumulate pending scores
-      for (const [id, pts] of points.entries()) {
-        this.pendingScores.set(id, (this.pendingScores.get(id) ?? 0) + pts);
-      }
-
-      // S48 / G43-1: computePhasePoints awards all tied first-place players,
-      // so clients render the full tied-winner set (phaseWinners); phaseWinner
-      // stays as a deterministic representative for the story recap. With no
-      // votes at all there is no winner — results[0] used to be shown as a
-      // zero-vote "winner".
-      const maxVotes = results.length > 0 ? results[0].voteCount : 0;
-      const tiedWinners = maxVotes > 0 ? results.filter((r) => r.voteCount === maxVotes) : [];
-      const winner = tiedWinners[0] ?? null;
-      this.round.phaseWinners.set(phase, winner);
-      this.round.history.push({ phase, winner });
-
-       this.lastSync = {
-         type: "ms_results_pending",
-         payload: {
-           phase,
-           history: this._getPhaseHistory(),
-         },
-       };
-       this.broadcast("ms_results_pending", this.lastSync.payload);
-
-       await this.delay(RESULTS_PENDING_MS);
-
-       this.lastSync = {
-         type: "ms_phase_result",
-         payload: {
-           phase,
-           results,
-           phaseWinner: winner,
-          phaseWinners: tiedWinners,
-          points: Object.fromEntries(points),
-          history: this._getPhaseHistory(),
-          // 3D scene placeholder: winner celebration animation
-          scene3dPlaceholder: this._get3DPlaceholder(phase, "result"),
-        },
-      };
-       this.broadcast("ms_phase_result", this.lastSync.payload);
-
-      await this.delay(RESULTS_DISPLAY_MS);
+    for (const phase of this.roundPhases) {
+      await this._runPhase(roundNum, phase);
+      if (this.round !== rd) return;
     }
 
-    // ── Round recap ─────────────────────────────────────────────────────────
+    // ── Round recap: the whole story (the practice round ends on its result) ─
+    if (practice) return;
 
-    const phaseWinnersObj: Record<string, VoteResult | null> = {};
-    for (const [phase, winner] of this.round.phaseWinners.entries()) {
-      phaseWinnersObj[phase] = winner;
-    }
-
-    this.lastSync = {
-      type: "ms_round_recap",
-      payload: {
-        phaseWinners: phaseWinnersObj,
-        scores: Object.fromEntries(this.pendingScores),
-        roles: rolesObj,
-        history: this._getPhaseHistory(),
-        recapTimeline: this._getRecapTimeline(),
-      },
-    };
-    this.broadcast("ms_round_recap", this.lastSync.payload);
+    this._publish("ms_round_recap", {
+      phaseWinners: Object.fromEntries(rd.phaseWinners),
+      scores: Object.fromEntries(this.pendingScores),
+      recapTimeline: this._getRecapTimeline(),
+      stepMs: RECAP_STEP_MS,
+      durationMs: RECAP_DISPLAY_MS,
+      serverTimestamp: Date.now(),
+      ...this._storyPayload(),
+    });
 
     await this.delay(RECAP_DISPLAY_MS);
+  }
+
+  /** Role vote (scored rounds) or a seeded draw (practice), then the reveal. */
+  private async _assignRoles(roundNum: number, practice: boolean): Promise<void> {
+    const rd = this.round;
+    if (!rd) return;
+
+    if (!practice) {
+      this._publish("ms_role_phase", {
+        playerList: this._rolePlayerList(),
+        durationMs: ROLE_VOTE_DURATION_SECS * 1000,
+        serverTimestamp: Date.now(),
+        ...this._storyPayload(),
+      });
+      await this._waitForRoleVotes(this._currentRoundPlayerIds());
+      if (this.round !== rd) return;
+    }
+
+    const playerIds = this._currentRoundPlayerIds();
+    const rolesRng = seededRng(stringSeed(`${this.seedPrefix}:${this.roundSeedKey(roundNum)}:roles`));
+    rd.roles = !practice && rd.roleVotes.size > 0
+      ? tallyRoleVotes(rd.roleVotes, playerIds, rolesRng)
+      : assignRolesRandomly(playerIds, rolesRng);
+
+    this._publish("ms_roles_assigned", {
+      practice,
+      durationMs: ROLES_REVEAL_MS,
+      serverTimestamp: Date.now(),
+      ...this._storyPayload(),
+    });
+    await this.delay(ROLES_REVEAL_MS);
+  }
+
+  /** One creative phase: preview → submissions → vote → drumroll → result. */
+  private async _runPhase(roundNum: number, phase: GamePhase): Promise<void> {
+    const rd = this.round;
+    if (!rd) return;
+
+    rd.currentPhase = phase;
+    rd.submissions.clear();
+    rd.phaseVotes.clear();
+    rd.submittedPlayers.clear();
+    rd.votedPlayers.clear();
+
+    // ── Preview: the prompt and the story so far, before typing opens ─────
+    this._publish("ms_phase_preview", {
+      phase,
+      durationMs: PHASE_PREVIEW_SECS * 1000,
+      serverTimestamp: Date.now(),
+      ...this._storyPayload(),
+    });
+    await this.delay(PHASE_PREVIEW_SECS * 1000);
+    if (this.round !== rd) return;
+
+    // ── Submissions ───────────────────────────────────────────────────────
+    this._publish("ms_submission_phase", {
+      phase,
+      durationMs: this.submissionSecs * 1000,
+      serverTimestamp: Date.now(),
+      bodyParts: phase === "complaint" ? [...BODY_PARTS] : undefined,
+      actions: phase === "procedure" ? [...ACTIONS] : undefined,
+      tests: phase === "diagnosis" ? [...FUNNY_TESTS] : undefined,
+      promptExamples: phase === "catchphrase" ? [...CATCHPHRASE_EXAMPLES] : undefined,
+      ...this._storyPayload(),
+    });
+    await this._waitForSubmissions(this._currentRoundPlayerIds());
+    if (this.round !== rd) return;
+
+    const voterPool = this._currentRoundPlayerIds();
+    const submissions = [...rd.submissions.values()];
+
+    if (submissions.length === 0) {
+      // Nothing to vote on: the story moves on without this part.
+      rd.phaseWinners.set(phase, null);
+      rd.history.push({ phase, winner: null, canon: null });
+      return;
+    }
+
+    // ── Voting: anonymous, in a seeded shuffle (M2) ─────────────────────
+    const seedBase = `${this.seedPrefix}:${this.roundSeedKey(roundNum)}:${phase}`;
+    const submissionList = seededShuffle(submissions, stringSeed(`${seedBase}:order`)).map((s) => ({
+      playerId: s.playerId,
+      text: s.text,
+      bodyPart: s.bodyPart,
+      action: s.action,
+      tests: s.tests,
+    }));
+    const expectedVoterIds = voterPool.filter((playerId) => submissions.some((submission) => submission.playerId !== playerId));
+
+    this._publish("ms_voting_phase", {
+      phase,
+      submissions: submissionList,
+      durationMs: this.votingSecs * 1000,
+      serverTimestamp: Date.now(),
+      ...this._storyPayload(),
+    });
+    await this._waitForVotes(expectedVoterIds);
+    if (this.round !== rd) return;
+
+    // ── Drumroll (M16: nothing about the winner is sent or stored yet) ────
+    this._publish("ms_results_pending", {
+      phase,
+      entryCount: rd.submissions.size,
+      durationMs: RESULTS_PENDING_MS,
+      serverTimestamp: Date.now(),
+      ...this._storyPayload(),
+    });
+    await this.delay(RESULTS_PENDING_MS);
+    if (this.round !== rd) return;
+
+    // ── Tally (after the drumroll, so drops and refreshes during it count) ─
+    // Ties keep a seeded order: the story's canon line among tied winners is
+    // a fair pick rather than the fastest typist.
+    const finalSubmissions = seededShuffle([...rd.submissions.values()], stringSeed(`${seedBase}:ties`));
+    if (finalSubmissions.length === 0) {
+      rd.phaseWinners.set(phase, null);
+      rd.history.push({ phase, winner: null, canon: null });
+      return;
+    }
+
+    const results = tallySubmissionVotes(finalSubmissions, rd.phaseVotes, this._getVoteWeights(phase));
+    const points = computePhasePoints(results, voterPool.length);
+    for (const [id, pts] of points.entries()) {
+      this.pendingScores.set(id, (this.pendingScores.get(id) ?? 0) + pts);
+    }
+
+    // S48 / G43-1: every tied first-place entry scores, so clients render the
+    // full tied set (phaseWinners); phaseWinner is the seeded representative
+    // the story uses. With no votes there is no winner, but the story still
+    // needs a line: canon falls back to the first entry in seeded order.
+    const maxVotes = results.length > 0 ? results[0].voteCount : 0;
+    const tiedWinners = maxVotes > 0 ? results.filter((r) => r.voteCount === maxVotes) : [];
+    const winner = tiedWinners[0] ?? null;
+    const canon = winner ?? results[0] ?? null;
+    rd.phaseWinners.set(phase, winner);
+    rd.history.push({ phase, winner, canon });
+
+    this._publish("ms_phase_result", {
+      phase,
+      results,
+      phaseWinner: winner,
+      phaseWinners: tiedWinners,
+      canon,
+      points: Object.fromEntries(points),
+      roundScores: Object.fromEntries(this.pendingScores),
+      ...this._storyPayload(),
+    });
+
+    await this.delay(RESULTS_DISPLAY_MS);
   }
 
   protected override scoreRound(_round: number): void {
@@ -478,18 +531,24 @@ export default class MedicalStoryGame extends BaseGame {
     this.pendingScores.clear();
     this.lastSync = null;
     this.idAliases.clear();
+    this.progressStage = null;
   }
 
   /**
    * M21 / GX-02: re-send the most recent phase broadcast (an idempotent,
    * display-safe snapshot with absolute timers) so a phone or TV that
-   * refreshed mid-round resumes the right phase. Phones additionally get
-   * their own "already voted / submitted" acknowledgements so a refresh
-   * doesn't invite a rejected second attempt.
+   * refreshed mid-round resumes the right phase, followed by the live "who's
+   * in" list for that phase (M3). Phones additionally get their own "already
+   * voted / submitted" acknowledgements so a refresh doesn't invite a
+   * rejected second attempt.
    */
   override sendRoundStateSync(client: Client): void {
     if (this.room.state.phase !== "in_round" || !this.lastSync) return;
     client.send(this.lastSync.type, this.lastSync.payload);
+    const progress = this._progressPayload();
+    if (progress && PROGRESS_SYNC_TYPE[progress.stage] === this.lastSync.type) {
+      client.send("ms_progress", progress);
+    }
     if (this.isViewScreenClient(client)) return;
 
     const rd = this.round;
@@ -497,7 +556,7 @@ export default class MedicalStoryGame extends BaseGame {
     const id = client.sessionId;
     switch (this.lastSync.type) {
       case "ms_role_phase":
-        if (rd.roleVotes.has(id)) client.send("ms_role_vote_ack", {});
+        if (rd.roleVotes.has(id)) client.send("ms_role_vote_ack", { accepted: true });
         break;
       case "ms_submission_phase":
         if (rd.submittedPlayers.has(id)) client.send("ms_submit_ack", { accepted: true });
@@ -567,10 +626,31 @@ export default class MedicalStoryGame extends BaseGame {
       winner: entry.winner && entry.winner.playerId === oldId
         ? { ...entry.winner, playerId: newId }
         : entry.winner,
+      canon: entry.canon && entry.canon.playerId === oldId
+        ? { ...entry.canon, playerId: newId }
+        : entry.canon,
     }));
+
+    // The TV's "who's in" stickers are keyed by session id.
+    this._broadcastProgress();
   }
 
+  /**
+   * The player is gone for good: they left, or the reconnect grace ran out.
+   * (A refresh or a short network drop never gets here; it arrives as
+   * `onPlayerReconnected` and keeps everything, including their entry.)
+   *
+   * Mid-vote their entry is withdrawn from every ballot at once:
+   * `ms_entry_removed` goes to every phone and the TV, the cached ballot
+   * for resyncs loses it, and anyone who had voted for it is told to vote
+   * again. A dropped player can't rejoin mid-game, so a withdrawn entry
+   * never comes back.
+   */
   override onPlayerDropped(sessionId: string): void {
+    // Every id the departing player had this round: other phones may still
+    // hold a pre-refresh id on their ballot (GX-08).
+    const knownIds = this._idsOf(sessionId);
+
     this.roundPlayerIds = this.roundPlayerIds.filter((playerId) => playerId !== sessionId);
     this.expectedRoleVotePlayerIds = this.expectedRoleVotePlayerIds.filter((playerId) => playerId !== sessionId);
     this.expectedSubmissionPlayerIds = this.expectedSubmissionPlayerIds.filter((playerId) => playerId !== sessionId);
@@ -579,6 +659,16 @@ export default class MedicalStoryGame extends BaseGame {
 
     const rd = this.round;
     if (!rd) return;
+    const hadEntry = rd.submissions.has(sessionId);
+
+    // Voters whose pick just left must vote again: their vote is dropped and
+    // they are told why (otherwise the phone keeps showing "Vote in!").
+    const roleRevoters = [...rd.roleVotes.entries()]
+      .filter(([voterId, vote]) => voterId !== sessionId && [vote.patient, vote.doctor, vote.nurse].includes(sessionId))
+      .map(([voterId]) => voterId);
+    const phaseRevoters = [...rd.phaseVotes.entries()]
+      .filter(([voterId, targetId]) => voterId !== sessionId && targetId === sessionId)
+      .map(([voterId]) => voterId);
 
     rd.roles.delete(sessionId);
     rd.roleVotes = new Map(
@@ -593,17 +683,42 @@ export default class MedicalStoryGame extends BaseGame {
     );
     rd.submittedPlayers.delete(sessionId);
     rd.votedPlayers.delete(sessionId);
+    for (const voterId of phaseRevoters) rd.votedPlayers.delete(voterId);
+
+    // Everyone first (the cards leave every ballot), then the re-vote asks.
+    if (hadEntry) this._withdrawEntry(sessionId, knownIds);
+
+    if (this.roleVoteResolve) {
+      for (const voterId of roleRevoters) {
+        this.send(voterId, "ms_role_vote_ack", {
+          accepted: false,
+          reason: "Someone you picked has left. Pick again.",
+          playerList: this._rolePlayerList(),
+        });
+      }
+    }
+    if (this.votingResolve) {
+      for (const voterId of phaseRevoters) {
+        this.send(voterId, "ms_vote_ack", {
+          targetPlayerId: null,
+          removedId: sessionId,
+          reason: ENTRY_WITHDRAWN_REVOTE,
+        });
+      }
+    }
     rd.phaseWinners = new Map(
       [...rd.phaseWinners.entries()].map(([phase, winner]) => [
         phase,
         winner && winner.playerId === sessionId ? null : winner,
       ]),
     );
+    // A winner who left scores nothing, but their line stays in the story.
     rd.history = rd.history.map((entry) => ({
       ...entry,
       winner: entry.winner && entry.winner.playerId === sessionId ? null : entry.winner,
     }));
 
+    this._broadcastProgress();
     this._checkRoleVotesComplete(this.expectedRoleVotePlayerIds);
     this._checkSubmissionsComplete(this.expectedSubmissionPlayerIds);
     this._checkVotesComplete(this.expectedVotingPlayerIds);
@@ -649,10 +764,13 @@ export default class MedicalStoryGame extends BaseGame {
       const finish = () => {
         this._clearRoleVoteTimeout();
         this.roleVoteResolve = null;
+        if (this.progressStage === "role") this.progressStage = null;
         resolve();
       };
 
       this.roleVoteResolve = finish;
+      this.progressStage = "role";
+      this._broadcastProgress();
 
       const interval = setInterval(() => {
         this._checkRoleVotesComplete(this.expectedRoleVotePlayerIds);
@@ -672,7 +790,11 @@ export default class MedicalStoryGame extends BaseGame {
     const rd = this.round;
     if (!rd || !this.roleVoteResolve) return;
 
-    if (haveAllExpectedPlayersResponded(this._waitBlockingPlayerIds(playerIds), rd.roleVotes.keys())) {
+    // RES-03: nobody reachable (a room-wide Wi-Fi blip) is not "everyone
+    // answered": let the phase timer run instead of fast-forwarding.
+    const blocking = this._waitBlockingPlayerIds(playerIds);
+    if (blocking.length === 0) return;
+    if (haveAllExpectedPlayersResponded(blocking, rd.roleVotes.keys())) {
       this.roleVoteResolve();
     }
   }
@@ -685,10 +807,13 @@ export default class MedicalStoryGame extends BaseGame {
       const finish = () => {
         this._clearSubmissionTimeout();
         this.submissionResolve = null;
+        if (this.progressStage === "submit") this.progressStage = null;
         resolve();
       };
 
       this.submissionResolve = finish;
+      this.progressStage = "submit";
+      this._broadcastProgress();
 
       const interval = setInterval(() => {
         this._checkSubmissionsComplete(this.expectedSubmissionPlayerIds);
@@ -696,7 +821,7 @@ export default class MedicalStoryGame extends BaseGame {
       this.submissionInterval = interval;
       this._extraTimers.push(interval as unknown as ReturnType<typeof setTimeout>);
 
-      const timeout = setTimeout(finish, SUBMISSION_DURATION_SECS * 1000);
+      const timeout = setTimeout(finish, this.submissionSecs * 1000);
 
       this.submissionTimeout = timeout;
       this._extraTimers.push(timeout);
@@ -708,7 +833,9 @@ export default class MedicalStoryGame extends BaseGame {
     const rd = this.round;
     if (!rd || !this.submissionResolve) return;
 
-    if (haveAllExpectedPlayersResponded(this._waitBlockingPlayerIds(playerIds), rd.submittedPlayers)) {
+    const blocking = this._waitBlockingPlayerIds(playerIds);
+    if (blocking.length === 0) return; // RES-03: see _checkRoleVotesComplete
+    if (haveAllExpectedPlayersResponded(blocking, rd.submittedPlayers)) {
       this.submissionResolve();
     }
   }
@@ -721,10 +848,13 @@ export default class MedicalStoryGame extends BaseGame {
       const finish = () => {
         this._clearVotingTimeout();
         this.votingResolve = null;
+        if (this.progressStage === "vote") this.progressStage = null;
         resolve();
       };
 
       this.votingResolve = finish;
+      this.progressStage = "vote";
+      this._broadcastProgress();
 
       const interval = setInterval(() => {
         this._checkVotesComplete(this.expectedVotingPlayerIds);
@@ -732,7 +862,7 @@ export default class MedicalStoryGame extends BaseGame {
       this.votingInterval = interval;
       this._extraTimers.push(interval as unknown as ReturnType<typeof setTimeout>);
 
-      const timeout = setTimeout(finish, VOTING_DURATION_SECS * 1000);
+      const timeout = setTimeout(finish, this.votingSecs * 1000);
 
       this.votingTimeout = timeout;
       this._extraTimers.push(timeout);
@@ -744,6 +874,9 @@ export default class MedicalStoryGame extends BaseGame {
     const rd = this.round;
     if (!rd || !this.votingResolve) return;
 
+    // RES-03: see _checkRoleVotesComplete (only when nobody is reachable at
+    // all; an empty list because every voter wrote the lone entry still ends).
+    if (this._waitBlockingPlayerIds(playerIds).length === 0) return;
     if (haveAllExpectedPlayersResponded(this._currentVotingEligiblePlayerIds(playerIds), rd.votedPlayers)) {
       this.votingResolve();
     }
@@ -753,22 +886,45 @@ export default class MedicalStoryGame extends BaseGame {
 
   private _handleRoleVote(client: Client, input: MedicalStoryInput): void {
     const rd = this.round;
-    if (!rd || !this.roleVoteResolve) return;
+    if (!rd) return;
+    // M10: every role vote gets an answer, so a phone never shows "Vote
+    // submitted" for a vote the server dropped.
+    const reject = (reason: string, withPlayerList = false) => {
+      this.send(client.sessionId, "ms_role_vote_ack", {
+        accepted: false,
+        reason,
+        ...(withPlayerList ? { playerList: this._rolePlayerList() } : {}),
+      });
+    };
+    if (!this.roleVoteResolve) {
+      reject("The roles have already been decided.");
+      return;
+    }
+
     // GX-08: the voter's player list may predate another player's refresh.
     const patient = this._resolveId(asString(input.patient));
     const doctor = this._resolveId(asString(input.doctor));
     const nurse = this._resolveId(asString(input.nurse));
-    if (!patient || !doctor || !nurse) return;
+    if (!patient || !doctor || !nurse) {
+      reject("Pick a player for each role.");
+      return;
+    }
 
-    // Validate that voted players exist
-    if (!this.expectedRoleVotePlayerIds.includes(patient)) return;
-    if (!this.expectedRoleVotePlayerIds.includes(doctor)) return;
-    if (!this.expectedRoleVotePlayerIds.includes(nurse)) return;
+    // Every pick must still be in the round (the reply carries the fresh list).
+    if (![patient, doctor, nurse].every((id) => this.expectedRoleVotePlayerIds.includes(id))) {
+      reject("Someone you picked has left. Pick again.", true);
+      return;
+    }
 
     // All three must be different
-    if (patient === doctor || patient === nurse || doctor === nurse) return;
+    if (patient === doctor || patient === nurse || doctor === nurse) {
+      reject("Pick three different players.");
+      return;
+    }
 
     rd.roleVotes.set(client.sessionId, { patient, doctor, nurse });
+    this.send(client.sessionId, "ms_role_vote_ack", { accepted: true });
+    this._broadcastProgress();
 
     this._checkRoleVotesComplete(this.expectedRoleVotePlayerIds);
   }
@@ -843,6 +999,7 @@ export default class MedicalStoryGame extends BaseGame {
     rd.submittedPlayers.add(client.sessionId);
 
     this.send(client.sessionId, "ms_submit_ack", { accepted: true });
+    this._broadcastProgress();
 
     this._checkSubmissionsComplete(this.expectedSubmissionPlayerIds);
   }
@@ -851,100 +1008,44 @@ export default class MedicalStoryGame extends BaseGame {
     const rd = this.round;
     if (!rd || !this.votingResolve) return;
 
-    // Already voted
-    if (rd.votedPlayers.has(client.sessionId)) return;
+    // Every vote gets an answer, so a phone never sits on "Sending…". A
+    // rejection keeps the voter's current vote (if any).
+    const reject = (reason: string, removedId?: string) => {
+      this.send(client.sessionId, "ms_vote_ack", {
+        targetPlayerId: rd.phaseVotes.get(client.sessionId) ?? null,
+        reason,
+        ...(removedId ? { removedId } : {}),
+      });
+    };
 
     // GX-08: the voting list may predate the author's refresh.
     const targetId = this._resolveId(asString(input.targetPlayerId));
-    if (!targetId) return;
+    if (!targetId) {
+      reject("Pick an entry to vote for.");
+      return;
+    }
 
     // Can't vote for yourself
-    if (targetId === client.sessionId) return;
+    if (targetId === client.sessionId) {
+      reject("You can't vote for your own entry.");
+      return;
+    }
 
-    // Must be a valid submission author
-    if (!rd.submissions.has(targetId)) return;
+    // Must be a valid submission author (its author may have left)
+    if (!rd.submissions.has(targetId)) {
+      reject("That entry is no longer in the vote.", targetId);
+      return;
+    }
 
+    // M8: a vote may be changed until voting closes (everyone in, or time).
+    const isChange = rd.votedPlayers.has(client.sessionId);
     rd.phaseVotes.set(client.sessionId, targetId);
     rd.votedPlayers.add(client.sessionId);
 
     this.send(client.sessionId, "ms_vote_ack", { targetPlayerId: targetId });
 
+    if (!isChange) this._broadcastProgress();
     this._checkVotesComplete(this.expectedVotingPlayerIds);
-  }
-
-  // ── 3D Placeholder ────────────────────────────────────────────────────────
-
-  /**
-   * Returns placeholder metadata for future Three.js 3D scenes.
-   * These will be replaced with actual 3D scene configurations later.
-   */
-  private _get3DPlaceholder(
-    phase: GamePhase,
-    subPhase: "submission" | "voting" | "result",
-  ): { type: string; description: string } {
-    const placeholders: Record<string, Record<string, { type: string; description: string }>> = {
-      complaint: {
-        submission: {
-          type: "body_selector_3d",
-          description: "3D body model for selecting the affected area. Players tap on body parts to choose the primary complaint location.",
-        },
-        voting: {
-          type: "body_highlight_3d",
-          description: "3D body model highlighting each submission's selected body part during voting.",
-        },
-        result: {
-          type: "complaint_reveal_3d",
-          description: "3D animation showing the winning complaint with body part highlighted.",
-        },
-      },
-      diagnosis: {
-        submission: {
-          type: "diagnosis_lab_3d",
-          description: "Comedy lab station showing the fake diagnosis and optional funny tests players ran before deciding.",
-        },
-        voting: {
-          type: "diagnosis_cards_3d",
-          description: "3D floating medical charts showing each diagnosis for voting.",
-        },
-        result: {
-          type: "diagnosis_reveal_3d",
-          description: "3D animation revealing the winning fake diagnosis with dramatic effect.",
-        },
-      },
-      procedure: {
-        submission: {
-          type: "action_preview_3d",
-          description: "3D character performing preview of each action (Punch, Slap, Shock, etc.) for player to choose from.",
-        },
-        voting: {
-          type: "action_playback_3d",
-          description: "3D animations of each procedure action playing alongside submission text during voting.",
-        },
-        result: {
-          type: "procedure_reveal_3d",
-          description: "3D surgery/action scene animation for the winning procedure.",
-        },
-      },
-      catchphrase: {
-        submission: {
-          type: "doctor_avatar_3d",
-          description: '3D doctor character with speech bubble for a more open-ended boast: "That\'s why they call me ___."',
-        },
-        voting: {
-          type: "catchphrase_display_3d",
-          description: "3D podium with each catchphrase displayed for voting.",
-        },
-        result: {
-          type: "catchphrase_celebration_3d",
-          description: "3D doctor character celebrating with the winning catchphrase.",
-        },
-      },
-    };
-
-    return placeholders[phase]?.[subPhase] ?? {
-      type: "placeholder",
-      description: "3D scene placeholder — to be implemented with Three.js",
-    };
   }
 
   // ── Utilities ─────────────────────────────────────────────────────────────
@@ -953,6 +1054,54 @@ export default class MedicalStoryGame extends BaseGame {
     return [...this.room.state.players.values()].filter(
       (p) => this.isPlayerActive(p),
     );
+  }
+
+  /** Every id a player has had this round (a refresh changes it), live id first. */
+  private _idsOf(id: string): string[] {
+    const ids = [id];
+    for (const from of this.idAliases.keys()) {
+      if (from !== id && this._resolveId(from) === id) ids.push(from);
+    }
+    return ids;
+  }
+
+  /**
+   * An author left for good while their entry is on screen (the vote or the
+   * drumroll): take it off every ballot. The cached snapshot loses it too,
+   * so a phone or TV that resyncs never sees it again.
+   */
+  private _withdrawEntry(removedId: string, removedIds: string[]): void {
+    const rd = this.round;
+    const sync = this.lastSync;
+    if (!rd || !rd.currentPhase || !sync) return;
+    const payload = sync.payload as Record<string, unknown>;
+    if (payload.phase !== rd.currentPhase) return;
+    const gone = new Set(removedIds);
+
+    if (sync.type === "ms_voting_phase") {
+      const ballot = Array.isArray(payload.submissions) ? (payload.submissions as { playerId: string }[]) : [];
+      const submissions = ballot.filter((entry) => !gone.has(entry.playerId));
+      if (submissions.length === ballot.length) return;
+      this.lastSync = { type: sync.type, payload: { ...payload, submissions } };
+      this.broadcast("ms_entry_removed", {
+        phase: rd.currentPhase,
+        stage: "vote",
+        removedId,
+        removedIds,
+        entryCount: submissions.length,
+        submissions,
+      });
+    } else if (sync.type === "ms_results_pending") {
+      const entryCount = rd.submissions.size;
+      this.lastSync = { type: sync.type, payload: { ...payload, entryCount } };
+      this.broadcast("ms_entry_removed", {
+        phase: rd.currentPhase,
+        stage: "pending",
+        removedId,
+        removedIds,
+        entryCount,
+      });
+    }
   }
 
   /** Map a possibly stale (pre-refresh) session id to the live one. */
@@ -1028,10 +1177,63 @@ export default class MedicalStoryGame extends BaseGame {
   }
 
   private _getRecapTimeline(): RecapTimelineEntry[] {
-    return PHASES.map((phase, index) => ({
-      phase,
-      revealAtMs: index * RECAP_STEP_MS,
-      winner: this.round?.phaseWinners.get(phase) ?? null,
-    }));
+    return this.roundPhases.map((phase, index) => {
+      const entry = this.round?.history.find((item) => item.phase === phase);
+      return {
+        phase,
+        revealAtMs: index * RECAP_STEP_MS,
+        winner: entry?.winner ?? null,
+        canon: entry?.canon ?? null,
+      };
+    });
+  }
+
+  /** playerId → role for this round (empty until the roles are assigned). */
+  private _rolesObject(): Record<string, Role> {
+    return this.round ? Object.fromEntries(this.round.roles) : {};
+  }
+
+  /** M1/M11: the story context every phase message carries. */
+  private _storyPayload(): { roles: Record<string, Role>; history: PhaseHistoryEntry[]; phases: GamePhase[] } {
+    return { roles: this._rolesObject(), history: this._getPhaseHistory(), phases: [...this.roundPhases] };
+  }
+
+  /** Cache the broadcast for resyncs (M21), then send it to everyone. */
+  private _publish(type: string, payload: Record<string, unknown>): void {
+    this.lastSync = { type, payload };
+    this.broadcast(type, payload);
+  }
+
+  /** The players a role can go to (names for the phones' chips). */
+  private _rolePlayerList(): { id: string; name: string }[] {
+    return this.roundPlayerIds.map((id) => ({ id, name: this.room.state.players.get(id)?.name ?? "Player" }));
+  }
+
+  /** M3: who is in for the current wait (role vote, submissions or votes). */
+  private _progressPayload(): { stage: ProgressStage; doneIds: string[]; expectedIds: string[] } | null {
+    const rd = this.round;
+    const stage = this.progressStage;
+    if (!rd || !stage) return null;
+
+    let expectedIds: string[];
+    let done: Set<string>;
+    if (stage === "role") {
+      expectedIds = [...this.expectedRoleVotePlayerIds];
+      done = new Set(rd.roleVotes.keys());
+    } else if (stage === "submit") {
+      expectedIds = [...this.expectedSubmissionPlayerIds];
+      done = new Set(rd.submittedPlayers);
+    } else {
+      // Only players with someone else's entry to vote for.
+      const authors = [...rd.submissions.keys()];
+      expectedIds = this.expectedVotingPlayerIds.filter((id) => authors.some((authorId) => authorId !== id));
+      done = new Set(rd.votedPlayers);
+    }
+    return { stage, doneIds: expectedIds.filter((id) => done.has(id)), expectedIds };
+  }
+
+  private _broadcastProgress(): void {
+    const payload = this._progressPayload();
+    if (payload) this.broadcast("ms_progress", payload);
   }
 }

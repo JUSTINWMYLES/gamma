@@ -4,142 +4,142 @@
     "default": [
       {
         "heading": "Audio Overlay",
-        "body": "Pick a GIF, dub audio over it, and make everyone laugh!",
+        "body": "Dub a silly clip in secret, then watch every dub on the big screen. The funniest one wins!",
         "bgClass": "bg-gradient-to-br from-fuchsia-900 via-pink-900 to-rose-900",
         "headingColor": "text-fuchsia-300",
         "bodyColor": "text-pink-100",
         "fontClass": "font-black",
-        "icon": "🎬"
+        "icon": "mark-audio-overlay"
       },
       {
         "heading": "Pick a Category",
-        "body": "One player chooses the vibe: animals, evil laughs, vehicles, and more!",
+        "body": "Each round a different player picks the theme: evil laughs, animals, vehicles, yells, dance or sports. Each theme plays once per game.",
         "bgClass": "bg-gradient-to-br from-purple-900 via-violet-900 to-indigo-900",
         "headingColor": "text-purple-300",
         "bodyColor": "text-purple-100",
         "fontClass": "font-bold",
-        "icon": "🎯"
+        "icon": "target"
       },
       {
-        "heading": "Choose a GIF",
-        "body": "Browse the pool and pick a GIF that fits the category. Choose wisely!",
+        "heading": "Pick a Clip",
+        "body": "Choose a GIF or one of the built-in clips. Then they get shuffled, so you dub someone else's pick! Clips never repeat, and once someone takes a clip nobody else can pick it.",
         "bgClass": "bg-gradient-to-br from-teal-900 via-cyan-900 to-blue-900",
         "headingColor": "text-teal-300",
         "bodyColor": "text-teal-100",
         "fontClass": "font-bold",
-        "icon": "🔀"
+        "icon": "swap"
       },
       {
-        "heading": "Record Your Dub",
-        "body": "Your GIF gets swapped. Record audio over someone else's pick.",
+        "heading": "Record in Secret",
+        "body": "On your turn, step away and hold the button to talk. The clip restarts when you press, so time your joke! Everyone else covers their ears.",
         "bgClass": "bg-gradient-to-br from-red-900 via-rose-900 to-pink-900",
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
         "fontClass": "font-black",
-        "icon": "🎤"
+        "icon": "mic"
       },
       {
-        "heading": "Vote for the Best!",
-        "body": "Watch all the dubs on the big screen, then vote for the funniest one!",
+        "heading": "Watch and Vote",
+        "body": "The TV counts down 3-2-1 and plays each dub, then replays them all. Vote by number for the funniest! Play more rounds and your points add up.",
         "bgClass": "bg-gradient-to-br from-yellow-900 via-amber-900 to-orange-900",
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
         "fontClass": "font-bold",
-        "icon": "🗳️"
+        "icon": "vote"
       }
     ],
     "randomized": [
       {
         "heading": "Audio Overlay",
-        "body": "Pick a GIF, dub audio over it, and make everyone laugh!",
+        "body": "Dub a silly clip in secret, then watch every dub on the big screen. The funniest one wins!",
         "bgClass": "bg-gradient-to-br from-fuchsia-900 via-pink-900 to-rose-900",
         "headingColor": "text-fuchsia-300",
         "bodyColor": "text-pink-100",
         "fontClass": "font-black",
-        "icon": "🎬"
+        "icon": "mark-audio-overlay"
       },
       {
         "heading": "Pick a Category",
-        "body": "One player chooses the vibe: animals, evil laughs, vehicles, and more!",
+        "body": "Each round a different player picks the theme: evil laughs, animals, vehicles, yells, dance or sports. Each theme plays once per game.",
         "bgClass": "bg-gradient-to-br from-purple-900 via-violet-900 to-indigo-900",
         "headingColor": "text-purple-300",
         "bodyColor": "text-purple-100",
         "fontClass": "font-bold",
-        "icon": "🎯"
+        "icon": "target"
       },
       {
-        "heading": "Choose a GIF",
-        "body": "Browse the pool and pick a GIF that fits the category. Choose wisely!",
+        "heading": "Pick a Clip",
+        "body": "Choose a GIF or one of the built-in clips. Then they get shuffled, so you dub someone else's pick! Clips never repeat, and once someone takes a clip nobody else can pick it.",
         "bgClass": "bg-gradient-to-br from-teal-900 via-cyan-900 to-blue-900",
         "headingColor": "text-teal-300",
         "bodyColor": "text-teal-100",
         "fontClass": "font-bold",
-        "icon": "🔀"
+        "icon": "swap"
       },
       {
-        "heading": "Swap and Dub",
-        "body": "Your GIF gets reassigned. Record audio over the clip somebody else picked.",
+        "heading": "Record in Secret",
+        "body": "On your turn, step away and hold the button to talk. The clip restarts when you press, so time your joke! Everyone else covers their ears.",
         "bgClass": "bg-gradient-to-br from-red-900 via-rose-900 to-pink-900",
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
         "fontClass": "font-black",
-        "icon": "🎤"
+        "icon": "mic"
       },
       {
-        "heading": "Vote for the Best!",
-        "body": "Watch all the dubs on the big screen, then vote for the funniest one!",
+        "heading": "Watch and Vote",
+        "body": "The TV counts down 3-2-1 and plays each dub, then replays them all. Vote by number for the funniest! Play more rounds and your points add up.",
         "bgClass": "bg-gradient-to-br from-yellow-900 via-amber-900 to-orange-900",
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
         "fontClass": "font-bold",
-        "icon": "🗳️"
+        "icon": "vote"
       }
     ],
     "record_own": [
       {
         "heading": "Audio Overlay",
-        "body": "Pick a GIF, dub your own pick, and make everyone laugh!",
+        "body": "Dub your own silly clip in secret, then watch every dub on the big screen. The funniest one wins!",
         "bgClass": "bg-gradient-to-br from-fuchsia-900 via-pink-900 to-rose-900",
         "headingColor": "text-fuchsia-300",
         "bodyColor": "text-pink-100",
         "fontClass": "font-black",
-        "icon": "🎬"
+        "icon": "mark-audio-overlay"
       },
       {
         "heading": "Pick a Category",
-        "body": "One player chooses the vibe: animals, evil laughs, vehicles, and more!",
+        "body": "Each round a different player picks the theme: evil laughs, animals, vehicles, yells, dance or sports. Each theme plays once per game.",
         "bgClass": "bg-gradient-to-br from-purple-900 via-violet-900 to-indigo-900",
         "headingColor": "text-purple-300",
         "bodyColor": "text-purple-100",
         "fontClass": "font-bold",
-        "icon": "🎯"
+        "icon": "target"
       },
       {
-        "heading": "Choose a GIF",
-        "body": "Browse the pool and pick a GIF that fits the category. This one stays yours.",
+        "heading": "Pick Your Clip",
+        "body": "Choose a GIF or one of the built-in clips. No swap this time: you dub your own pick. Clips never repeat, and once someone takes a clip nobody else can pick it.",
         "bgClass": "bg-gradient-to-br from-teal-900 via-cyan-900 to-blue-900",
         "headingColor": "text-teal-300",
         "bodyColor": "text-teal-100",
         "fontClass": "font-bold",
-        "icon": "📼"
+        "icon": "film"
       },
       {
-        "heading": "Record Your Dub",
-        "body": "No swap this round. Record audio over the GIF you picked yourself.",
+        "heading": "Record in Secret",
+        "body": "On your turn, step away and hold the button to talk. The clip restarts when you press, so time your joke! Everyone else covers their ears.",
         "bgClass": "bg-gradient-to-br from-red-900 via-rose-900 to-pink-900",
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
         "fontClass": "font-black",
-        "icon": "🎤"
+        "icon": "mic"
       },
       {
-        "heading": "Vote for the Best!",
-        "body": "Watch all the dubs on the big screen, then vote for the funniest one!",
+        "heading": "Watch and Vote",
+        "body": "The TV counts down 3-2-1 and plays each dub, then replays them all. Vote by number for the funniest! Play more rounds and your points add up.",
         "bgClass": "bg-gradient-to-br from-yellow-900 via-amber-900 to-orange-900",
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
         "fontClass": "font-bold",
-        "icon": "🗳️"
+        "icon": "vote"
       }
     ]
   }

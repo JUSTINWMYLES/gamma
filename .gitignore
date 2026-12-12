@@ -15,7 +15,7 @@ test-results/
 operator/bin/
 operator/cover.out
 
-# Python (TTS worker)
+# Python (helper scripts such as operator/hack)
 __pycache__/
 *.pyc
 *.pyo

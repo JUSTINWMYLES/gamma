@@ -21,11 +21,25 @@ import cors from "cors";
 import { createServer } from "http";
 import { Server, matchMaker } from "@colyseus/core";
 import { WebSocketTransport } from "@colyseus/ws-transport";
-import { RedisPresence } from "@colyseus/redis-presence";
 import { RedisDriver } from "@colyseus/redis-driver";
 import { GammaRoom } from "./rooms/GammaRoom";
-import { isOriginAllowed, isProduction } from "./config";
-import { fetchTTSArtifact, isTTSEnabled } from "./games/registry-45-news-broadcast/ttsApiClient";
+import {
+  drainMaxSecondsFromEnv,
+  drainRooms,
+  markDraining,
+  maxRoomsPerProcessFromEnv,
+  publicAddressFromEnv,
+  selectProcessIdToCreateRoom,
+  stripPerPodPrefix,
+} from "./drain";
+import { isOriginAllowed, isProduction, WS_PING_INTERVAL_MS, WS_PING_MAX_RETRIES } from "./config";
+import { GammaRedisPresence } from "./redisPresence";
+import { clientAddressConfigFromEnv } from "./clientAddress";
+import { clientConfigFromEnv } from "./clientVersion";
+import { createLimiterFromEnv, installMatchmakeGuards, type MatchmakeGuardOptions } from "./matchmakeGuards";
+import { SERVER_VERSION } from "./version";
+import { ttsService } from "./tts";
+import { handleTTSAudio } from "./tts/audioRoute";
 import {
   fetchAudioOverlayClip,
   isAudioOverlayObjectStoreEnabled,
@@ -34,7 +48,6 @@ import {
 } from "./utils/audioOverlayObjectStore";
 
 const PORT = Number(process.env.PORT ?? 2567);
-const TTS_JOB_ID_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,127})$/;
 
 /**
  * Fail-closed CORS middleware (D19). Delegates the origin decision to
@@ -64,23 +77,65 @@ export function redactUrl(raw: string): string {
 
 const ROOM_CODE_PATTERN = /^[A-Z0-9]{4,8}$/;
 
-function sanitizeTTSJobId(value: string): string | null {
-  const trimmed = value.trim();
-  return TTS_JOB_ID_PATTERN.test(trimmed) ? trimmed : null;
+/** One boot line per launch guard, so a misconfigured pod is easy to spot. */
+function logLaunchGuards(guards: MatchmakeGuardOptions): void {
+  const header = guards.addressConfig.header;
+  console.log(`[gamma] client address: ${header ? `${header} from trusted proxies` : "socket address"}`);
+  const limiter = guards.createLimiter;
+  if (limiter) {
+    console.log(
+      `[gamma] room creation: ${limiter.config.limit} per address per ${limiter.config.windowSeconds}s`,
+    );
+    // Behind a proxy with no header every player shares the proxy's address,
+    // so the whole service would share one allowance.
+    if (!header && isProduction()) {
+      console.warn("[gamma] ROOM_CREATE_PER_ADDRESS_LIMIT is set but CLIENT_IP_HEADER is not — behind a proxy every player counts as one address");
+    }
+  }
+  const cap = maxRoomsPerProcessFromEnv();
+  if (cap > 0) console.log(`[gamma] room cap: ${cap} per server process`);
+  if (guards.clientConfig.minClientVersion) {
+    console.log(`[gamma] minimum app version: ${guards.clientConfig.minClientVersion}`);
+  }
 }
 
 async function main() {
   // Initialise OpenTelemetry before setting up the server
   await initTelemetry();
 
+  // LAUNCH-01/04: read once, shared by the HTTP routes, the matchmaking
+  // guards and GammaRoom. A proxy-header setting it cannot use stops the boot.
+  const clientConfig = clientConfigFromEnv();
+  const addressConfig = clientAddressConfigFromEnv();
+
   // ── HTTP layer ──────────────────────────────────────────────────────────────
   const app = express();
   app.disable("x-powered-by");
   app.use(corsMiddleware());
+  // Per-pod routing: the Ingress forwards /ws/p/<n>/… to pod n unchanged, so
+  // a request sent through a pod's public path (a speech clip held in that
+  // pod's memory) is served by the ordinary /ws/… routes.
+  app.use(stripPerPodPrefix);
 
   /** Health probe used by Docker Compose and Kubernetes liveness checks. */
   app.get(["/health", "/ws/health"], (_req, res) => {
     res.json({ status: "ok", ts: Date.now() });
+  });
+
+  /**
+   * LAUNCH-04: what the app reads before it joins — the oldest build allowed
+   * in (MIN_CLIENT_VERSION, null = none) and where to update. Same CORS
+   * policy as every other route; never cached, so a raised minimum applies
+   * at once.
+   */
+  app.get(["/api/client-config", "/ws/api/client-config"], (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      minClientVersion: clientConfig.minClientVersion,
+      appStoreUrl: clientConfig.appStoreUrl,
+      playStoreUrl: clientConfig.playStoreUrl,
+      serverVersion: SERVER_VERSION,
+    });
   });
 
   const handleAudioOverlayClipProxy: express.RequestHandler = async (req, res) => {
@@ -113,41 +168,12 @@ async function main() {
     res.status(200).send(clip.bytes);
   };
 
-  const handleTTSAudioProxy: express.RequestHandler = async (req, res) => {
-    const jobId = sanitizeTTSJobId(req.params.jobId ?? "");
-    if (!jobId) {
-      res.status(400).json({ error: "invalid jobId" });
-      return;
-    }
-
-    if (!isTTSEnabled()) {
-      res.status(503).json({ error: "TTS is not enabled" });
-      return;
-    }
-
-    const artifact = await fetchTTSArtifact(jobId);
-    if (!artifact) {
-      res.status(502).json({ error: "Failed to reach TTS artifact service" });
-      return;
-    }
-
-    if (!artifact.ok) {
-      res.status(artifact.status).json({ error: artifact.error });
-      return;
-    }
-
-    res.setHeader("Content-Type", artifact.contentType);
-    res.setHeader("Content-Length", artifact.bytes.byteLength.toString());
-    res.setHeader("Cache-Control", artifact.cacheControl ?? "private, max-age=30");
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    res.status(200).send(artifact.bytes);
-  };
-
   app.get([
     "/api/audio-overlay/clips/:clipId",
     "/ws/api/audio-overlay/clips/:clipId",
   ], handleAudioOverlayClipProxy);
-  app.get(["/api/tts/audio/:jobId", "/ws/api/tts/audio/:jobId"], handleTTSAudioProxy);
+  // News Broadcast speech clips, served from this process (ADR-010).
+  app.get(["/api/tts/audio/:jobId", "/ws/api/tts/audio/:jobId"], handleTTSAudio);
 
   /**
    * SRV-06 / CLI-32: resolve a public room code to its roomId. Clients used
@@ -197,18 +223,20 @@ async function main() {
     transport: new WebSocketTransport({
       server: httpServer,
       maxPayload: 4 * 1024 * 1024, // 4 MB – accommodates large game state payloads
-      // §7.4: mobile tolerance. Defaults are pingInterval 3000ms / pingMaxRetries
-      // 2 → a backgrounded iOS app (pongs suspended) is dropped in ~6–9s. Raising
-      // both gives the app time to survive screen-lock / brief backgrounding
-      // without spurious drops; RECONNECT_GRACE_MS (30s) still covers reconnect.
-      pingInterval: 12_000,
-      pingMaxRetries: 4,
+      // §7.4 / RES-05: the defaults (3 s × 2) dropped a phone after a 6–9 s
+      // screen lock; 12 s × 4 kept a phone that had really vanished looking
+      // "connected" for up to a minute, and everyone waited on it. 6 s × 3
+      // notices a dead socket in ~18–24 s. A phone dropped while locked just
+      // reconnects on resume (token, or name + device key).
+      pingInterval: WS_PING_INTERVAL_MS,
+      pingMaxRetries: WS_PING_MAX_RETRIES,
     }),
   };
 
   if (stateBackend === "redis" && redisURL) {
     console.log(`[gamma] using Redis backend: ${redactUrl(redisURL)}`);
-    serverOpts.presence = new RedisPresence(redisURL);
+    // RedisPresence + an atomic INCR-with-expiry for the shared room-creation limit.
+    serverOpts.presence = new GammaRedisPresence(redisURL);
     serverOpts.driver = new RedisDriver(redisURL);
   } else if (stateBackend === "redis") {
     // SRV-25: asking for Redis without a URL used to fall back to memory
@@ -219,6 +247,19 @@ async function main() {
   } else {
     console.log("[gamma] using in-memory backend (no Redis)");
   }
+
+  // INF-10: multi-pod. Each pod advertises its own public address (per-pod
+  // routing, e.g. gamma.example.com/ws/p/1), so a client always connects to
+  // the pod hosting its room; new rooms go to the least-loaded pod that is
+  // not draining.
+  const publicAddress = publicAddressFromEnv();
+  if (publicAddress) {
+    serverOpts.publicAddress = publicAddress;
+    console.log(`[gamma] public address: ${publicAddress}`);
+  }
+  serverOpts.selectProcessIdToCreateRoom = selectProcessIdToCreateRoom as NonNullable<
+    typeof serverOpts.selectProcessIdToCreateRoom
+  >;
 
   // SRV-09: Colyseus' own signal/uncaughtException handlers are disabled; this
   // file owns the whole shutdown sequence (see below).
@@ -252,6 +293,19 @@ async function main() {
   // SRV-06 / CLI-32: never publish the list of live rooms (and their codes).
   matchMaker.controller.getAvailableRooms = async () => [];
 
+  // LAUNCH-02/04: refuse app builds below MIN_CLIENT_VERSION and count room
+  // creation per client address (see matchmakeGuards.ts for why it sits on
+  // the matchmaking controller). The per-process room cap (LAUNCH-03) is in
+  // selectProcessIdToCreateRoom above.
+  const guards: MatchmakeGuardOptions = {
+    clientConfig,
+    addressConfig,
+    createLimiter: createLimiterFromEnv(serverOpts.presence),
+  };
+  installMatchmakeGuards(guards);
+  GammaRoom.clientAccess = guards;
+  logLaunchGuards(guards);
+
   // ── Boot ───────────────────────────────────────────────────────────────────
   // SRV-10: `gameServer.listen` (not `httpServer.listen`) so the matchmaker's
   // `accept()` runs — it registers this process, prunes dead rooms left in
@@ -260,6 +314,11 @@ async function main() {
   console.log(`[gamma] server listening on http://localhost:${PORT}`);
   console.log(`[gamma] WebSocket endpoint  ws://localhost:${PORT}`);
   console.log(`[gamma] KLIPY_API_KEY: ${process.env.KLIPY_API_KEY ? "configured" : "NOT SET — GIF search will not work"}`);
+  // ADR-010: News Broadcast speech runs in this process. Check the key once
+  // (costs no characters) so a bad key shows up in the logs at boot.
+  const tts = ttsService();
+  console.log(`[gamma] TTS: ${tts.describe()}`);
+  void tts.probe().catch((error: unknown) => console.warn("[tts] startup check failed:", error));
   // T14: opt-in scheduled sweep for crash-orphaned audio-overlay clips. Only
   // starts when AUDIO_OVERLAY_SWEEP_ENABLED is set; the R2 lifecycle rule is
   // the authoritative backstop.
@@ -279,14 +338,39 @@ async function main() {
   // handlers as well; they raced this one ("already_shutting_down") and
   // exited before telemetry was flushed. They are disabled above
   // (`gracefullyShutdown: false`), so this is the only shutdown path.
+  //
+  // INF-10: SIGTERM first drains when GAMMA_DRAIN_MAX_SECONDS is set (the
+  // operator sets it): rooms move to another server pod at their next lobby or
+  // results screen (see drain.ts), and the process exits once it hosts none —
+  // or at the limit. A second signal (or SIGINT) skips the rest of the drain.
   const SHUTDOWN_TIMEOUT_MS = 10_000;
+  const DRAIN_MAX_SECONDS = drainMaxSecondsFromEnv();
+  const drainAbort = new AbortController();
   let shuttingDown = false;
-  const shutdown = (reason: string, exitCode = 0): void => {
-    if (shuttingDown) return;
+  const shutdown = (reason: string, exitCode = 0, opts: { drain?: boolean } = {}): void => {
+    if (shuttingDown) {
+      if (!drainAbort.signal.aborted) {
+        console.log(`[gamma] ${reason} — skipping the rest of the drain`);
+        drainAbort.abort();
+      }
+      return;
+    }
     shuttingDown = true;
-    console.log(`[gamma] ${reason} — shutting down gracefully`);
+    const drain = opts.drain === true && DRAIN_MAX_SECONDS > 0;
+    console.log(
+      `[gamma] ${reason} — ${drain ? `draining (up to ${DRAIN_MAX_SECONDS}s), then ` : ""}shutting down gracefully`,
+    );
     void (async () => {
       sweep?.stop();
+      if (drain) {
+        try {
+          await markDraining(DRAIN_MAX_SECONDS);
+          const { moved, remaining } = await drainRooms({ maxSeconds: DRAIN_MAX_SECONDS, signal: drainAbort.signal });
+          console.log(`[gamma] drain done — ${moved} room(s) moved, ${remaining} left to close`);
+        } catch (err) {
+          console.error("[gamma] drain failed:", err);
+        }
+      }
       try {
         await Promise.race([
           gameServer.gracefullyShutdown(false),
@@ -299,7 +383,7 @@ async function main() {
       process.exit(exitCode);
     })();
   };
-  process.on("SIGTERM", () => shutdown("SIGTERM received"));
+  process.on("SIGTERM", () => shutdown("SIGTERM received", 0, { drain: true }));
   process.on("SIGINT", () => shutdown("SIGINT received"));
 
   // SRV-01: a bug in one room (e.g. inside a game's own setTimeout, which the

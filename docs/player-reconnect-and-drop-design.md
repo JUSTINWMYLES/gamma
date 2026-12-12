@@ -5,7 +5,16 @@
 - **Feature area:** player reconnect, disconnect cleanup, and join gating
 - **Document purpose:** implementation design for dropped-player handling across server and client
 - **Document location:** `docs/player-reconnect-and-drop-design.md`
-- **Status:** proposed
+- **Status:** implemented; extended by the rainy-day work in `docs/resilience-audit.md` (RES-01…RES-09, 2026-12-10)
+
+> **2026-12-10 update.** Decisions 4 and 5 below were softened: a player
+> dropped after a game started is *parked* (name, score, icon, device key)
+> and can come back by name + device key at any later point of the game,
+> sitting out until the next round; fresh joins are also allowed on the
+> results screen; a room whose every player dropped mid-game is kept open
+> for 5 minutes; the client now retries for 3 minutes (TVs until the room is
+> gone), detects dead sockets with a server heartbeat, and keeps the room
+> code when it gives up. See "Rainy-day extensions" at the end.
 
 ## Summary
 
@@ -104,8 +113,9 @@ This matches the current architecture and already works with Gamma’s existing 
 
 Policy:
 
-- **Allowed:** fresh player joins while `state.phase === "lobby"`
+- **Allowed:** fresh player joins while `state.phase === "lobby"` (and, since RES, on the `game_over` results screen)
 - **Allowed:** reconnects that reclaim an existing disconnected slot within grace
+- **Allowed (RES-01):** a player parked after the grace, coming back with the same name + device key
 - **Rejected:** brand-new player joins after the room leaves lobby
 - **Always allowed:** viewer/display joins
 
@@ -121,6 +131,12 @@ When the 30-second grace expires without a reclaim:
 
 This makes the room list truthful and prevents stale inactive players from accumulating.
 
+Since RES-01, once a game has started the slot is also **parked** first
+(server-only: name, score, elimination, team, icon, mic/motion permission,
+device key; max 32 records, 1 h TTL, cleared back in the lobby), so the
+owner can return later in the game. Games still see the drop exactly as
+before (`onPlayerDropped`, slot gone from `state.players`).
+
 ## Proposed Player Lifecycle
 
 ### States
@@ -129,8 +145,9 @@ This makes the room list truthful and prevents stale inactive players from accum
 |---|---|
 | Connected | Player is present and can participate normally |
 | Disconnected-Held | `isConnected = false`, `disconnectedAt > 0`, slot is reclaimable within 30s |
-| Dropped | Grace expired; slot removed from `state.players` |
+| Dropped | Grace expired; slot removed from `state.players` (parked if a game is running — RES-01) |
 | Rejoined | Returning client reclaimed the prior slot |
+| Sitting out | Came back from a parked slot mid-game: `sittingOut = true`, inactive until the next round starts (RES-02) |
 
 ### Timeline
 
@@ -433,3 +450,19 @@ If the server process or room dies, all in-memory state is gone. Reconnect is im
 Implement reconnect as a **30-second slot retention policy** with **15-second wait blocking**, keep the existing room-code + pre-defined-name reclaim flow, reject fresh mid-game player joins, and explicitly remove expired disconnected players from room state.
 
 This is the smallest design that satisfies the requested user experience without introducing accounts, persistence, or a second room model.
+
+## Rainy-day extensions (2026-12-10)
+
+Full scenario list, before/after and remaining gaps: `docs/resilience-audit.md`.
+
+| ID | What | Where |
+|---|---|---|
+| RES-01 | Park dropped players mid-game; return by name + device key restores score/icon | `GammaRoom._parkPlayerSlot` / `_restoreParkedPlayer` |
+| RES-02 | `PlayerState.sittingOut`: returner is inactive and their game input ignored until the next round (`BaseGame.clearSittingOut`, opt-out `readmitsReturningPlayers()`) | `BaseGame`, `GammaRoom` |
+| RES-03 | Empty room kept for `ROOM_EMPTY_KEEPALIVE_SECONDS` (300) after everyone drops mid-game; rounds/waves wait while nobody is connected | `GammaRoom._maybeHoldEmptyRoom`, `BaseGame.waitWhileNobodyConnected` |
+| RES-04 | Server heartbeat `"hb"` every 4 s; client watchdog reconnects after ~12 s of silence on a visible page | `GammaRoom.onCreate`, `client/app/src/lib/connectionWatchdog.ts` |
+| RES-05 | WebSocket ping 6 s × 3 (was 12 s × 4) | `server/src/index.ts` |
+| RES-06 | "Name taken" explains a name kept for a disconnected player | `GammaRoom._nameTakenMessage` |
+| RES-07 | Timed-out joins leave without consent (slot kept for the retry) | `colyseusClient.withConnectionTimeout`, `App.attachRoom` |
+| RES-08 | Web last-room hint (`localStorage`, 3 h, no token) restores "Back to CODE" after a closed tab | `roomConnector.ts` |
+| RES-09 | Reconnect loop: 3 min (phones) / until gone (TVs), offline-aware, resume/online nudges, "Couldn't get back in" panel keeps the session | `App.svelte` |

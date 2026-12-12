@@ -318,12 +318,11 @@ describe("BaseGame.runBracketWaves", () => {
 describe("bracket-capable games declare S17 min/max players", () => {
   // GammaRoom._startGame enforces these; here we assert the static metadata is
   // present so the enforcement fires (§3.5 / S17).
-  it("tap-speed, shave-yak, fire-match, escape-maze, dont-get-caught set minPlayers/maxPlayers + bracketCapable", async () => {
+  it("tap-speed, shave-yak, fire-match, dont-get-caught set minPlayers/maxPlayers + bracketCapable", async () => {
     const mods = [
       await import("../src/games/registry-03-tap-speed"),
       await import("../src/games/registry-19-shave-the-yak"),
       await import("../src/games/registry-17-fire-match-blow-shake"),
-      await import("../src/games/registry-04-escape-maze"),
       await import("../src/games/registry-14-dont-get-caught"),
     ];
     for (const mod of mods) {

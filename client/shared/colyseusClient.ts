@@ -11,7 +11,9 @@
  *      set at build time; wss://gammagames.xyz in release builds).
  *   3. `import.meta.env.VITE_SERVER_URL`.
  *   4. `window.__GAMMA_CONFIG__.serverUrl` from the container's /config.js.
- *   5. Auto-derive from window.location (web only).
+ *   5. Native app: the hosted server (HOSTED_SERVER_URL). A WebView's own
+ *      origin (capacitor://localhost, https://localhost) is not a server.
+ *   6. Auto-derive from window.location (web only).
  * Steps 2–4 ignore localhost / in-cluster (`*.svc`) URLs, which a phone on
  * the LAN could never reach.
  *
@@ -27,15 +29,24 @@ import * as Colyseus from "colyseus.js";
 import { Capacitor } from "@capacitor/core";
 import { Preferences } from "@capacitor/preferences";
 import { ROLE_PLAYER, ROLE_VIEW_SCREEN } from "./types";
+import { CLIENT_VERSION } from "./version";
 
 const ROOM_CONNECT_TIMEOUT_MS = 8000;
 const ROOM_LOOKUP_TIMEOUT_MS = 6000;
+const CLIENT_CONFIG_TIMEOUT_MS = 5000;
 
 /** Storage key for this device's slot-reclaim secret (SRV-05). */
 const RECLAIM_KEY_STORAGE_KEY = "gamma-reclaim-key";
 
 /** Storage key for the user's custom server address (§6.2). */
 const SERVER_URL_STORAGE_KEY = "gamma-server-url";
+
+/**
+ * The centrally-hosted server the native app talks to by default (§6.1).
+ * Release builds also bake it in via VITE_SERVER_URL; this covers a native
+ * build made without it, which would otherwise derive "localhost".
+ */
+export const HOSTED_SERVER_URL = "wss://gammagames.xyz";
 
 // __SERVER_URL__ is replaced at build time by Vite only when VITE_SERVER_URL is set.
 declare const __SERVER_URL__: string | undefined;
@@ -179,6 +190,12 @@ function resolveServerUrl(): string {
     }
   }
 
+  // Native app with nothing configured: the hosted server, never the
+  // WebView's own localhost origin.
+  if (isNativePlatform()) {
+    return HOSTED_SERVER_URL;
+  }
+
   // Phase C: auto-derive from page origin so LAN/dev and public ingress both
   // work. In Kubernetes, the ingress exposes the Colyseus server under /ws.
   if (typeof window !== "undefined") {
@@ -218,9 +235,24 @@ function resolveServerHttpBaseUrl(serverUrl: string): string {
 
 // ── Async lazy resolution ────────────────────────────────────────────────────
 
+/**
+ * colyseus.js' `reconnect()` sends only the token; the server also wants this
+ * build's version on a reconnect (LAUNCH-04), so the same request is made
+ * with extra options.
+ */
+class GammaClient extends Colyseus.Client {
+  reconnectWithOptions(reconnectionToken: string, extra: Record<string, unknown>): Promise<Colyseus.Room> {
+    const [roomId, token] = reconnectionToken.split(":");
+    if (!roomId || !token) {
+      return Promise.reject(new Error("Invalid reconnection token format."));
+    }
+    return this.createMatchMakeRequest("reconnect", roomId, { ...extra, reconnectionToken: token });
+  }
+}
+
 let _resolvedUrl: string | null = null;
 let _resolvePromise: Promise<string> | null = null;
-let _client: Colyseus.Client | null = null;
+let _client: GammaClient | null = null;
 
 /**
  * Resolve the server URL once (cached). Reads the stored override first
@@ -252,6 +284,15 @@ export async function ensureResolved(): Promise<string> {
 /** The currently resolved server URL (resolves on first call). */
 export async function getServerUrl(): Promise<string> {
   return ensureResolved();
+}
+
+/**
+ * The server URL if it has already been resolved, else null. Synchronous, for
+ * UI that renders after a connection exists (e.g. the invite link inside the
+ * native app, whose own page origin is not a URL other phones can open).
+ */
+export function peekResolvedServerUrl(): string | null {
+  return _resolvedUrl;
 }
 
 /**
@@ -297,10 +338,59 @@ export async function getServerHttpBaseUrl(): Promise<string> {
 }
 
 /** A Colyseus client bound to the resolved server URL. */
-export async function getClient(): Promise<Colyseus.Client> {
+export async function getClient(): Promise<GammaClient> {
   const serverUrl = await ensureResolved();
-  if (!_client) _client = new Colyseus.Client(serverUrl);
+  if (!_client) _client = new GammaClient(serverUrl);
   return _client;
+}
+
+/**
+ * LAUNCH-04: this build's version for every create, join and reconnect, so
+ * the server can turn away builds older than its MIN_CLIENT_VERSION.
+ */
+export function withClientVersion<T extends Record<string, unknown>>(options: T): T & { clientVersion?: string } {
+  return CLIENT_VERSION ? { ...options, clientVersion: CLIENT_VERSION } : options;
+}
+
+/** What the server tells the app before it joins (GET /api/client-config). */
+export interface ClientConfigInfo {
+  /** Oldest app build the server lets in; null = no minimum. */
+  minClientVersion: string | null;
+  appStoreUrl: string | null;
+  playStoreUrl: string | null;
+}
+
+function optionalString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+/**
+ * Read the server's client configuration. Null when the server can't be
+ * reached, is too old to have the endpoint, or answers with junk — the app
+ * then simply carries on (a join below the minimum is still refused, 4013).
+ */
+export async function fetchClientConfig(signal?: AbortSignal): Promise<ClientConfigInfo | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CLIENT_CONFIG_TIMEOUT_MS);
+  const forward = () => controller.abort();
+  signal?.addEventListener("abort", forward, { once: true });
+  try {
+    const base = await getServerHttpBaseUrl();
+    const res = await fetch(`${base}/api/client-config`, { signal: controller.signal, cache: "no-store" });
+    if (!res.ok) return null;
+    const body = (await res.json()) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object") return null;
+    return {
+      minClientVersion: optionalString(body.minClientVersion),
+      appStoreUrl: optionalString(body.appStoreUrl),
+      playStoreUrl: optionalString(body.playStoreUrl),
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", forward);
+  }
 }
 
 // ── Device reclaim key (SRV-05) ─────────────────────────────────────────────
@@ -373,20 +463,27 @@ export class JoinAbortedError extends Error {
  * CLI-05 / CLI-04: if the join is abandoned but later succeeds anyway, the
  * late room is left immediately so it can't linger as a ghost player that
  * holds the name.
+ *
+ * RES-07: only a cancelled join leaves "for good" (consented). A join that
+ * merely timed out on a slow network leaves as a drop, so the server keeps
+ * the slot and the next attempt reclaims it by name + device key — a
+ * consented leave mid-game deleted the slot, and the retry was then turned
+ * away with "Game already in progress".
  */
-async function withConnectionTimeout<T extends Colyseus.Room>(
+export async function withConnectionTimeout<T extends Colyseus.Room>(
   operation: Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let settled = false;
+  let timedOut = false;
   let onAbort: (() => void) | undefined;
 
   operation.then(
     (room) => {
       if (settled) {
         try {
-          void room.leave(true);
+          void room.leave(!timedOut);
         } catch {
           /* already closed */
         }
@@ -402,6 +499,7 @@ async function withConnectionTimeout<T extends Colyseus.Room>(
       operation,
       new Promise<T>((_, reject) => {
         timer = setTimeout(() => {
+          timedOut = true;
           reject(new JoinAbortedError("Timed out connecting to the room. Check your connection and try again."));
         }, ROOM_CONNECT_TIMEOUT_MS);
       }),
@@ -483,7 +581,8 @@ export async function testServerConnection(serverUrl: string, timeoutMs = 5000):
 export async function joinAsViewer(roomCode: string, signal?: AbortSignal): Promise<Colyseus.Room> {
   const client = await getClient();
   const roomId = await lookupRoomId(roomCode, signal);
-  return withConnectionTimeout(client.joinById(roomId, { role: ROLE_VIEW_SCREEN }), signal);
+  // The server never version-checks a display; the version is informational.
+  return withConnectionTimeout(client.joinById(roomId, withClientVersion({ role: ROLE_VIEW_SCREEN })), signal);
 }
 
 /**
@@ -496,7 +595,10 @@ export async function joinAsViewer(roomCode: string, signal?: AbortSignal): Prom
 export async function createRoom(name: string, signal?: AbortSignal): Promise<Colyseus.Room> {
   const client = await getClient();
   const reclaimKey = await getReclaimKey();
-  return withConnectionTimeout(client.create("gamma_room", { role: ROLE_PLAYER, name, reclaimKey }), signal);
+  return withConnectionTimeout(
+    client.create("gamma_room", withClientVersion({ role: ROLE_PLAYER, name, reclaimKey })),
+    signal,
+  );
 }
 
 /**
@@ -510,7 +612,10 @@ export async function joinRoom(roomCode: string, name: string, signal?: AbortSig
   const client = await getClient();
   const reclaimKey = await getReclaimKey();
   const roomId = await lookupRoomId(roomCode, signal);
-  return withConnectionTimeout(client.joinById(roomId, { role: ROLE_PLAYER, name, reclaimKey }), signal);
+  return withConnectionTimeout(
+    client.joinById(roomId, withClientVersion({ role: ROLE_PLAYER, name, reclaimKey })),
+    signal,
+  );
 }
 
 /**
@@ -520,5 +625,5 @@ export async function joinRoom(roomCode: string, name: string, signal?: AbortSig
  */
 export async function reconnectRoom(reconnectionToken: string, signal?: AbortSignal): Promise<Colyseus.Room> {
   const client = await getClient();
-  return withConnectionTimeout(client.reconnect(reconnectionToken), signal);
+  return withConnectionTimeout(client.reconnectWithOptions(reconnectionToken, withClientVersion({})), signal);
 }

@@ -2,9 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import WantedAdGame from "../src/games/registry-28-wanted-ad";
 import {
   buildCharacterAssignments,
-  CHARACTER_CREATION_DURATION_SECS,
+  characterWindowSecs,
+  computeOutlawPoints,
   computeRoundPoints,
   createRoundAssignments,
+  CREATOR_VOTE_POINTS,
+  dealOutlaws,
+  DEFAULT_TIME_LIMIT_SECS,
   haveAllExpectedPlayersResponded,
   MAX_BOUNTY_LENGTH,
   MAX_CHARACTER_DESCRIPTION_LENGTH,
@@ -14,7 +18,8 @@ import {
   MIN_PLAYERS,
   PARTICIPATION_POINTS,
   POSTER_REVEAL_MS,
-  POSTER_SUBMISSION_DURATION_SECS,
+  posterHasContent,
+  posterWindowSecs,
   RESULTS_DISPLAY_MS,
   normalizeBounty,
   normalizeCharacterDescription,
@@ -24,18 +29,40 @@ import {
   tallyPosterVotes,
   type WantedCharacterSubmission,
   type WantedPosterSubmission,
-  VOTING_DURATION_SECS,
   VOTE_RECEIVED_POINTS,
+  votingWindowSecs,
   WINNER_BONUS,
 } from "../src/games/registry-28-wanted-ad/wantedAdLogic";
+import { seededRng } from "../src/utils/rng";
 
-describe("wanted ad constants", () => {
-  it("matches the requested two-minute creation windows", () => {
-    expect(CHARACTER_CREATION_DURATION_SECS).toBe(120);
-    expect(POSTER_SUBMISSION_DURATION_SECS).toBe(120);
-    expect(POSTER_REVEAL_MS).toBe(15_000);
-    expect(VOTING_DURATION_SECS).toBe(20);
+describe("wanted ad timing", () => {
+  it("reveals each poster for the designed 10 s and shows results for 15 s", () => {
+    expect(POSTER_REVEAL_MS).toBe(10_000);
     expect(RESULTS_DISPLAY_MS).toBe(15_000);
+  });
+
+  it("scales the writing windows with the host's time limit, within clamps", () => {
+    expect(WantedAdGame.defaultTimeLimitSecs).toBe(DEFAULT_TIME_LIMIT_SECS);
+    expect(posterWindowSecs(DEFAULT_TIME_LIMIT_SECS)).toBe(90);
+    expect(characterWindowSecs(DEFAULT_TIME_LIMIT_SECS)).toBe(120);
+    expect(posterWindowSecs(60)).toBe(60);
+    expect(characterWindowSecs(60)).toBe(80);
+    // Lobby extremes (10 s / 300 s) clamp to playable windows.
+    expect(posterWindowSecs(10)).toBe(30);
+    expect(characterWindowSecs(10)).toBe(45);
+    expect(posterWindowSecs(300)).toBe(180);
+    expect(characterWindowSecs(300)).toBe(240);
+    // Garbage falls back to the default.
+    expect(posterWindowSecs(undefined)).toBe(90);
+    expect(characterWindowSecs(Number.NaN)).toBe(120);
+  });
+
+  it("gives the vote clamp(20 s, 4 s x posters, 45 s)", () => {
+    expect(votingWindowSecs(2)).toBe(20);
+    expect(votingWindowSecs(5)).toBe(20);
+    expect(votingWindowSecs(8)).toBe(32);
+    expect(votingWindowSecs(11)).toBe(44);
+    expect(votingWindowSecs(12)).toBe(45);
   });
 
   it("uses expected player minimum and scoring", () => {
@@ -43,6 +70,16 @@ describe("wanted ad constants", () => {
     expect(PARTICIPATION_POINTS).toBe(25);
     expect(VOTE_RECEIVED_POINTS).toBe(50);
     expect(WINNER_BONUS).toBe(100);
+    expect(CREATOR_VOTE_POINTS).toBe(25);
+  });
+});
+
+describe("posterHasContent", () => {
+  it("needs at least one written line", () => {
+    expect(posterHasContent({ condition: "", bounty: "", reason: "" })).toBe(false);
+    expect(posterHasContent({ condition: "  ", bounty: " ", reason: "" })).toBe(false);
+    expect(posterHasContent({ condition: "", bounty: "Ten pies", reason: "" })).toBe(true);
+    expect(posterHasContent({ condition: "Dead or Alive", bounty: "", reason: "" })).toBe(true);
   });
 });
 
@@ -108,6 +145,53 @@ describe("buildCharacterAssignments", () => {
   });
 });
 
+describe("dealOutlaws", () => {
+  const pool = (ids: string[]): WantedCharacterSubmission[] =>
+    ids.map((id, i) => ({ creatorId: id, name: `Outlaw ${id}`, description: "", portraitDesign: "{}", submittedAt: i }));
+
+  it("never deals anyone their own outlaw and uses each outlaw once when it can", () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      const deal = dealOutlaws(["a", "b", "c", "d", "e"], pool(["a", "b", "c", "d", "e"]), new Map(), seededRng(seed));
+      expect(deal.size).toBe(5);
+      const used = [...deal.values()].map((assignment) => assignment.creatorId);
+      expect(new Set(used).size).toBe(5);
+      for (const [author, assignment] of deal) expect(assignment.creatorId).not.toBe(author);
+    }
+  });
+
+  it("avoids outlaws a player has written up before while fresh ones remain", () => {
+    const ids = ["a", "b", "c", "d"];
+    const history = new Map<string, Set<string>>();
+    for (let round = 0; round < 3; round++) {
+      const deal = dealOutlaws(ids, pool(ids), history, seededRng(100 + round));
+      for (const [author, assignment] of deal) {
+        expect(assignment.creatorId).not.toBe(author);
+        expect(history.get(author)?.has(assignment.creatorId) ?? false).toBe(false);
+        const seen = history.get(author) ?? new Set<string>();
+        seen.add(assignment.creatorId);
+        history.set(author, seen);
+      }
+    }
+    // Three rounds, three different outlaws each: every other outlaw once.
+    for (const id of ids) expect(history.get(id)?.size).toBe(3);
+  });
+
+  it("deals to players without an outlaw, sharing outlaws as evenly as possible", () => {
+    const deal = dealOutlaws(["a", "b", "x", "y"], pool(["a", "b"]), new Map(), seededRng(7));
+    expect(deal.size).toBe(4);
+    expect(deal.get("a")?.creatorId).toBe("b");
+    expect(deal.get("b")?.creatorId).toBe("a");
+    const counts = new Map<string, number>();
+    for (const assignment of deal.values()) counts.set(assignment.creatorId, (counts.get(assignment.creatorId) ?? 0) + 1);
+    expect(counts.get("a")).toBe(2);
+    expect(counts.get("b")).toBe(2);
+  });
+
+  it("deals nothing without two outlaws", () => {
+    expect(dealOutlaws(["a", "b"], pool(["a"]), new Map(), seededRng(1)).size).toBe(0);
+  });
+});
+
 describe("haveAllExpectedPlayersResponded", () => {
   it("returns true only when all expected players are present", () => {
     expect(haveAllExpectedPlayersResponded(new Set(["a", "b"]), ["a", "b"])).toBe(true);
@@ -167,6 +251,22 @@ describe("computeRoundPoints", () => {
 
     expect(scores.get("p1")).toBe(PARTICIPATION_POINTS + 2 * VOTE_RECEIVED_POINTS + WINNER_BONUS);
     expect(scores.get("p2")).toBe(PARTICIPATION_POINTS + VOTE_RECEIVED_POINTS);
+    // The outlaws' inventors earn per vote their outlaw's poster got.
+    expect(scores.get("c2")).toBe(2 * CREATOR_VOTE_POINTS);
+    expect(scores.get("c3")).toBe(CREATOR_VOTE_POINTS);
+  });
+
+  it("adds outlaw points on top of a player's own poster points", () => {
+    const results = [
+      { authorId: "a", characterCreatorId: "b", characterName: "", characterDescription: "", portraitDesign: "{}", condition: "x", bounty: "", reason: "", submittedAt: 1, voteCount: 1, isWinner: false },
+      { authorId: "b", characterCreatorId: "a", characterName: "", characterDescription: "", portraitDesign: "{}", condition: "x", bounty: "", reason: "", submittedAt: 2, voteCount: 2, isWinner: true },
+    ];
+    const outlaw = computeOutlawPoints(results);
+    expect(outlaw.get("a")).toBe(2 * CREATOR_VOTE_POINTS);
+    expect(outlaw.get("b")).toBe(CREATOR_VOTE_POINTS);
+    const scores = computeRoundPoints(results);
+    expect(scores.get("a")).toBe(PARTICIPATION_POINTS + VOTE_RECEIVED_POINTS + 2 * CREATOR_VOTE_POINTS);
+    expect(scores.get("b")).toBe(PARTICIPATION_POINTS + 2 * VOTE_RECEIVED_POINTS + WINNER_BONUS + CREATOR_VOTE_POINTS);
   });
 });
 
@@ -246,7 +346,7 @@ describe("WantedAdGame", () => {
     game.sendRoundStateSync(c1);
     expect(waTypes(c1)).toEqual(["wa_character_creation_start", "wa_character_progress", "wa_character_ack"]);
     expect(waLast(c1, "wa_character_ack")).toMatchObject({ accepted: true, alreadySubmitted: true });
-    expect(waLast(c1, "wa_character_progress")).toEqual({ submittedCount: 1, submittedIds: ["p1"], totalPlayers: 3 });
+    expect(waLast(c1, "wa_character_progress")).toEqual({ submittedCount: 1, submittedIds: ["p1"], totalPlayers: 3, expectedIds: ["p1", "p2", "p3"] });
 
     // A repeat submit is re-confirmed, not rejected.
     c1.send.mockClear();
@@ -254,8 +354,9 @@ describe("WantedAdGame", () => {
     expect(waLast(c1, "wa_character_ack")).toMatchObject({ accepted: true, alreadySubmitted: true });
 
     // p3 never submits a character → no assignment in the poster phase.
+    // (timeLimitSecs 60 → an 80 s outlaw window.)
     submitCharacter(game, room, "p2");
-    await vi.advanceTimersByTimeAsync(120_000);
+    await vi.advanceTimersByTimeAsync(80_000);
     expect(game.round.phase).toBe("poster");
     expect(waTypes(waClient(room, "p3"))).toContain("wa_no_assignment"); // G28-2
 
@@ -273,9 +374,9 @@ describe("WantedAdGame", () => {
     game.sendRoundStateSync(c3);
     expect(waTypes(c3)).toEqual(["wa_submission_start", "wa_submission_progress", "wa_no_assignment"]);
 
-    // Both posters in → reveal (2 × 15 s) → voting.
+    // Both posters in → reveal (2 × 10 s) → voting.
     submitPoster(game, room, "p2");
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(20_000);
     expect(game.round.phase).toBe("voting");
 
     game.handleInput(c3, { action: "wa_vote", targetAuthorId: "p1" });
@@ -326,7 +427,7 @@ describe("WantedAdGame", () => {
     await vi.advanceTimersByTimeAsync(0);
     submitPoster(game, room, "p1");
     submitPoster(game, room, "p2");
-    await vi.advanceTimersByTimeAsync(30_000 + 20_000 + 15_000);
+    await vi.advanceTimersByTimeAsync(20_000 + 20_000 + 15_000);
     await practice;
     expect(game.pendingScores.size).toBeGreaterThan(0); // practice never scores
 
@@ -353,7 +454,7 @@ describe("WantedAdGame", () => {
     await vi.advanceTimersByTimeAsync(0);
     submitPoster(game, room, "p1");
     submitPoster(game, room, "p2");
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(20_000);
     game.handleInput(waClient(room, "p1"), { action: "wa_vote", targetAuthorId: "p2" });
     game.handleInput(waClient(room, "p2"), { action: "wa_vote", targetAuthorId: "p1" });
     await vi.advanceTimersByTimeAsync(0);
@@ -400,7 +501,7 @@ describe("WantedAdGame", () => {
 
     submitCharacter(game, room, "p2");
     submitCharacter(game, room, "p3");
-    await vi.advanceTimersByTimeAsync(120_000);
+    await vi.advanceTimersByTimeAsync(80_000);
     expect(game.round.phase).toBe("poster");
 
     // A drop in the poster phase re-sends poster progress only: a character
@@ -425,5 +526,173 @@ describe("WantedAdGame", () => {
     expect(() => game.handleInput(c1, { action: 7 })).not.toThrow();
     expect(() => game.handleInput(c1, { action: "wa_vote", targetAuthorId: { x: 1 } })).not.toThrow();
     game.teardown();
+  });
+
+  const sent = (room: any, type: string) =>
+    room.broadcast.mock.calls.filter(([t]: [string]) => t === type).map(([, d]: [string, any]) => d);
+
+  it("invents outlaws once: round 2 re-deals the pool, opens on posters and credits the inventor", async () => {
+    vi.useFakeTimers();
+    const ids = ["p1", "p2", "p3", "p4"];
+    const room = createWaRoom(ids);
+    const game = new WantedAdGame(room) as any;
+
+    const r1 = game.runRound(1);
+    // timeLimitSecs 60 → an 80 s outlaw window, then a 60 s poster window.
+    expect(sent(room, "wa_character_creation_start")[0]).toMatchObject({ durationMs: 80_000, expectedIds: ids });
+    for (const id of ids) submitCharacter(game, room, id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(game.round.phase).toBe("poster");
+    expect(sent(room, "wa_submission_start").at(-1)).toMatchObject({ redeal: false, durationMs: 60_000 });
+    const round1 = new Map<string, string>([...game.round.characterAssignments].map(([author, c]: [string, any]) => [author, c.creatorId]));
+    for (const [author, creator] of round1) expect(creator).not.toBe(author);
+
+    for (const id of ids) submitPoster(game, room, id);
+    await vi.advanceTimersByTimeAsync(4 * 10_000);
+    expect(game.round.phase).toBe("voting");
+    for (const [voter, target] of [["p1", "p2"], ["p2", "p1"], ["p3", "p1"], ["p4", "p1"]]) {
+      game.handleInput(waClient(room, voter), { action: "wa_vote", targetAuthorId: target });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    const result = sent(room, "wa_round_result").at(-1);
+    const inventor = round1.get("p1")!;
+    expect(result.outlawPoints[inventor]).toBe(3 * CREATOR_VOTE_POINTS);
+    const ownPoster = result.posters.find((poster: any) => poster.authorId === inventor);
+    expect(result.scores[inventor]).toBe(
+      PARTICIPATION_POINTS + ownPoster.voteCount * VOTE_RECEIVED_POINTS + (ownPoster.isWinner ? WINNER_BONUS : 0) + 3 * CREATOR_VOTE_POINTS,
+    );
+    await vi.advanceTimersByTimeAsync(15_000);
+    await r1;
+
+    room.broadcast.mockClear();
+    const r2 = game.runRound(2);
+    expect(sent(room, "wa_character_creation_start")).toHaveLength(0);
+    expect(game.round.phase).toBe("poster");
+    expect(sent(room, "wa_submission_start")[0]).toMatchObject({ redeal: true, expectedIds: expect.arrayContaining(ids) });
+    expect(game.round.characterAssignments.size).toBe(4);
+    const dealt = [...game.round.characterAssignments].map(([author, c]: [string, any]) => [author, c.creatorId]);
+    for (const [author, creator] of dealt) {
+      expect(creator).not.toBe(author);
+      expect(creator).not.toBe(round1.get(author)); // a fresh outlaw where possible
+    }
+    expect(new Set(dealt.map(([, creator]) => creator)).size).toBe(4);
+    expect(waTypes(waClient(room, "p1"))).toContain("wa_assignment");
+    game.teardown();
+    void r2;
+  });
+
+  it("re-deals to a player who sat out the creation round", async () => {
+    vi.useFakeTimers();
+    const room = createWaRoom(["p1", "p2", "p3"]);
+    const game = new WantedAdGame(room) as any;
+    const r1 = game.runRound(1);
+    submitCharacter(game, room, "p1");
+    submitCharacter(game, room, "p2");
+    await vi.advanceTimersByTimeAsync(80_000);
+    expect(game.round.phase).toBe("poster");
+    // The TV learns who is expected, so p3 shows as sitting out, not "Writing".
+    expect(sent(room, "wa_submission_start").at(-1).expectedIds.sort()).toEqual(["p1", "p2"]);
+    expect(sent(room, "wa_submission_progress")).toHaveLength(0);
+    submitPoster(game, room, "p1");
+    expect(sent(room, "wa_submission_progress").at(-1)).toMatchObject({ submittedIds: ["p1"], expectedIds: expect.arrayContaining(["p1", "p2"]) });
+    game.teardown();
+    void r1;
+
+    const r2 = game.runRound(2);
+    expect(game.round.phase).toBe("poster");
+    expect(game.round.characterAssignments.get("p3")).toBeDefined();
+    for (const [author, c] of game.round.characterAssignments) expect(c.creatorId).not.toBe(author);
+    game.teardown();
+    void r2;
+  });
+
+  it("runs creation again when the pool is too small (round 1 skipped)", async () => {
+    vi.useFakeTimers();
+    const room = createWaRoom(["p1", "p2"]);
+    const game = new WantedAdGame(room) as any;
+    const r1 = game.runRound(1);
+    submitCharacter(game, room, "p1");
+    await vi.advanceTimersByTimeAsync(80_000);
+    await r1;
+    expect(sent(room, "round_skipped")).toHaveLength(1);
+
+    room.broadcast.mockClear();
+    const r2 = game.runRound(2);
+    expect(sent(room, "wa_character_creation_start")).toHaveLength(1);
+    game.teardown();
+    void r2;
+  });
+
+  it("rejects an all-blank poster", async () => {
+    vi.useFakeTimers();
+    const room = createWaRoom(["p1", "p2"]);
+    const game = new WantedAdGame(room) as any;
+    const run = game.runRound(1);
+    submitCharacter(game, room, "p1");
+    submitCharacter(game, room, "p2");
+    await vi.advanceTimersByTimeAsync(0);
+    const c1 = waClient(room, "p1");
+    game.handleInput(c1, { action: "wa_submit_poster", condition: "   ", bounty: "", reason: "" });
+    expect(waLast(c1, "wa_submit_ack")).toMatchObject({ accepted: false });
+    expect(game.round.posterSubmittedPlayers.has("p1")).toBe(false);
+    game.handleInput(c1, { action: "wa_submit_poster", condition: "", bounty: "Ten pies", reason: "" });
+    expect(waLast(c1, "wa_submit_ack")).toMatchObject({ accepted: true });
+    game.teardown();
+    void run;
+  });
+
+  it("numbers the wall in reveal order, 10 s apart, and sizes the vote to the posters", async () => {
+    vi.useFakeTimers();
+    const ids = ["p1", "p2", "p3"];
+    const room = createWaRoom(ids);
+    const game = new WantedAdGame(room) as any;
+    const run = game.runRound(1);
+    for (const id of ids) submitCharacter(game, room, id);
+    await vi.advanceTimersByTimeAsync(0);
+    for (const id of ids) submitPoster(game, room, id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent(room, "wa_reveal_poster")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(sent(room, "wa_reveal_poster")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sent(room, "wa_reveal_poster")).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    const reveals = sent(room, "wa_reveal_poster");
+    expect(reveals.map((r: any) => r.poster.number)).toEqual([1, 2, 3]);
+    expect(reveals.every((r: any) => r.displayMs === 10_000)).toBe(true);
+    const voting = sent(room, "wa_voting_start").at(-1);
+    expect(voting.durationMs).toBe(votingWindowSecs(3) * 1000);
+    expect(voting.posters.map((p: any) => p.number)).toEqual([1, 2, 3]);
+    expect(voting.posters.map((p: any) => p.authorId)).toEqual(reveals.map((r: any) => r.poster.authorId));
+    game.teardown();
+    void run;
+  });
+
+  it("keeps the outlaw pool across a reconnect", async () => {
+    vi.useFakeTimers();
+    const room = createWaRoom(["p1", "p2", "p3"]);
+    const game = new WantedAdGame(room) as any;
+    const r1 = game.runRound(1);
+    for (const id of ["p1", "p2", "p3"]) submitCharacter(game, room, id);
+    await vi.advanceTimersByTimeAsync(0);
+    game.teardown();
+    void r1;
+
+    const p1 = room.state.players.get("p1");
+    room.state.players.delete("p1");
+    p1.id = "p1b";
+    room.state.players.set("p1b", p1);
+    const fresh = { sessionId: "p1b", send: vi.fn() };
+    room.clients.push(fresh);
+    game.onPlayerReconnected("p1", "p1b", fresh);
+    expect(game.characterPool.has("p1")).toBe(false);
+    expect(game.characterPool.get("p1b")?.creatorId).toBe("p1b");
+
+    const r2 = game.runRound(2);
+    expect(game.round.redeal).toBe(true);
+    expect(game.round.characterAssignments.get("p1b")?.creatorId).not.toBe("p1b");
+    game.teardown();
+    void r2;
   });
 });

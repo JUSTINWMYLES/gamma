@@ -4,48 +4,48 @@
     "default": [
       {
         "heading": "Medical Story",
-        "body": "A patient just arrived by ambulance, and it is time to save or roast them.",
+        "body": "A patient just arrived by ambulance. Together you write the story of their very strange hospital visit, one part at a time.",
         "bgClass": "bg-gradient-to-br from-red-900 via-rose-900 to-pink-900",
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
         "fontClass": "font-black",
-        "icon": "🚑"
+        "icon": "mark-medical-story"
       },
       {
-        "heading": "Assign Roles",
-        "body": "Vote to pick the patient, doctor, and nurse. Everyone else becomes a bystander.",
+        "heading": "Pick The Cast",
+        "body": "Vote for a patient, a doctor and a nurse. Each role's vote counts double in one part: the patient's in the complaint, the nurse's in the diagnosis, the doctor's in the catchphrase.",
         "bgClass": "bg-gradient-to-br from-blue-900 via-indigo-900 to-violet-900",
         "headingColor": "text-blue-300",
         "bodyColor": "text-blue-100",
         "fontClass": "font-bold",
-        "icon": "🏥"
+        "icon": "team"
       },
       {
-        "heading": "Four Rounds of Chaos",
-        "body": "Describe the complaint, invent a diagnosis, devise a procedure, and finish the doctor's brag.",
+        "heading": "Write The Story",
+        "body": "Four parts: what hurts and where, the diagnosis, the emergency procedure, and the doctor's brag. The prompts use the cast's names and build on what already happened.",
         "bgClass": "bg-gradient-to-br from-emerald-900 via-teal-900 to-cyan-900",
         "headingColor": "text-emerald-300",
         "bodyColor": "text-emerald-100",
         "fontClass": "font-bold",
-        "icon": "🩺"
+        "icon": "pencil"
       },
       {
-        "heading": "Vote for the Funniest",
-        "body": "After each phase, vote for your favorite entry. The winning author earns points.",
+        "heading": "Vote Blind",
+        "body": "Entries show up without names, in a random order. Tap your favourite, then press Vote. You can change it until everyone has voted, but you can't vote for your own.",
         "bgClass": "bg-gradient-to-br from-amber-900 via-orange-900 to-yellow-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
         "fontClass": "font-bold",
-        "icon": "🗳️"
+        "icon": "vote"
       },
       {
-        "heading": "The Best Doctor Wins!",
-        "body": "Rack up points across all phases and become the funniest medical mind in the room.",
+        "heading": "Make It Canon",
+        "body": "Each part's winner joins the patient's chart and scores 100 (with 4+ players, second place scores 25). At the end, the whole story is read back.",
         "bgClass": "bg-gradient-to-br from-fuchsia-900 via-purple-900 to-violet-900",
         "headingColor": "text-fuchsia-300",
         "bodyColor": "text-fuchsia-100",
         "fontClass": "font-black",
-        "icon": "🏆"
+        "icon": "trophy"
       }
     ]
   }

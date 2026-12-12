@@ -5,6 +5,8 @@ export interface InstructionSlide {
   headingColor: string;
   bodyColor: string;
   fontClass: string;
+  /** An icon name from client/app/src/lib/icons.ts (the first slide uses the
+   *  game's mark, `mark-<slug>`). Anything else is shown as plain text. */
   icon: string;
   audioUrl?: string;
 }
@@ -43,7 +45,7 @@ const FALLBACK_SLIDES: InstructionSlide[] = [
     headingColor: "text-indigo-300",
     bodyColor: "text-indigo-100",
     fontClass: "font-black",
-    icon: "🎮",
+    icon: "games",
   },
 ];
 

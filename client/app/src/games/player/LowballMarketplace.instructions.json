@@ -4,142 +4,142 @@
     "default": [
       {
         "heading": "Lowball Marketplace",
-        "body": "Welcome to the world's most ridiculous marketplace!",
+        "body": "A ridiculous item goes up for sale. Everyone sends the seller one secret offer from their phone.",
         "bgClass": "bg-gradient-to-br from-emerald-900 via-green-900 to-teal-900",
         "headingColor": "text-emerald-300",
         "bodyColor": "text-emerald-100",
         "fontClass": "font-black",
-        "icon": "🛒"
+        "icon": "mark-lowball-marketplace"
       },
       {
-        "heading": "Browse and Bid",
-        "body": "Absurd items appear with asking prices. Place your lowball bid, but don't go so low it gets rejected!",
+        "heading": "Make an Offer",
+        "body": "Slide to your price before the clock runs out (the lobby's time limit, 20 seconds by default). The buttons beside the slider fine-tune it.",
         "bgClass": "bg-gradient-to-br from-blue-900 via-indigo-900 to-violet-900",
         "headingColor": "text-blue-300",
         "bodyColor": "text-blue-100",
         "fontClass": "font-bold",
-        "icon": "💰"
+        "icon": "coin"
       },
       {
         "heading": "Read the Clues",
-        "body": "Each item has condition and description hints. Use them to guess the hidden reserve price.",
+        "body": "Condition, age and history hint at the seller's hidden minimum. Any offer below it gets rejected.",
         "bgClass": "bg-gradient-to-br from-amber-900 via-yellow-900 to-orange-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
         "fontClass": "font-bold",
-        "icon": "🔍"
+        "icon": "search"
       },
       {
-        "heading": "Closest Accepted Offer Wins",
-        "body": "You want the lowest bid that still clears the reserve. Smart cheapness beats wild guessing.",
+        "heading": "Cheapest Accepted Wins",
+        "body": "Every accepted offer scores 25. The three cheapest add +100, +50 and +25, and landing within 10% of the minimum is a close shave: +25 more.",
         "bgClass": "bg-gradient-to-br from-pink-900 via-rose-900 to-red-900",
         "headingColor": "text-pink-300",
         "bodyColor": "text-pink-100",
         "fontClass": "font-black",
-        "icon": "📉"
+        "icon": "price-down"
       },
       {
-        "heading": "Results Matter",
-        "body": "Watch what everyone offered and learn how close your lowball landed.",
+        "heading": "The Reveal",
+        "body": "Offers drop onto a price line from cheapest up, then the seller's minimum sweeps in. No TV? The reveal plays on your phones.",
         "bgClass": "bg-gradient-to-br from-violet-900 via-purple-900 to-fuchsia-900",
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-100",
         "fontClass": "font-bold",
-        "icon": "📊"
+        "icon": "eye"
       }
     ],
     "classic": [
       {
         "heading": "Lowball Marketplace",
-        "body": "Welcome to the world's most ridiculous marketplace!",
+        "body": "A ridiculous item goes up for sale. Everyone sends the seller one secret offer from their phone.",
         "bgClass": "bg-gradient-to-br from-emerald-900 via-green-900 to-teal-900",
         "headingColor": "text-emerald-300",
         "bodyColor": "text-emerald-100",
         "fontClass": "font-black",
-        "icon": "🛒"
+        "icon": "mark-lowball-marketplace"
       },
       {
-        "heading": "Browse and Bid",
-        "body": "Absurd items appear with asking prices. Place your lowball bid, but don't go so low it gets rejected!",
+        "heading": "Make an Offer",
+        "body": "Slide to your price before the clock runs out (the lobby's time limit, 20 seconds by default). The buttons beside the slider fine-tune it.",
         "bgClass": "bg-gradient-to-br from-blue-900 via-indigo-900 to-violet-900",
         "headingColor": "text-blue-300",
         "bodyColor": "text-blue-100",
         "fontClass": "font-bold",
-        "icon": "💰"
+        "icon": "coin"
       },
       {
         "heading": "Read the Clues",
-        "body": "Each item has condition and description hints. Use them to guess the hidden reserve price.",
+        "body": "Condition, age and history hint at the seller's hidden minimum. Any offer below it gets rejected.",
         "bgClass": "bg-gradient-to-br from-amber-900 via-yellow-900 to-orange-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
         "fontClass": "font-bold",
-        "icon": "🔍"
+        "icon": "search"
       },
       {
-        "heading": "Closest Accepted Offer Wins",
-        "body": "You want the lowest bid that still clears the reserve. Smart cheapness beats wild guessing.",
+        "heading": "Cheapest Accepted Wins",
+        "body": "Every accepted offer scores 25. The three cheapest add +100, +50 and +25, and landing within 10% of the minimum is a close shave: +25 more.",
         "bgClass": "bg-gradient-to-br from-pink-900 via-rose-900 to-red-900",
         "headingColor": "text-pink-300",
         "bodyColor": "text-pink-100",
         "fontClass": "font-black",
-        "icon": "📉"
+        "icon": "price-down"
       },
       {
-        "heading": "Results Matter",
-        "body": "Watch what everyone offered and learn how close your lowball landed.",
+        "heading": "The Reveal",
+        "body": "Offers drop onto a price line from cheapest up, then the seller's minimum sweeps in. No TV? The reveal plays on your phones.",
         "bgClass": "bg-gradient-to-br from-violet-900 via-purple-900 to-fuchsia-900",
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-100",
         "fontClass": "font-bold",
-        "icon": "📊"
+        "icon": "eye"
       }
     ],
     "funny_messages": [
       {
         "heading": "Lowball Marketplace",
-        "body": "This time the goal is comedy. Write the funniest buyer message you can.",
+        "body": "Funny Messages: forget the price. Write the seller the funniest lowball message you can.",
         "bgClass": "bg-gradient-to-br from-emerald-900 via-green-900 to-teal-900",
         "headingColor": "text-emerald-300",
         "bodyColor": "text-emerald-100",
         "fontClass": "font-black",
-        "icon": "📝"
+        "icon": "mark-lowball-marketplace"
       },
       {
-        "heading": "Study the Item",
-        "body": "You still get a ridiculous listing, but now it is fuel for your joke instead of a price guess.",
+        "heading": "Pick a Listing",
+        "body": "Browse 16 ridiculous listings and pick the one you want to haggle over. You can switch until you send.",
         "bgClass": "bg-gradient-to-br from-blue-900 via-indigo-900 to-violet-900",
         "headingColor": "text-blue-300",
         "bodyColor": "text-blue-100",
         "fontClass": "font-bold",
-        "icon": "🔍"
+        "icon": "search"
       },
       {
-        "heading": "Write the Pitch",
-        "body": "Send the most absurd lowball message you can dream up, like a chaotic buyer in the wild.",
+        "heading": "Write It",
+        "body": "You have 90 seconds. Once most of the room has sent theirs, everyone still writing gets 20 seconds.",
         "bgClass": "bg-gradient-to-br from-amber-900 via-yellow-900 to-orange-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
         "fontClass": "font-bold",
-        "icon": "💬"
+        "icon": "chat"
       },
       {
-        "heading": "Watch the Reveal",
-        "body": "All the messages get shown on the big screen, so commit to the bit.",
+        "heading": "The Reveal",
+        "body": "Messages are read out one by one as Buyer #1, #2 and so on (on the TV, or your phones without one). Tap Ha!, Savage or Cheap! while one is up. The most-reacted message is crowd favourite: bragging rights, no points.",
         "bgClass": "bg-gradient-to-br from-pink-900 via-rose-900 to-red-900",
         "headingColor": "text-pink-300",
         "bodyColor": "text-pink-100",
         "fontClass": "font-black",
-        "icon": "🎭"
+        "icon": "party"
       },
       {
         "heading": "Vote for the Funniest",
-        "body": "Pick the message that made the room laugh the hardest.",
+        "body": "Tap a message, then lock it in (you can't vote for your own). 25 for sending, 50 per vote and +100 for the funniest, and a tie means everyone tied gets it. With two players there's no vote.",
         "bgClass": "bg-gradient-to-br from-violet-900 via-purple-900 to-fuchsia-900",
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-100",
         "fontClass": "font-bold",
-        "icon": "🗳️"
+        "icon": "vote"
       }
     ]
   }

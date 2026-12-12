@@ -101,6 +101,14 @@ function buildMediaEntry(item: KlipyGifItem): NormalizedMediaEntry | null {
   };
 }
 
+/** True when GIF search can run (a `KLIPY_API_KEY` is set). Without it the
+ * visual stage searches the built-in stock clips instead. */
+export function isKlipyConfigured(): boolean {
+  return Boolean(process.env.KLIPY_API_KEY?.trim());
+}
+
+let warnedMissingKey = false;
+
 export async function fetchKlipyMedia(query: string): Promise<NormalizedMediaEntry[]> {
   const normalizedQuery = query.trim().toLowerCase();
   if (!normalizedQuery) return [];
@@ -111,9 +119,13 @@ export async function fetchKlipyMedia(query: string): Promise<NormalizedMediaEnt
     return cached.entries;
   }
 
-  const apiKey = process.env.KLIPY_API_KEY;
+  const apiKey = process.env.KLIPY_API_KEY?.trim();
   if (!apiKey) {
-    console.warn("[NewsBroadcast] KLIPY_API_KEY is not set — cannot search media");
+    // Perf: once per process, not once per search keystroke.
+    if (!warnedMissingKey) {
+      warnedMissingKey = true;
+      console.warn("[NewsBroadcast] KLIPY_API_KEY is not set — cannot search media");
+    }
     return [];
   }
 

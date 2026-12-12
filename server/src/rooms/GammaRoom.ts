@@ -19,7 +19,7 @@
  *   them after server validation
  */
 
-import { Room, Client, ServerError } from "@colyseus/core";
+import { Room, Client, ServerError, matchMaker } from "@colyseus/core";
 import type { IncomingMessage } from "http";
 import { RoomState } from "../schema/RoomState";
 import { PlayerState } from "../schema/PlayerState";
@@ -37,8 +37,33 @@ import {
   playerNamesMatch,
 } from "./playerNameUtils";
 import { sanitizeIconDesignForStorage } from "../utils/playerIconDesign";
-import { RECONNECT_GRACE_MS, RECONNECT_GRACE_SECONDS, isOriginAllowed } from "../config";
+import {
+  RECONNECT_GRACE_MS,
+  RECONNECT_GRACE_SECONDS,
+  ROOM_EMPTY_KEEPALIVE_MS,
+  HEARTBEAT_INTERVAL_MS,
+  isOriginAllowed,
+} from "../config";
 import { normalizePlayerNameForComparison } from "./playerNameUtils";
+import {
+  CLOSE_CODE_ROOM_MOVED,
+  HANDOFF_OPTION,
+  HANDOFF_SNAPSHOT_TTL_SECONDS,
+  ROOM_SNAPSHOT_VERSION,
+  handoffSnapshotKey,
+  isHandoffRequest,
+  newHandoffToken,
+  parseRoomSnapshot,
+  readHandoffToken,
+  type RoomSnapshot,
+} from "./roomHandoff";
+import { trackRoom, untrackRoom, type DrainableRoom, type HandoffOutcome } from "../drain";
+import {
+  clientAddressConfigFromEnv,
+  resolveClientAddress,
+  type ClientAddressConfig,
+} from "../clientAddress";
+import { assertClientVersionAllowed, clientConfigFromEnv, type ClientConfig } from "../clientVersion";
 
 /** Options passed from clients at join time.
  * `role` is typed loosely (string) because a raw-WebSocket client can send any
@@ -57,6 +82,11 @@ interface JoinOptions {
    * legacy client without a key keep the old name-only reclaim.
    */
   reclaimKey?: string;
+  /**
+   * LAUNCH-04: the app build's version (client/app/package.json). Checked
+   * against MIN_CLIENT_VERSION; absent on older builds and raw clients.
+   */
+  clientVersion?: string;
 }
 
 /** Valid reclaim keys: 16–128 URL-safe characters. */
@@ -82,6 +112,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  */
 export const CLOSE_CODE_SESSION_REPLACED = 4008;
 export const CLOSE_CODE_KICKED = 4010;
+export { CLOSE_CODE_ROOM_MOVED };
 
 /** Canonical wire join roles. Mirror of the shared `Role` type in
  * `client/shared/types.ts` — the server cannot import the client package, so
@@ -131,6 +162,25 @@ interface PendingReconnect {
   reconnection?: { reject: (reason?: unknown) => unknown };
 }
 
+/**
+ * RES-01: what the room remembers about a player who dropped out after a
+ * game started, so they can come back (see `GammaRoom._parkedPlayers`).
+ */
+interface ParkedPlayer {
+  reclaimKey: string;
+  parkedAt: number;
+  name: string;
+  score: number;
+  isEliminated: boolean;
+  teamName: string;
+  iconEmoji: string;
+  iconText: string;
+  iconBgColor: string;
+  iconDesign: string;
+  micPermission: PlayerState["micPermission"];
+  motionPermission: PlayerState["motionPermission"];
+}
+
 function getDefaultGameMode(gameId: string): string {
   if (gameId === "registry-25-lowball-marketplace") return "classic";
   if (gameId === "registry-26-audio-overlay") return "randomized";
@@ -150,9 +200,44 @@ function clampInt(value: unknown, min: number, max: number): number | null {
   return Math.max(min, Math.min(n, max));
 }
 
-export class GammaRoom extends Room<RoomState> {
+export class GammaRoom extends Room<RoomState> implements DrainableRoom {
   /** The active game plugin instance. Null in lobby. */
   private game: BaseGame | null = null;
+
+  /**
+   * Hand-off (INF-10): set once this room has moved to another process. It
+   * then only waits for its clients to follow and closes.
+   */
+  private _movedTo: string | null = null;
+  /** True while a hand-off is being set up: control messages are ignored. */
+  private _handoffInProgress = false;
+  /** When the drain first saw the current phase (results settle before moving). */
+  private _handoffPhaseSeen: { phase: string; since: number } = { phase: "", since: 0 };
+
+  /**
+   * Test seam: allow a hand-off to create the new room on this same process
+   * (an in-process test server has no second process). Never set in production.
+   */
+  static handoffAllowSameProcess = false;
+
+  /**
+   * LAUNCH-01/04: how onAuth finds a client's real address and the oldest app
+   * build allowed in. index.ts sets this at boot to the same configuration
+   * the matchmaking guards use; when unset (tests) it is read from the
+   * environment on first use.
+   */
+  static clientAccess: {
+    clientConfig: Pick<ClientConfig, "minClientVersion">;
+    addressConfig: ClientAddressConfig;
+  } | null = null;
+
+  private static _clientAccess(): NonNullable<typeof GammaRoom.clientAccess> {
+    GammaRoom.clientAccess ??= {
+      clientConfig: clientConfigFromEnv(),
+      addressConfig: clientAddressConfigFromEnv(),
+    };
+    return GammaRoom.clientAccess;
+  }
 
   /**
    * All currently-connected view-screen sessionIds (S65). A room may have more
@@ -182,11 +267,24 @@ export class GammaRoom extends Room<RoomState> {
 
   /** SRV-17: round bounds of the currently selected game. */
   private _selectedGameRounds: { min: number; max: number } = { min: 1, max: 10 };
+  /** The selected game's class, for a per-mode round range (Lowball Funny Messages: 1–3). */
+  private _selectedGameClass: Awaited<ReturnType<typeof loadGame>> | null = null;
+  /**
+   * What the host changed while the selected game's module was still loading.
+   * Those edits win over the game's defaults once it loads (clamped to its
+   * bounds) instead of being silently reset.
+   */
+  private _configEditsDuringLoad: { rounds: boolean; time: boolean } | null = null;
 
   /** Session ids of currently-connected view-screen (TV/projector) clients.
    * Games use this to target TV-only payloads (e.g. Audio Overlay clips). */
   getViewScreenSessionIds(): Set<string> {
     return this.viewScreenSessionIds;
+  }
+
+  /** RES-03: dropped players the room still remembers (BaseGame pauses for them). */
+  getParkedPlayerCount(): number {
+    return this._parkedPlayers.size;
   }
 
   /** OTEL span tracking the entire game session (from start_game to game_over/dispose). */
@@ -220,6 +318,24 @@ export class GammaRoom extends Room<RoomState> {
    */
   private _slotCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+  /**
+   * RES-01: players whose reconnect grace ran out after a game started. Their
+   * slot leaves `state.players` exactly as before (the game is told through
+   * `onPlayerDropped` and never sees them again), but name, score, icon and
+   * device key are parked here, keyed by normalised name, so the owner can
+   * come back later by name + device key instead of being turned away with
+   * "Game already in progress". Server-only, never replicated.
+   */
+  private _parkedPlayers = new Map<string, ParkedPlayer>();
+
+  /**
+   * RES-03: set while a running game's room has no clients at all; keeps the
+   * room from auto-disposing for ROOM_EMPTY_KEEPALIVE_MS.
+   */
+  private _emptyRoomHold: { clear(): void } | null = null;
+  /** INF-10: a moved-in room keeps itself open while its players come back. */
+  private _handoffRestoreHold = false;
+
   // ── OTEL metrics ──────────────────────────────────────────────────────────
   private static roomsCreated = meter.createCounter("gamma.rooms.created", {
     description: "Total rooms created",
@@ -245,15 +361,25 @@ export class GammaRoom extends Room<RoomState> {
   private static activeRooms = meter.createUpDownCounter("gamma.rooms.active", {
     description: "Currently active rooms",
   });
+  private static roomsHandedOff = meter.createCounter("gamma.rooms.handed_off", {
+    description: "Rooms moved to another server process during a drain",
+  });
 
   // ── Colyseus lifecycle ────────────────────────────────────────────────────
 
-  async onCreate(_options: unknown): Promise<void> {
+  async onCreate(options: unknown): Promise<void> {
+    // A room moving here from a draining server (INF-10). Read the snapshot
+    // first: a hand-off whose snapshot can't be read must fail (the room then
+    // stays on the old server) rather than open as an empty room.
+    const snapshot = isHandoffRequest(options) ? await this._takeHandoffSnapshot(options) : null;
+
     // SRV-21: bound total connections (16 players + their reconnect seats +
     // a few displays) so a raw client can't open unlimited sockets.
     this.maxClients = GammaRoom.MAX_LOBBY_PLAYERS * 2 + GammaRoom.MAX_VIEW_SCREENS;
     this.setState(new RoomState());
-    this.state.roomCode = await this._generateUniqueRoomCode();
+    // A moved room keeps its code; the old room points the code here once
+    // this room exists.
+    this.state.roomCode = snapshot ? snapshot.roomCode : await this._generateUniqueRoomCode();
     // SRV-22: the code claim carries a TTL (so a crashed process can't leak it
     // forever) and is refreshed while the room lives.
     this.clock.setInterval(() => {
@@ -268,11 +394,20 @@ export class GammaRoom extends Room<RoomState> {
     this.setMetadata({ roomCode: this.state.roomCode });
 
     this._registerMessages();
+    // RES-04: a tiny periodic message lets phones and TVs notice a connection
+    // that died without a close event (their watchdog reconnects).
+    this.clock.setInterval(() => {
+      if (this.clients.length > 0 && !this._movedTo) this.broadcast("hb");
+    }, HEARTBEAT_INTERVAL_MS);
+    if (snapshot) this._restoreSnapshot(snapshot);
+    trackRoom(this);
 
     GammaRoom.roomsCreated.add(1);
     GammaRoom.activeRooms.add(1);
 
-    console.log(`[GammaRoom] created — code=${this.state.roomCode} id=${this.roomId}`);
+    console.log(
+      `[GammaRoom] ${snapshot ? "moved in" : "created"} — code=${this.state.roomCode} id=${this.roomId}`,
+    );
   }
 
   /**
@@ -319,7 +454,8 @@ export class GammaRoom extends Room<RoomState> {
   }
 
   private _claimRefresh(): void {
-    if (!this.state.roomCode) return;
+    // A moved room's code belongs to its new room now.
+    if (!this.state.roomCode || this._movedTo) return;
     Promise.resolve(
       this.presence.setex(GammaRoom.roomCodeKey(this.state.roomCode), this.roomId, GammaRoom.ROOM_CODE_TTL_SECONDS),
     ).catch((err) => console.warn("[GammaRoom] room-code claim refresh failed:", err));
@@ -332,6 +468,7 @@ export class GammaRoom extends Room<RoomState> {
 
   onJoin(client: Client, rawOptions: JoinOptions): void {
     const options: JoinOptions = isPlainObject(rawOptions) ? rawOptions : {};
+    this._releaseEmptyRoomHold();
     if (VIEW_SCREEN_ROLES.has(options.role ?? "")) {
       this._onViewScreenJoin(client);
       return;
@@ -375,6 +512,20 @@ export class GammaRoom extends Room<RoomState> {
       throw new ServerError(4006, `Unknown join role "${role}".`);
     }
 
+    // LAUNCH-01: the device's real address (a proxy header counts only from a
+    // trusted hop), kept server-side with the connection for per-address
+    // logic. Never replicated, gone when the client leaves.
+    const access = GammaRoom._clientAccess();
+    client.userData = {
+      ...(isPlainObject(client.userData) ? client.userData : {}),
+      address: resolveClientAddress(request, access.addressConfig),
+    };
+    // LAUNCH-04: an app build below MIN_CLIENT_VERSION is turned away (4013).
+    // The matchmaking guard already refused it on the HTTP request (and
+    // covers reconnects, which skip onAuth); this covers seats reserved
+    // in-process. View screens and clients that send no version pass.
+    assertClientVersionAllowed(options, access.clientConfig);
+
     // View screens never need a name and never collide with players.
     if (isViewScreen) {
       // SRV-21: a handful of displays per room is plenty.
@@ -400,13 +551,25 @@ export class GammaRoom extends Room<RoomState> {
     const existing = this._findPlayerByName(incomingName);
     if (existing) {
       if (!this._mayReclaim(existing, reclaimKey)) {
-        throw new ServerError(4002, `The name "${incomingName}" is already taken in this lobby.`);
+        throw new ServerError(4002, this._nameTakenMessage(existing, incomingName));
       }
       return true;
     }
 
-    // Fresh players can only join from the lobby (reclaims are handled above).
-    if (this.state.phase !== "lobby") {
+    // RES-01: a player parked after dropping out of a game comes back.
+    const parked = this._parkedPlayers.get(normalizePlayerNameForComparison(incomingName));
+    if (parked) {
+      if (reclaimKey !== null && reclaimKey === parked.reclaimKey) return true;
+      // Another device wants the name: while a game runs it stays kept for
+      // its owner; between games it is free again (see _onPlayerJoin).
+      if (!this._acceptsFreshPlayers()) {
+        throw new ServerError(4002, this._keptNameMessage(incomingName));
+      }
+    }
+
+    // Fresh players can only join from the lobby or the results screen
+    // (reclaims are handled above).
+    if (!this._acceptsFreshPlayers()) {
       throw new ServerError(
         4004,
         "Game already in progress. Rejoin using your previous name or wait for the next lobby.",
@@ -471,12 +634,14 @@ export class GammaRoom extends Room<RoomState> {
           client,
         };
         this.pendingReconnects.set(client.sessionId, pending);
+        this._maybeHoldEmptyRoom();
         try {
           const reconnection = this.allowReconnection(client, RECONNECT_GRACE_SECONDS);
           pending.reconnection = {
             reject: (reason?: unknown) => (reconnection.reject as (r?: unknown) => void)(reason),
           };
           await reconnection;
+          this._releaseEmptyRoomHold();
           player.isConnected = true;
           player.disconnectedAt = 0;
           this.pendingReconnects.delete(client.sessionId);
@@ -514,9 +679,13 @@ export class GammaRoom extends Room<RoomState> {
     this.controlRateMap.delete(client.sessionId);
     this.roundStateRequestAt.delete(client.sessionId);
     this.customizeLastAt.delete(client.sessionId);
+
+    // RES-03: the last phone or TV just left a running game.
+    this._maybeHoldEmptyRoom();
   }
 
   onDispose(): void {
+    untrackRoom(this);
     if (this.game) {
       this.game.teardown();
       this.game = null;
@@ -601,7 +770,7 @@ export class GammaRoom extends Room<RoomState> {
     const slot = this._findPlayerByName(incomingName);
     if (slot) {
       if (!this._mayReclaim(slot, reclaimKey)) {
-        throw new ServerError(4002, `The name "${incomingName}" is already taken in this lobby.`);
+        throw new ServerError(4002, this._nameTakenMessage(slot, incomingName));
       }
       const oldId = slot.id;
       // Cancel the old session's Colyseus reconnection for real (SRV-12).
@@ -632,9 +801,25 @@ export class GammaRoom extends Room<RoomState> {
       return;
     }
 
+    // ── Back after dropping out of a game (RES-01) ─────────────────────────
+    const parkedKey = normalizePlayerNameForComparison(incomingName);
+    const parked = this._parkedPlayers.get(parkedKey);
+    if (parked) {
+      if (reclaimKey !== null && reclaimKey === parked.reclaimKey) {
+        this._parkedPlayers.delete(parkedKey);
+        this._restoreParkedPlayer(client, parked);
+        return;
+      }
+      if (!this._acceptsFreshPlayers()) {
+        throw new ServerError(4002, this._keptNameMessage(incomingName));
+      }
+      // Between games the name is free for anyone again.
+      this._parkedPlayers.delete(parkedKey);
+    }
+
     // ── Fresh join ───────────────────────────────────────────────────────────
-    // Block fresh player joins after the room leaves lobby.
-    if (this.state.phase !== "lobby") {
+    // Block fresh player joins while a game is being played.
+    if (!this._acceptsFreshPlayers()) {
       throw new ServerError(
         4004,
         "Game already in progress. Rejoin using your previous name or wait for the next lobby.",
@@ -751,6 +936,52 @@ export class GammaRoom extends Room<RoomState> {
   }
 
   /**
+   * Brand-new players may join in the lobby and on the results screen (no
+   * game logic runs there; they are in from the next game). Everywhere else
+   * a game is being played and only reclaims are accepted.
+   */
+  private _acceptsFreshPlayers(): boolean {
+    return this.state.phase === "lobby" || this.state.phase === "game_over";
+  }
+
+  /** RES-06: say *why* a name is unavailable when its slot is held for a dropped player. */
+  private _nameTakenMessage(slot: PlayerState, name: string): string {
+    if (!slot.isConnected) return this._keptNameMessage(name);
+    return `The name "${name}" is already taken in this lobby.`;
+  }
+
+  private _keptNameMessage(name: string): string {
+    return `The name "${name}" is already taken: it's being kept for a player who lost connection. ` +
+      "Rejoin from that phone, or pick a different name.";
+  }
+
+  /**
+   * RES-03: when the last client of a running game leaves, keep the room
+   * from auto-disposing for ROOM_EMPTY_KEEPALIVE_MS so people can come back
+   * (their slots are kept, RES-01). Idempotent; released by any join.
+   */
+  private _maybeHoldEmptyRoom(): void {
+    if (this._emptyRoomHold || this._movedTo) return;
+    if (!this.clients || this.clients.length > 0) return;
+    if (this.state.phase === "lobby") return;
+    if (this.state.players.size === 0 && this._parkedPlayers.size === 0) return;
+    this.autoDispose = false;
+    this._emptyRoomHold = this.clock.setTimeout(() => {
+      this._emptyRoomHold = null;
+      console.log(`[GammaRoom] empty for ${ROOM_EMPTY_KEEPALIVE_MS / 1000}s — letting it close (code=${this.state.roomCode})`);
+      if (!this._handoffRestoreHold) this.autoDispose = true;
+    }, ROOM_EMPTY_KEEPALIVE_MS);
+    console.log(`[GammaRoom] everyone dropped mid-game — holding room open (code=${this.state.roomCode})`);
+  }
+
+  private _releaseEmptyRoomHold(): void {
+    if (!this._emptyRoomHold) return;
+    this._emptyRoomHold.clear();
+    this._emptyRoomHold = null;
+    if (!this._handoffRestoreHold) this.autoDispose = true;
+  }
+
+  /**
    * Schedule removal of a disconnected player's slot if they don't
    * reconnect within the grace window. This keeps state.players accurate
    * and prevents stale entries from accumulating. The timer is tracked so
@@ -819,7 +1050,95 @@ export class GammaRoom extends Room<RoomState> {
     // Double-check: still past grace?
     if (player.disconnectedAt > 0 && Date.now() - player.disconnectedAt < RECONNECT_GRACE_MS) return;
 
+    // RES-01: once a game has started, park what the player needs to come
+    // back (by name + device key); either way the slot goes exactly as before.
+    if (this.state.phase !== "lobby") this._parkPlayerSlot(player);
     this._removePlayerSlot(sessionId);
+  }
+
+  /**
+   * RES-01: remember a dropped player's name, score, icon and device key so
+   * they can come back by name + device key at any later point (they used
+   * to be turned away with "Game already in progress" and lose their score).
+   * Only slots with a device key are parked: a keyless (legacy) slot could
+   * otherwise be taken over by anyone typing the name. Records expire after
+   * PARKED_PLAYER_TTL_MS and the oldest go first past MAX_PARKED_PLAYERS.
+   */
+  private _parkPlayerSlot(player: PlayerState): void {
+    const reclaimKey = this._reclaimKeys.get(player.id);
+    if (!reclaimKey) return;
+    const now = Date.now();
+    for (const [name, rec] of this._parkedPlayers) {
+      if (now - rec.parkedAt > GammaRoom.PARKED_PLAYER_TTL_MS) this._parkedPlayers.delete(name);
+    }
+    const key = normalizePlayerNameForComparison(player.name);
+    this._parkedPlayers.delete(key); // re-insert so iteration order = age
+    this._parkedPlayers.set(key, {
+      reclaimKey,
+      parkedAt: now,
+      name: player.name,
+      score: player.score,
+      isEliminated: player.isEliminated,
+      teamName: player.teamName,
+      iconEmoji: player.iconEmoji,
+      iconText: player.iconText,
+      iconBgColor: player.iconBgColor,
+      iconDesign: player.iconDesign,
+      micPermission: player.micPermission,
+      motionPermission: player.motionPermission,
+    });
+    while (this._parkedPlayers.size > GammaRoom.MAX_PARKED_PLAYERS) {
+      const oldest = this._parkedPlayers.keys().next().value;
+      if (oldest === undefined) break;
+      this._parkedPlayers.delete(oldest);
+    }
+    console.log(`[GammaRoom] player parked — name=${player.name} phase=${this.state.phase}`);
+  }
+
+  /**
+   * RES-01 / RES-02: bring a parked player back under their new session.
+   * The game forgot them when they dropped (`onPlayerDropped`), so to the
+   * game this is a new player; while a game is running they sit out until
+   * its next round starts (BaseGame clears `sittingOut`) and the room ignores
+   * their game input until then. Score, icon and permissions come back.
+   */
+  private _restoreParkedPlayer(client: Client, parked: ParkedPlayer): void {
+    const inGame = this.state.phase !== "lobby" && this.state.phase !== "game_over";
+    const player = new PlayerState();
+    player.id = client.sessionId;
+    player.name = parked.name;
+    player.score = parked.score;
+    player.isEliminated = this.state.phase === "lobby" ? false : parked.isEliminated;
+    player.teamName = this.state.phase === "lobby" ? "" : parked.teamName;
+    player.iconEmoji = parked.iconEmoji;
+    player.iconText = parked.iconText;
+    player.iconBgColor = parked.iconBgColor;
+    player.iconDesign = parked.iconDesign;
+    player.micPermission = parked.micPermission;
+    player.motionPermission = parked.motionPermission;
+    player.isConnected = true;
+    player.disconnectedAt = 0;
+    player.sittingOut = inGame;
+    this.state.players.set(client.sessionId, player);
+    this._reclaimKeys.set(client.sessionId, parked.reclaimKey);
+    this._ensureHost(client.sessionId);
+    GammaRoom.playerReconnects.add(1);
+    console.log(
+      `[GammaRoom] parked player came back — id=${client.sessionId} name=${player.name} sittingOut=${inGame}`,
+    );
+  }
+
+  /**
+   * Back in the lobby: nobody sits out any more, players who never came back
+   * are forgotten (anyone may join with their name), and an empty room may
+   * close.
+   */
+  private _onBackToLobby(): void {
+    this._parkedPlayers.clear();
+    for (const p of this.state.players.values()) {
+      if (p.sittingOut) p.sittingOut = false;
+    }
+    if (this.clients && this.clients.length === 0) this._releaseEmptyRoomHold();
   }
 
   /**
@@ -863,6 +1182,9 @@ export class GammaRoom extends Room<RoomState> {
     handler: (client: Client, data: Record<string, unknown>) => void | Promise<void>,
   ): void {
     this.onMessage(type, (client: Client, raw: unknown): void | Promise<void> => {
+      // INF-10: the room is being snapshotted or has moved; a change now
+      // would be lost (clients are about to follow the room).
+      if (this._handoffInProgress || this._movedTo) return;
       if (this._isControlRateLimited(client.sessionId)) return;
       const data = isPlainObject(raw) ? raw : {};
       const result = handler(client, data);
@@ -1002,14 +1324,20 @@ export class GammaRoom extends Room<RoomState> {
         // SRV-17: respect the selected game's own round bounds.
         const { min, max } = this._selectedGameRounds;
         const n = clampInt(data.roundCount, min, max);
-        if (n !== null) this.state.gameConfig.roundCount = n;
+        if (n !== null) {
+          this.state.gameConfig.roundCount = n;
+          if (this._configEditsDuringLoad) this._configEditsDuringLoad.rounds = true;
+        }
       }
       if (data.practiceRoundEnabled !== undefined) {
         this.state.gameConfig.practiceRoundEnabled = !!data.practiceRoundEnabled;
       }
       if (data.timeLimitSecs !== undefined) {
         const n = clampInt(data.timeLimitSecs, 10, 300);
-        if (n !== null) this.state.gameConfig.timeLimitSecs = n;
+        if (n !== null) {
+          this.state.gameConfig.timeLimitSecs = n;
+          if (this._configEditsDuringLoad) this._configEditsDuringLoad.time = true;
+        }
       }
       if (data.matchMode === "ffa" || data.matchMode === "1v1_bracket") {
         this.state.gameConfig.matchMode = data.matchMode;
@@ -1017,8 +1345,15 @@ export class GammaRoom extends Room<RoomState> {
       // S24: validate gameMode against the *selected* game's allowed modes.
       if (typeof data.gameMode === "string") {
         const allowed = this._allowedGameModesFor(this.state.selectedGame);
-        if (allowed.has(data.gameMode)) {
+        if (allowed.has(data.gameMode) && data.gameMode !== this.state.gameConfig.gameMode) {
           this.state.gameConfig.gameMode = data.gameMode;
+          // A mode can have its own round range (Lowball Funny Messages 1–3,
+          // default 2): re-bound the stepper and reset to that mode's default.
+          if (this._selectedGameClass) {
+            const range = GammaRoom._roundRangeFor(this._selectedGameClass, data.gameMode);
+            this._selectedGameRounds = { min: range.min, max: range.max };
+            this.state.gameConfig.roundCount = range.default;
+          }
         }
       }
     });
@@ -1054,7 +1389,8 @@ export class GammaRoom extends Room<RoomState> {
      * Routed to the active game plugin.
      */
     this.onMessage("game_input", (client: Client, data: unknown) => {
-      if (!this._requirePlayer(client)) return;
+      const sender = this._requirePlayer(client);
+      if (!sender) return;
       if (!this._requirePhase(client, ["game_loading", "instructions", "countdown", "in_round", "round_end", "scoreboard"])) return;
       // SRV-01 / GX-01: every game expects an object payload; anything else
       // (null, numbers, arrays, binary) is dropped before it reaches a plugin.
@@ -1068,6 +1404,10 @@ export class GammaRoom extends Room<RoomState> {
         this.game?.requestRoundStateSync(client);
         return;
       }
+
+      // RES-02: back after dropping out — this round was settled without
+      // them; their input waits for the next round.
+      if (sender.sittingOut) return;
 
       if (this._isRateLimited(client.sessionId)) return;
       if (this.game) this.game.handleInput(client, data);
@@ -1149,30 +1489,40 @@ export class GammaRoom extends Room<RoomState> {
   private async _applyGameSelection(gameId: string): Promise<void> {
     this.state.selectedGame = gameId;
     this.state.resolvedGameMode = "";
+    this._selectedGameClass = null;
 
     const allowed = this._allowedGameModesFor(gameId);
     if (!allowed.has(this.state.gameConfig.gameMode)) {
       this.state.gameConfig.gameMode = getDefaultGameMode(gameId);
     }
 
+    const edits = { rounds: false, time: false };
+    this._configEditsDuringLoad = edits;
     let GameClass: Awaited<ReturnType<typeof loadGame>>;
     try {
       GameClass = await loadGame(gameId);
     } catch (err) {
       console.error(`[GammaRoom] Failed to load game ${gameId} for defaults:`, err);
+      if (this._configEditsDuringLoad === edits) this._configEditsDuringLoad = null;
       return;
     }
+    if (this._configEditsDuringLoad === edits) this._configEditsDuringLoad = null;
     // The host may have picked something else while the module loaded.
     if (this.state.selectedGame !== gameId || this.state.phase !== "lobby") return;
 
-    const min = Math.max(1, GameClass.minRounds || 1);
-    const max = Math.max(min, GameClass.maxRounds || 10);
-    this._selectedGameRounds = { min, max };
-    this.state.gameConfig.roundCount = Math.min(max, Math.max(min, GameClass.defaultRoundCount || min));
-    this.state.gameConfig.timeLimitSecs =
-      typeof GameClass.defaultTimeLimitSecs === "number"
-        ? GameClass.defaultTimeLimitSecs
-        : GammaRoom.DEFAULT_TIME_LIMIT_SECS;
+    this._selectedGameClass = GameClass;
+    const range = GammaRoom._roundRangeFor(GameClass, this.state.gameConfig.gameMode);
+    this._selectedGameRounds = { min: range.min, max: range.max };
+    // A change the host made while the module loaded is kept (within bounds).
+    this.state.gameConfig.roundCount = edits.rounds
+      ? Math.max(range.min, Math.min(range.max, this.state.gameConfig.roundCount))
+      : range.default;
+    if (!edits.time) {
+      this.state.gameConfig.timeLimitSecs =
+        typeof GameClass.defaultTimeLimitSecs === "number"
+          ? GameClass.defaultTimeLimitSecs
+          : GammaRoom.DEFAULT_TIME_LIMIT_SECS;
+    }
     if (
       this.state.gameConfig.matchMode === "1v1_bracket" &&
       !GameClass.supportsBracket &&
@@ -1180,6 +1530,27 @@ export class GammaRoom extends Room<RoomState> {
     ) {
       this.state.gameConfig.matchMode = "ffa";
     }
+  }
+
+  /**
+   * A game's round range for a mode: its own static `roundRangeForMode` when
+   * it has one (Lowball: classic 3–10 default 5, Funny Messages 1–3 default 2),
+   * else the class's min/max/defaultRoundCount.
+   */
+  private static _roundRangeFor(
+    GameClass: Awaited<ReturnType<typeof loadGame>>,
+    gameMode: string,
+  ): { min: number; max: number; default: number } {
+    const perMode: unknown = (GameClass as unknown as Record<string, unknown>).roundRangeForMode;
+    const r = typeof perMode === "function"
+      ? (perMode.call(GameClass, gameMode) as Partial<Record<"min" | "max" | "default", unknown>> | null)
+      : null;
+    const num = (v: unknown, fallback: number) =>
+      typeof v === "number" && Number.isFinite(v) ? Math.round(v) : fallback;
+    const min = Math.max(1, num(r?.min, GameClass.minRounds || 1));
+    const max = Math.max(min, num(r?.max, GameClass.maxRounds || 10));
+    const def = num(r?.default, GameClass.defaultRoundCount || min);
+    return { min, max, default: Math.min(max, Math.max(min, def)) };
   }
 
   // ── Game start ────────────────────────────────────────────────────────────
@@ -1273,8 +1644,7 @@ export class GammaRoom extends Room<RoomState> {
 
     // SRV-17: enforce the game's own round bounds at start, whatever path
     // set the config.
-    const minRounds = Math.max(1, GameClass.minRounds || 1);
-    const maxRounds = Math.max(minRounds, GameClass.maxRounds || 10);
+    const { min: minRounds, max: maxRounds } = GammaRoom._roundRangeFor(GameClass, this.state.gameConfig.gameMode);
     this.state.gameConfig.roundCount = Math.min(maxRounds, Math.max(minRounds, this.state.gameConfig.roundCount));
 
     // SRV-19: a throwing constructor used to leave `_startInProgress` set
@@ -1296,6 +1666,7 @@ export class GammaRoom extends Room<RoomState> {
     // Reset all players' isReady so instructions phase waitForAllReady() works
     for (const p of this.state.players.values()) {
       p.isReady = false;
+      p.sittingOut = false;
     }
 
     // ── OTEL: start game session span + counter ────────────────────
@@ -1347,6 +1718,236 @@ export class GammaRoom extends Room<RoomState> {
       });
   }
 
+  // ── Hand-off to another server (INF-10) ──────────────────────────────────
+
+  /** DrainableRoom: true once this room has moved (it closes shortly after). */
+  hasMoved(): boolean {
+    return this._movedTo !== null;
+  }
+
+  /**
+   * Is the room at a point where it can move without losing anything? The
+   * lobby (not while a game is starting or the selected game is loading), or
+   * the results screen once it has been up a few seconds. Mid-game state
+   * lives in the running game plugin and cannot move.
+   */
+  private _isSafeForHandoff(now = Date.now()): boolean {
+    const phase = this.state.phase;
+    if (this._handoffPhaseSeen.phase !== phase) this._handoffPhaseSeen = { phase, since: now };
+    if (phase === "lobby") return !this._startInProgress && this._configEditsDuringLoad === null;
+    if (phase === "game_over") return now - this._handoffPhaseSeen.since >= GammaRoom.HANDOFF_RESULTS_SETTLE_MS;
+    return false;
+  }
+
+  /**
+   * DrainableRoom: move this room to another server process if it is at a
+   * safe point (see `_isSafeForHandoff`). With `force` (the drain's time
+   * limit), a running game ends first — scores kept — and the room moves in
+   * the lobby. Never throws: on failure the room stays here and the drain
+   * asks again.
+   */
+  async tryHandoff(opts: { force: boolean }): Promise<HandoffOutcome> {
+    if (this._movedTo) return "moved";
+    if (this._handoffInProgress) return "waiting";
+    const safe = this._isSafeForHandoff();
+    if (!safe && !opts.force) return "waiting";
+
+    this._handoffInProgress = true;
+    const code = this.state.roomCode;
+    let token = "";
+    try {
+      let interrupted = false;
+      if (!safe) {
+        if (this.state.phase === "lobby") {
+          // A game is starting: cancel the start (S51) and move the lobby.
+          this._startInProgress = false;
+        } else if (this.state.phase !== "game_over") {
+          this._resetToLobby({ keepScores: true });
+          interrupted = true;
+        }
+      }
+
+      token = newHandoffToken();
+      await this.presence.setex(
+        handoffSnapshotKey(token),
+        JSON.stringify(this._snapshot()),
+        HANDOFF_SNAPSHOT_TTL_SECONDS,
+      );
+      const listing = await matchMaker.createRoom(this.roomName, { [HANDOFF_OPTION]: token });
+      if (listing.processId === matchMaker.processId && !GammaRoom.handoffAllowSameProcess) {
+        // The target process did not answer, so Colyseus created the room
+        // here instead. That room is no use: close it and stay put.
+        await matchMaker.getRoomById(listing.roomId)?.disconnect();
+        console.warn(`[GammaRoom] hand-off of ${code} found no other server; staying`);
+        return "failed";
+      }
+
+      // Point the code at the new room before telling anyone, so every
+      // rejoin — and any late reconnect by code — lands there.
+      await this.presence.setex(GammaRoom.roomCodeKey(code), listing.roomId, GammaRoom.ROOM_CODE_TTL_SECONDS);
+      this._movedTo = listing.roomId;
+
+      // Players mid-reconnect come back by code; their old seats are void.
+      for (const pending of this.pendingReconnects.values()) {
+        pending.reconnection?.reject(new Error("room moved"));
+      }
+      this.pendingReconnects.clear();
+
+      this.broadcast("room_moved", { roomId: listing.roomId, interrupted });
+      void this.lock();
+      // Clients leave on `room_moved`; close whoever is left after a moment.
+      this.clock.setTimeout(() => {
+        void this.disconnect(CLOSE_CODE_ROOM_MOVED);
+      }, GammaRoom.HANDOFF_CLOSE_DELAY_MS);
+
+      GammaRoom.roomsHandedOff.add(1, { interrupted: String(interrupted) });
+      console.log(`[GammaRoom] moved — code=${code} from=${this.roomId} to=${listing.roomId} interrupted=${interrupted}`);
+      return "moved";
+    } catch (err) {
+      console.warn(`[GammaRoom] hand-off of ${code} failed; staying:`, (err as Error)?.message ?? err);
+      if (token) {
+        Promise.resolve(this.presence.del(handoffSnapshotKey(token))).catch(() => {});
+      }
+      return "failed";
+    } finally {
+      this._handoffInProgress = false;
+    }
+  }
+
+  /** Everything that survives a game boundary (see roomHandoff.ts). */
+  private _snapshot(): RoomSnapshot {
+    const st = this.state;
+    const phase: RoomSnapshot["phase"] = st.phase === "game_over" ? "game_over" : "lobby";
+    return {
+      version: ROOM_SNAPSHOT_VERSION,
+      roomCode: st.roomCode,
+      phase,
+      selectedGame: st.selectedGame,
+      resolvedGameMode: st.resolvedGameMode,
+      gameConfig: {
+        roundCount: st.gameConfig.roundCount,
+        practiceRoundEnabled: st.gameConfig.practiceRoundEnabled,
+        timeLimitSecs: st.gameConfig.timeLimitSecs,
+        matchMode: st.gameConfig.matchMode,
+        gameMode: st.gameConfig.gameMode,
+      },
+      matchModeBeforeGame: this._matchModeBeforeGame,
+      gameQueue: Array.from(st.gameQueue).filter((g): g is string => typeof g === "string"),
+      queueIndex: st.queueIndex,
+      locationMode: st.locationMode,
+      activityLevel: st.activityLevel,
+      hasSecondaryDisplay: st.hasSecondaryDisplay,
+      setupStep: st.setupStep,
+      players: Array.from(st.players.values()).map((p) => ({
+        name: p.name,
+        score: p.score,
+        isReady: p.isReady,
+        isEliminated: p.isEliminated,
+        teamName: p.teamName,
+        iconEmoji: p.iconEmoji,
+        iconText: p.iconText,
+        iconBgColor: p.iconBgColor,
+        iconDesign: p.iconDesign,
+        micPermission: p.micPermission,
+        motionPermission: p.motionPermission,
+        reclaimKey: this._reclaimKeys.get(p.id) ?? null,
+        isHost: p.id === st.hostSessionId,
+      })),
+      bannedNames: Array.from(this._bannedNames),
+      bannedKeys: Array.from(this._bannedKeys),
+    };
+  }
+
+  /**
+   * Read (and delete — it is single-use) the snapshot a draining server left
+   * for this room. Throws when it is missing or unreadable, which fails the
+   * room creation and leaves the room on its old server.
+   */
+  private async _takeHandoffSnapshot(options: unknown): Promise<RoomSnapshot> {
+    const token = readHandoffToken(options);
+    if (!token) throw new ServerError(4000, "invalid hand-off");
+    const key = handoffSnapshotKey(token);
+    const raw = await this.presence.get(key);
+    Promise.resolve(this.presence.del(key)).catch(() => {});
+    const snapshot = parseRoomSnapshot(raw);
+    if (!snapshot) throw new ServerError(4000, "hand-off snapshot missing or unreadable");
+    return snapshot;
+  }
+
+  /**
+   * Rebuild a moved room. Every player slot waits, disconnected, for its owner
+   * to rejoin by name and device key within the usual reconnect grace; the
+   * slot that was host stays host. Slots nobody reclaims are removed as after
+   * any drop.
+   */
+  private _restoreSnapshot(snapshot: RoomSnapshot): void {
+    const st = this.state;
+    st.phase = snapshot.phase;
+    st.selectedGame = snapshot.selectedGame;
+    st.resolvedGameMode = snapshot.resolvedGameMode;
+    st.gameConfig.roundCount = snapshot.gameConfig.roundCount;
+    st.gameConfig.practiceRoundEnabled = snapshot.gameConfig.practiceRoundEnabled;
+    st.gameConfig.timeLimitSecs = snapshot.gameConfig.timeLimitSecs;
+    st.gameConfig.matchMode = snapshot.gameConfig.matchMode;
+    st.gameConfig.gameMode = snapshot.gameConfig.gameMode;
+    this._matchModeBeforeGame = snapshot.matchModeBeforeGame;
+    st.gameQueue = new ArraySchema<string>(...snapshot.gameQueue);
+    st.queueIndex = snapshot.queueIndex;
+    st.locationMode = snapshot.locationMode;
+    st.activityLevel = snapshot.activityLevel;
+    st.hasSecondaryDisplay = snapshot.hasSecondaryDisplay;
+    st.setupStep = snapshot.setupStep;
+    for (const name of snapshot.bannedNames) this._bannedNames.add(name);
+    for (const key of snapshot.bannedKeys) this._bannedKeys.add(key);
+
+    const now = Date.now();
+    snapshot.players.forEach((p, i) => {
+      const slot = new PlayerState();
+      // A placeholder id until the owner rejoins (_migratePlayerSlot), never
+      // a possible Colyseus sessionId.
+      slot.id = `moved-${i}-${this.roomId}`;
+      slot.name = p.name;
+      slot.score = p.score;
+      slot.isReady = p.isReady;
+      slot.isEliminated = p.isEliminated;
+      slot.teamName = p.teamName;
+      slot.iconEmoji = p.iconEmoji;
+      slot.iconText = p.iconText;
+      slot.iconBgColor = p.iconBgColor;
+      slot.iconDesign = p.iconDesign;
+      slot.micPermission = p.micPermission;
+      slot.motionPermission = p.motionPermission;
+      slot.isConnected = false;
+      slot.disconnectedAt = now;
+      st.players.set(slot.id, slot);
+      if (p.reclaimKey) this._reclaimKeys.set(slot.id, p.reclaimKey);
+      if (p.isHost) st.hostSessionId = slot.id;
+      this._schedulePlayerSlotCleanup(slot.id);
+    });
+
+    // The selected game's round bounds (without resetting the host's settings).
+    if (snapshot.selectedGame) {
+      const gameId = snapshot.selectedGame;
+      loadGame(gameId)
+        .then((GameClass) => {
+          if (this.state.selectedGame !== gameId) return;
+          this._selectedGameClass = GameClass;
+          const range = GammaRoom._roundRangeFor(GameClass, this.state.gameConfig.gameMode);
+          this._selectedGameRounds = { min: range.min, max: range.max };
+        })
+        .catch((err) => console.warn(`[GammaRoom] moved room could not load ${gameId}:`, err));
+    }
+
+    // Nobody is connected yet: keep the room open while its players come
+    // back (auto-dispose would close an empty room within seconds).
+    this._handoffRestoreHold = true;
+    this.autoDispose = false;
+    this.clock.setTimeout(() => {
+      this._handoffRestoreHold = false;
+      if (!this._emptyRoomHold) this.autoDispose = true;
+    }, RECONNECT_GRACE_MS);
+  }
+
   // ── Helpers ───────────────────────────────────────────────────────────────
 
   /**
@@ -1371,6 +1972,7 @@ export class GammaRoom extends Room<RoomState> {
         p.isEliminated = false;
         p.bracketSeed = -1;
         p.currentMatchOpponentId = "";
+        p.teamName = "";
       }
 
       // Reset round-level state
@@ -1403,6 +2005,7 @@ export class GammaRoom extends Room<RoomState> {
 
       // Return to lobby briefly so host can confirm / adjust config
       this.state.phase = "lobby";
+      this._onBackToLobby();
       // SRV-17: apply the next game's defaults and mode validation.
       if (nextGame) {
         this._applyGameSelection(nextGame).catch((err) =>
@@ -1452,6 +2055,7 @@ export class GammaRoom extends Room<RoomState> {
       p.isEliminated = false;
       p.bracketSeed = -1;
       p.currentMatchOpponentId = "";
+      p.teamName = "";
     }
 
     // Reset room-level game state
@@ -1459,6 +2063,7 @@ export class GammaRoom extends Room<RoomState> {
     this.state.resolvedGameMode = "";
     this._restoreMatchMode();
     this._selectedGameRounds = { min: 1, max: 10 };
+    this._selectedGameClass = null;
     this.state.currentRound = 0;
     this.state.isPracticeRound = false;
     this.state.phaseStartedAt = 0;
@@ -1478,6 +2083,7 @@ export class GammaRoom extends Room<RoomState> {
 
     // Return to lobby phase — setup is preserved so they skip the wizard
     this.state.phase = "lobby";
+    this._onBackToLobby();
 
     console.log(`[GammaRoom] reset to lobby — code=${this.state.roomCode}`);
   }
@@ -1535,11 +2141,20 @@ export class GammaRoom extends Room<RoomState> {
   /** SRV-16: minimum interval between honoured `request_round_state` calls. */
   private static readonly ROUND_STATE_MIN_INTERVAL_MS = 1000;
 
+  /** RES-01: how long a dropped player's parked slot can be reclaimed, and how many are kept. */
+  private static readonly PARKED_PLAYER_TTL_MS = 60 * 60 * 1000;
+  private static readonly MAX_PARKED_PLAYERS = 32;
+
   /** SRV-21: displays (TV/projector) per room. */
   private static readonly MAX_VIEW_SCREENS = 4;
 
   /** GX-02: when to push round state to a display that joined mid-round. */
   private static readonly VIEW_SCREEN_SYNC_DELAYS_MS = [1500, 4000];
+
+  /** INF-10: a results screen stays up this long before its room may move. */
+  private static readonly HANDOFF_RESULTS_SETTLE_MS = 3000;
+  /** INF-10: after `room_moved`, close the sockets of clients that haven't left. */
+  private static readonly HANDOFF_CLOSE_DELAY_MS = 3000;
 
   /** SRV-22: room-code claim TTL and refresh cadence. */
   private static readonly ROOM_CODE_TTL_SECONDS = 6 * 60 * 60;

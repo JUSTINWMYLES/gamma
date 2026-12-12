@@ -3,13 +3,15 @@ name: gamma-operator
 description: >-
   Minimal Helm chart that installs the Gamma Kubernetes operator.
   The operator watches GammaInstance custom resources and manages
-  all game deployment resources (server, client, Redis, networking).
+  all game deployment resources (server, client, Redis, the optional
+  in-cluster object store, networking).
 type: application
-version: 0.1.0
+# Set by release-please on each release (release-please-config.json).
+version: 0.1.0 # x-release-please-version
 # INF-08: the operator image tag defaults to appVersion. "latest" keeps a
 # chart installed from a git checkout on the rolling image; release.yml
-# overrides it with `helm package --app-version <release>` so the published
-# OCI chart pins the operator image built from the same commit.
+# packages the published OCI chart with `--app-version <release>`, so it
+# pins the operator image built from the same commit.
 appVersion: "latest"
 keywords:
   - gamma
