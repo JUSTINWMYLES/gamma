@@ -134,7 +134,8 @@ Server `stage` (exposed in `sound_round_sync`):
 - Web Audio blocked or unavailable: the phone measures the envelope and the brightness by decoding the recorded clip instead, with the same maths (a 1024-point Blackman FFT, like the analyser).
 - Mic can't open: retry from a tap; otherwise the turn times out.
 - Autoplay blocked on the TV: a banner asks for a click/key and the clip replays; phones can always tap "Hear it on my phone".
-- A player offline when their turn comes is skipped and shown as skipped; a refresh mid-turn resumes the turn.
+- A player offline or dropped when their turn comes is skipped and shown as skipped; a refresh mid-turn resumes the turn.
+- A take submitted before its player's slot is dropped is still revealed and scored; the points are kept for them if they come back.
 
 ## Limitations
 

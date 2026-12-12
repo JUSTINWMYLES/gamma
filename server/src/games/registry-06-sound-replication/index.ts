@@ -33,6 +33,7 @@
 
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
+import { PlayerState } from "../../schema/PlayerState";
 import { seededShuffle, stringSeed } from "../../utils/rng";
 import { SOUND_TARGETS, SoundTarget, targetSequence } from "./targets";
 import { EnvelopeMatch, TakeHint, checkBrightness, checkEnvelope, matchEnvelope } from "./envelopeScore";
@@ -428,10 +429,9 @@ export default class SoundReplicationGame extends BaseGame {
       this.currentTurnIndex = i;
       const turnPlayerId = this.turnOrder[i];
       const player = this.room.state.players.get(turnPlayerId);
-      if (!player) continue;
-      if (!player.isConnected) {
-        // Offline when their turn came round: say so (the TV roster would
-        // otherwise show them "Waiting" for the rest of the round).
+      if (!this._canTakeTurn(player)) {
+        // Offline (or dropped) when their turn came round: say so (the TV
+        // roster would otherwise show them "Waiting" for the rest of the round).
         this._skipTurn(i, turnPlayerId);
         continue;
       }
@@ -572,9 +572,11 @@ export default class SoundReplicationGame extends BaseGame {
   }
 
   protected override scoreRound(_round: number): void {
+    // RES-02: a take submitted before its player dropped is still revealed
+    // and scored; `awardPoints` lands the points on their parked record (or
+    // their new slot if they came back).
     for (const [playerId, points] of this.pendingScores.entries()) {
-      const player = this.room.state.players.get(playerId);
-      if (player && Number.isFinite(points)) player.score += points;
+      if (Number.isFinite(points)) this.awardPoints(playerId, points);
     }
     this.pendingScores.clear();
   }
@@ -899,18 +901,28 @@ export default class SoundReplicationGame extends BaseGame {
     for (let j = index + 1; j < this.turnOrder.length; j++) {
       const id = this.turnOrder[j];
       const p = this.room.state.players.get(id);
-      if (p && p.isConnected) return { nextPlayerId: id, nextPlayerName: p.name };
+      if (this._canTakeTurn(p)) return { nextPlayerId: id, nextPlayerName: p.name };
     }
     return { nextPlayerId: "", nextPlayerName: "" };
+  }
+
+  /**
+   * A turn goes to a player who can take part now (`isPlayerActive`: never
+   * eliminated or a sitting-out returner, whose input the room drops) and
+   * whose phone is connected right now: the turn needs their mic, and one
+   * handed to a dead socket only runs out its timer.
+   */
+  private _canTakeTurn(p: PlayerState | undefined): p is PlayerState {
+    return !!p && p.isConnected && this.isPlayerActive(p);
   }
 
   private _playerName(id: string): string {
     return this.room.state.players.get(id)?.name ?? "Unknown";
   }
 
-  /** True when the turn's player has left the room entirely (dropped). */
+  /** True when the turn's player has left the game (dropped, or no longer active). */
   private _currentTurnPlayerGone(): boolean {
-    return !this.room.state.players.has(this.currentPlayerId);
+    return !this.isPlayerActive(this.room.state.players.get(this.currentPlayerId));
   }
 
   /** A player who was offline when their turn came round: no row, but say so. */

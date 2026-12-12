@@ -1494,6 +1494,75 @@ describe("round robustness (G06-1 / G06-5 / GX-05)", () => {
     expect(leaderboard.results.map((r: { playerId: string }) => r.playerId)).not.toContain(goneId);
     game.teardown();
   });
+
+  it("a player dropped before their turn is shown as skipped, not left 'Waiting'", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub([["p1", "Alice"], ["p2", "Bob"], ["p3", "Cleo"]]);
+    const game = new SoundReplicationGame(room) as any;
+    const roundPromise = game.runRound(1);
+    const [first, second, third] = game.turnOrder;
+    // `second`'s grace runs out while the target plays (GammaRoom: hook, then delete).
+    game.onPlayerDropped(second);
+    room.state.players.delete(second);
+
+    await advanceUntil(() => game.stage === "prepare");
+    expect(broadcastCalls(room, "sound_turn_start")[0][1]).toMatchObject({ playerId: first, nextPlayerId: third });
+    await vi.advanceTimersByTimeAsync(300_000);
+    await roundPromise;
+    const complete = broadcastCalls(room, "sound_turn_complete").map((c: unknown[]) => c[1] as any);
+    expect(complete.find((c: { playerId: string }) => c.playerId === second)).toMatchObject({ skipped: true, submitted: false });
+    expect(game.skippedTurnIds).toEqual([second]);
+    expect(broadcastCalls(room, "sound_turn_start").map((c: unknown[]) => (c[1] as any).playerId)).toEqual([first, third]);
+    game.teardown();
+  });
+
+  it("a sitting-out or eliminated player is never handed a turn or named as next", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub([["p1", "Alice"], ["p2", "Bob"], ["p3", "Cleo"]]);
+    const game = new SoundReplicationGame(room) as any;
+    const roundPromise = game.runRound(1);
+    const [first, second, third] = game.turnOrder;
+    // Connected, but the room ignores their input: a turn would only time out.
+    room.state.players.get(second).sittingOut = true;
+    room.state.players.get(third).isEliminated = true;
+
+    await advanceUntil(() => game.stage === "prepare");
+    expect(broadcastCalls(room, "sound_turn_start")[0][1]).toMatchObject({ playerId: first, nextPlayerId: "" });
+    await vi.advanceTimersByTimeAsync(300_000);
+    await roundPromise;
+    expect(broadcastCalls(room, "sound_turn_start")).toHaveLength(1);
+    expect(game.skippedTurnIds).toEqual([second, third]);
+    game.teardown();
+  });
+
+  it("a take submitted before its player dropped is still revealed and its points reach them", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub([["p1", "Alice"], ["p2", "Bob"]]);
+    room.creditPoints = vi.fn(() => true);
+    const game = new SoundReplicationGame(room) as any;
+    const roundPromise = game.runRound(1);
+
+    await advanceUntil(() => game.stage === "recording");
+    const firstId = game.currentPlayerId;
+    const firstName = room.state.players.get(firstId).name;
+    const take = synthPair({ src: game.currentTarget, totalSecs: 2.5 });
+    await vi.advanceTimersByTimeAsync(Math.ceil((take.envelope.length / ENVELOPE_HZ) * 1000) + 50);
+    game.handleInput(getClient(room, firstId), takeInput(take.envelope.length / ENVELOPE_HZ, take.envelope, take.brightness));
+    // Their phone locks and the grace runs out during the next turn.
+    await advanceUntil(() => game.stage === "recording" && game.currentPlayerId !== firstId);
+    game.onPlayerDropped(firstId);
+    room.state.players.delete(firstId);
+
+    await vi.advanceTimersByTimeAsync(300_000);
+    await roundPromise;
+    const row = broadcastCalls(room, "sound_round_leaderboard")[0][1].results.find((r: { playerId: string }) => r.playerId === firstId);
+    expect(row).toMatchObject({ playerName: firstName, rank: 1 });
+    expect(row.points).toBeGreaterThan(200);
+
+    game.scoreRound(1);
+    expect(room.creditPoints).toHaveBeenCalledWith(firstId, row.points);
+    game.teardown();
+  });
 });
 
 // ── Teardown ────────────────────────────────────────────────────────────────
