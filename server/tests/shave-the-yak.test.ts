@@ -36,6 +36,7 @@ import {
 } from "../src/games/registry-19-shave-the-yak";
 import type { YakMask, RoundResult } from "../src/games/registry-19-shave-the-yak/shavedPercent";
 import { seededRng } from "../src/utils/rng";
+import { createReturningPlayerRoom } from "./helpers/returningPlayerRoom";
 
 function createPlayer(id: string, name: string) {
   return {
@@ -1423,5 +1424,59 @@ describe("ShaveYakGame audit fixes", () => {
     expect(game.waveParticipants.has("p1")).toBe(false);
     const board = game._progressSnapshot().players;
     expect(board.find((p: { playerId: string }) => p.playerId === "p1b").slot).toBe(0);
+  });
+});
+
+describe("ShaveYakGame: a player back after a drop (RES-02)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("bracket: plays the heat not yet played that is theirs again, and their shave counts", async () => {
+    vi.useFakeTimers();
+    const env = createReturningPlayerRoom("YAKS");
+    ["Alex", "Blair", "Casey", "Drew"].forEach((name, i) => env.join(`p${i + 1}`, name));
+    env.state.gameConfig.matchMode = "1v1_bracket";
+    env.state.gameConfig.timeLimitSecs = 2;
+    env.state.gameConfig.practiceRoundEnabled = false;
+    const game = env.startGame(new ShaveYakGame(env.room) as any);
+    await game.onLoad();
+    const bracket = env.state.bracket;
+    void game.runRounds();
+
+    // Wave 1 plays out; then a player in a later heat drops out and comes back.
+    for (let i = 0; i < 200 && !bracket.rounds[0]!.heats.every((h) => h.status === "complete"); i++) {
+      await vi.advanceTimersByTimeAsync(250);
+    }
+    const next = bracket.rounds[1]!.heats.find((h) => h.playerIds.some(Boolean))!;
+    expect(next.status).toBe("pending");
+    const leaver = next.playerIds.find(Boolean)!;
+    const name = env.state.players.get(leaver)!.name;
+    env.dropPastGrace(leaver);
+    env.join("back", name);
+    const back = env.state.players.get("back")!;
+    expect([...next.playerIds]).toContain("back");
+    expect(back.sittingOut).toBe(true);
+    const handleInput = vi.spyOn(game, "handleInput");
+    const swipe = { action: "swipe", strokeId: 1, part: "body", points: [20, 100, 150, 100, 280, 100], onTarget: true };
+    env.input("back", swipe);
+    expect(handleInput).not.toHaveBeenCalled();
+
+    // Their wave: they get a yak, and their swipe shaves it.
+    for (let i = 0; i < 200 && !(game.roundLive && game.waveParticipants?.has("back")); i++) {
+      await vi.advanceTimersByTimeAsync(250);
+    }
+    expect(back.sittingOut).toBe(false);
+    expect(game.roundStart.participantIds).toContain("back");
+    env.input("back", swipe);
+    expect(game.playerRounds.get("back").shavedWeight).toBeGreaterThan(0);
+    expect(env.client("back").sent.some((m) => m.type === "shave_update")).toBe(true);
+
+    // The heat is settled on their shave: they go through.
+    for (let i = 0; i < 200 && next.status !== "complete"; i++) {
+      await vi.advanceTimersByTimeAsync(250);
+    }
+    expect([...next.advancingIds]).toContain("back");
+    game.teardown();
   });
 });
