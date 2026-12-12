@@ -12,7 +12,7 @@ the things a browser tab can't do well. The full plan and its rationale are in
 | Name | Gamma Party |
 | Default server | `wss://gammagames.xyz`, can be changed in **Server** settings |
 | Android | min SDK 24 (Android 7), target/compile SDK 36 |
-| iOS | iOS 15+, Swift Package Manager (no CocoaPods) |
+| iOS | iOS 15+, iPhone and iPad (an iPad can be the big screen), Swift Package Manager (no CocoaPods) |
 
 ## What the native shell adds
 
@@ -176,13 +176,13 @@ These steps need your accounts and can't be done from the repo:
 
 - [ ] Confirm the app id (`com.gamma.party`). It can't change after the first upload.
 - [ ] Google Play Console app, upload key, Play App Signing; publish `assetlinks.json`.
-- [ ] Apple Developer team, bundle id, signing in Xcode (`ExportOptions.plist`); Associated Domains + AASA.
+- [ ] Apple Developer team and bundle id. Open the project in Xcode once and pick your team under *Signing & Capabilities* (automatic signing): `make ios-build` fails until a team is set. Then publish the AASA file (see [iOS Universal Links](#ios-universal-links)).
 - [ ] Privacy policy URL. It should cover:
   - the microphone (singing and voice games): some games send short recordings to the game server for that round;
   - motion sensors (shake and tilt games);
   - what stays on the device: name, drawn icon, theme, server address, and a rejoin key.
-- [ ] Play *Data safety* form and the App Store privacy "nutrition label" (no tracking, no accounts).
-- [ ] Store listing: screenshots (phone + 7"/10" tablet for Play; 6.9"/6.5" iPhone for the App Store), feature graphic, short and long description, content rating questionnaire.
+- [ ] Play *Data safety* form and the App Store privacy "nutrition label" (no tracking, no accounts). Declare audio recordings and the News Broadcast text as collected for app functionality, not linked to the user, as `mobile/ios/App/App/PrivacyInfo.xcprivacy` does (mobile-app-design §15.1).
+- [ ] Store listing: screenshots (phone + 7"/10" tablet for Play; 6.9" iPhone **and 13" iPad** for the App Store, which requires iPad screenshots because the app runs on iPad), feature graphic, short and long description, content rating questionnaire. Review may test on an iPad, so try the big-screen role on one.
 - [ ] Test on real devices. The game needs a server and at least two phones, so check a full round on both platforms: join by QR code, background and resume, the back button, mic and motion games.
 
 ## Troubleshooting
