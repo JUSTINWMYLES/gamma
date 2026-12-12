@@ -54,6 +54,12 @@ const gameProgressGauge = meter.createHistogram("gamma.game.progress_percent", {
 });
 
 /** Options for {@link BaseGame.runBracketWaves}. */
+/** See {@link BaseGame.sendRoundStateSync}. */
+export interface RoundStateSyncOptions {
+  /** Another push to this display follows; bulky extras can wait for it. */
+  moreToCome?: boolean;
+}
+
 export interface BracketWaveOptions {
   /**
    * Run every heat in `waveIndex` (the wave's heats are passed as `heats`)
@@ -294,21 +300,25 @@ export abstract class BaseGame {
    *
    * @param client The client requesting a state re-sync (usually the one
    *               that just reconnected; use `this.send` to target only it).
+   * @param opts   `moreToCome`: another push to this display follows (the
+   *               room pushes a joining TV twice); bulky extras it doesn't
+   *               need at once can wait for the last one.
    */
-  sendRoundStateSync?(client: Client): void;
+  sendRoundStateSync?(client: Client, opts?: RoundStateSyncOptions): void;
 
   /**
    * Entry point GammaRoom uses for `request_round_state` (phones) and for
    * the state push to a display that joined mid-round (GX-02). Defers the
    * sync while a new round is being set up (GX-03).
    */
-  requestRoundStateSync(client: Client): void {
+  requestRoundStateSync(client: Client, opts?: RoundStateSyncOptions): void {
     if (!this.sendRoundStateSync || this._cancelled) return;
     if (!this._roundStateReady) {
+      // Sent in full once the round is set up.
       this._pendingRoundStateSync.add(client.sessionId);
       return;
     }
-    this.sendRoundStateSync(client);
+    this.sendRoundStateSync(client, opts);
   }
 
   private _flushPendingRoundStateSync(): void {

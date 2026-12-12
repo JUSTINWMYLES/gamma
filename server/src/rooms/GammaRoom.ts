@@ -823,14 +823,15 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     // mount (and lazily load) its game component; the second push covers slow
     // chunk downloads. `sendRoundStateSync` payloads are idempotent snapshots.
     if (this.game?.sendRoundStateSync) {
-      for (const delayMs of GammaRoom.VIEW_SCREEN_SYNC_DELAYS_MS) {
+      const delays = GammaRoom.VIEW_SCREEN_SYNC_DELAYS_MS;
+      delays.forEach((delayMs, i) => {
         this.clock.setTimeout(() => {
           const tv = this._findClient(client.sessionId);
           if (tv && this.game && this.state.phase === "in_round") {
-            this.game.requestRoundStateSync(tv);
+            this.game.requestRoundStateSync(tv, { moreToCome: i < delays.length - 1 });
           }
         }, delayMs);
-      }
+      });
     }
   }
 

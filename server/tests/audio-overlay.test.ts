@@ -1974,6 +1974,37 @@ describe("A TV that rejoins mid-round gets the dub audio it missed", () => {
     expect(sentOf(tv, "playback_entry")[0]).not.toHaveProperty("audioBase64");
   });
 
+  it("sends the backlog once: an earlier push of two carries only the dub on screen", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(300_000);
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const tv = addTv(room);
+    const game = new AudioOverlayGame(room) as any;
+    const entries = [
+      createAssignment("p1", "Alex", { audioBase64: "QUFB", hasAudio: true, entryNumber: 1, audioDurationSecs: 2 }),
+      createAssignment("p2", "Blair", { audioBase64: "QkJC", hasAudio: true, entryNumber: 2, audioDurationSecs: 2 }),
+      createAssignment("p3", "Casey", { audioBase64: "Q0ND", hasAudio: true, entryNumber: 3, audioDurationSecs: 2 }),
+    ];
+    playbackSession(game, entries);
+    const { viewScreen, player } = game._buildPlaybackEntryPayloads(entries[2], 2_000);
+    game._setRoundSync("playback_entry", player, viewScreen);
+    vi.setSystemTime(300_000 + viewScreen.introDurationMs + 500); // #3 is playing
+
+    game.sendRoundStateSync(tv, { moreToCome: true });
+    expect(sentOf(tv, "dub_audio").map((a: { entryNumber: number }) => a.entryNumber)).toEqual([3]);
+    tv.send.mockClear();
+    game.sendRoundStateSync(tv);
+    expect(sentOf(tv, "dub_audio").map((a: { entryNumber: number }) => a.entryNumber)).toEqual([1, 2, 3]);
+
+    // In the vote nothing is on screen: the earlier push sends no audio.
+    tv.send.mockClear();
+    game.session.stage = "voting";
+    game._setRoundSync("voting_start", { entries: [], durationMs: 30_000, serverTimestamp: 0 });
+    game.sendRoundStateSync(tv, { moreToCome: true });
+    expect(sentOf(tv, "dub_audio")).toHaveLength(0);
+    expect(sentOf(tv, "voting_start")).toHaveLength(1);
+  });
+
   it("sends the clip proxy path for offloaded dubs, and nothing once the audio is released", () => {
     const room = createRoomStub(["p1", "p2"]);
     const tv = addTv(room);

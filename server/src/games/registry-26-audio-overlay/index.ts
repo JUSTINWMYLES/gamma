@@ -92,7 +92,7 @@
  */
 
 import { Client } from "@colyseus/core";
-import { BaseGame } from "../BaseGame";
+import { BaseGame, type RoundStateSyncOptions } from "../BaseGame";
 import { seededRng, stringSeed } from "../../utils/rng";
 import { topTied } from "../../utils/ranking";
 import {
@@ -1191,7 +1191,7 @@ export default class AudioOverlayGame extends BaseGame {
    * progress counters. Never early-returns for non-players: GammaRoom pushes
    * this to TVs that join mid-round.
    */
-  override sendRoundStateSync(client: Client): void {
+  override sendRoundStateSync(client: Client, opts?: RoundStateSyncOptions): void {
     if (this.room.state.phase !== "in_round" || !this.roundSync) return;
 
     const snapshot = this.roundSync;
@@ -1214,9 +1214,13 @@ export default class AudioOverlayGame extends BaseGame {
 
     // A TV that (re)joined after some dubs played never got their audio, and
     // it replays them in the voting reel and the encore: send it first, so it
-    // is in the TV's cache before the phase snapshot.
+    // is in the TV's cache before the phase snapshot. A joining TV is pushed
+    // twice (the second covers a slow first load); the earlier push carries
+    // only the dub on screen, so the backlog crosses the socket once.
     if (isDisplay) {
-      for (const audio of this._dubAudioForDisplay(snapshot)) client.send("dub_audio", audio);
+      for (const audio of this._dubAudioForDisplay(snapshot, { onlyCurrent: opts?.moreToCome === true })) {
+        client.send("dub_audio", audio);
+      }
     }
 
     client.send(
@@ -2286,9 +2290,11 @@ export default class AudioOverlayGame extends BaseGame {
    * `dub_audio` for a TV's round-state sync: every dub played so far that
    * still has audio, in entry order. During playback that is the dubs before
    * the one on screen, plus that one once its intro is over (until then the
-   * `playback_entry` snapshot itself carries the audio).
+   * `playback_entry` snapshot itself carries the audio). `onlyCurrent`: just
+   * the dub on screen now, if any (the rest comes with a later push).
    */
-  private _dubAudioForDisplay(snapshot: RoundSyncSnapshot): DubAudioPayload[] {
+  private _dubAudioForDisplay(snapshot: RoundSyncSnapshot, opts: { onlyCurrent?: boolean } = {}): DubAudioPayload[] {
+    let firstWanted = 1;
     let lastPlayed: number;
     switch (snapshot.type) {
       case "playback_entry": {
@@ -2296,11 +2302,16 @@ export default class AudioOverlayGame extends BaseGame {
         if (!view) return [];
         const introOver = Date.now() - snapshot.sentAt >= view.introDurationMs;
         lastPlayed = view.entryNumber - (introOver ? 0 : 1);
+        if (opts.onlyCurrent) {
+          if (!introOver) return [];
+          firstWanted = view.entryNumber;
+        }
         break;
       }
       case "playback_done":
       case "voting_start":
       case "round_result":
+        if (opts.onlyCurrent) return [];
         lastPlayed = Number.POSITIVE_INFINITY;
         break;
       default:
@@ -2308,7 +2319,7 @@ export default class AudioOverlayGame extends BaseGame {
     }
     const out: DubAudioPayload[] = [];
     const played = this._playableAssignments()
-      .filter((entry) => (entry.entryNumber ?? 0) > 0 && (entry.entryNumber ?? 0) <= lastPlayed)
+      .filter((entry) => (entry.entryNumber ?? 0) >= firstWanted && (entry.entryNumber ?? 0) <= lastPlayed)
       .sort((a, b) => (a.entryNumber ?? 0) - (b.entryNumber ?? 0));
     for (const entry of played) {
       const source = this._dubAudioSource(entry);
