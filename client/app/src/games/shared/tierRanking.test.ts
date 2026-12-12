@@ -96,4 +96,10 @@ describe("parseRoundResult", () => {
     expect(parsed.elapsedMs).toBe(0);
     expect(parseRoundResult(undefined).finalTiers).toEqual([]);
   });
+
+  it("reads how many players never ranked (0 from an older server)", () => {
+    expect(parseRoundResult({ endedEarly: true, missingCount: 2 }).missingCount).toBe(2);
+    expect(parseRoundResult({ endedEarly: true }).missingCount).toBe(0);
+    expect(parseRoundResult({ missingCount: -3 }).missingCount).toBe(0);
+  });
 });

@@ -929,6 +929,7 @@ describe("TierRankingGame", () => {
     await vi.advanceTimersByTimeAsync(0);
     const result = lastBroadcast(room, "tr_round_result");
     expect(result.endedEarly).toBe(true);
+    expect(result.missingCount).toBe(0);
     expect(result.revealAtMs).toHaveLength(2);
     expect(result.displayMs).toBe(result.revealEndMs + RESULTS_SUMMARY_MS);
     game.teardown();
@@ -1120,6 +1121,7 @@ describe("TierRankingGame — players who go quiet or drop", () => {
     const result = lastBroadcast(room, "tr_round_result");
     expect(result).toBeDefined(); // not the 60 s ranking clock
     expect(result.endedEarly).toBe(true);
+    expect(result.missingCount).toBe(1); // so the reveal doesn't say "Everyone's in!"
     expect(result.ranked).toMatchObject({ p1: 3, p2: 3, p3: 1 }); // the draft still counts
     expect(game._extraTimers).toHaveLength(0); // phase timeout and re-check both cleared
     game.teardown();

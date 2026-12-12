@@ -64,6 +64,8 @@
 
   interface Ranking {
     playerId: string;
+    /** Sent with each ranking, so a player who dropped out keeps their name. */
+    playerName?: string;
     mixRGB: RGB;
     distance: number;
     score: number;
@@ -211,8 +213,9 @@
     return null;
   }
 
+  /** A ranking's name: the slot's, or the one the server kept for a player who dropped out. */
   function playerName(id: string): string {
-    return state.players.get(id)?.name ?? "Player";
+    return state.players.get(id)?.name ?? rankings.find((r) => r.playerId === id)?.playerName ?? "Player";
   }
 
   onMount(() => {

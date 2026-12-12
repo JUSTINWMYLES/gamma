@@ -882,7 +882,7 @@
           {#if cursor.index < 0 || !stageResult}
             <div class="text-center space-y-3 py-4" in:fade={{ duration: reducedMotion ? 0 : 200 }}>
               <IconTile name="tv" size="4rem" />
-              <p class="text-2xl font-black text-app-primary">{result.endedEarly ? "Everyone's in!" : "Time's up!"}</p>
+              <p class="text-2xl font-black text-app-primary">{result.endedEarly ? (result.missingCount ? "Let's see it!" : "Everyone's in!") : "Time's up!"}</p>
               <p class="text-sm text-app-muted">Eyes on the TV. Your verdicts land here.</p>
             </div>
           {:else}

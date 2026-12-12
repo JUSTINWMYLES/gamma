@@ -68,6 +68,8 @@ export interface RoundResult {
   finishedIds: string[];
   itemCount: number;
   endedEarly: boolean;
+  /** Players still in the room who never ranked (the round stopped waiting for them). */
+  missingCount: number;
   practice: boolean;
   revealAtMs: number[];
   revealEndMs: number;
@@ -120,6 +122,7 @@ export function parseRoundResult(data: unknown): RoundResult {
     finishedIds: Array.isArray(d.finishedIds) ? d.finishedIds.filter((x): x is string => typeof x === "string") : [],
     itemCount: num(d.itemCount, finalTiers.length),
     endedEarly: d.endedEarly === true,
+    missingCount: Math.max(0, Math.round(num(d.missingCount))),
     practice: d.practice === true,
     revealAtMs,
     revealEndMs,

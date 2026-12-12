@@ -401,6 +401,11 @@ export default class TierRankingGame extends BaseGame {
       ranked,
       finishedIds: [...rd.rankingsSubmitted],
       endedEarly: rd.rankingEndedEarly,
+      // Players still in the room who never ranked (the round stopped waiting
+      // for a quiet phone): the reveal mustn't say "Everyone's in!".
+      missingCount: rd.playerIds.filter(
+        (id) => this.room.state.players.has(id) && !rd.rankingsSubmitted.has(id),
+      ).length,
       practice: this.isPracticeRoundNow(),
       revealAtMs: schedule.revealAtMs,
       revealEndMs: schedule.revealEndMs,

@@ -585,7 +585,7 @@
           <div class="tv-stage-layer" bind:this={stageLayer}>
             {#if cursor.index < 0 && !cursor.done}
               <div class="tv-stage intro" in:scale={{ start: 0.9, duration: reducedMotion ? 0 : 300 }} out:fade={{ duration: reducedMotion ? 0 : 200 }} data-testid="tr-tv-intro">
-                <p class="tv-display">{result.endedEarly ? "Everyone's in!" : "Time's up!"}</p>
+                <p class="tv-display">{result.endedEarly ? (result.missingCount ? "Let's see it!" : "Everyone's in!") : "Time's up!"}</p>
                 <p class="tv-sub">Here's how the room ranked <b>{result.category}</b>…</p>
               </div>
             {:else if stage}
