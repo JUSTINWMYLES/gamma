@@ -792,20 +792,23 @@ export default class HotPotatoGame extends BaseGame {
    * more — explode. This shouldn't normally happen since the potato phone is
    * physical, but handles a phone sleeping / losing connection. A short blip
    * (< POTATO_DEVICE_DISCONNECT_GRACE_MS) is tolerated (G07-2); an unknown
-   * disconnect time is treated as expired.
+   * disconnect time is treated as expired. A device whose owner is no longer
+   * active (eliminated, or sitting out: the room drops its input) can't take
+   * passes either, connected or not.
    */
   private _checkHolderDisconnect(): void {
     const rd = this.round;
     if (!rd || rd.exploded) return;
 
     const potatoDevice = this.room.state.players.get(rd.potatoDeviceId);
-    if (potatoDevice && potatoDevice.isConnected) return;
-    if (
-      potatoDevice &&
-      potatoDevice.disconnectedAt > 0 &&
-      Date.now() - potatoDevice.disconnectedAt < POTATO_DEVICE_DISCONNECT_GRACE_MS
-    ) {
-      return;
+    if (potatoDevice && this.isPlayerActive(potatoDevice)) {
+      if (potatoDevice.isConnected) return;
+      if (
+        potatoDevice.disconnectedAt > 0 &&
+        Date.now() - potatoDevice.disconnectedAt < POTATO_DEVICE_DISCONNECT_GRACE_MS
+      ) {
+        return;
+      }
     }
 
     this._explode();
@@ -972,11 +975,10 @@ export default class HotPotatoGame extends BaseGame {
   }
 
   private _applyPendingScores(): void {
+    // RES-02: by the id the round knew them by (reaches a dropped player's
+    // parked record, or a returner's new slot).
     for (const [playerId, points] of this.pendingScores.entries()) {
-      const player = this.room.state.players.get(playerId);
-      if (player) {
-        player.score += points;
-      }
+      this.awardPoints(playerId, points);
     }
     this.pendingScores.clear();
   }

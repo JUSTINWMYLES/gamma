@@ -326,6 +326,37 @@ describe("HotPotatoGame connected-only picks (G07-2)", () => {
     expect(game.round.exploded).toBe(true);
   });
 
+  it("explodes when the potato phone's owner is no longer active, even though it is connected", () => {
+    vi.useFakeTimers();
+    for (const inactive of [{ sittingOut: true }, { isEliminated: true }]) {
+      const room = createRoomStub();
+      const game = new HotPotatoGame(room) as any;
+      game.round = createRound({ timerEndsAt: Date.now() + 30_000 });
+      // The room drops a sitting-out player's input: no pass could be accepted.
+      Object.assign(room.state.players.get("p1"), inactive);
+      game._timerTick();
+      expect(game.round.exploded).toBe(true);
+      game.teardown();
+    }
+  });
+
+  it("never hands the potato to a sitting-out returner, nor seats them on the jury", () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2", "p3", "p4"]);
+    // p4 came back after a drop: connected, but sitting out until the next round.
+    room.state.players.get("p4").sittingOut = true;
+    const game = new HotPotatoGame(room) as any;
+    game.round = createRound({ seedKey: "s", targetShownAt: 0, timerEndsAt: Date.now() + 30_000 });
+    for (let pass = 0; pass < 12; pass++) {
+      game._retarget([game.round.targetId]);
+      expect(game.round.targetId).not.toBe("p4");
+      game.round.passCount++;
+    }
+    game.round = createRound({ exploded: true, votingOpen: true });
+    expect(game._waitBlockingVoterIds()).toEqual(["p1"]); // p2/p3 accused, p4 sitting out
+    game.teardown();
+  });
+
   it("re-targets the potato phone when the target is dropped", () => {
     vi.useFakeTimers();
     const room = createRoomStub(["p1", "p2", "p3", "p4"]);
@@ -770,6 +801,17 @@ describe("HotPotatoGame standings match the verdict (P4 / P7)", () => {
 
     game.scoreRound(1);
     expect([score("p1"), score("p2"), score("p3")]).toEqual([50, 50, -50]);
+  });
+
+  it("banks through awardPoints, by the id the round knew each player by", () => {
+    const room = createRoomStub();
+    room.creditPoints = vi.fn(() => true);
+    const game = new HotPotatoGame(room) as any;
+    game.round = createRound({ exploded: true, juryCount: 1, votes: new Map([["p1", "p3"]]) });
+    game._computeAndBroadcastResults();
+    expect(room.creditPoints.mock.calls).toEqual([["p1", 50], ["p2", 50], ["p3", -50]]);
+    game.scoreRound(1); // nothing left over: not banked twice
+    expect(room.creditPoints).toHaveBeenCalledTimes(3);
   });
 
   it("shows a practice result without banking it", () => {
