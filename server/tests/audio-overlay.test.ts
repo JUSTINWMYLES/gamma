@@ -504,9 +504,9 @@ describe("G26-1: base64-mode recordings stay votable after playback", () => {
 
     await advanceUntil(() => session.stage === "voting");
 
-    // M28 released the base64 audio after playback…
+    // The audio stays through the vote (a TV that rejoins now can be sent it)…
     for (const assignment of session.assignments.values()) {
-      expect(assignment.audioBase64).toBe("");
+      expect(assignment.audioBase64).toBe(MP4_CLIP_BASE64);
       expect(assignment.hasAudio).toBe(true);
     }
     // …and the TV was told the real container (G26-4).
@@ -538,6 +538,11 @@ describe("G26-1: base64-mode recordings stay votable after playback", () => {
 
     await vi.advanceTimersByTimeAsync(13_000);
     await roundPromise;
+    // M28: released once the results are over; `hasAudio` keeps them scoreable.
+    for (const assignment of session.assignments.values()) {
+      expect(assignment.audioBase64).toBe("");
+      expect(assignment.hasAudio).toBe(true);
+    }
     game.scoreRound(1);
 
     expect(room.state.players.get("p1").score).toBe(225);
@@ -1778,5 +1783,215 @@ describe("Audio Overlay perf: no timers or GIF lists left behind", () => {
     expect(sentOf(p1, "gif_search_results")).toEqual([{ gifs: [], query: "slow", error: "search_closed" }]);
     expect(game.session.allowedGifs.size).toBe(0);
     expect(game.session.gifSearchCache.size).toBe(0);
+  });
+});
+
+// ── RES-02: a finished dub survives its author dropping out ──────────────────
+
+/** Play a stock-free round to the vote: every player picks and records. */
+async function playToVoting(ids: string[]) {
+  vi.useFakeTimers();
+  const room = createRoomStub(ids);
+  const tv = addTv(room);
+  const credited: Record<string, number> = {};
+  room.creditPoints = (id: string, points: number) => {
+    credited[id] = (credited[id] ?? 0) + points;
+    return true;
+  };
+  const game = new AudioOverlayGame(room) as any;
+  game.gifSearch = vi.fn(async () => ({ ok: true, gifs: TEST_GIFS }));
+  const roundPromise = game.runRound(1);
+  const session = game.session;
+  game.handleInput(getClient(room, session.categoryChooserId), { action: "select_category", category: "animals" });
+  await advanceUntil(() => session.stage === "gif_selection");
+  ids.forEach((id, index) => {
+    game.handleInput(getClient(room, id), { action: "select_gif", gifUrl: TEST_GIFS[index].url });
+  });
+  await advanceUntil(() => session.stage === "recording");
+  for (let turn = 0; turn < ids.length; turn++) {
+    await advanceUntil(
+      () => game.roundSync?.type === "recording_turn" && game.roundSync.payload.playerId === session.recordingOrder[turn],
+    );
+    game.handleInput(getClient(room, session.recordingOrder[turn]), {
+      action: "submit_recording",
+      audioBase64: MP4_CLIP_BASE64,
+      durationSecs: 1,
+      mimeType: "audio/mp4",
+    });
+  }
+  await advanceUntil(() => session.stage === "voting");
+  return { room, tv, game, session, credited, roundPromise };
+}
+
+/** GammaRoom's drop: the game hears about it, then the slot goes. */
+function dropPlayer(room: ReturnType<typeof createRoomStub>, game: any, id: string) {
+  game.onPlayerDropped(id);
+  room.state.players.delete(id);
+  room.clients = room.clients.filter((c: { sessionId: string }) => c.sessionId !== id);
+}
+
+describe("RES-02: a dropped player's finished dub stays in the round", () => {
+  it("is voted on and scored; their own vote stands; the vote ends once everyone left has voted", async () => {
+    const { room, game, session, credited, roundPromise } = await playToVoting(["p1", "p2", "p3"]);
+
+    game.handleInput(getClient(room, "p1"), { action: "vote", targetId: "p2" });
+    game.handleInput(getClient(room, "p2"), { action: "vote", targetId: "p1" });
+    room.broadcast.mockClear();
+    // p1 locks the phone during the vote; the grace runs out.
+    dropPlayer(room, game, "p1");
+
+    expect(session.assignments.get("p1")?.hasAudio).toBe(true);
+    expect(session.votes.get("p2")).toBe("p1");
+    expect(session.votes.get("p1")).toBe("p2");
+    expect([...session.votingEligibleVoterIds].sort()).toEqual(["p2", "p3"]);
+    expect(room.broadcast).toHaveBeenCalledWith("vote_count_update", { votesIn: 1, totalVoters: 2 });
+
+    // Votes for the dropped player's dub are still accepted.
+    game.handleInput(getClient(room, "p3"), { action: "vote", targetId: "p1" });
+    expect(sentOf(getClient(room, "p3"), "vote_confirmed")).toHaveLength(1);
+    // Everyone still here has voted: results within one poll, not the full timer.
+    await vi.advanceTimersByTimeAsync(400);
+    expect(game.roundSync?.type).toBe("round_result");
+    const results = game.roundSync.payload;
+    expect(results.winner).toBe("p1");
+    expect(results.entries.find((e: { playerId: string }) => e.playerId === "p1")).toMatchObject({
+      playerName: "Alex",
+      voteCount: 2,
+    });
+    expect(results.scores).toEqual({ p1: 25 + 2 * 50 + 100, p2: 25 + 50, p3: 25 });
+
+    await vi.advanceTimersByTimeAsync(13_000);
+    await roundPromise;
+    game.scoreRound(1);
+    expect(credited).toEqual({ p1: 225, p2: 75, p3: 25 });
+  });
+
+  it("drops an assignment that was never recorded, keeps one that was", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      stage: "recording",
+      selections: new Map([["p1", createSelection("p1", "Alex")], ["p2", createSelection("p2", "Blair")]]),
+      assignments: new Map([
+        ["p1", createAssignment("p1", "Alex", { audioBase64: WEBM_CLIP_BASE64, hasAudio: true })],
+        ["p2", createAssignment("p2", "Blair")],
+      ]),
+      recordingOrder: ["p1", "p2", "p3"],
+    });
+
+    game.onPlayerDropped("p1");
+    game.onPlayerDropped("p2");
+    expect(game.session.assignments.has("p1")).toBe(true);
+    expect(game.session.assignments.has("p2")).toBe(false);
+    expect(game.session.selections.size).toBe(0);
+  });
+
+  it("a returning author finds their dub, votes and game total under their new id", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.gameTotals.set("p1", 100);
+    game.session = createSession({
+      stage: "voting",
+      assignments: new Map([
+        ["p1", createAssignment("p1", "Alex", { audioBase64: WEBM_CLIP_BASE64, hasAudio: true, entryNumber: 1 })],
+        ["p2", createAssignment("p2", "Blair", { audioBase64: WEBM_CLIP_BASE64, hasAudio: true, entryNumber: 2 })],
+      ]),
+      votes: new Map([["p2", "p1"]]),
+      votingEligibleVoterIds: new Set(["p1", "p2", "p3"]),
+    });
+
+    dropPlayer(room, game, "p1");
+    room.state.players.set("p1b", { ...createPlayer("p1b", "Alex"), sittingOut: true });
+    game.onPlayerReturned("p1", "p1b");
+
+    expect(game.session.assignments.get("p1b")).toMatchObject({ playerId: "p1b", hasAudio: true });
+    expect(game.session.votes.get("p2")).toBe("p1b");
+    expect(game.gameTotals.get("p1b")).toBe(100);
+    // Sitting out: not back on the voter roster.
+    expect(game.session.votingEligibleVoterIds.has("p1b")).toBe(false);
+    // A ballot still naming the old id reaches the new one.
+    game.handleInput(getClient(room, "p3"), { action: "vote", targetId: "p1" });
+    expect(game.session.votes.get("p3")).toBe("p1b");
+  });
+});
+
+describe("A TV that rejoins mid-round gets the dub audio it missed", () => {
+  function playbackSession(game: any, entries: Record<string, unknown>[]) {
+    game.session = createSession({
+      stage: "playback",
+      assignments: new Map(entries.map((e) => [e.playerId as string, e])),
+      entryCount: entries.length,
+    });
+  }
+
+  it("during the vote: every dub, in entry order, before the phase snapshot", () => {
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const tv = addTv(room);
+    const game = new AudioOverlayGame(room) as any;
+    playbackSession(game, [
+      createAssignment("p1", "Alex", { audioBase64: "QUFB", hasAudio: true, entryNumber: 2, audioMimeType: "audio/mp4" }),
+      createAssignment("p2", "Blair", { audioBase64: "QkJC", hasAudio: true, entryNumber: 1, audioMimeType: "audio/webm" }),
+      createAssignment("p3", "Casey"), // never recorded: nothing to send
+    ]);
+    game.session.stage = "voting";
+    game._setRoundSync("voting_start", { entries: [], durationMs: 30_000, serverTimestamp: 0 });
+
+    game.sendRoundStateSync(tv);
+    expect(sentOf(tv, "dub_audio")).toEqual([
+      { entryNumber: 1, audioBase64: "QkJC", audioMimeType: "audio/webm" },
+      { entryNumber: 2, audioBase64: "QUFB", audioMimeType: "audio/mp4" },
+    ]);
+    const types = tv.send.mock.calls.map((call: any[]) => call[0]);
+    expect(types.indexOf("voting_start")).toBeGreaterThan(types.lastIndexOf("dub_audio"));
+
+    // Phones never get audio.
+    const phone = getClient(room, "p1");
+    game.sendRoundStateSync(phone);
+    expect(sentOf(phone, "dub_audio")).toHaveLength(0);
+  });
+
+  it("during playback: the dubs already played, and the current one once its intro is over", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(200_000);
+    const room = createRoomStub(["p1", "p2"]);
+    const tv = addTv(room);
+    const game = new AudioOverlayGame(room) as any;
+    const first = createAssignment("p1", "Alex", { audioBase64: "QUFB", hasAudio: true, entryNumber: 1, audioDurationSecs: 2 });
+    const second = createAssignment("p2", "Blair", { audioBase64: "QkJC", hasAudio: true, entryNumber: 2, audioDurationSecs: 2 });
+    playbackSession(game, [first, second]);
+    const { viewScreen, player } = game._buildPlaybackEntryPayloads(second, 2_000);
+    game._setRoundSync("playback_entry", player, viewScreen);
+
+    vi.setSystemTime(201_000); // intro running: #2's audio rides on the snapshot
+    game.sendRoundStateSync(tv);
+    expect(sentOf(tv, "dub_audio").map((a: { entryNumber: number }) => a.entryNumber)).toEqual([1]);
+    expect(sentOf(tv, "playback_entry")[0].audioBase64).toBe("QkJC");
+
+    tv.send.mockClear();
+    vi.setSystemTime(200_000 + viewScreen.introDurationMs + 500); // past the intro
+    game.sendRoundStateSync(tv);
+    expect(sentOf(tv, "dub_audio").map((a: { entryNumber: number }) => a.entryNumber)).toEqual([1, 2]);
+    expect(sentOf(tv, "playback_entry")[0]).not.toHaveProperty("audioBase64");
+  });
+
+  it("sends the clip proxy path for offloaded dubs, and nothing once the audio is released", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const tv = addTv(room);
+    const game = new AudioOverlayGame(room) as any;
+    playbackSession(game, [
+      createAssignment("p1", "Alex", { audioClipId: "clip-1", hasAudio: true, entryNumber: 1, audioMimeType: "audio/mp4" }),
+      createAssignment("p2", "Blair", { audioBase64: "", hasAudio: true, entryNumber: 2 }), // released
+    ]);
+    game._setRoundSync("round_result", { winner: "p1", scores: {}, entries: [] });
+
+    game.sendRoundStateSync(tv);
+    expect(sentOf(tv, "dub_audio")).toEqual([
+      { entryNumber: 1, audioClipPath: "/api/audio-overlay/clips/clip-1", audioMimeType: "audio/mp4" },
+    ]);
+
+    tv.send.mockClear();
+    game._setRoundSync("recording_turn", { playerId: "p2", durationMs: 1000, serverTimestamp: 0 });
+    game.sendRoundStateSync(tv);
+    expect(sentOf(tv, "dub_audio")).toHaveLength(0);
   });
 });

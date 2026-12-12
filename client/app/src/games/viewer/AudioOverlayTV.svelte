@@ -16,14 +16,16 @@
    * screens; categories played earlier in the game are greyed out.
    *
    * The TV keeps each dub (DubAudio, blob URLs) after it plays, for the reel
-   * and the encore. If the browser refuses to autoplay, it says so and starts
+   * and the encore. A TV that (re)joins after some dubs played gets their
+   * audio from the server's round-state push (`dub_audio`, before the phase
+   * snapshot). If the browser refuses to autoplay, it says so and starts
    * the sound on the next click or key press.
    *
    * Server messages listened:
    *   category_selection_start, category_chosen,
    *   gif_selection_start, gif_selection_update,
    *   recording_prepare, recording_turn, recording_submitted,
-   *   playback_entry, playback_done,
+   *   playback_entry, playback_done, dub_audio,
    *   voting_start, vote_count_update,
    *   round_result, game_final, round_skipped
    *
@@ -481,6 +483,12 @@
     }
   }
 
+  /** A dub that played before this TV (re)joined: keep it for the reel and encore. */
+  function onDubAudio(data: DubSource & { entryNumber?: number }) {
+    const entryNumber = data?.entryNumber ?? 0;
+    if (entryNumber > 0 && (data.audioClipPath || data.audioBase64)) void dub.cache(entryNumber, data);
+  }
+
   function onPlaybackDone() {
     subPhase = "playback_done";
     dub.stop();
@@ -525,11 +533,13 @@
     barsShown = false;
     if (barsTimer) clearTimeout(barsTimer);
     barsTimer = setTimeout(() => { barsShown = true; }, 120);
-    // Encore: the winning dub once more, after the crown lands.
+    // Encore: the winning dub once more, after the crown lands. A TV that
+    // just rejoined may still be fetching it: `play` waits for that, and
+    // does nothing when this TV has no copy at all.
     if (encoreTimer) clearTimeout(encoreTimer);
     const winner = data?.winner ? data.entries.find((e) => e.playerId === data.winner) : undefined;
     const encoreNumber = winner?.entryNumber;
-    if (encoreNumber && dub.has(encoreNumber)) {
+    if (encoreNumber) {
       encoreTimer = setTimeout(() => {
         if (subPhase !== "results") return;
         void dub.play(encoreNumber, {
@@ -577,6 +587,7 @@
       room.onMessage("recording_submitted", onRecordingSubmitted),
       room.onMessage("playback_entry", onPlaybackEntry),
       room.onMessage("playback_done", onPlaybackDone),
+      room.onMessage("dub_audio", onDubAudio),
       room.onMessage("voting_start", onVotingStart),
       room.onMessage("vote_count_update", onVoteCountUpdate),
       room.onMessage("round_result", onRoundResult),

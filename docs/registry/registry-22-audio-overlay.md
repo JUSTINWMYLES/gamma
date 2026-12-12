@@ -100,6 +100,10 @@ done, and make no sense as one shared number.
   most 10 s and ≤ 2.8 M base64 characters. With the object store enabled they
   are offloaded and the TV fetches `/api/audio-overlay/clips/:id`.
 - Only the TV receives audio; phones get the clip and the entry number.
+- The server keeps a round's audio in memory until the results are over (the
+  peak is the same as during playback), so a TV that (re)joins mid-round gets
+  every dub played so far as `dub_audio` before the phase snapshot. It needs
+  them for the voting reel and the winner's encore.
 
 ## Clip sources
 
@@ -144,7 +148,15 @@ done, and make no sense as one shared number.
   replays after the click.
 - A refreshed phone or late TV gets the current phase again; re-sent
   countdowns carry the server-measured `elapsedMs` (no clock comparison).
-- A dropped dubber's turn is skipped; votes for a dropped entry are void.
+- A player who drops out (past the reconnect grace, or leaves) before their
+  turn has it skipped. A dub they already recorded stays: it is played,
+  voted on and scored like everyone else's, votes for it stand, and the
+  points reach them when they come back. A vote they cast stands too. They
+  leave the voter roster, so the vote ends once everyone still here has
+  voted. If they come back mid-round, their dub and total move to the new
+  session; they sit out until the next round.
+- A TV that reconnects mid-round gets the dubs it missed (`dub_audio`), so
+  the voting reel and the encore still have sound.
 - A refreshed phone keeps its game total, its place in the chooser rotation
   and its round wins (they move to the new session id).
 - Two phones tap the same clip at once: the first gets it, the second gets

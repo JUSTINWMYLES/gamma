@@ -59,6 +59,9 @@
  *   "recording_rejected"       { reason }                                  (to the recorder)
  *   "playback_entry"           { playerId, entryNumber, entryCount, gifUrl, gifLabel, audioBase64?, audioClipPath?, audioMimeType?, audioDurationMs, introDurationMs, postDurationMs }
  *   "playback_done"            {}
+ *   "dub_audio"                { entryNumber, audioBase64?, audioClipPath?, audioMimeType? }
+ *                              (TV only, on a round-state sync: the audio of every dub
+ *                              played so far, for a TV that (re)joined after hearing it)
  *   "voting_start"             { durationMs, entries[{playerId, entryNumber, gifUrl, gifLabel, audioDurationMs}], serverTimestamp, totalVoters, voterIds, reelStartDelayMs, reelGapMs }
  *   "vote_confirmed"           { targetId, entryNumber? }                  (to the voter)
  *   "vote_rejected"            { reason }                                  (to the voter)
@@ -77,6 +80,13 @@
  *
  * Dubs are anonymous until results: playback and voting carry an entry
  * number ("Dub #3", a seeded shuffle, not recording order) and no name.
+ *
+ * Drops (RES-02): a player who drops out (reconnect grace over) after
+ * recording keeps their dub — it is played, voted on and scored like
+ * everyone else's, votes for it stand, and `scoreRound` credits it with
+ * `awardPoints`. A vote they cast stands too; they leave the voter roster,
+ * so the vote ends once everyone still here has voted. A clip pick or an
+ * assignment they never recorded goes with them.
  * Re-sent (sync) timed payloads add `elapsedMs`, measured on the server's
  * clock; clients count down from `Date.now() + durationMs - elapsedMs`.
  */
@@ -489,6 +499,14 @@ interface PlaybackPlayerPayload {
 
 /** Display variant of `playback_entry` (carries the audio). */
 interface PlaybackViewPayload extends PlaybackPlayerPayload {
+  audioBase64?: string;
+  audioClipPath?: string;
+  audioMimeType?: string;
+}
+
+/** `dub_audio`: one played dub's audio, for a TV that missed it. */
+interface DubAudioPayload {
+  entryNumber: number;
   audioBase64?: string;
   audioClipPath?: string;
   audioMimeType?: string;
@@ -913,17 +931,13 @@ export default class AudioOverlayGame extends BaseGame {
     if (!isLive()) return;
     this._broadcastPhase("playback_done", {});
 
-    // M28: once playback is over the clips aren't needed — drop the in-memory
-    // base64 so ~45–90 MB/room isn't held for the rest of the round. (When the
-    // object store is on, the store copies are cleaned up at teardown.) The
-    // TV keeps its own copies for the replay reel and the winner's encore.
-    // G26-1: `hasAudio` keeps these entries votable and scoreable.
-    for (const assignment of session.assignments.values()) {
-      assignment.audioBase64 = "";
-    }
+    // The TV keeps its own copy of each dub for the replay reel and the
+    // winner's encore. The in-memory audio stays until the results are over
+    // so a TV that (re)joins meanwhile can be sent it (`dub_audio`); M28
+    // releases it after the results.
 
     // ── Phase 5: Voting ─────────────────────────────────────────────────
-    // A drop during playback removes that entry; re-read what's left.
+    // A dub whose author dropped out stays (RES-02); re-read what's left.
     const votable = this._playableAssignments().sort(
       (a, b) => (a.entryNumber ?? 0) - (b.entryNumber ?? 0),
     );
@@ -969,6 +983,13 @@ export default class AudioOverlayGame extends BaseGame {
     session.finalResults = results;
     this._broadcastPhase("round_result", results);
     await this.delay(RESULTS_DISPLAY_MS);
+    // M28: the round's audio is done with (the encore has played) — drop the
+    // in-memory base64 so it isn't held through the final standings and
+    // game_over. Store copies are cleaned up with the next round / teardown.
+    // G26-1: `hasAudio` keeps the entries scoreable.
+    for (const assignment of session.assignments.values()) {
+      assignment.audioBase64 = "";
+    }
     if (!isLive()) return;
 
     // ── Final standings after the last of several rounds ────────────────
@@ -978,13 +999,16 @@ export default class AudioOverlayGame extends BaseGame {
     }
   }
 
+  /**
+   * RES-02: by the id the round knew, so a dub whose author dropped out
+   * still earns its points (their parked score, or their new slot). The game
+   * total follows them back through `onPlayerReturned`.
+   */
   protected override scoreRound(_round: number): void {
     const results = this.session?.finalResults;
     if (!results) return;
     for (const [playerId, points] of Object.entries(results.scores)) {
-      const player = this.room.state.players.get(playerId);
-      if (player && points > 0) {
-        player.score += points;
+      if (points > 0 && this.awardPoints(playerId, points)) {
         this.gameTotals.set(playerId, (this.gameTotals.get(playerId) ?? 0) + points);
       }
     }
@@ -1053,6 +1077,20 @@ export default class AudioOverlayGame extends BaseGame {
   }
 
   override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
+    this._migratePlayerId(oldId, newId);
+  }
+
+  /**
+   * RES-02: a player who dropped out came back under a new session id. Their
+   * dub, the votes they cast and received, their game total, chooser turn
+   * and round wins move to the new id, so the results and standings show
+   * them. They sit out the rest of the round (GammaRoom ignores their input).
+   */
+  override onPlayerReturned(previousId: string, newId: string): void {
+    this._migratePlayerId(previousId, newId);
+  }
+
+  private _migratePlayerId(oldId: string, newId: string): void {
     // GX-08: cached broadcasts carry chooser / recorder / voter ids and score
     // keys — re-key them so a refreshed phone's sync still recognises itself
     // (e.g. a recorder whose `recording_turn` names the old id can't record).
@@ -1174,6 +1212,13 @@ export default class AudioOverlayGame extends BaseGame {
       }
     }
 
+    // A TV that (re)joined after some dubs played never got their audio, and
+    // it replays them in the voting reel and the encore: send it first, so it
+    // is in the TV's cache before the phase snapshot.
+    if (isDisplay) {
+      for (const audio of this._dubAudioForDisplay(snapshot)) client.send("dub_audio", audio);
+    }
+
     client.send(
       snapshot.type,
       isDisplay ? this._displaySyncPayload(snapshot) : this._withElapsed(snapshot.payload, snapshot.sentAt),
@@ -1211,6 +1256,11 @@ export default class AudioOverlayGame extends BaseGame {
    * dropped recorder's turn waited the full RECORDING_DURATION_MS + 6s grace
    * for a submission that never arrives (stalling the whole room), and a
    * dropped category chooser burned the full 30s window.
+   *
+   * RES-02: a dub they finished stays — players often lock their phones
+   * while others record — and is played, voted on and scored with the rest;
+   * votes for it stand, and so does a vote they cast. A clip pick or an
+   * assignment they never recorded goes.
    */
   override onPlayerDropped(sessionId: string): void {
     this._clearGifSearchState(sessionId);
@@ -1230,20 +1280,23 @@ export default class AudioOverlayGame extends BaseGame {
       session.categoryResolve = null;
     }
 
-    // Clean them out of the session maps. Future waits (GIF selection,
-    // voting) re-derive eligibility from active players, so this mostly keeps
-    // the maps honest.
+    // Forget what they hadn't finished. The GIF-selection wait re-derives
+    // who it waits for from active players. recordingOrder is left intact:
+    // removing an entry would shift `currentRecorderIndex` onto the wrong
+    // player. The turn loop skips ids with no assignment / no longer active.
     session.selections.delete(sessionId);
-    session.assignments.delete(sessionId);
-    session.votes.delete(sessionId);
-    session.votingEligibleVoterIds.delete(sessionId);
-    // recordingOrder is left intact: removing an entry would shift
-    // `currentRecorderIndex` onto the wrong player. The turn loop skips ids
-    // with no assignment / no longer active.
+    const assignment = session.assignments.get(sessionId);
+    if (assignment && !this._assignmentHasPlayableAudio(assignment)) {
+      session.assignments.delete(sessionId);
+    }
 
-    // Their entry won't be played back, so votes cast against it are void.
-    for (const [voterId, targetId] of [...session.votes.entries()]) {
-      if (targetId === sessionId) session.votes.delete(voterId);
+    // They can't vote any more: the vote ends once everyone still on the
+    // roster has voted (and the TV's count stops waiting for them).
+    if (session.votingEligibleVoterIds.delete(sessionId) && session.stage === "voting") {
+      this.broadcast("vote_count_update", {
+        votesIn: this._votesInCount(),
+        totalVoters: session.votingEligibleVoterIds.size,
+      });
     }
   }
 
@@ -2218,6 +2271,56 @@ export default class AudioOverlayGame extends BaseGame {
     );
   }
 
+  /** Where a TV gets a dub's audio: the clip proxy, or the base64 itself. */
+  private _dubAudioSource(entry: GifAssignment): Pick<PlaybackViewPayload, "audioBase64" | "audioClipPath" | "audioMimeType"> {
+    const source: Pick<PlaybackViewPayload, "audioBase64" | "audioClipPath" | "audioMimeType"> = {};
+    if (entry.audioClipId) {
+      source.audioClipPath = buildAudioOverlayClipProxyPath(entry.audioClipId);
+    } else if (entry.audioBase64) {
+      source.audioBase64 = entry.audioBase64;
+    }
+    if (source.audioClipPath || source.audioBase64) {
+      // G26-4: tell the TV the real container instead of assuming WebM.
+      source.audioMimeType = entry.audioMimeType ?? DEFAULT_AUDIO_MIME_TYPE;
+    }
+    return source;
+  }
+
+  /**
+   * `dub_audio` for a TV's round-state sync: every dub played so far that
+   * still has audio, in entry order. During playback that is the dubs before
+   * the one on screen, plus that one once its intro is over (until then the
+   * `playback_entry` snapshot itself carries the audio).
+   */
+  private _dubAudioForDisplay(snapshot: RoundSyncSnapshot): DubAudioPayload[] {
+    let lastPlayed: number;
+    switch (snapshot.type) {
+      case "playback_entry": {
+        const view = snapshot.viewPayload as PlaybackViewPayload | undefined;
+        if (!view) return [];
+        const introOver = Date.now() - snapshot.sentAt >= view.introDurationMs;
+        lastPlayed = view.entryNumber - (introOver ? 0 : 1);
+        break;
+      }
+      case "playback_done":
+      case "voting_start":
+      case "round_result":
+        lastPlayed = Number.POSITIVE_INFINITY;
+        break;
+      default:
+        return [];
+    }
+    const out: DubAudioPayload[] = [];
+    const played = this._playableAssignments()
+      .filter((entry) => (entry.entryNumber ?? 0) > 0 && (entry.entryNumber ?? 0) <= lastPlayed)
+      .sort((a, b) => (a.entryNumber ?? 0) - (b.entryNumber ?? 0));
+    for (const entry of played) {
+      const source = this._dubAudioSource(entry);
+      if (source.audioBase64 || source.audioClipPath) out.push({ entryNumber: entry.entryNumber ?? 0, ...source });
+    }
+    return out;
+  }
+
   /**
    * 1.5: split a `playback_entry` into a TV payload (with the audio bytes /
    * clip URL) and a phone payload (GIF thumbnail only). Phones never play the
@@ -2237,16 +2340,7 @@ export default class AudioOverlayGame extends BaseGame {
       introDurationMs: PLAYBACK_INTRO_MS,
       postDurationMs: PLAYBACK_POST_ENTRY_MS,
     };
-    const viewScreen: PlaybackViewPayload = { ...common };
-    if (entry.audioClipId) {
-      viewScreen.audioClipPath = buildAudioOverlayClipProxyPath(entry.audioClipId);
-    } else if (entry.audioBase64) {
-      viewScreen.audioBase64 = entry.audioBase64;
-    }
-    if (viewScreen.audioClipPath || viewScreen.audioBase64) {
-      // G26-4: tell the TV the real container instead of assuming WebM.
-      viewScreen.audioMimeType = entry.audioMimeType ?? DEFAULT_AUDIO_MIME_TYPE;
-    }
+    const viewScreen: PlaybackViewPayload = { ...common, ...this._dubAudioSource(entry) };
     return { viewScreen, player: common };
   }
 
