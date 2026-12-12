@@ -1,6 +1,7 @@
 import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
 import { buildFixedBracket, type Finisher } from "../../utils/bracket";
+import type { Heat } from "../../schema/BracketState";
 import { stringSeed } from "../../utils/rng";
 import {
   GAINS,
@@ -27,8 +28,15 @@ const RESULTS_HOLD_MS = 4000;
 /** Why a round ended (shown as the TV results heading). */
 type RoundEndReason = "all_finished" | "last_call" | "time_up";
 
-/** Per-player state tracking their individual progression through stages. */
+/**
+ * Per-player state tracking their individual progression through stages.
+ * RES-02: it outlives a drop — a player who drops out keeps the progress
+ * they made for the rest of the round (shown, ranked and scored), they just
+ * stop holding the round open.
+ */
 interface PlayerProgress {
+  /** Name at the start of the round (the player may drop out before the end). */
+  playerName: string;
   /** Current stage index (0-3). 4 = finished all stages. */
   stageIndex: number;
   /** Progress toward the current stage's target. */
@@ -173,20 +181,7 @@ export default class FireMatchBlowShakeGame extends BaseGame {
         this.scoreRound(waveRoundNum);
 
         const finishersByHeat = new Map<string, Finisher[]>();
-        for (const h of heats) {
-          const heatPlayerIds = [...h.playerIds].filter((id): id is string => !!id);
-          // Composite score folds the race order (finished → finishedAt →
-          // stages → progress in the current stage; see compareResults) into
-          // one numeric key for `resolveHeatFixed`'s `pickTopN`.
-          const finishers: Finisher[] = heatPlayerIds.map((pid) => {
-            const r = this._resultFor(pid, this.playerProgress.get(pid));
-            const score = r.finished
-              ? 1e15 - r.finishedAt // earlier finish ranks higher
-              : r.stagesCompleted * 1e8 + Math.round(r.stageProgress * 1e6);
-            return { playerId: pid, score };
-          });
-          finishersByHeat.set(h.id, finishers);
-        }
+        for (const h of heats) finishersByHeat.set(h.id, this._heatFinishers(h));
         return finishersByHeat;
       },
     });
@@ -230,6 +225,7 @@ export default class FireMatchBlowShakeGame extends BaseGame {
 
     for (const p of players) {
       this.playerProgress.set(p.id, {
+        playerName: p.name,
         stageIndex: 0,
         current: 0,
         target: stageTargets[0],
@@ -281,16 +277,49 @@ export default class FireMatchBlowShakeGame extends BaseGame {
 
     // Race order (finish time, then stages and progress). S58: identical
     // performances share a rank, so the rank bonus never depends on array
-    // order. Only finishers get a rank bonus (roundPoints).
+    // order. Only finishers get a rank bonus (roundPoints). RES-02: every
+    // racer is scored, by the id the round knew — a player who dropped out
+    // mid-race gets their points too (parked, or on their new slot).
     const { sorted, ranks } = rankResults(result.playerResults);
-    const players = this._activePlayers();
     const n = sorted.length;
     for (let i = 0; i < n; i++) {
       const pr = sorted[i];
-      const player = players.find((p) => p.id === pr.playerId);
-      if (!player) continue;
-      player.score += roundPoints(pr.finished, pr.stagesCompleted, ranks[i], n);
+      const points = roundPoints(pr.finished, pr.stagesCompleted, ranks[i], n);
+      if (points > 0) this.awardPoints(pr.playerId, points);
     }
+  }
+
+  /**
+   * One bracket heat's finishers after its race. The composite score folds
+   * the race order (finished → finishedAt → stages → progress in the
+   * current stage; see compareResults) into one numeric key for
+   * `resolveHeatFixed`'s `pickTopN`.
+   *
+   * RES-02: a racer who dropped out keeps the progress they made, so a
+   * finished race still wins the heat (GammaRoom hands them the next heat
+   * if they are back before it starts). A racer who came back during this
+   * heat raced under their old id: the heat takes their new id, so the
+   * advance (or elimination) lands on them. A place nobody raced this heat
+   * (its player was away when it started) scores below every racer.
+   */
+  private _heatFinishers(heat: Heat): Finisher[] {
+    const finishers: Finisher[] = [];
+    heat.playerIds.forEach((heatId, slot) => {
+      if (!heatId) return;
+      const pid = this.resolvePlayerId(heatId) ?? heatId;
+      if (pid !== heatId) heat.playerIds.setAt(slot, pid);
+      const pp = this.playerProgress.get(pid);
+      if (!pp) {
+        finishers.push({ playerId: pid, score: -1 });
+        return;
+      }
+      const r = this._resultFor(pid, pp);
+      const score = r.finished
+        ? 1e15 - r.finishedAt // earlier finish ranks higher
+        : r.stagesCompleted * 1e8 + Math.round(r.stageProgress * 1e6);
+      finishers.push({ playerId: pid, score });
+    });
+    return finishers;
   }
 
   private async _runBracketPracticeRound(): Promise<void> {
@@ -498,6 +527,21 @@ export default class FireMatchBlowShakeGame extends BaseGame {
   }
 
   override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
+    this._migratePlayerId(oldId, newId);
+  }
+
+  /**
+   * RES-02: a player who dropped out came back under a new session id. The
+   * progress and result they left (kept by `onPlayerDropped`) move to the new
+   * id, so the TV shows their fire under it. They sit out the rest of the
+   * round (GammaRoom ignores their input; `_racers` doesn't wait on them).
+   * In a bracket, GammaRoom gives them the heats not yet played.
+   */
+  override onPlayerReturned(previousId: string, newId: string): void {
+    this._migratePlayerId(previousId, newId);
+  }
+
+  private _migratePlayerId(oldId: string, newId: string): void {
     const pp = this.playerProgress.get(oldId);
     if (pp) {
       this.playerProgress.delete(oldId);
@@ -520,12 +564,15 @@ export default class FireMatchBlowShakeGame extends BaseGame {
     if (granted) this.sensorGranted.set(newId, granted);
   }
 
-  /** The reconnect grace expired: stop waiting for them and drop their fire
-   * from the TV. */
+  /**
+   * The reconnect grace expired (or the player left). Their fire stays on
+   * the TV with the progress they made, and it is ranked and scored at the
+   * end of the round (RES-02); `_racers` stops waiting for them.
+   */
   override onPlayerDropped(sessionId: string): void {
     this.sensorUnavailable.delete(sessionId);
     this.sensorGranted.delete(sessionId);
-    if (this.playerProgress.delete(sessionId)) this.updateDirty = true;
+    if (this.playerProgress.has(sessionId)) this.updateDirty = true;
   }
 
   /**
@@ -593,7 +640,7 @@ export default class FireMatchBlowShakeGame extends BaseGame {
     const sensor = pp.finished ? null : stageSensor(stage);
     return {
       playerId: pid,
-      playerName: player?.name ?? "???",
+      playerName: player?.name ?? (pp.playerName || "???"),
       stageIndex: pp.stageIndex,
       stage,
       current: pp.current,
@@ -606,6 +653,7 @@ export default class FireMatchBlowShakeGame extends BaseGame {
       /** On a sensor stage whose sensor is off or reported dead. */
       sensorOff:
         !!sensor &&
+        !!player &&
         !pp.tapping &&
         (!this._sensorAllowed(pid, sensor) || !!this.sensorUnavailable.get(pid)?.has(sensor)),
     };
@@ -675,7 +723,9 @@ export default class FireMatchBlowShakeGame extends BaseGame {
         ...pr,
         rank: ranks[i],
         timeMs: pr.finished ? Math.max(0, pr.finishedAt - this.roundStartedAt) : 0,
-        playerName: this.room.state.players.get(pr.playerId)?.name ?? "???",
+        playerName:
+          this.room.state.players.get(pr.playerId)?.name ??
+          (this.playerProgress.get(pr.playerId)?.playerName || "???"),
       })),
     };
     this.lastRoundEnd = roundEndPayload;

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import FireMatchBlowShakeGame from "../src/games/registry-17-fire-match-blow-shake";
+import { Heat } from "../src/schema/BracketState";
 import {
   GAINS,
   LAST_CALL_MS,
@@ -58,6 +59,7 @@ function setPlayerProgress(
   game: any,
   sessionId: string,
   overrides: Partial<{
+    playerName: string;
     stageIndex: number;
     current: number;
     target: number;
@@ -582,13 +584,17 @@ describe("FireMatchBlowShakeGame waiting for stragglers", () => {
     await vi.advanceTimersByTimeAsync(1_000); // heartbeat update
     expect(lastBroadcast(room, "fire_update").lastCall).toBe(false);
 
-    // p5 leaves for good: 3 of 4 → last call for p4.
+    // p5 leaves for good: 3 of 4 → last call for p4. p5's fire stays on the
+    // TV (RES-02) but no longer holds the round open.
     game.onPlayerDropped("p5");
     room.state.players.delete("p5");
     await vi.advanceTimersByTimeAsync(250);
     const update = lastBroadcast(room, "fire_update");
     expect(update.lastCall).toBe(true);
-    expect(update.players.map((p: { playerId: string }) => p.playerId)).not.toContain("p5");
+    expect(update.players.find((p: { playerId: string }) => p.playerId === "p5")).toMatchObject({
+      playerName: "Player 5",
+      finished: false,
+    });
 
     // p4 finishes: everyone left is done → the round ends right away.
     setPlayerProgress(game, "p4", { stageIndex: 4, finished: true, finishedAt: Date.now(), place: 4 });
@@ -612,6 +618,114 @@ describe("FireMatchBlowShakeGame waiting for stragglers", () => {
     expect(lastBroadcast(room, "fire_round_end")).toMatchObject({ allFinished: true });
     await vi.runAllTimersAsync();
     await round;
+  });
+});
+
+describe("FireMatchBlowShakeGame keeps a dropped racer's progress (RES-02)", () => {
+  /** GammaRoom's `creditPoints`: records who was credited (by the id the game knew). */
+  function trackCredits(room: ReturnType<typeof createRoomStub>): Record<string, number> {
+    const credited: Record<string, number> = {};
+    room.creditPoints = (id: string, points: number) => {
+      credited[id] = (credited[id] ?? 0) + points;
+      return true;
+    };
+    return credited;
+  }
+
+  it("a racer who finished, then dropped, is shown, ranked and scored; the round doesn't wait for them", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-04-27T00:00:00.000Z"));
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const credited = trackCredits(room);
+    const game = new FireMatchBlowShakeGame(room) as any;
+    const round = game.runRound(1);
+
+    const t0 = Date.now();
+    setPlayerProgress(game, "p2", { playerName: "Player 2", stageIndex: 4, finished: true, finishedAt: t0 + 1_000, place: 1 });
+    // p2 puts the phone down; the grace runs out mid-race.
+    game.onPlayerDropped("p2");
+    room.state.players.delete("p2");
+    setPlayerProgress(game, "p1", { stageIndex: 4, finished: true, finishedAt: t0 + 2_000, place: 2 });
+    setPlayerProgress(game, "p3", { stageIndex: 2 });
+
+    // Last call for p3 only (p2 doesn't count as a straggler), then time.
+    await vi.advanceTimersByTimeAsync(250);
+    expect(lastBroadcast(room, "fire_update").lastCall).toBe(true);
+    await vi.advanceTimersByTimeAsync(LAST_CALL_MS + 500);
+    const end = lastBroadcast(room, "fire_round_end");
+    expect(end.reason).toBe("last_call");
+    expect(end.playerResults.map((r: { playerId: string }) => r.playerId)).toEqual(["p2", "p1", "p3"]);
+    expect(end.playerResults[0]).toMatchObject({ playerName: "Player 2", rank: 1, finished: true });
+
+    await vi.runAllTimersAsync();
+    await round;
+    game.scoreRound(1);
+    // Three racers: the winner beat 2, so 100 + 3 × 15; p1 100 + 2 × 15.
+    expect(credited).toEqual({ p2: 145, p1: 130, p3: 40 });
+  });
+
+  it("a returning racer's progress moves to their new id", () => {
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new FireMatchBlowShakeGame(room) as any;
+    setPlayerProgress(game, "p2", { stageIndex: 3, current: 4 });
+    game.onPlayerDropped("p2");
+    room.state.players.delete("p2");
+
+    room.state.players.set("p2b", { ...createPlayer("p2b", "Player 2"), sittingOut: true });
+    game.onPlayerReturned("p2", "p2b");
+    expect(game.playerProgress.has("p2")).toBe(false);
+    expect(game.playerProgress.get("p2b")).toMatchObject({ stageIndex: 3, current: 4 });
+    // Sitting out: they no longer hold the round open.
+    expect(game._racers()).toHaveLength(0);
+  });
+
+  describe("bracket heats", () => {
+    function heat(...ids: string[]) {
+      const h = new Heat();
+      h.id = "h1";
+      for (const id of ids) h.playerIds.push(id);
+      return h;
+    }
+
+    it("a dropped racer who won the race still wins the heat", () => {
+      const room = createRoomStub(["p1", "p2"]);
+      const game = new FireMatchBlowShakeGame(room) as any;
+      setPlayerProgress(game, "p1", { stageIndex: 4, finished: true, finishedAt: 1_000 });
+      setPlayerProgress(game, "p2", { stageIndex: 2, current: 3 });
+      game.onPlayerDropped("p1");
+      room.state.players.delete("p1");
+
+      const [a, b] = game._heatFinishers(heat("p1", "p2"));
+      expect(a.playerId).toBe("p1");
+      expect(a.score).toBeGreaterThan(b.score);
+    });
+
+    it("a racer back during the heat takes it (and its result) under their new id", () => {
+      const room = createRoomStub(["p1", "p2"]);
+      room.resolvePlayerId = (id: string) => (id === "p1" ? "p1b" : room.state.players.has(id) ? id : null);
+      const game = new FireMatchBlowShakeGame(room) as any;
+      setPlayerProgress(game, "p1", { stageIndex: 4, finished: true, finishedAt: 1_000 });
+      setPlayerProgress(game, "p2", { stageIndex: 1 });
+      game.onPlayerDropped("p1");
+      room.state.players.delete("p1");
+      room.state.players.set("p1b", { ...createPlayer("p1b", "Player 1"), sittingOut: true });
+      game.onPlayerReturned("p1", "p1b");
+
+      const h = heat("p1", "p2");
+      const finishers = game._heatFinishers(h);
+      expect([...h.playerIds]).toEqual(["p1b", "p2"]);
+      expect(finishers[0].playerId).toBe("p1b");
+      expect(finishers[0].score).toBeGreaterThan(finishers[1].score);
+    });
+
+    it("a place nobody raced this heat ranks below a racer who never moved", () => {
+      const room = createRoomStub(["p2"]);
+      const game = new FireMatchBlowShakeGame(room) as any;
+      setPlayerProgress(game, "p2"); // raced, made no progress
+      const [absent, idle] = game._heatFinishers(heat("gone", "p2"));
+      expect(absent).toEqual({ playerId: "gone", score: -1 });
+      expect(idle.score).toBe(0);
+    });
   });
 });
 

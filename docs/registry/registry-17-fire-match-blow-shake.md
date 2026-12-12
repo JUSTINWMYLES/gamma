@@ -46,6 +46,8 @@ A decent player takes roughly 2–5 s per stage, and blow and shake are the long
 
 - Finishers: 100 + (n − rank + 1) × 15, where n is the number of racers.
 - Non-finishers: 20 per completed stage. They get no rank bonus.
+- A racer who drops out (past the reconnect grace, or leaves) keeps the progress they made. Their fire stays on the TV, they are ranked and counted in n, and the points reach them when they come back. A racer who comes back mid-round sits out the rest of it, with their fire under their new session.
+- Bracket heats use the same kept progress: a racer who won the race and then dropped still wins the heat, and plays the next one if they are back before it starts. A heat place whose player was away when the heat started ranks below every racer, even one who never moved.
 
 Default 3 rounds (1–6), 1–16 players. Bracket mode (1v1 heats) is supported by the server: finishers are ordered by time, others by stages and progress.
 
