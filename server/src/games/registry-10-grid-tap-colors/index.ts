@@ -26,8 +26,12 @@
  *   racer whose current target it is — targets never overlap (G10-1).
  *
  *   Targets are picked one at a time from the phones that are tappable right
- *   now (owner connected), so a disconnected or dropped phone never stalls a
- *   run; a target that goes offline is re-targeted by a watchdog (G10-3).
+ *   now (owner connected and not sitting out), so a disconnected or dropped
+ *   phone never stalls a run; a target that goes offline is re-targeted by a
+ *   watchdog (G10-3).
+ *
+ *   A player who drops out and comes back (RES-02) gets their phone's place
+ *   in the grid back and rejoins the rotation at the next round.
  *
  *   Lanes are bands of whole rows (`planLaneGrid`): 8 → 4×2, 9–10 → 5×2,
  *   11–12 → 3×4, 13–16 → 4×4, so no row is shared by two racers. Display
@@ -240,11 +244,39 @@ export default class GridTapColorsGame extends BaseGame {
   /** GX-05: scores computed in runRound, applied in scoreRound (never for practice). */
   private pendingScores: Map<string, number> = new Map();
 
+  /** RES-02: dropped player id → the grid phone they owned, for a later return. */
+  private droppedPhones: Map<string, number> = new Map();
+
+  /** RES-02: came back after a drop (new id → their phone); back in at the next round. */
+  private returningPhones: Map<string, number> = new Map();
+
   // ── Lifecycle ────────────────────────────────────────────────────
 
-  /** RES-02: groups are fixed in onLoad, so a player back after a drop watches until the game ends. */
+  /**
+   * RES-02: the grid and the turn rotation are fixed in onLoad, so BaseGame
+   * must not readmit every returner. `clearSittingOut` readmits only the ones
+   * who had a phone in this game's grid.
+   */
   protected override readmitsReturningPlayers(): boolean {
     return false;
+  }
+
+  /**
+   * RES-02: at the start of each round, a player who dropped out and came
+   * back gets their phone back in the grid and rejoins the turn rotation
+   * (`runRound` reshuffles it). A returner the game never placed (one who
+   * joined between games) keeps watching until the game ends.
+   */
+  protected override clearSittingOut(): void {
+    for (const [id, phoneIndex] of this.returningPhones) {
+      const player = this.room.state.players.get(id);
+      if (!player) continue;
+      player.sittingOut = false;
+      const assignment = this.phoneAssignments[phoneIndex];
+      if (assignment && !assignment.phoneId) assignment.phoneId = id;
+      if (!this.playerGroups.some((group) => group.includes(id))) this.playerGroups.push([id]);
+    }
+    this.returningPhones.clear();
   }
 
   protected override async onLoad(): Promise<void> {
@@ -325,10 +357,11 @@ export default class GridTapColorsGame extends BaseGame {
 
   protected override scoreRound(_round: number): void {
     // GX-05: BaseGame only calls this for scored rounds, so practice points
-    // computed in runRound never reach PlayerState.
+    // computed in runRound never reach PlayerState. RES-02: by the id the
+    // racer had, so a racer who dropped (or dropped and came back) since
+    // their run still gets the points.
     for (const [playerId, points] of this.pendingScores) {
-      const player = this.room.state.players.get(playerId);
-      if (player) player.score += points;
+      this.awardPoints(playerId, points);
     }
     this.pendingScores.clear();
   }
@@ -413,6 +446,12 @@ export default class GridTapColorsGame extends BaseGame {
     for (const p of this.lastPlacements) {
       if (p.playerId === oldId) p.playerId = newId;
     }
+    // RES-02: a returner still waiting for the next round keeps their place.
+    const returningPhone = this.returningPhones.get(oldId);
+    if (returningPhone !== undefined) {
+      this.returningPhones.delete(oldId);
+      this.returningPhones.set(newId, returningPhone);
+    }
   }
 
   /**
@@ -444,10 +483,32 @@ export default class GridTapColorsGame extends BaseGame {
     }
 
     // Blank their phone so it is never lit as a tap target again, and move
-    // any run currently aimed at it to a live phone (G10-3).
-    const assignment = this.phoneAssignments.find((a) => a.phoneId === sessionId);
-    if (assignment) assignment.phoneId = "";
+    // any run currently aimed at it to a live phone (G10-3). RES-02: remember
+    // which phone it was, in case they come back.
+    const phoneIndex = this.phoneAssignments.findIndex((a) => a.phoneId === sessionId);
+    if (phoneIndex >= 0) {
+      this.phoneAssignments[phoneIndex].phoneId = "";
+      this.droppedPhones.set(sessionId, phoneIndex);
+    }
+    // Back from an earlier drop but gone again before the next round.
+    const returningPhone = this.returningPhones.get(sessionId);
+    if (returningPhone !== undefined) {
+      this.returningPhones.delete(sessionId);
+      this.droppedPhones.set(sessionId, returningPhone);
+    }
     this._retargetStalledRuns();
+  }
+
+  /**
+   * RES-02: a player who dropped out came back under a new session id. They
+   * keep their phone's place in the grid and rejoin the rotation when the
+   * next round starts (`clearSittingOut`); until then they watch.
+   */
+  override onPlayerReturned(previousId: string, newId: string): void {
+    const phoneIndex = this.droppedPhones.get(previousId);
+    if (phoneIndex === undefined) return;
+    this.droppedPhones.delete(previousId);
+    this.returningPhones.set(newId, phoneIndex);
   }
 
   /**
@@ -739,11 +800,17 @@ export default class GridTapColorsGame extends BaseGame {
     return unclaimed.length > 0 ? unclaimed : free;
   }
 
-  /** A phone can be lit only while its owner's session is connected. */
+  /**
+   * A phone can be lit only while its owner's session is connected and in
+   * the game: not sitting out after a drop (the room ignores that phone's
+   * taps, so a light there would run the racer out to the cap) and not
+   * eliminated.
+   */
   private _isPhoneLive(phoneIndex: number): boolean {
     const assignment = this.phoneAssignments[phoneIndex];
     if (!assignment || !assignment.phoneId) return false;
-    return this.room.state.players.get(assignment.phoneId)?.isConnected === true;
+    const owner = this.room.state.players.get(assignment.phoneId);
+    return owner?.isConnected === true && this.isPlayerActive(owner);
   }
 
   /** G10-3: move runs off phones that went offline; retry runs with no target. */

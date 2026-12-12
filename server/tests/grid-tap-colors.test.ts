@@ -20,6 +20,8 @@ import {
   type SpeedTapPlayerResult,
 } from "../src/games/registry-10-grid-tap-colors/gridTapLogic";
 import GridTapColorsGame from "../src/games/registry-10-grid-tap-colors";
+import { createReturningPlayerRoom } from "./helpers/returningPlayerRoom";
+import { PlayerState } from "../src/schema/PlayerState";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -1174,5 +1176,146 @@ describe("GridTapColorsGame audit fixes", () => {
     game.syncPhase = "group_results";
     game.handleInput({ sessionId: "p3" }, { action: "tap" });
     expect(client("tv").sent.some((m) => m.type === "grid_miss")).toBe(false);
+  });
+});
+
+describe("GridTapColorsGame: a player back after a drop (RES-02)", () => {
+  /** Two players, game loaded and the grid already placed (round 1 is over). */
+  async function twoPlayerGame() {
+    const env = createReturningPlayerRoom("GRID");
+    env.join("p1", "Alex");
+    env.join("p2", "Blair");
+    const game = env.startGame(new GridTapColorsGame(env.room) as any);
+    await game.onLoad();
+    game.gridSetupComplete = true;
+    env.state.phase = "round_end";
+    return { ...env, game };
+  }
+
+  /** Run one scored round, tapping every lit phone from its owner's session. */
+  async function playRound(env: ReturnType<typeof createReturningPlayerRoom>, game: any, round: number) {
+    const taps: { racer: string; phoneOwner: string }[] = [];
+    let finished = false;
+    void game._runConfiguredRound(round, round, true).then(() => (finished = true));
+    for (let step = 0; step < 1_000 && !finished; step++) {
+      await vi.advanceTimersByTimeAsync(200);
+      for (const run of game.activeSpeedTaps.values()) {
+        if (run.completed || run.currentPhoneIndex < 0) continue;
+        const phoneOwner = game.phoneAssignments[run.currentPhoneIndex].phoneId;
+        taps.push({ racer: run.playerId, phoneOwner });
+        env.input(phoneOwner, { action: "tap" });
+      }
+    }
+    expect(finished).toBe(true);
+    return taps;
+  }
+
+  it("keeps their phone's place, then races and is tapped again from the next round", async () => {
+    vi.useFakeTimers();
+    const env = await twoPlayerGame();
+    const { game, state } = env;
+    const blairPhone = game.phoneAssignments.findIndex((a: any) => a.phoneId === "p2");
+
+    env.dropPastGrace("p2");
+    expect(game.phoneAssignments[blairPhone].phoneId).toBe("");
+    env.join("p2b", "Blair");
+    const blair = state.players.get("p2b")!;
+    expect(blair.sittingOut).toBe(true);
+    // Watching for now: not in the rotation, no phone, input ignored.
+    expect(game.playerGroups.flat()).toEqual(["p1"]);
+    const handleInput = vi.spyOn(game, "handleInput");
+    env.input("p2b", { action: "tap" });
+    expect(handleInput).not.toHaveBeenCalled();
+
+    const scoreBefore = blair.score;
+    const taps = await playRound(env, game, 2);
+
+    expect(blair.sittingOut).toBe(false);
+    expect(game.phoneAssignments[blairPhone].phoneId).toBe("p2b");
+    expect(game.playerGroups.flat().sort()).toEqual(["p1", "p2b"]);
+    // Blair raced, and their phone's taps counted for Alex's run.
+    expect(taps.some((t) => t.racer === "p2b")).toBe(true);
+    expect(taps.some((t) => t.racer === "p1" && t.phoneOwner === "p2b")).toBe(true);
+    expect(handleInput).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "p2b" }), { action: "tap" });
+    const results = game.roundResults.map((r: any) => [r.playerId, r.completed]);
+    expect(results).toEqual(expect.arrayContaining([["p1", true], ["p2b", true]]));
+    expect(blair.score).toBeGreaterThan(scoreBefore);
+    game.teardown();
+  });
+
+  it("a returner the game never placed keeps watching", async () => {
+    vi.useFakeTimers();
+    const env = await twoPlayerGame();
+    const { game, state } = env;
+    // Back from a drop in an earlier game: this game never had them.
+    const casey = new PlayerState();
+    casey.id = "p3";
+    casey.name = "Casey";
+    casey.isConnected = true;
+    casey.sittingOut = true;
+    state.players.set("p3", casey);
+    game.onPlayerReturned("old-game-id", "p3");
+
+    await playRound(env, game, 2);
+    expect(casey.sittingOut).toBe(true);
+    expect(game.playerGroups.flat()).not.toContain("p3");
+    expect(game.phoneAssignments.some((a: any) => a.phoneId === "p3")).toBe(false);
+    game.teardown();
+  });
+
+  it("a returner who drops again before the next round still gets the phone back later", async () => {
+    const env = await twoPlayerGame();
+    const { game, state } = env;
+    const blairPhone = game.phoneAssignments.findIndex((a: any) => a.phoneId === "p2");
+
+    env.dropPastGrace("p2");
+    env.join("p2b", "Blair");
+    env.dropPastGrace("p2b");
+    env.join("p2c", "Blair");
+
+    game.clearSittingOut();
+    expect(state.players.get("p2c")!.sittingOut).toBe(false);
+    expect(game.phoneAssignments[blairPhone].phoneId).toBe("p2c");
+    expect(game.playerGroups.flat().sort()).toEqual(["p1", "p2c"]);
+  });
+
+  it("a returner whose phone reconnects under a new session before the next round still gets back in", async () => {
+    const env = await twoPlayerGame();
+    const { game, state } = env;
+    const blairPhone = game.phoneAssignments.findIndex((a: any) => a.phoneId === "p2");
+
+    env.dropPastGrace("p2");
+    env.join("p2b", "Blair");
+    // A Wi-Fi blip: the same phone takes its slot back under a new session id.
+    env.join("p2c", "Blair");
+    expect(state.players.get("p2c")!.sittingOut).toBe(true);
+
+    game.clearSittingOut();
+    expect(state.players.get("p2c")!.sittingOut).toBe(false);
+    expect(game.phoneAssignments[blairPhone].phoneId).toBe("p2c");
+  });
+
+  it("never lights the phone of a player who is sitting out or eliminated", async () => {
+    vi.useFakeTimers();
+    const env = createReturningPlayerRoom("GRID");
+    for (const [id, name] of [["p1", "Alex"], ["p2", "Blair"], ["p3", "Casey"], ["p4", "Drew"]]) env.join(id, name);
+    const game = env.startGame(new GridTapColorsGame(env.room) as any);
+    await game.onLoad();
+    env.state.phase = "in_round";
+    env.state.players.get("p2")!.sittingOut = true;
+    env.state.players.get("p3")!.isEliminated = true;
+
+    const done = game._runSpeedTapGroup(["p1"], 1);
+    const run = game.activeSpeedTaps.get("p1");
+    const lit: string[] = [];
+    while (!run.completed) {
+      const owner = game.phoneAssignments[run.currentPhoneIndex].phoneId;
+      lit.push(owner);
+      game.handleInput({ sessionId: owner }, { action: "tap" });
+    }
+    const results = await done;
+    expect(results[0]).toMatchObject({ playerId: "p1", completed: true });
+    expect(new Set(lit)).toEqual(new Set(["p1", "p4"]));
+    game.teardown();
   });
 });

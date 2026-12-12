@@ -171,6 +171,10 @@ are unused (16 players max).
 - Player doesn't tap: the 20 s run cap resolves automatically ("Time!")
 - Disconnected player: skipped in group rotation; their phone is never lit, and a lit phone that
   goes offline is re-targeted within 0.5 s
+- Player away past the reconnect grace who comes back mid-game: they sit out the rest of that
+  round (their phone is never lit, since the room ignores its taps), then at the next round get
+  their phone's place in the grid back and rejoin the turn rotation. Points from a run they
+  finished before dropping still reach them
 - Refreshed phone or late TV: `request_round_state` / `sendRoundStateSync` replays the round
 
 ## Test Cases / Acceptance Criteria
