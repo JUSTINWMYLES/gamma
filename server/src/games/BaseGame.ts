@@ -443,6 +443,16 @@ export abstract class BaseGame {
   // returns `Finisher[]` per heat id. The runner handles the phase transitions,
   // broadcasts, wave advancement, and champion reveal.
 
+  /** RES-02: clear `sittingOut` for every player holding a place in `heats`. */
+  private _readmitHeatEntrants(heats: Heat[]): void {
+    for (const h of heats) {
+      for (const pid of h.playerIds) {
+        const p = pid ? this.room.state.players.get(pid) : undefined;
+        if (p?.sittingOut) p.sittingOut = false;
+      }
+    }
+  }
+
   /** Options for {@link BaseGame.runBracketWaves}. See {@link BracketWaveOptions}. */
 
 
@@ -478,12 +488,7 @@ export abstract class BaseGame {
       const heats = [...round.heats].filter((h): h is Heat => !!h);
       // RES-02: a player who dropped out and came back holds their bracket
       // place again (GammaRoom rewrote it to their new id); let them play it.
-      for (const h of heats) {
-        for (const pid of h.playerIds) {
-          const p = pid ? this.room.state.players.get(pid) : undefined;
-          if (p?.sittingOut) p.sittingOut = false;
-        }
-      }
+      this._readmitHeatEntrants(heats);
       if (heats.length === 0) {
         // Vacuous wave (e.g. lighter side already done) — advance and continue.
         advanceWave(bracket);
@@ -521,6 +526,9 @@ export abstract class BaseGame {
       if (this.isCancelled()) return;
 
       for (const h of heats) h.status = "in_progress";
+      // …again now: one who came back during the reveal or countdown got the
+      // place while the heat was still pending (from here on it isn't).
+      this._readmitHeatEntrants(heats);
 
       let finishersByHeat: Map<string, Finisher[]>;
       try {
