@@ -4,8 +4,10 @@
  * the speakers (so the graph runs without echoing the mic back).
  *
  * Browsers start an AudioContext suspended until a gesture: call `resume()`
- * from the record button's press.
+ * from the record button's press. A call or a background can leave it
+ * suspended or interrupted again; `resume()` handles both.
  */
+import { resumeAudioContext } from "../../../lib/mediaResume";
 import { configureMeterAnalyser, createAudioContext, readMeterBars } from "./levels";
 
 export class MicMeter {
@@ -35,7 +37,12 @@ export class MicMeter {
   }
 
   resume(): void {
-    if (this.ctx?.state === "suspended") void this.ctx.resume().catch(() => {});
+    void resumeAudioContext(this.ctx);
+  }
+
+  /** The meter's AudioContext (null where Web Audio is missing or after close). */
+  get context(): AudioContext | null {
+    return this.ctx;
   }
 
   /** Fill `out` with 0–1 levels; false when the meter isn't running. */

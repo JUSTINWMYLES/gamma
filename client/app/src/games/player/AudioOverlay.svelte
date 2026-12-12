@@ -19,6 +19,13 @@
    * other phone says "Cover your ears!". Dubs stay anonymous ("Dub #3") until
    * results, and players vote by number.
    *
+   * Phone resilience: a mic track the phone ended in the background is
+   * dropped and reopened while it's our turn (a "Tap to turn the mic back on"
+   * button when the phone wants a tap; lib/mediaResume.ts). A finished take
+   * not yet confirmed by the server is kept in module memory (dubDraft.ts)
+   * across a remount, and comes back only when the round-state reply shows
+   * the server never got it.
+   *
    * Server messages listened:
    *   category_selection_start, category_chosen,
    *   gif_selection_start, gif_selection_confirmed, gif_selection_rejected,
@@ -30,9 +37,17 @@
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
-  import type { PlayerState } from "../../../../shared/types";
+  import type { PlayerState, RoomState } from "../../../../shared/types";
   import { requestRoundState } from "../roundStateSync";
-  import { getCachedMicStream, cacheMicStream, releaseMicStream } from "../../lib/permissions";
+  import { getCachedMicStream, releaseMicStream } from "../../lib/permissions";
+  import {
+    ensureMicStream,
+    watchMediaResume,
+    type MediaResumeReport,
+    type MediaResumeWatcher,
+    type MicStreamStatus,
+  } from "../../lib/mediaResume";
+  import { clearDubDraft, dubDraftKey, peekDubDraft, saveDubDraft } from "../shared/audioOverlay/dubDraft";
   import { createMediaRecorder, pickRecorderMimeType } from "../../lib/recorder";
   import { vibrate } from "../../lib/haptics";
   import Icon from "../../components/Icon.svelte";
@@ -193,6 +208,9 @@
   let meter: MicMeter | null = null;
   let micState: "idle" | "warming" | "ready" | "error" = "idle";
   let micError = "";
+  /** The phone took the mic back (background, a call) and wants a tap to reopen it. */
+  let micNeedsTap = false;
+  let media: MediaResumeWatcher | null = null;
 
   let mediaRecorder: MediaRecorder | null = null;
   let audioChunks: Blob[] = [];
@@ -328,39 +346,54 @@
 
   // ── Mic helpers ─────────────────────────────────────────────────
 
-  async function requestMic(): Promise<boolean> {
+  /**
+   * A live stream in `mediaStream`: ours while still live, else the cached
+   * one (so the browser doesn't prompt again), else a new one (cached).
+   * `fromGesture`: the player pressed for it, so the browser may ask.
+   */
+  async function requestMic(fromGesture = false): Promise<boolean> {
     if (!micGranted) {
       micError = "Enable your microphone in the lobby to record.";
       return false;
     }
-    if (!navigator.mediaDevices?.getUserMedia) {
-      micError = "The microphone isn't available here. Use Safari or Chrome over HTTPS.";
-      return false;
-    }
-    if (!window.isSecureContext) {
-      micError = "The microphone needs HTTPS (or localhost). Open the game over a secure connection.";
-      return false;
-    }
-    try {
-      // Reuse a cached stream so the browser doesn't prompt again.
-      const cached = getCachedMicStream();
-      mediaStream = cached ?? (await navigator.mediaDevices.getUserMedia({ audio: true }));
-      if (!cached && mediaStream) cacheMicStream(mediaStream);
+    const got = await ensureMicStream({ current: mediaStream, cache: true, fromGesture });
+    if (got.status === "ok" && got.stream) {
+      if (mediaStream !== got.stream) dropStream(); // a new stream needs a new meter
+      mediaStream = got.stream;
+      media?.watchStream(mediaStream);
       micError = "";
+      micNeedsTap = false;
       return true;
-    } catch (err) {
-      const name = err instanceof DOMException ? err.name : "UnknownError";
-      if (name === "NotAllowedError" || name === "SecurityError") {
-        micError = "Microphone permission denied. Allow mic access in your browser settings and try again.";
-      } else if (name === "NotFoundError") {
-        micError = "No microphone found on this device.";
-      } else if (name === "NotReadableError") {
-        micError = "The microphone is busy in another app. Close it and try again.";
-      } else {
-        micError = "Couldn't open the microphone. Check browser permissions and HTTPS.";
-      }
-      return false;
     }
+    micNeedsTap = got.status === "needs-gesture";
+    micError = micErrorText(got.status, got.errorName);
+    return false;
+  }
+
+  function micErrorText(status: MicStreamStatus, name?: string): string {
+    switch (status) {
+      case "needs-gesture":
+        return ""; // the "Tap to turn the mic back on" button says it
+      case "unsupported":
+        return "The microphone isn't available here. Use Safari or Chrome over HTTPS.";
+      case "insecure":
+        return "The microphone needs HTTPS (or localhost). Open the game over a secure connection.";
+      case "denied":
+        return "Microphone permission denied. Allow mic access in your browser settings and try again.";
+      default:
+        if (name === "NotFoundError") return "No microphone found on this device.";
+        if (name === "NotReadableError") return "The microphone is busy in another app. Close it and try again.";
+        return "Couldn't open the microphone. Check browser permissions and HTTPS.";
+    }
+  }
+
+  /** Forget the stream we hold and its meter (the cached copy is left to its owner). */
+  function dropStream() {
+    media?.unwatchContext(meter?.context);
+    meter?.close();
+    meter = null;
+    media?.unwatchStream(mediaStream);
+    mediaStream = null;
   }
 
   function streamIsLive(stream: MediaStream | null): boolean {
@@ -368,34 +401,131 @@
   }
 
   /** Open the mic ahead of the turn so the first press records at once. */
-  async function warmMic(): Promise<boolean> {
+  async function warmMic(fromGesture = false): Promise<boolean> {
     if (streamIsLive(mediaStream)) {
       ensureMeter();
       micState = "ready";
       return true;
     }
     micState = "warming";
-    const ok = await requestMic();
-    micState = ok ? "ready" : "error";
+    const ok = await requestMic(fromGesture);
+    micState = ok ? "ready" : micNeedsTap ? "idle" : "error";
     if (ok) ensureMeter();
     return ok;
   }
 
   function ensureMeter() {
-    if (!meter && mediaStream) meter = new MicMeter(mediaStream);
+    if (!meter && mediaStream) {
+      meter = new MicMeter(mediaStream);
+      media?.watchContext(meter.context);
+    }
+  }
+
+  /** "Tap to turn the mic back on": a real tap, so the phone lets the mic open. */
+  async function wakeMic() {
+    meter?.resume();
+    if (await warmMic(true)) meter?.resume();
   }
 
   /** Close the mic (CLI-13: no lingering mic indicator after your turn). */
   function releaseMic() {
     if (isRecording) return;
+    media?.unwatchContext(meter?.context);
     meter?.close();
     meter = null;
     if (mediaStream) {
+      media?.unwatchStream(mediaStream);
       if (getCachedMicStream() === mediaStream) releaseMicStream();
       else mediaStream.getTracks().forEach((track) => track.stop());
       mediaStream = null;
     }
     micState = "idle";
+    micNeedsTap = false;
+  }
+
+  /** Back from the background / an interruption (lib/mediaResume.ts). */
+  function onMediaResume(r: MediaResumeReport) {
+    const ended = !!mediaStream && r.endedStreams.includes(mediaStream);
+    if (ended) {
+      // The phone ended the track: a take in progress stops with what it
+      // caught, and the dead stream (and its meter) goes.
+      pressing = false;
+      if (mediaRecorder && mediaRecorder.state === "recording") mediaRecorder.stop();
+      dropStream();
+      micState = "idle";
+    } else if (meter?.context && r.stalledContexts.includes(meter.context)) {
+      meter.resume(); // still stopped? The record press resumes it.
+    }
+    const myTurn = isMyTurn && !recordingSubmitted && (subPhase === "recording_prepare" || subPhase === "my_recording");
+    if (myTurn && micGranted && micState !== "warming" && !streamIsLive(mediaStream) && (ended || r.resumed)) {
+      void warmMic(); // reopen now, or show "Tap to turn the mic back on"
+    }
+  }
+
+  // ── Unsent take across a remount (dubDraft.ts) ──────────────────
+
+  /** How long the round-state reply has to say "received" after our recording_turn. */
+  const RESTORE_SETTLE_MS = 600;
+  /** The take on screen came back from before a reconnect. */
+  let takeRestored = false;
+  /** Only the first recording_turn after mounting can be the reply to our request. */
+  let restoreChecked = false;
+  let restoreTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Kept for onDestroy and a take that finishes after unmount (props may be gone). */
+  let mountedRoom: Room | null = null;
+  let playerKey = "";
+  $: if (me) playerKey = me.name || me.id;
+
+  function draftKey(): string | null {
+    const roomState = (room ?? mountedRoom)?.state as RoomState | undefined;
+    if (!roomState?.roomCode || !playerKey) return null;
+    return dubDraftKey(roomState.roomCode, playerKey, roomState.isPracticeRound ? "practice" : roomState.currentRound);
+  }
+
+  function keepDraft(blob: Blob) {
+    const key = draftKey();
+    const phase = ((room ?? mountedRoom)?.state as RoomState | undefined)?.phase;
+    if (!key || !audioBase64 || phase !== "in_round") return; // a take finishing as the game ends isn't kept
+    saveDubDraft(key, {
+      blob,
+      audioBase64,
+      mimeType: recordedMimeType,
+      durationSecs: recordedDurationSecs,
+      gifUrl: assignedGifUrl,
+    });
+  }
+
+  function dropDraft() {
+    if (restoreTimer) { clearTimeout(restoreTimer); restoreTimer = null; }
+    clearDubDraft();
+    takeRestored = false;
+  }
+
+  /** The reply sends `recording_submitted` right after our turn when the server has the dub. */
+  function scheduleRestore() {
+    const key = draftKey();
+    if (!key || !peekDubDraft(key)) return;
+    if (restoreTimer) clearTimeout(restoreTimer);
+    restoreTimer = setTimeout(() => {
+      restoreTimer = null;
+      restoreDraft(key);
+    }, RESTORE_SETTLE_MS);
+  }
+
+  function restoreDraft(key: string) {
+    const kept = peekDubDraft(key);
+    if (!kept) return;
+    if (recordingSubmitted) { dropDraft(); return; } // the server has it
+    if (subPhase !== "my_recording" || !isMyTurn || audioBase64 || isRecording || pressing) return;
+    if (kept.gifUrl && assignedGifUrl && kept.gifUrl !== assignedGifUrl) { dropDraft(); return; }
+    revokeAudioPreview();
+    audioPreviewUrl = URL.createObjectURL(kept.blob);
+    audioBase64 = kept.audioBase64;
+    recordedMimeType = kept.mimeType;
+    recordedDurationSecs = kept.durationSecs;
+    takeTooShort = false;
+    recordingError = "";
+    takeRestored = true;
   }
 
   const readMicLevels = (out: Float32Array): boolean => meter?.readLevels(out) ?? false;
@@ -458,7 +588,7 @@
     micError = "";
     meter?.resume();
     if (!streamIsLive(mediaStream)) {
-      const ok = await warmMic();
+      const ok = await warmMic(true);
       meter?.resume();
       if (!ok) { pressing = false; return; }
       // Let go while the mic was opening: don't record a take nobody holds.
@@ -491,6 +621,7 @@
     if (!mediaStream) { pressing = false; return; }
     clearTakeTimer();
     discardTake();
+    dropDraft(); // this take replaces the kept one
     audioChunks = [];
     const preferred = pickRecorderMimeType();
     let recorder: MediaRecorder;
@@ -549,6 +680,9 @@
     revokeAudioPreview();
     audioPreviewUrl = URL.createObjectURL(blob);
     audioBase64 = await blobToBase64(blob);
+    // Kept until the server confirms it, so a reconnect before then (even
+    // one that swallowed the send) doesn't lose it.
+    if (!recordingSubmitted) keepDraft(blob);
   }
 
   function blobToBase64(blob: Blob): Promise<string> {
@@ -692,6 +826,7 @@
     practice?: boolean;
   }) {
     applyRound(data);
+    dropDraft();
     categories = data.categories;
     categoryChooserName = data.chooserName;
     amCategoryChooser = data.chooserId === me?.id;
@@ -722,6 +857,7 @@
     taken?: string[];
   }) {
     applyRound(data);
+    dropDraft();
     subPhase = "gif_browsing";
     gifPool = Array.isArray(data.gifs) ? data.gifs : [];
     takenClips = Array.isArray(data.taken) ? data.taken : [];
@@ -803,6 +939,9 @@
     maxClipDurationMs: number;
     mode: "randomized" | "record_own";
   }) {
+    const key = draftKey();
+    const kept = key ? peekDubDraft(key) : null;
+    if (kept && kept.gifUrl && kept.gifUrl !== data.gifUrl) dropDraft(); // dubbed over another clip
     assignedGifUrl = data.gifUrl;
     assignedGifLabel = data.gifLabel;
     assignedOriginalPicker = data.originalPicker;
@@ -841,6 +980,7 @@
       void warmMic();
     } else {
       releaseMic();
+      dropDraft(); // someone else's turn: ours (if any) is over
       coverStage = "prepare";
       subPhase = "cover_ears";
     }
@@ -870,8 +1010,13 @@
         buzzOnce(`turn:${data.playerId}:${turnNumber}`, [60, 40, 60]);
         void warmMic();
       }
+      if (!restoreChecked) {
+        restoreChecked = true;
+        scheduleRestore();
+      }
     } else {
       releaseMic();
+      dropDraft();
       coverStage = "turn";
       subPhase = "cover_ears";
       buzzOnce(`turn:${data.playerId}:${turnNumber}`, 80);
@@ -882,6 +1027,7 @@
     if (data.playerId === me?.id) {
       recordingSubmitted = true;
       recordingSubmitPending = false;
+      dropDraft(); // the server has it
       stopPreview();
       releaseMic();
     } else if (data.playerId === currentRecorderId && subPhase === "cover_ears") {
@@ -908,6 +1054,7 @@
     gifLabel: string;
   }) {
     releaseMic();
+    dropDraft();
     subPhase = "playback";
     playbackEntryNumber = data.entryNumber ?? 0;
     playbackEntryCount = data.entryCount ?? 0;
@@ -929,6 +1076,7 @@
     reelGapMs?: number;
     entries: VoteEntry[];
   }) {
+    dropDraft();
     subPhase = "voting";
     canVote = !Array.isArray(data.voterIds) || data.voterIds.includes(me?.id ?? "");
     voteNotice = "";
@@ -967,6 +1115,7 @@
   }
 
   function onRoundResult(data: typeof results) {
+    dropDraft();
     subPhase = "results";
     results = data;
     if (data) applyRound(data);
@@ -976,6 +1125,7 @@
 
   function onGameFinal(data: typeof finalStandings) {
     if (!data) return;
+    dropDraft();
     const firstTime = subPhase !== "final";
     subPhase = "final";
     finalStandings = data;
@@ -985,6 +1135,7 @@
   }
 
   function onRoundSkipped(data: { reason: string }) {
+    dropDraft();
     roundSkipped = true;
     skipReason = data.reason;
     releaseMic();
@@ -993,6 +1144,8 @@
   // ── Lifecycle ───────────────────────────────────────────────────
 
   onMount(() => {
+    mountedRoom = room;
+    media = watchMediaResume({ onResume: onMediaResume });
     // M21: a remount mid-round (refresh) asks for the current phase again.
     requestRoundState(room);
     ticker = setInterval(onTick, 100);
@@ -1036,6 +1189,12 @@
     stopPreview();
     revokeAudioPreview();
     releaseMic();
+    media?.stop();
+    media = null;
+    if (restoreTimer) clearTimeout(restoreTimer);
+    // A remount mid-round (a reconnect) keeps an unsent take; the game or
+    // round ending doesn't.
+    if (((room ?? mountedRoom)?.state as RoomState | undefined)?.phase !== "in_round") clearDubDraft();
     // C9: deregister every room.onMessage handler.
     for (const unsub of unsubs) unsub();
     unsubs = [];
@@ -1304,6 +1463,11 @@
         <Icon name="mic" size="1rem" />
         {micState === "ready" ? "Mic ready" : micState === "warming" ? "Opening mic…" : micState === "error" ? "Mic problem" : "Mic off"}
       </span>
+      {#if micNeedsTap}
+        <button type="button" class="btn btn-warning" on:click={wakeMic} data-testid="audio-overlay-mic-rearm">
+          <Icon name="mic" size="1.1rem" /> Tap to turn the mic back on
+        </button>
+      {/if}
       {#if micError}<p class="form-error" role="alert">{micError}</p>{/if}
     </div>
 
@@ -1336,6 +1500,11 @@
 
         {#if micError}
           <p class="form-error w-full" role="alert">{micError}</p>
+        {/if}
+        {#if micNeedsTap && !isRecording}
+          <button type="button" class="btn btn-warning w-full" on:click={wakeMic} data-testid="audio-overlay-mic-rearm">
+            <Icon name="mic" size="1.1rem" /> Tap to turn the mic back on
+          </button>
         {/if}
 
         <div class="rec-wrap">
@@ -1387,6 +1556,9 @@
               data-testid="audio-overlay-submit"
             >{recordingSubmitPending ? "Sending…" : "Send dub"}</button>
           </div>
+          {#if takeRestored}
+            <p class="text-xs text-app-muted w-full" data-testid="audio-overlay-take-restored">We kept your take through the reconnect. Send it, or record again.</p>
+          {/if}
           {#if recordingError}
             <p class="form-error w-full" role="alert">{recordingError}</p>
           {/if}
