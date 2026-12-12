@@ -11,6 +11,10 @@ import { tick, type SvelteComponent } from "svelte";
 import MedicalStory from "./MedicalStory.svelte";
 import WantedAd from "./WantedAd.svelte";
 import NewsBroadcast from "./NewsBroadcast.svelte";
+import TierRanking from "./TierRanking.svelte";
+import LowballMarketplace from "./LowballMarketplace.svelte";
+import PaintMatch from "./PaintMatch.svelte";
+import BirdFlight from "./BirdFlight.svelte";
 import { DEFAULT_PLAYER_STATE, type PlayerState } from "../../../../shared/types";
 import { resetDraftsForTests } from "../../lib/drafts";
 
@@ -53,6 +57,8 @@ function roomState(phaseStartedAt = 1_000) {
     isPracticeRound: false,
     viewScreenConnected: true,
     players: new Map([["p1", me]]),
+    roundDurationSecs: 60,
+    gameConfig: { roundCount: 3 },
   };
 }
 
@@ -253,5 +259,123 @@ describe("News Broadcast keeps the headline it could not send", () => {
     room.emit("news_broadcast_sync", sync({}));
     await tick();
     expect(headline(target)?.value).toBe("");
+  });
+});
+
+describe("Tier Ranking keeps the entry and the tier picks", () => {
+  it("restores the entry being typed until the server accepts one", async () => {
+    const entryPhase = { category: "Snacks", durationMs: 30_000, roundToken: 7 };
+    const entry = (t: HTMLElement) => t.querySelector<HTMLInputElement>('[data-testid="tr-entry-input"]');
+    let { room, target } = mount(TierRanking as unknown as Ctor);
+    room.emit("tr_entry_phase", entryPhase);
+    await tick();
+    await type(entry(target), "Pickled onions");
+
+    ({ room, target } = mount(TierRanking as unknown as Ctor));
+    room.emit("tr_category_chosen", { category: "Snacks" });
+    room.emit("tr_entry_phase", entryPhase);
+    await tick();
+    expect(entry(target)?.value).toBe("Pickled onions");
+  });
+
+  it("puts back picks the server never got, and sends them", async () => {
+    const rankingPhase = { items: ["Crisps", "Olives"], category: "Snacks", durationMs: 30_000, roundToken: 7 };
+    let { room, target } = mount(TierRanking as unknown as Ctor);
+    room.emit("tr_ranking_phase", rankingPhase);
+    await tick();
+    target.querySelector<HTMLButtonElement>('[data-testid="tr-tier-S"]')?.click();
+    await tick();
+
+    ({ room, target } = mount(TierRanking as unknown as Ctor));
+    room.emit("tr_ranking_phase", { ...rankingPhase, draft: [] });
+    await tick();
+    await new Promise((r) => setTimeout(r, 400));
+    expect(room.sent).toContainEqual({
+      action: "tr_ranking_draft",
+      rankings: [{ item: "Crisps", tier: "S" }],
+      roundToken: 7,
+    });
+  });
+});
+
+describe("Lowball keeps the message being written", () => {
+  it("restores the FM message for the same listing", async () => {
+    const listing = { name: "Lamp", description: "", category: "", imageHint: "", askingPrice: 40 };
+    const browse = { ...timed(), items: [listing] };
+    const write = { ...timed(), item: listing, itemIndex: 0 };
+    const box = (t: HTMLElement) => t.querySelector<HTMLTextAreaElement>('[data-testid="lb-fm-textarea"]');
+    let { room, target } = mount(LowballMarketplace as unknown as Ctor);
+    room.emit("fm_browse_start", browse);
+    room.emit("fm_write_start", write);
+    await tick();
+    await type(box(target), "Would you take $2 and a hug?");
+
+    ({ room, target } = mount(LowballMarketplace as unknown as Ctor));
+    room.emit("fm_browse_start", browse);
+    room.emit("fm_write_start", write);
+    await tick();
+    expect(box(target)?.value).toBe("Would you take $2 and a hug?");
+
+    room.emit("fm_write_confirmed", {});
+    await tick();
+    ({ room, target } = mount(LowballMarketplace as unknown as Ctor));
+    room.emit("fm_browse_start", browse);
+    room.emit("fm_write_start", write);
+    await tick();
+    expect(box(target)?.value).toBe("");
+  });
+});
+
+describe("Paint Match keeps the mix", () => {
+  it("prefers this phone's mix to the server's older one, unless it is locked in", async () => {
+    const target0 = { targetRGB: [10, 20, 30], endsInMs: 30_000 };
+    const red = (t: HTMLElement) => t.querySelector<HTMLInputElement>('[data-testid="slider-red"]');
+    let { room, target } = mount(PaintMatch as unknown as Ctor);
+    room.emit("color_target", target0);
+    await tick();
+    await type(red(target), "70");
+
+    ({ room, target } = mount(PaintMatch as unknown as Ctor));
+    room.emit("color_target", target0);
+    room.emit("color_mix_sync", { mix: { red: 0.2, yellow: 0, blue: 0, white: 0, black: 0 }, submitted: false });
+    await tick();
+    expect(red(target)?.value).toBe("70");
+
+    ({ room, target } = mount(PaintMatch as unknown as Ctor));
+    room.emit("color_target", target0);
+    room.emit("color_mix_sync", { mix: { red: 0.2, yellow: 0, blue: 0, white: 0, black: 0 }, submitted: true, mixRGB: [1, 2, 3] });
+    await tick();
+    expect(red(target)?.value).toBe("20");
+  });
+});
+
+describe("Bird Flight keeps the word the server never got", () => {
+  it("sends the word again once the team list is back", async () => {
+    const naming = { phase: "naming", round: 0, practice: false, remainingMs: 30_000, totalMs: 30_000, nest: 0, roundCount: 3, flightSecs: 30 };
+    const teams = (first: string) => ({
+      teams: [{ id: 1, color: 0, colorName: "Red", name: "", words: { first, middle: "", last: "" }, members: [{ id: "p1", role: "left" }], locks: [] }],
+    });
+    const word = (t: HTMLElement) => t.querySelector<HTMLInputElement>('[data-testid="bird-name-input"]');
+    let { room, target } = mount(BirdFlight as unknown as Ctor);
+    room.emit("bird_phase", naming);
+    room.emit("bird_teams", teams(""));
+    await tick();
+    await type(word(target), "Turbo");
+
+    ({ room, target } = mount(BirdFlight as unknown as Ctor));
+    room.emit("bird_phase", naming);
+    room.emit("bird_teams", teams(""));
+    await tick();
+    expect(word(target)?.value).toBe("Turbo");
+    expect(room.sent).toContainEqual({ action: "name_word", word: "Turbo" });
+
+    // The server echoes it: the copy goes, and a later remount follows the server.
+    room.emit("bird_teams", teams("Turbo"));
+    await tick();
+    ({ room, target } = mount(BirdFlight as unknown as Ctor));
+    room.emit("bird_phase", naming);
+    room.emit("bird_teams", teams("Zippy"));
+    await tick();
+    expect(word(target)?.value).toBe("Zippy");
   });
 });
