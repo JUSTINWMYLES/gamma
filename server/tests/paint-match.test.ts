@@ -661,7 +661,7 @@ describe("PaintMatchGame audit fixes", () => {
     game.teardown();
   });
 
-  it("drops a gone player's submission so the count can't read 4/3 (G40-2)", async () => {
+  it("keeps a gone player's locked-in colour, but the count can't read 4/3 (G40-2 / RES-02)", async () => {
     const room = createRoom();
     const { game } = await startRound(room);
     game.handleInput(client(room, "p3"), { action: "mix_submit", mix: MIX });
@@ -669,7 +669,58 @@ describe("PaintMatchGame audit fixes", () => {
     room.broadcast.mockClear();
 
     game.onPlayerDropped("p3");
+    expect(game.roundData.submissions.has("p3")).toBe(true);
+    expect(room.broadcast).toHaveBeenCalledWith("submit_count", { submitted: 0, total: 2, submittedIds: [], playerIds: ["p1", "p2"] });
+    game.teardown();
+  });
+
+  it("ranks, shows and scores a colour locked in before the drop; an unlocked mix goes (RES-02)", async () => {
+    const room = createRoom(["p1", "p2", "p3", "p4"]);
+    const credited: Record<string, number> = {};
+    room.creditPoints = (id: string, points: number) => {
+      credited[id] = (credited[id] ?? 0) + points;
+      return true;
+    };
+    const { game, round } = await startRound(room);
+    game.handleInput(client(room, "p3"), { action: "mix_submit", mix: MIX });
+    game.handleInput(client(room, "p4"), { action: "mix_update", mix: MIX });
+    // p3 locked in, p4 was still mixing; both phones lock past the grace.
+    for (const id of ["p3", "p4"]) {
+      game.onPlayerDropped(id);
+      room.state.players.delete(id);
+    }
+
+    game.handleInput(client(room, "p1"), { action: "mix_submit", mix: MIX });
+    game.handleInput(client(room, "p2"), { action: "mix_submit", mix: { ...MIX, blue: 0.4 } });
+    // Everyone still here has locked in: the reveal comes without waiting on p3/p4.
+    await vi.advanceTimersByTimeAsync(400);
+    const results = room.broadcast.mock.calls.find(([type]: [string]) => type === "round_results")?.[1];
+    expect(results.rankings.map((r: any) => r.playerId).sort()).toEqual(["p1", "p2", "p3"]);
+    const p3 = results.rankings.find((r: any) => r.playerId === "p3");
+    expect(p3.playerName).toBe("p3");
+    expect(p3.score).toBeGreaterThan(0);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    await round;
+    game.scoreRound(1);
+    expect(credited.p3).toBe(p3.score);
+    expect(credited).not.toHaveProperty("p4");
+  });
+
+  it("moves a returning player's locked-in colour to their new id (RES-02)", async () => {
+    const room = createRoom(["p1", "p2", "p3"]);
+    const { game } = await startRound(room);
+    game.handleInput(client(room, "p3"), { action: "mix_submit", mix: MIX });
+    game.onPlayerDropped("p3");
+    room.state.players.delete("p3");
+
+    // Back under a new session, sitting out the rest of the round.
+    room.state.players.set("p3b", { id: "p3b", name: "p3", score: 0, isReady: false, isEliminated: false, isConnected: true, disconnectedAt: 0, sittingOut: true });
+    room.broadcast.mockClear();
+    game.onPlayerReturned("p3", "p3b");
     expect(game.roundData.submissions.has("p3")).toBe(false);
+    expect(game.roundData.submissions.get("p3b").mix).toEqual(MIX);
+    // Sitting out: not on the "still mixing" strip, and not waited for.
     expect(room.broadcast).toHaveBeenCalledWith("submit_count", { submitted: 0, total: 2, submittedIds: [], playerIds: ["p1", "p2"] });
     game.teardown();
   });

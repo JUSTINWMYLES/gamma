@@ -28,6 +28,8 @@
  *                       (endsInMs: time left to mix, so screens run the
  *                       countdown on their own clock — no server-clock skew)
  *     "round_results"  { roundId, targetRGB, rankings: RoundResult[] }
+ *                       (each ranking carries `playerName`, so a player who
+ *                       dropped out after locking in still has a name)
  *     "submit_count"   { submitted, total, submittedIds, playerIds }
  *                       (ids drive the TV's "who's still mixing" stickers)
  *
@@ -40,6 +42,12 @@
  *
  * The phone shows the target too whenever no TV is connected, so a round can
  * still be played if the display drops mid-game.
+ *
+ * Drops (RES-02): a player who drops out after locking in their colour keeps
+ * it for the rest of the round — it is ranked, shown and scored like everyone
+ * else's, and `scoreRound` credits it with `awardPoints`. A mix they never
+ * locked in goes with them. The submit count and the "everyone submitted"
+ * wait only count players still here.
  */
 
 import { Client } from "@colyseus/core";
@@ -75,6 +83,8 @@ const EMPTY_MIX: PaintMix = { red: 0, yellow: 0, blue: 0, white: 0, black: 0 };
 // ── Per-round tracking ────────────────────────────────────────────────────────
 
 interface PlayerSubmission {
+  /** Kept with the colour: the player may drop out before the reveal. */
+  playerName: string;
   mix: PaintMix;
   rgb: RGB;
   distance: number;
@@ -196,12 +206,10 @@ export default class PaintMatchGame extends BaseGame {
     await this.delay(RESULTS_DISPLAY_MS);
   }
 
+  /** RES-02: by the id the round knew, so a locked-in colour scores after a drop. */
   protected override scoreRound(_round: number): void {
     for (const result of this.roundResults) {
-      const player = this.room.state.players.get(result.playerId);
-      if (player) {
-        player.score += result.score;
-      }
+      if (result.score > 0) this.awardPoints(result.playerId, result.score);
     }
   }
 
@@ -229,6 +237,20 @@ export default class PaintMatchGame extends BaseGame {
   }
 
   override onPlayerReconnected(oldId: string, newId: string): void {
+    this._migratePlayerId(oldId, newId);
+  }
+
+  /**
+   * RES-02: a player who dropped out came back under a new session id. Their
+   * locked-in colour (kept by `onPlayerDropped`) and result move to the new
+   * id, so a round-state sync shows them under it; they sit out until the
+   * next round.
+   */
+  override onPlayerReturned(previousId: string, newId: string): void {
+    this._migratePlayerId(previousId, newId);
+  }
+
+  private _migratePlayerId(oldId: string, newId: string): void {
     // GX-08: computed results (scored after the reveal) and the cached
     // results payload carry the session id too — a refresh during the
     // results screen used to forfeit the round's points.
@@ -259,14 +281,15 @@ export default class PaintMatchGame extends BaseGame {
   }
 
   /**
-   * G40-2: a player whose reconnect grace expired is gone for good — drop
-   * their in-flight mix/submission so the submit count can't read 4/3 and
-   * the "everyone submitted" check stops waiting on them.
+   * The reconnect grace expired (or the player left). A colour they locked
+   * in stays: it is ranked, shown and scored with the rest (RES-02). A mix
+   * they never locked in goes. G40-2: the submit count and the "everyone
+   * submitted" check only count players still here, so neither waits on
+   * them (nor reads 4/3).
    */
   override onPlayerDropped(sessionId: string): void {
     if (!this.roundData) return;
     this.roundData.currentMixes.delete(sessionId);
-    this.roundData.submissions.delete(sessionId);
     // GammaRoom calls this BEFORE deleting the slot, and after a voluntary
     // leave or a kick the player is still marked connected: leave them out
     // explicitly or the count reads "1/3" instead of "1/2".
@@ -343,6 +366,7 @@ export default class PaintMatchGame extends BaseGame {
     const { rgb, distance, score, noPaint } = this._scoreMix(finalMix);
 
     this.roundData.submissions.set(client.sessionId, {
+      playerName: this.room.state.players.get(client.sessionId)?.name ?? "Player",
       mix: finalMix,
       rgb,
       distance,
@@ -433,6 +457,7 @@ export default class PaintMatchGame extends BaseGame {
       const { rgb, distance, score, noPaint } = this._scoreMix(mix);
 
       this.roundData.submissions.set(p.id, {
+        playerName: p.name,
         mix,
         rgb,
         distance,
@@ -464,6 +489,7 @@ export default class PaintMatchGame extends BaseGame {
     for (const [playerId, sub] of this.roundData.submissions) {
       results.push({
         playerId,
+        playerName: sub.playerName,
         mixRGB: sub.rgb,
         distance: Math.round(sub.distance * 100) / 100,
         score: sub.score,

@@ -38,6 +38,8 @@ export type Lab = [number, number, number];
 /** Result for one player in a round. */
 export interface RoundResult {
   playerId: string;
+  /** Display name when the colour was locked in (the player may have left since). */
+  playerName?: string;
   mixRGB: RGB;
   distance: number; // CIE76 deltaE
   score: number;

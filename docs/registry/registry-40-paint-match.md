@@ -120,7 +120,7 @@ The server mixes a secret target colour from the same five paints the players ha
 
 ## Failure Modes & Recovery
 
-- **Player disconnects mid-round**: server uses last known mix at time of disconnect; player is ranked on that mix
+- **Player disconnects mid-round**: while they are within the reconnect grace, the server auto-submits their last known mix at the deadline and ranks them on it. If they drop out for good (past the grace) or leave, a colour they had locked in stays: it is ranked, shown and scored with the rest, and the points reach them when they come back. A mix they never locked in goes with them. Nobody waits for them, and the submit count only counts players still here. A player who comes back mid-round sits out until the next round; their locked-in colour moves to their new session.
 - **No submission before timer**: server auto-submits whatever mix the player had at timer expiry
 - **TV disconnects**: round continues and the phones show the target; the TV gets the round snapshot again when it reconnects
 - **Color generation collision** (two rounds with visually identical targets): server enforces minimum perceptual distance between consecutive targets
