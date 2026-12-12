@@ -466,3 +466,7 @@ Full scenario list, before/after and remaining gaps: `docs/resilience-audit.md`.
 | RES-07 | Timed-out joins leave without consent (slot kept for the retry) | `colyseusClient.withConnectionTimeout`, `App.attachRoom` |
 | RES-08 | Web last-room hint (`localStorage`, 3 h, no token) restores "Back to CODE" after a closed tab | `roomConnector.ts` |
 | RES-09 | Reconnect loop: 3 min (phones) / until gone (TVs), offline-aware, resume/online nudges, "Couldn't get back in" panel keeps the session | `App.svelte` |
+| RES-10 | Game input is numbered and kept 20 s; after a reconnect the phone resends, once, what the room never applied, if the same phase of the same round is still on | `client/app/src/lib/inputOutbox.ts`, `GammaRoom` `input_resume` |
+| — | A returner's game hears `onPlayerReturned`; teams, groups and unplayed bracket places take them back; points by old id via `awardPoints` | `GammaRoom._restoreParkedPlayer`, `BaseGame` |
+| — | The room's owner gets host back on return (at once between games, else at game end); parked players travel with a room move | `GammaRoom._returnHostToOwner`, `roomHandoff.ts` |
+| — | Unsent text and drawings survive a remount or reload; mic, audio and motion re-arm after a resume | `client/app/src/lib/drafts.ts`, `lib/mediaResume.ts` |
