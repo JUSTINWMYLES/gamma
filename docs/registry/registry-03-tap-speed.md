@@ -113,6 +113,7 @@ Practice (when enabled): every opening heat — 3-player heats included — play
 - 25 ms minimum between accepted taps (debounce) — up to 40 taps/sec, well above human speed
 - Taps after the window closes are ignored
 - An entrant disconnected for 5 s forfeits the heat; a dropped slot forfeits at once; a heat whose rivals already left is a walkover
+- A player who drops out past the reconnect grace and comes back keeps their place in a heat not yet played and plays it when its wave starts; a heat being played when they dropped is still a forfeit
 
 ### Scoring
 

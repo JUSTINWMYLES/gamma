@@ -460,6 +460,17 @@ export default class TapSpeedGame extends BaseGame {
     this.waveTimer = null;
     this.waveMeta = { waveIndex, wave, practice, heatIds: heats.map((h) => h.id) };
 
+    // RES-02: a player who dropped out and came back holds their place in a
+    // heat not yet played again (GammaRoom rewrote it to their new id); let
+    // them play it. This loop runs its own waves, so BaseGame's bracket
+    // runner never does this here.
+    for (const h of heats) {
+      for (const id of this._heatEntrants(h)) {
+        const p = this.room.state.players.get(id);
+        if (p?.sittingOut) p.sittingOut = false;
+      }
+    }
+
     // G03-4: a heat whose rivals' slots were already dropped can't be played.
     const walkovers: Heat[] = [];
     const contested: Heat[] = [];
@@ -770,6 +781,16 @@ export default class TapSpeedGame extends BaseGame {
     // a no-op safety net for direct callers. The phone re-requests the round
     // state once its game component remounts (G03-1).
     this._replaceBracketPlayerId(oldId, newId);
+  }
+
+  /**
+   * RES-02: a player who dropped out came back under a new session id.
+   * GammaRoom already gave their heats not yet played the new id (`_runWave`
+   * lets them play); keep their name for results shown after a later drop.
+   */
+  override onPlayerReturned(previousId: string, newId: string): void {
+    const name = this.names.get(previousId);
+    if (name !== undefined) this.names.set(newId, name);
   }
 
   /**

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import TapSpeedGame, { tapSpeedPoints } from "../src/games/registry-03-tap-speed";
 import { buildFixedBracket } from "../src/utils/bracket";
+import { createReturningPlayerRoom } from "./helpers/returningPlayerRoom";
 
 function createPlayer(id: string, name: string) {
   return {
@@ -669,5 +670,56 @@ describe("TapSpeedGame audit fixes", () => {
     env.room.state.players.get("p1").score = 321;
     await env.game.onLoad();
     expect(env.room.state.players.get("p1").score).toBe(321);
+  });
+});
+
+describe("TapSpeedGame: a player back after a drop (RES-02)", () => {
+  it("plays the heat not yet played that GammaRoom gave back to them", async () => {
+    vi.useFakeTimers();
+    const env = createReturningPlayerRoom("TAPS");
+    ["Alex", "Blair", "Casey", "Drew", "Ellis", "Finley", "Gray", "Harper"].forEach((name, i) =>
+      env.join(`p${i + 1}`, name),
+    );
+    env.state.gameConfig.practiceRoundEnabled = false;
+    const game = env.startGame(new TapSpeedGame(env.room) as any);
+    await game.onLoad();
+    const bracket = env.state.bracket;
+    void game.runRounds();
+
+    // Wave 1: each heat's first entrant taps once and goes through.
+    await vi.advanceTimersByTimeAsync(3_600 + TO_TAPPING_MS);
+    expect(game.syncPhase).toBe("tapping");
+    for (const heat of bracket.rounds[0]!.heats) env.input(heat.playerIds[0]!, { action: "tap" });
+    await vi.advanceTimersByTimeAsync(20_500);
+    const next = bracket.rounds[1]!.heats[0]!;
+    expect(next.status).toBe("pending");
+    const [leaver, rival] = [...next.playerIds] as string[];
+    const name = env.state.players.get(leaver)!.name;
+
+    // During the results one of them drops out past the grace, and comes back.
+    env.dropPastGrace(leaver);
+    env.join("back", name);
+    const back = env.state.players.get("back")!;
+    expect([...next.playerIds]).toEqual(["back", rival]);
+    expect(back.sittingOut).toBe(true);
+    const handleInput = vi.spyOn(game, "handleInput");
+    env.input("back", { action: "tap" });
+    expect(handleInput).not.toHaveBeenCalled();
+
+    // Wave 2: they play that heat, and their taps count.
+    for (let i = 0; i < 200 && !(game.syncPhase === "tapping" && game.waveMeta?.waveIndex === 1); i++) {
+      await vi.advanceTimersByTimeAsync(250);
+    }
+    expect(back.sittingOut).toBe(false);
+    const live = game.liveHeats.find((lh: any) => lh.heatId === next.id);
+    expect(live.players.map((p: any) => p.id)).toEqual(["back", rival]);
+    for (let i = 0; i < 5; i++) {
+      env.input("back", { action: "tap" });
+      await vi.advanceTimersByTimeAsync(50);
+    }
+    expect(live.players.find((p: any) => p.id === "back").taps).toBe(5);
+    await vi.advanceTimersByTimeAsync(20_500);
+    expect([...next.advancingIds]).toEqual(["back"]);
+    game.teardown();
   });
 });
