@@ -18,6 +18,12 @@
  *
  * Input sent while the resume question is open is held back and sent after
  * the resent input, so numbers reach the server in order.
+ *
+ * The question is asked on every join, even with nothing to resend: after a
+ * page reload this counter starts again at 0 while the server still holds the
+ * slot's last number (same session through the reconnection token, or moved
+ * with the slot on a reclaim). The answer lifts the counter past it, and the
+ * input held meanwhile is renumbered, so nothing new reads as a duplicate.
  */
 import type { Room } from "colyseus.js";
 
@@ -59,8 +65,8 @@ export interface InputOutbox {
    */
   attach(room: Room, identity: string): void;
   /**
-   * After a reconnect: ask the server what arrived and resend the rest.
-   * Does nothing when nothing is waiting.
+   * After any (re)join: ask the server what arrived, resend the rest, and
+   * continue numbering after the server's last number.
    */
   resume(room: Room): void;
   /** Forget everything (the player left the room). */
@@ -138,6 +144,18 @@ export function createInputOutbox(opts: InputOutboxOptions = {}): InputOutbox {
     prune();
     const current = scopeOf(room);
     const fresh = (e: Entry) => e.via === room && e.seq > resumeFloor;
+    // The server applied numbers this page never sent (a reload): carry on
+    // after its number, renumbering what was held while we asked.
+    if (ackSeq !== null && ackSeq > resumeFloor) {
+      let next = ackSeq;
+      for (const e of entries.filter(fresh).sort((a, b) => a.seq - b.seq)) {
+        next += 1;
+        e.seq = next;
+        e.data = { ...e.data, _seq: next };
+      }
+      seq = Math.max(seq, next);
+      resumeFloor = ackSeq;
+    }
     const toSend = entries.filter((e) => {
       // Sent on this room while the question was open: goes out as usual.
       if (fresh(e)) return true;
@@ -180,7 +198,6 @@ export function createInputOutbox(opts: InputOutboxOptions = {}): InputOutbox {
 
     resume(room) {
       prune();
-      if (entries.length === 0) return;
       if (resumingRoom && resumeTimer !== null) clearTimer(resumeTimer);
       resumingRoom = room;
       resumeFloor = seq;

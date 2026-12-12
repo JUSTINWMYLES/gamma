@@ -139,7 +139,8 @@ describe("inputOutbox", () => {
     const fresh = fakeRoom();
     outbox.attach(asRoom(fresh), "ABCD|alex");
     outbox.resume(asRoom(fresh));
-    expect(fresh.sent).toEqual([]); // nothing waiting, nothing asked
+    fresh.handlers.get("input_ack")!({ seq: 0 });
+    expect(gameInputs(fresh)).toEqual([]);
   });
 
   it("resends nothing when the server has no record of the player", () => {
@@ -182,9 +183,38 @@ describe("inputOutbox", () => {
     const other = fakeRoom();
     outbox.attach(asRoom(other), "WXYZ|alex");
     outbox.resume(asRoom(other));
-    expect(other.sent).toEqual([]);
+    other.handlers.get("input_ack")!({ seq: 0 });
+    expect(gameInputs(other)).toEqual([]);
     other.send("game_input", { action: "b" });
     expect(gameInputs(other)).toEqual([{ action: "b", _seq: 1 }]);
+  });
+
+  it("after a page reload, carries on after the server's number instead of starting at 1", () => {
+    // A fresh outbox, as after a reload; the server's slot has applied 40.
+    const { outbox } = setup();
+    const room = fakeRoom();
+    outbox.attach(asRoom(room), "ABCD|alex");
+    outbox.resume(asRoom(room));
+    expect(room.sent).toEqual([["input_resume", {}]]);
+    room.send("game_input", { action: "tap" }); // held while asking
+    expect(gameInputs(room)).toEqual([]);
+    room.handlers.get("input_ack")!({ seq: 40 });
+    expect(gameInputs(room)).toEqual([{ action: "tap", _seq: 41 }]);
+    room.send("game_input", { action: "tap" });
+    expect(gameInputs(room)).toEqual([
+      { action: "tap", _seq: 41 },
+      { action: "tap", _seq: 42 },
+    ]);
+  });
+
+  it("asks on a first join too, and sends nothing until answered", () => {
+    const { outbox } = setup();
+    const room = fakeRoom({ phase: "lobby", phaseStartedAt: 0, currentRound: 0 });
+    outbox.attach(asRoom(room), "ABCD|alex");
+    outbox.resume(asRoom(room));
+    expect(room.sent).toEqual([["input_resume", {}]]);
+    room.handlers.get("input_ack")!({ seq: 0 });
+    expect(gameInputs(room)).toEqual([]);
   });
 
   it("does not wrap a room twice", () => {
