@@ -1247,16 +1247,18 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     );
     // Tell the running game who this is, so a game that fixes teams or
     // keeps per-player work can take them back in (RES-02).
-    if (this.game && parked.previousSessionId && parked.previousSessionId !== client.sessionId) {
-      this._returnedIds.set(parked.previousSessionId, client.sessionId);
-      // A bracket place not yet played is theirs again (BaseGame lets them
-      // in when that heat's wave starts).
-      this._remapBracketIds(parked.previousSessionId, client.sessionId, { skipHeatsInProgress: true });
-      try {
-        this.game.onPlayerReturned?.(parked.previousSessionId, client.sessionId);
-      } catch (err) {
-        console.warn("[GammaRoom] onPlayerReturned failed:", (err as Error)?.message ?? err);
-      }
+    const previousId = parked.previousSessionId;
+    if (!previousId || previousId === client.sessionId) return;
+    this._returnedIds.set(previousId, client.sessionId);
+    // A bracket place not yet played is theirs again (BaseGame lets them in
+    // when that heat's wave starts); on the results screen the tree shows
+    // their name again.
+    this._remapBracketIds(previousId, client.sessionId, { skipHeatsInProgress: true });
+    if (!inGame || !this.game) return;
+    try {
+      this.game.onPlayerReturned?.(previousId, client.sessionId);
+    } catch (err) {
+      console.warn("[GammaRoom] onPlayerReturned failed:", (err as Error)?.message ?? err);
     }
   }
 

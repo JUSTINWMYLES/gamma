@@ -183,10 +183,10 @@ describe("a player coming back mid-game", () => {
     room.state.phase = "in_round";
     room.game = game;
     dropPastGrace("p2");
-    room.game = null;
-    room.state.phase = "game_over";
+    room.state.phase = "game_over"; // the game instance is still there
     join("p2b", "Blair", KEY_B);
     expect(game.onPlayerReturned).not.toHaveBeenCalled();
+    expect(room.resolvePlayerId("p2")).toBe("p2b");
   });
 
   it("gets points the game gives to their old id, parked or back", () => {
