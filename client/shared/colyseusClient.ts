@@ -205,10 +205,14 @@ function resolveServerUrl(): string {
       (window.location.protocol === "http:" && window.location.port === "80") ||
       window.location.port === "";
     const originPort = isDefaultPort ? "" : `:${window.location.port}`;
-    const isViteDevPort = window.location.port === "5173" || window.location.port === "5174";
-
-    if (isViteDevPort) {
-      return `${protocol}://${window.location.hostname}:2567`;
+    // A dev stack (`make dev`, the e2e suite) serves the page on a Vite port
+    // and the game server on 2567 of the same host. VITE_DEV_CLIENT_PORT /
+    // VITE_DEV_SERVER_PORT name another pair, so a second stack (e.g. e2e
+    // next to `make dev`) can run on the same machine.
+    const devClientPorts = ["5173", "5174", import.meta.env?.VITE_DEV_CLIENT_PORT as string | undefined];
+    const devServerPort = (import.meta.env?.VITE_DEV_SERVER_PORT as string | undefined) || "2567";
+    if (window.location.port && devClientPorts.includes(window.location.port)) {
+      return `${protocol}://${window.location.hostname}:${devServerPort}`;
     }
 
     return `${protocol}://${window.location.hostname}${originPort}/ws`;

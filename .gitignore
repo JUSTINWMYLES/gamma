@@ -35,3 +35,4 @@ __pycache__/
 
 # scripts/compress-music.sh backups
 audio/.orig/
+dist-e2e/

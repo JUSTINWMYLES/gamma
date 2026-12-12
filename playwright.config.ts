@@ -20,7 +20,8 @@ export default defineConfig({
   globalTeardown: "./e2e/globalTeardown.ts",
 
   use: {
-    baseURL: "http://localhost:5173",
+    // E2E_CLIENT_PORT: see e2e/globalSetup.ts.
+    baseURL: `http://localhost:${process.env.E2E_CLIENT_PORT || "5173"}`,
     // INF-43: with retries: 0 "on-first-retry" never recorded a trace.
     trace: "retain-on-failure",
     video: "retain-on-failure",
