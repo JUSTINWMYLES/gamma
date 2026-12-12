@@ -32,6 +32,7 @@ import {
 import * as clientPose from "../../client/app/src/games/shared/westernStandoffPose";
 import { buildBracket } from "../src/utils/bracket";
 import { BracketRound, BracketState, Heat } from "../src/schema/BracketState";
+import { createReturningPlayerRoom } from "./helpers/returningPlayerRoom";
 
 function createPlayer(id: string, name: string) {
   return {
@@ -1431,5 +1432,100 @@ describe("Western Standoff perf: re-calibration", () => {
     const ready = room.broadcast.mock.calls.filter(([t]: [string]) => t === "standoff_ready");
     expect(ready).toHaveLength(1);
     expect(ready[0][1]).toEqual(expect.objectContaining({ readyCount: 1, readyPlayerId: "p1" }));
+  });
+});
+
+describe("WesternStandoffGame: a player back after a drop (RES-02)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Script every duel instantly (lower id wins) except those `playForReal` picks. */
+  function scriptDuels(game: any, playForReal: (options: any) => boolean) {
+    const realDuel = game._runDuel.bind(game);
+    game._runDuel = async (options: any) => {
+      if (playForReal(options)) return realDuel(options);
+      const [winnerId, loserId] = [options.player1Id, options.player2Id].sort();
+      return { winnerId, loserId, shooterId: winnerId, reactionMs: 300, reason: "shot", isPractice: false };
+    };
+  }
+
+  async function startTournament(playForReal: (options: any) => boolean) {
+    vi.useFakeTimers();
+    const env = createReturningPlayerRoom("WILD");
+    ["Alex", "Blair", "Casey", "Drew"].forEach((name, i) => env.join(`p${i + 1}`, name));
+    env.state.gameConfig.practiceRoundEnabled = false;
+    const game = env.startGame(new WesternStandoffGame(env.room) as any);
+    await game.onLoad();
+    scriptDuels(game, playForReal);
+    void game.runRounds();
+    return { ...env, game, bracket: env.state.bracket };
+  }
+
+  async function until(check: () => boolean) {
+    for (let i = 0; i < 600 && !check(); i++) await vi.advanceTimersByTimeAsync(100);
+    expect(check()).toBe(true);
+  }
+
+  it("a winner back before the next round fights their duel in it", async () => {
+    const env = await startTournament((options) => options.player1Id === "back" || options.player2Id === "back");
+    const { game, state, bracket } = env;
+
+    // Round 1 is decided; before the next round is drawn a winner drops out
+    // past the grace, and comes back.
+    await until(() => bracket.rounds[0]!.heats.every((h) => h.status === "complete"));
+    expect(bracket.rounds).toHaveLength(1);
+    const won = bracket.rounds[0]!.heats[0]!;
+    const leaver = won.advancingIds[0]!;
+    const name = state.players.get(leaver)!.name;
+    env.dropPastGrace(leaver);
+    env.join("back", name);
+    const back = state.players.get("back")!;
+    expect([...won.advancingIds]).toEqual(["back"]);
+    expect(back.score).toBe(MATCH_WIN_POINTS);
+    expect(back.sittingOut).toBe(true);
+    const handleInput = vi.spyOn(game, "handleInput");
+    env.input("back", { action: "standoff_pick", side: 1 });
+    expect(handleInput).not.toHaveBeenCalled();
+
+    // The final is theirs: they take part, and their calibration counts.
+    await until(() => game.currentMatch?.player1Id === "back" || game.currentMatch?.player2Id === "back");
+    expect([...bracket.rounds[1]!.heats[0]!.playerIds]).toContain("back");
+    expect(back.sittingOut).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(game.currentMatch.stage).toBe("calibrating");
+    env.input("back", { action: "standoff_calibrate_done", ...P1_CAL });
+    expect(game.currentMatch.readyPlayerIds.has("back")).toBe(true);
+    game.teardown();
+  });
+
+  it("a duel forfeited while they were away stays forfeited; they pick from the next duel", async () => {
+    const env = await startTournament((options) => options.bracketRound === 2);
+    const { game, state, bracket } = env;
+
+    // Their duel is still to come when they drop out past the grace: forfeited.
+    await until(() => bracket.rounds[0]!.heats[0]!.status === "complete");
+    const theirs = bracket.rounds[0]!.heats[1]!;
+    expect(theirs.status).toBe("pending");
+    const [leaver, rival] = [...theirs.playerIds] as string[];
+    const name = state.players.get(leaver)!.name;
+    env.dropPastGrace(leaver);
+    expect(theirs.status).toBe("complete");
+    expect([...theirs.advancingIds]).toEqual([rival]);
+
+    env.join("back", name);
+    const back = state.players.get("back")!;
+    expect(theirs.status).toBe("complete");
+    expect([...theirs.advancingIds]).toEqual([rival]);
+    expect(back.sittingOut).toBe(true);
+
+    // At the final they no longer sit out, and their pick counts.
+    const final = () => bracket.rounds[1]?.heats[0];
+    await until(() => !!game.currentMatch && game.currentMatch.matchId === final()?.id);
+    expect([...final()!.playerIds]).not.toContain("back");
+    expect(back.sittingOut).toBe(false);
+    env.input("back", { action: "standoff_pick", side: 1 });
+    expect(game.currentMatch.picks.get("back")).toBe(1);
+    game.teardown();
   });
 });

@@ -192,6 +192,7 @@ Turning early is a **false start**, enforced by the server: the first one in a d
 - Calibration timeout with only one calibrated player: calibrated player advances
 - Calibration timeout with zero calibrated players or duel timeout after draw: winner is chosen deterministically from a seeded tiebreak helper so the bracket always progresses
 - Player reconnect with new session ID: server migrates calibration, pending score, and bracket references via `onPlayerReconnected`
+- Player gone past the reconnect grace: their duels still to come in the current round are forfeited at once (the rival advances). If they come back, they keep the points they won and sit out until the next duel starts. After that they fight a duel the bracket still holds for them, for example in the next round after a win, or they pick as a spectator. A duel already forfeited stays forfeited. Bye and win points drawn while they were away still reach them.
 
 ## AI Integration Guide
 

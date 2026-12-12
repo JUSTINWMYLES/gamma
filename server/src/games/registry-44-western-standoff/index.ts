@@ -227,6 +227,12 @@ export default class WesternStandoffGame extends BaseGame {
   private preDrawAbort: ((result: PreDrawResult) => void) | null = null;
   private extraTimeouts: ReturnType<typeof setTimeout>[] = [];
   private extraIntervals: ReturnType<typeof setInterval>[] = [];
+  /**
+   * RES-02: players who dropped out and came back, sitting out until the
+   * next duel starts. They then take part again: in their own duel if the
+   * bracket still holds one for them, otherwise as a spectator who picks.
+   */
+  private returningIds = new Set<string>();
 
   protected override async onLoad(): Promise<void> {
     // GX-06: never reset `score` here — the room owns cumulative scores.
@@ -517,6 +523,37 @@ export default class WesternStandoffGame extends BaseGame {
     }
 
     this._replaceBracketPlayerId(oldId, newId);
+    // RES-02: a returner still waiting for the next duel keeps their place.
+    if (this.returningIds.delete(oldId)) this.returningIds.add(newId);
+  }
+
+  /**
+   * RES-02: a player who dropped out came back under a new session id.
+   * GammaRoom already gave them back their bracket places not yet played
+   * (a duel not yet fought, or a win that puts them in the next round); a
+   * heat forfeited when they dropped stays forfeited. They take part again
+   * from the next duel (`_runDuel`). A returner this bracket never had (one
+   * who joined between games) keeps watching until the game ends.
+   */
+  override onPlayerReturned(previousId: string, newId: string): void {
+    const bracket = this.room.state.bracket;
+    let inBracket = false;
+    for (const round of bracket?.rounds ?? []) {
+      for (const heat of round.heats) {
+        const ids = [...heat.playerIds, ...heat.advancingIds];
+        if (ids.includes(previousId) || ids.includes(newId)) inBracket = true;
+      }
+    }
+    if (inBracket) this.returningIds.add(newId);
+  }
+
+  /** RES-02: let returners take part again as a new duel starts. */
+  private _readmitReturners(): void {
+    for (const id of this.returningIds) {
+      const player = this.room.state.players.get(id);
+      if (player?.sittingOut) player.sittingOut = false;
+    }
+    this.returningIds.clear();
   }
 
   /**
@@ -629,6 +666,7 @@ export default class WesternStandoffGame extends BaseGame {
   }
 
   override onPlayerDropped(sessionId: string): void {
+    this.returningIds.delete(sessionId);
     const bracket = this.room.state.bracket;
     if (!bracket) return;
     // A player's reconnect grace expired — they are gone for good. Resolve any
@@ -702,6 +740,8 @@ export default class WesternStandoffGame extends BaseGame {
   }
 
   private async _runDuel(options: DuelOptions): Promise<MatchOutcome> {
+    // RES-02: a new duel is the next "round" for anyone back from a drop.
+    this._readmitReturners();
     this.currentMatch = {
       matchId: options.matchId,
       player1Id: options.player1Id,
@@ -1482,9 +1522,12 @@ export default class WesternStandoffGame extends BaseGame {
     );
   }
 
+  /**
+   * RES-02: by the id the bracket holds, so a bye or win drawn for a player
+   * who is away (or back under a new id) still reaches them.
+   */
   private _addScore(playerId: string, points: number): void {
-    const player = this.room.state.players.get(playerId);
-    if (player) player.score += points;
+    this.awardPoints(playerId, points);
   }
 
   /**
