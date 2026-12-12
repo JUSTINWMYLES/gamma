@@ -196,6 +196,42 @@ type ClientSpec struct {
 	// When omitted, the client derives the URL from window.location.
 	// +optional
 	ServerURL string `json:"serverUrl,omitempty"`
+	// AppLinks lets the store apps open this site's join links
+	// (https://<host>/?join=CODE, the TV's QR code) instead of the browser.
+	// The client pods publish /.well-known/assetlinks.json (Android App
+	// Links) and /.well-known/apple-app-site-association (iOS Universal
+	// Links) from it, each only when its list is set.
+	// +optional
+	AppLinks *AppLinksSpec `json:"appLinks,omitempty"`
+}
+
+// AppLinksSpec names the apps allowed to open this site's links. The values
+// are public (they are served to anyone), so they are plain env on the client
+// container: GAMMA_ANDROID_PACKAGE, GAMMA_ANDROID_CERT_FINGERPRINTS and
+// GAMMA_IOS_APP_IDS.
+type AppLinksSpec struct {
+	// AndroidPackage is the Android application id. Empty means the app's,
+	// com.gamma.party.
+	// +kubebuilder:validation:Pattern=`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$`
+	// +kubebuilder:validation:MaxLength=255
+	// +optional
+	AndroidPackage string `json:"androidPackage,omitempty"`
+	// AndroidCertFingerprints are the SHA-256 fingerprints of the keys that
+	// sign the Android app, as Play Console shows them (Test and release →
+	// App integrity → App signing), e.g. "14:6D:E9:…:B5". Setting one
+	// publishes assetlinks.json.
+	// +kubebuilder:validation:MaxItems=10
+	// +kubebuilder:validation:items:Pattern=`^([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$`
+	// +optional
+	AndroidCertFingerprints []string `json:"androidCertFingerprints,omitempty"`
+	// IOSAppIDs are "<Team ID>.<bundle id>" values, e.g.
+	// "ABCDE12345.com.gamma.party". Setting one publishes
+	// apple-app-site-association.
+	// +kubebuilder:validation:MaxItems=10
+	// +kubebuilder:validation:items:Pattern=`^[A-Z0-9]{10}\.[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$`
+	// +kubebuilder:validation:items:MaxLength=255
+	// +optional
+	IOSAppIDs []string `json:"iosAppIds,omitempty"`
 }
 
 // RedisSpec defines the desired state for the Redis component.

@@ -127,6 +127,44 @@ spec:
               client:
                 description: Client configuration for the nginx SPA frontend.
                 properties:
+                  appLinks:
+                    description: |-
+                      AppLinks lets the store apps open this site's join links
+                      (https://<host>/?join=CODE, the TV's QR code) instead of the browser.
+                      The client pods publish /.well-known/assetlinks.json (Android App
+                      Links) and /.well-known/apple-app-site-association (iOS Universal
+                      Links) from it, each only when its list is set.
+                    properties:
+                      androidCertFingerprints:
+                        description: |-
+                          AndroidCertFingerprints are the SHA-256 fingerprints of the keys that
+                          sign the Android app, as Play Console shows them (Test and release →
+                          App integrity → App signing), e.g. "14:6D:E9:…:B5". Setting one
+                          publishes assetlinks.json.
+                        items:
+                          pattern: ^([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$
+                          type: string
+                        maxItems: 10
+                        type: array
+                      androidPackage:
+                        description: |-
+                          AndroidPackage is the Android application id. Empty means the app's,
+                          com.gamma.party.
+                        maxLength: 255
+                        pattern: ^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$
+                        type: string
+                      iosAppIds:
+                        description: |-
+                          IOSAppIDs are "<Team ID>.<bundle id>" values, e.g.
+                          "ABCDE12345.com.gamma.party". Setting one publishes
+                          apple-app-site-association.
+                        items:
+                          maxLength: 255
+                          pattern: ^[A-Z0-9]{10}\.[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$
+                          type: string
+                        maxItems: 10
+                        type: array
+                    type: object
                   image:
                     description: Container image for the Gamma client (nginx SPA).
                     type: string

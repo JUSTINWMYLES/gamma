@@ -65,3 +65,15 @@ spec:
 ```
 
 If omitted and `spec.networking.host` is set (tunnel or gateway mode), or the deprecated ingress is enabled with a host, the operator derives it automatically.
+
+## App links (`/.well-known/`)
+
+The same start-up script (`client/app/docker/40-gamma-runtime-config.sh`) writes the two files that let the store apps open the site's join links (`https://<host>/?join=CODE`) instead of the browser:
+
+| Env | Operator field | File |
+|---|---|---|
+| `GAMMA_ANDROID_CERT_FINGERPRINTS` | `spec.client.appLinks.androidCertFingerprints` | `/.well-known/assetlinks.json` |
+| `GAMMA_ANDROID_PACKAGE` (default `com.gamma.party`) | `spec.client.appLinks.androidPackage` | (its package name) |
+| `GAMMA_IOS_APP_IDS` | `spec.client.appLinks.iosAppIds` | `/.well-known/apple-app-site-association` |
+
+Lists are comma-separated in the env. Each file is written only when its list is set; nginx serves both as `application/json` and answers 404 (never the SPA's `index.html`) when one isn't there. A malformed value stops the container with a message instead of serving a file that fails verification (the CRD rejects such values first). The values are public, so they are plain env, not Secrets. Setup steps are in `docs/mobile/README.md`, "Deep links".

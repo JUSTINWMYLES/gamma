@@ -10,10 +10,10 @@
 #   - a GammaInstance with two server pods (per-pod routing, ADR-009), Redis
 #     and the web app (scripts/kind/gammainstance.yaml)
 #
-# Checks: the per-pod routes, scripts/uptime-check.mjs, a lobby moving to
-# the other pod when its pod is deleted (scripts/kind/handoff-check.mjs), and
-# the Playwright suite in a browser against the cluster
-# (playwright.kind.config.ts).
+# Checks: the per-pod routes, the app-link files (/.well-known/),
+# scripts/uptime-check.mjs, a lobby moving to the other pod when its pod is
+# deleted (scripts/kind/handoff-check.mjs), and the Playwright suite in a
+# browser against the cluster (playwright.kind.config.ts).
 #
 # Usage:  scripts/kind/kind-test.sh [all|up|test|down]     (make test-kind)
 #   all   up + test, then delete the cluster (kept with KIND_KEEP=1)
@@ -249,6 +249,26 @@ run_checks() {
     curl -fsS "$BASE_URL/ws/p/$n/health" >/dev/null || die "$BASE_URL/ws/p/$n/health failed"
     echo "ok    /ws/p/$n reaches server pod $n"
   done
+
+  log "App links: /.well-known/ files from spec.client.appLinks"
+  local file type
+  for file in assetlinks.json apple-app-site-association; do
+    type="$(curl -fsS -o "$TMPDIR/$file" -w '%{content_type}' "$BASE_URL/.well-known/$file")" \
+      || die "$BASE_URL/.well-known/$file failed"
+    case "$type" in
+      application/json*) ;;
+      *) die "/.well-known/$file is served as '$type', not application/json" ;;
+    esac
+  done
+  node -e '
+    const fs = require("fs");
+    const [android, apple] = process.argv.slice(1).map((f) => JSON.parse(fs.readFileSync(f, "utf8")));
+    const fp = "AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89";
+    const t = android[0].target;
+    if (t.package_name !== "com.gamma.party" || t.sha256_cert_fingerprints[0] !== fp) throw new Error("assetlinks.json: " + JSON.stringify(android));
+    if (apple.applinks.details[0].appIDs[0] !== "KINDTEST01.com.gamma.party") throw new Error("apple-app-site-association: " + JSON.stringify(apple));
+  ' "$TMPDIR/assetlinks.json" "$TMPDIR/apple-app-site-association" || die "the app-link files don't carry the instance's values"
+  echo "ok    assetlinks.json and apple-app-site-association are JSON with the instance's values"
 
   log "Uptime check (web app, health, a room over the WebSocket)"
   (cd "$REPO" && node scripts/uptime-check.mjs "$BASE_URL")

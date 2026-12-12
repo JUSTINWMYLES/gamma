@@ -198,6 +198,48 @@ func TestReconcile_CreatesClientDeployment(t *testing.T) {
 		}
 	}
 	assert.True(t, found, "GAMMA_SERVER_URL env var should be set")
+	for _, env := range deploy.Spec.Template.Spec.Containers[0].Env {
+		assert.NotContains(t, []string{"GAMMA_ANDROID_PACKAGE", "GAMMA_ANDROID_CERT_FINGERPRINTS", "GAMMA_IOS_APP_IDS"}, env.Name,
+			"no app-link env without spec.client.appLinks")
+	}
+}
+
+// spec.client.appLinks reaches the client container as env, lists joined with
+// commas; the container writes the .well-known files from it.
+func TestReconcile_ClientAppLinksEnv(t *testing.T) {
+	s := newScheme()
+	instance := newTestInstance("my-gamma", "default")
+	fingerprint := strings.TrimSuffix(strings.Repeat("AB:", 32), ":")
+	instance.Spec.Client.AppLinks = &gammav1alpha1.AppLinksSpec{
+		AndroidCertFingerprints: []string{fingerprint, fingerprint},
+		IOSAppIDs:               []string{"ABCDE12345.com.gamma.party"},
+	}
+
+	client := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(instance).
+		WithStatusSubresource(instance).
+		Build()
+	r := &GammaInstanceReconciler{Client: client, Scheme: s}
+	_, err := r.Reconcile(context.Background(), reconcile.Request{
+		NamespacedName: types.NamespacedName{Name: "my-gamma", Namespace: "default"},
+	})
+	require.NoError(t, err)
+
+	deploy := &appsv1.Deployment{}
+	require.NoError(t, client.Get(context.Background(), types.NamespacedName{Name: "my-gamma-client", Namespace: "default"}, deploy))
+	env := map[string]string{}
+	for _, e := range deploy.Spec.Template.Spec.Containers[0].Env {
+		env[e.Name] = e.Value
+	}
+	assert.Equal(t, fingerprint+","+fingerprint, env["GAMMA_ANDROID_CERT_FINGERPRINTS"])
+	assert.Equal(t, "ABCDE12345.com.gamma.party", env["GAMMA_IOS_APP_IDS"])
+	_, hasPackage := env["GAMMA_ANDROID_PACKAGE"]
+	assert.False(t, hasPackage, "an empty androidPackage leaves the container's default")
+
+	// A package name is passed when set.
+	assert.Equal(t, []corev1.EnvVar{{Name: "GAMMA_ANDROID_PACKAGE", Value: "io.example.party"}},
+		appLinksEnv(&gammav1alpha1.AppLinksSpec{AndroidPackage: "io.example.party"}))
+	assert.Nil(t, appLinksEnv(nil))
 }
 
 func TestReconcile_DerivesClientServerURLFromIngress(t *testing.T) {

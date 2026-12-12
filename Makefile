@@ -155,10 +155,13 @@ ios-build: ## Build a signed iOS .ipa for TestFlight (Mac + Xcode required)
 	# instead of the script's 1.0.0 default; build number = commit count.
 	node mobile/scripts/bump-mobile-version.mjs --version "$${VERSION#v}" --build "$$(git rev-list --count HEAD)"
 	# INF-37: the Xcode project lives at mobile/ios/App/App.xcodeproj.
+	# -allowProvisioningUpdates: automatic signing may create or update the
+	# App ID and profiles (e.g. the Associated Domains capability the Release
+	# entitlements ask for) with the account signed in to Xcode.
 	cd mobile/ios && xcodebuild -project App/App.xcodeproj -scheme App \
-		-configuration Release -archivePath build/App.xcarchive archive
+		-configuration Release -archivePath build/App.xcarchive -allowProvisioningUpdates archive
 	cd mobile/ios && xcodebuild -exportArchive -archivePath build/App.xcarchive \
-		-exportOptionsPlist ExportOptions.plist -exportPath build/ipa
+		-exportOptionsPlist ExportOptions.plist -exportPath build/ipa -allowProvisioningUpdates
 	cd mobile/ios && shasum -a 256 build/ipa/App.ipa > build/ipa/App.ipa.sha256
 	@echo "Signed .ipa ready: mobile/ios/build/ipa/App.ipa"
 	@echo "Upload to the PRIVATE gamma-deploy repo (never the public repo):"

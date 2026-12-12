@@ -30,6 +30,14 @@ spec:
     image: gamma-client:kind
     replicas: 1
     serverUrl: ws://localhost:__PORT__/ws
+    # Test values. The checks fetch the /.well-known/ files the web app makes
+    # from them (the fingerprint is given in lower case on purpose: it must
+    # come out upper case).
+    appLinks:
+      androidCertFingerprints:
+        - "ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89"
+      iosAppIds:
+        - KINDTEST01.com.gamma.party
     resources:
       requests:
         cpu: 25m

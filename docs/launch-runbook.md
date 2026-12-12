@@ -12,6 +12,7 @@ checklist is "Production launch" in `docs/issues.md`.
 | 4. Uptime alerts | below | 10 min |
 | 5. Privacy policy and store forms | below | 30 min |
 | 6. Room cap check on the real nodes | below | 30 min |
+| 7. Store links and app links | below | 10 min |
 
 ## 2. Choose the speech provider and set its key
 
@@ -141,3 +142,17 @@ minutes) stops one address from filling the servers, and
 `clientUpdate.minVersion` refuses app builds older than the version you set,
 with a "Please update" screen linking to `clientUpdate.appStoreUrl` /
 `playStoreUrl`.
+
+## 7. Store links and app links
+
+- Once the apps are listed, set `spec.server.clientUpdate.appStoreUrl` and
+  `playStoreUrl`, so the "Please update" screen has somewhere to send people.
+- So that scanning the TV's QR code opens the app instead of the browser,
+  give the web app the apps' identities: `spec.client.appLinks.androidCertFingerprints`
+  (Play Console → Test and release → App integrity → App signing, the SHA-256)
+  and `spec.client.appLinks.iosAppIds` (`<Team ID>.com.gamma.party`). You
+  have both as soon as the store records exist; you don't have to wait for the
+  listing. Check them with
+  `curl https://<your host>/.well-known/assetlinks.json` and
+  `curl https://<your host>/.well-known/apple-app-site-association`. Details:
+  `docs/mobile/README.md`, "Deep links".

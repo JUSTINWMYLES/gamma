@@ -55,6 +55,10 @@ spec:
     replicas: 1
     resources: {}
     serverUrl: ""                    # empty + public host → derived ws(s)://<host>/ws (PublicHost())
+    appLinks:                        # each → plain env only when set; the client writes /.well-known/ files from it
+      androidPackage: ""             # → GAMMA_ANDROID_PACKAGE (empty: the container's com.gamma.party)
+      androidCertFingerprints: []    # → GAMMA_ANDROID_CERT_FINGERPRINTS, comma-joined; AA:BB:…(32 bytes) → assetlinks.json
+      iosAppIds: []                  # → GAMMA_IOS_APP_IDS, comma-joined; <TEAMID>.<bundle id> → apple-app-site-association
   redis:
     enabled: true                    # needed for >1 server pod (room directory, draining flags, hand-off snapshots)
     image: redis:7-alpine

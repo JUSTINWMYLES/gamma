@@ -93,7 +93,7 @@ Never ship a build made with that flag. The release workflow doesn't set it.
 | Link | Android | iOS |
 |---|---|---|
 | `gammaparty://join/ABCD` | ✅ | ✅ |
-| `https://gammagames.xyz/?join=ABCD` (the TV's QR code) | ✅ once verified (below) | ⏳ needs Universal Links (below) |
+| `https://gammagames.xyz/?join=ABCD` (the TV's QR code) | ✅ once the site publishes `assetlinks.json` (below) | ✅ in Release builds, once the site publishes `apple-app-site-association` (below) |
 
 Test them on a device or emulator:
 
@@ -107,38 +107,52 @@ xcrun simctl openurl booted "gammaparty://join/ABCD"
 
 The manifest already declares the `https://gammagames.xyz/` filter with
 `autoVerify`. Until the domain proves it owns the app, Android shows a chooser
-or opens the browser. To finish it, serve this file at
-`https://gammagames.xyz/.well-known/assetlinks.json` (as `application/json`,
-with no redirects):
+or opens the browser. The web app publishes the proof,
+`https://gammagames.xyz/.well-known/assetlinks.json`, once you give the
+GammaInstance the signing key's fingerprint:
 
-```json
-[{
-  "relation": ["delegate_permission/common.handle_all_urls"],
-  "target": {
-    "namespace": "android_app",
-    "package_name": "com.gamma.party",
-    "sha256_cert_fingerprints": ["<SHA-256 of the Play app-signing key>"]
-  }
-}]
+```yaml
+spec:
+  client:
+    appLinks:
+      androidCertFingerprints:
+        - "14:6D:E9:…"   # Play Console → Test and release → App integrity → App signing
 ```
 
-The fingerprint is in Play Console → *Test and release → App integrity → App
-signing*. Add the upload/debug key's fingerprint too if you want sideloaded
-builds to verify. Check it with
-`adb shell pm get-app-links com.gamma.party`.
+Add the upload or debug key's fingerprint too if you want sideloaded builds to
+verify (up to 10). `androidPackage` defaults to `com.gamma.party`. Outside the
+operator, set `GAMMA_ANDROID_CERT_FINGERPRINTS` (comma-separated) on the client
+container. Check it with `curl https://gammagames.xyz/.well-known/assetlinks.json`
+and, after installing the app, `adb shell pm get-app-links com.gamma.party`.
 
-### iOS Universal Links (to do)
+### iOS Universal Links
 
-This needs an Apple Developer Team ID:
+The App target's **Release** configuration has the *Associated Domains*
+entitlement `applinks:gammagames.xyz` (`mobile/ios/App/App/App.entitlements`),
+so TestFlight and App Store builds ask the site whether they may open its
+links. Debug builds leave it out: the capability needs a paid developer
+account, and without it anyone can still run the app on their own phone with a
+free Apple ID (use `gammaparty://` links there). `make ios-build` passes
+`-allowProvisioningUpdates`, so automatic signing adds the capability to the
+App ID.
 
-1. Add the *Associated Domains* capability to the App target with `applinks:gammagames.xyz`.
-2. Serve `https://gammagames.xyz/.well-known/apple-app-site-association` (JSON, no extension, no redirects):
-   ```json
-   { "applinks": { "details": [{ "appIDs": ["<TEAMID>.com.gamma.party"], "components": [{ "?": { "join": "*" } }] }] } }
-   ```
+The web app publishes the answer,
+`https://gammagames.xyz/.well-known/apple-app-site-association`, once you give
+the GammaInstance your Team ID (Apple Developer → Membership):
 
-The app already handles the incoming URL (`onJoinLink` in `lib/native.ts`), so
-no code changes are needed.
+```yaml
+spec:
+  client:
+    appLinks:
+      iosAppIds:
+        - ABCDE12345.com.gamma.party   # <Team ID>.<bundle id>
+```
+
+Only `https://gammagames.xyz/?join=<code>` opens the app; the site's other
+pages stay in Safari. Outside the operator, set `GAMMA_IOS_APP_IDS` on the
+client container. Apple's CDN caches the file, so a change can take a day to
+reach phones. The app already handles the incoming URL (`onJoinLink` in
+`lib/native.ts`).
 
 ## Icons and splash screens
 
@@ -175,8 +189,8 @@ APK still builds.
 These steps need your accounts and can't be done from the repo:
 
 - [ ] Confirm the app id (`com.gamma.party`). It can't change after the first upload.
-- [ ] Google Play Console app, upload key, Play App Signing; publish `assetlinks.json`.
-- [ ] Apple Developer team and bundle id. Open the project in Xcode once and pick your team under *Signing & Capabilities* (automatic signing): `make ios-build` fails until a team is set. Then publish the AASA file (see [iOS Universal Links](#ios-universal-links)).
+- [ ] Google Play Console app, upload key, Play App Signing; then set `client.appLinks.androidCertFingerprints` (see [Android App Links](#android-app-links-verify-httpsgammagamesxyz)).
+- [ ] Apple Developer team and bundle id. Open the project in Xcode once and pick your team under *Signing & Capabilities* (automatic signing): `make ios-build` fails until a team is set. Then set `client.appLinks.iosAppIds` (see [iOS Universal Links](#ios-universal-links)).
 - [ ] Privacy policy URL. It should cover:
   - the microphone (singing and voice games): some games send short recordings to the game server for that round;
   - motion sensors (shake and tilt games);
@@ -192,6 +206,6 @@ These steps need your accounts and can't be done from the repo:
 | `cap sync` aborts with a Node version error | Use Node 22. |
 | Gradle: `Unsupported class file major version` | Use JDK 21 (`JAVA_HOME`). |
 | App opens but can't reach a LAN server (Android) | Rebuild with `GAMMA_MOBILE_ALLOW_CLEARTEXT=1`, or use a `wss://` server. |
-| `https://gammagames.xyz/?join=…` opens the browser | App Links aren't verified yet: publish `assetlinks.json`. |
+| `https://gammagames.xyz/?join=…` opens the browser | The site doesn't publish the app links yet: set `spec.client.appLinks` (see [Deep links](#deep-links)). On iOS, also check it's a Release build. |
 | White flash or wrong icons after editing art | `make mobile-assets`, then uninstall and reinstall (launchers cache icons). |
 | Mobile CI: "Native projects are out of sync" | `cd mobile && npx cap sync`, then commit the three generated files. |

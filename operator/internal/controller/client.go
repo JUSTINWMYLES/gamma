@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -36,6 +37,7 @@ func (r *GammaInstanceReconciler) reconcileClientDeployment(ctx context.Context,
 				Value: serverURL,
 			})
 		}
+		clientEnv = append(clientEnv, appLinksEnv(instance.Spec.Client.AppLinks)...)
 
 		deploy.Spec = appsv1.DeploymentSpec{
 			Replicas: &replicas,
@@ -96,6 +98,27 @@ func (r *GammaInstanceReconciler) reconcileClientDeployment(ctx context.Context,
 		}
 		return nil
 	})
+}
+
+// appLinksEnv passes spec.client.appLinks to the client container, which
+// writes /.well-known/assetlinks.json and apple-app-site-association from it
+// at start (client/app/docker/40-gamma-runtime-config.sh). Each variable is
+// set only when its field is; lists are comma-separated.
+func appLinksEnv(links *gammav1alpha1.AppLinksSpec) []corev1.EnvVar {
+	if links == nil {
+		return nil
+	}
+	var env []corev1.EnvVar
+	if links.AndroidPackage != "" {
+		env = append(env, corev1.EnvVar{Name: "GAMMA_ANDROID_PACKAGE", Value: links.AndroidPackage})
+	}
+	if len(links.AndroidCertFingerprints) > 0 {
+		env = append(env, corev1.EnvVar{Name: "GAMMA_ANDROID_CERT_FINGERPRINTS", Value: strings.Join(links.AndroidCertFingerprints, ",")})
+	}
+	if len(links.IOSAppIDs) > 0 {
+		env = append(env, corev1.EnvVar{Name: "GAMMA_IOS_APP_IDS", Value: strings.Join(links.IOSAppIDs, ",")})
+	}
+	return env
 }
 
 // runtimeClientServerURL is the server URL browsers use (GAMMA_SERVER_URL):

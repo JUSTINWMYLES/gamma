@@ -16,6 +16,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -312,6 +313,33 @@ func TestEnvtest_CRDAdmissionValidations(t *testing.T) {
 		version := bad
 		rejected(fmt.Sprintf("settings-version-%d", i), func(gi *gammav1alpha1.GammaInstance) {
 			gi.Spec.Server.ClientUpdate = &gammav1alpha1.ClientUpdateSpec{MinVersion: version}
+		})
+	}
+
+	// 12. App links: fingerprints as Play Console shows them (either case)
+	// and "<Team ID>.<bundle id>" are accepted…
+	fingerprint := strings.TrimSuffix(strings.Repeat("AB:", 32), ":")
+	accepted("app-links", func(gi *gammav1alpha1.GammaInstance) {
+		gi.Spec.Client.AppLinks = &gammav1alpha1.AppLinksSpec{
+			AndroidPackage:          "com.gamma.party",
+			AndroidCertFingerprints: []string{fingerprint, strings.ToLower(fingerprint)},
+			IOSAppIDs:               []string{"ABCDE12345.com.gamma.party"},
+		}
+	})
+	// …anything else is refused before it reaches the served JSON.
+	for i, links := range []gammav1alpha1.AppLinksSpec{
+		{AndroidCertFingerprints: []string{"AB:CD"}},                  // too short
+		{AndroidCertFingerprints: []string{strings.Repeat("AB", 32)}}, // no colons
+		{AndroidCertFingerprints: []string{fingerprint + `"`}},
+		{IOSAppIDs: []string{"com.gamma.party"}},            // no Team ID
+		{IOSAppIDs: []string{"abcde12345.com.gamma.party"}}, // Team IDs are upper case
+		{IOSAppIDs: []string{`ABCDE12345.com.gamma"party`}},
+		{AndroidPackage: "gamma"}, // needs a dot
+		{AndroidPackage: `com.gamma","x`},
+	} {
+		appLinks := links
+		rejected(fmt.Sprintf("app-links-bad-%d", i), func(gi *gammav1alpha1.GammaInstance) {
+			gi.Spec.Client.AppLinks = &appLinks
 		})
 	}
 }

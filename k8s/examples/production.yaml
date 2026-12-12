@@ -108,6 +108,13 @@ spec:
     replicas: 2
     # No serverUrl: the operator derives wss://gamma.example.com/ws from the
     # tunnel host.
+    # Once the apps exist: lets them open the TV's join links instead of the
+    # browser (docs/mobile/README.md, "Deep links").
+    # appLinks:
+    #   androidCertFingerprints:
+    #     - "<SHA-256 of the Play app-signing key, AA:BB:…>"
+    #   iosAppIds:
+    #     - "<Team ID>.com.gamma.party"
     resources:
       requests:
         cpu: "50m"

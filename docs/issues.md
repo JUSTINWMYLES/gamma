@@ -109,4 +109,4 @@ Before the App Store launch on a cloud Kubernetes cluster (DigitalOcean DOKS, tw
 - [ ] **Uptime alerts.** A DigitalOcean Uptime check (one is free) on `https://<host>/ws/health` with an email alert.
 - [ ] **Privacy policy contact.** Replace "[add a contact email]" in `privacy.html`, check the "Children" paragraph, then use `https://<host>/privacy.html` in App Store Connect and Google Play.
 - [ ] **Measure the room cap on the real nodes.** Load-test one server pod and set `maxRoomsPerPod` to about 70% of the rooms it carries at one core (40 is the starting guess).
-- [ ] **Store links.** Once the app is listed, set `clientUpdate.appStoreUrl` and `playStoreUrl`.
+- [ ] **Store links and app links.** Once the app is listed, set `clientUpdate.appStoreUrl` and `playStoreUrl`. As soon as the store records exist, set `client.appLinks` (Play signing fingerprint, `<Team ID>.com.gamma.party`) so the TV's QR code opens the app.
