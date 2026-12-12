@@ -371,9 +371,10 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
    * Clients number their game input (`_seq`) and, after a reconnect, ask for
    * this number (`input_resume` → `input_ack`) to resend only what never
    * arrived; anything at or below it is a duplicate and is dropped. Created
-   * with the slot, moved with it on a reclaim, gone with it. A slot without
-   * an entry (moved in from another server, or back from parking) answers
-   * `null`: the client then resends nothing.
+   * by the slot's first numbered input, moved with it on a reclaim, gone with
+   * it. A slot without an entry (new, moved in from another server, or back
+   * from parking) answers `null`: the client then resends nothing, since
+   * whatever it holds was meant for another slot.
    */
   private _inputSeq = new Map<string, number>();
 
@@ -921,7 +922,6 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     player.disconnectedAt = 0;
     this.state.players.set(client.sessionId, player);
     if (reclaimKey) this._reclaimKeys.set(client.sessionId, reclaimKey);
-    this._inputSeq.set(client.sessionId, 0);
 
     // First player (the room creator) becomes host; also re-elects a host if
     // the room lost every player (SRV-03). The owner coming back to the lobby

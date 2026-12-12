@@ -106,7 +106,7 @@ describe("RES-10: numbered game input", () => {
     room.game = game;
     input(alex, { action: "request_round_state" });
     expect(game.requestRoundStateSync).toHaveBeenCalledTimes(1);
-    expect(resume(alex)).toBe(0);
+    expect(resume(alex)).toBeNull();
   });
 });
 
@@ -114,7 +114,7 @@ describe("RES-10: input_resume", () => {
   it("answers with the highest number applied for this slot", () => {
     const { room, join, game, input, resume } = createRoom();
     const alex = join("p1", "Alex", KEY_A);
-    expect(resume(alex)).toBe(0);
+    expect(resume(alex)).toBeNull(); // a new slot: nothing of ours to resend into it
     room.state.phase = "in_round";
     room.game = game;
     input(alex, { action: "a", _seq: 4 });

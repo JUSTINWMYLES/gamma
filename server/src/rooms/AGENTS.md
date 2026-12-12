@@ -49,7 +49,7 @@ per-client control-message rate limit.
 | `play_again` | host | advance playlist or reset to lobby |
 | `end_game_to_lobby` | host | abort the running game |
 | `game_input` | player | forwarded to `game.handleInput`; `request_round_state` → `game.requestRoundStateSync` (rate limited). A numbered input (`_seq`, RES-10) is applied once per slot and the number is stripped before the game sees it |
-| `input_resume` | player | RES-10: answers `input_ack { seq }`, the highest `_seq` applied for this slot (`null` for a slot moved in or back from parking), so a reconnected phone resends only what was lost |
+| `input_resume` | player | RES-10: answers `input_ack { seq }`, the highest `_seq` applied for this slot (`null` for a slot with none yet: new, moved in, or back from parking), so a reconnected phone resends only what was lost and a reloaded page numbers on from there |
 
 Displays (TVs) never send messages. When a display joins mid-round the room
 pushes `game.requestRoundStateSync(tv)` at +1.5 s and +4 s.
