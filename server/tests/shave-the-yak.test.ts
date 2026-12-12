@@ -1432,6 +1432,21 @@ describe("ShaveYakGame: a player back after a drop (RES-02)", () => {
     vi.useRealTimers();
   });
 
+  it("everyone keeps their colour when a player drops out, and the returner gets theirs back", () => {
+    const env = createReturningPlayerRoom("YAKC");
+    ["Alex", "Blair", "Casey"].forEach((name, i) => env.join(`p${i + 1}`, name));
+    const game = env.startGame(new ShaveYakGame(env.room) as any);
+    env.state.phase = "in_round";
+    const colours = () =>
+      Object.fromEntries([...env.state.players.values()].map((p) => [p.name, game._colourSlot(p.id)]));
+    expect(colours()).toEqual({ Alex: 0, Blair: 1, Casey: 2 });
+
+    env.dropPastGrace("p1");
+    expect(colours()).toEqual({ Blair: 1, Casey: 2 }); // not shifted up to 0 and 1
+    env.join("p1b", "Alex");
+    expect(colours()).toEqual({ Alex: 0, Blair: 1, Casey: 2 });
+  });
+
   it("bracket: plays the heat not yet played that is theirs again, and their shave counts", async () => {
     vi.useFakeTimers();
     const env = createReturningPlayerRoom("YAKS");

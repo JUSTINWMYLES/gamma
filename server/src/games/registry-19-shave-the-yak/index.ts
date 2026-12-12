@@ -304,6 +304,12 @@ export default class ShaveYakGame extends BaseGame {
   private roundOver: YakRoundOver | null = null;
   /** Photo finish: each player's shaved-yak photo this round (reveal only). */
   private photos = new Map<string, string>();
+  /**
+   * G19-3: each player's colour slot for this game, given in roster order the
+   * first time they are seen and never reused, so a player who drops out
+   * doesn't shift everyone after them, and one who comes back keeps theirs.
+   */
+  private colourSlots = new Map<string, number>();
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -406,11 +412,10 @@ export default class ShaveYakGame extends BaseGame {
     this.progressDirty = true;
 
     // Initialise fresh fur masks for each player in this round. The colour
-    // slot is the player's position in the room roster, so it stays the same
-    // across bracket waves and doesn't follow the TV's sort order.
-    let rosterIndex = 0;
+    // slot is fixed per player for the game (`colourSlots`), so it stays the
+    // same across rounds and bracket waves and doesn't follow the TV's sort.
     for (const p of this.room.state.players.values()) {
-      const slot = rosterIndex++;
+      const slot = this._colourSlot(p.id);
       if (!this.isPlayerActive(p)) continue;
       if (this.waveParticipants && !this.waveParticipants.has(p.id)) continue;
       this.playerRounds.set(p.id, this._newPlayerRound(slot));
@@ -584,7 +589,29 @@ export default class ShaveYakGame extends BaseGame {
     this.photos.clear();
   }
 
+  private _colourSlot(id: string): number {
+    let slot = this.colourSlots.get(id);
+    if (slot === undefined) {
+      slot = this.colourSlots.size; // entries are only ever moved, never removed
+      this.colourSlots.set(id, slot);
+    }
+    return slot;
+  }
+
+  private _moveColourSlot(oldId: string, newId: string): void {
+    const slot = this.colourSlots.get(oldId);
+    if (slot === undefined || this.colourSlots.has(newId)) return;
+    this.colourSlots.delete(oldId);
+    this.colourSlots.set(newId, slot);
+  }
+
+  /** RES-02: back after a drop, under a new id: same colour as before. */
+  override onPlayerReturned(previousId: string, newId: string): void {
+    this._moveColourSlot(previousId, newId);
+  }
+
   override onPlayerReconnected(oldId: string, newId: string): void {
+    this._moveColourSlot(oldId, newId);
     // Migrate per-player round state and bracket entries so a page refresh
     // mid-round keeps the player's swipes/progress and bracket placement (S52).
     // Without this, playerRounds was keyed by the old id → the player couldn't
