@@ -24,6 +24,8 @@ import {
 } from "../src/games/registry-27-word-build/wordBuildLogic";
 import WordBuildGame, { CONFIRM_DURATION_MS, RESULTS_DISPLAY_MS } from "../src/games/registry-27-word-build";
 import { seededRng, stringSeed } from "../src/utils/rng";
+import { createReturningPlayerRoom, type FakeClient } from "./helpers/returningPlayerRoom";
+import { PlayerState } from "../src/schema/PlayerState";
 
 const seededRngFor = (key: string) => seededRng(stringSeed(`wb-test:${key}`));
 
@@ -1377,6 +1379,128 @@ describe("WordBuildGame round flow", () => {
     void game.runRound(1);
     expect(game.round).toBeNull();
     expect(game.skipReason).toBe("No suitable words available");
+    game.teardown();
+  });
+});
+
+describe("WordBuildGame: a player back after a drop (RES-02)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const NAMES = ["Alex", "Blair", "Casey", "Drew", "Ellis", "Finley", "Gray"];
+
+  /** Seven players (one drop still leaves a full round), game loaded. */
+  async function sevenPlayerGame() {
+    const env = createReturningPlayerRoom("WORD");
+    NAMES.forEach((name, i) => env.join(`p${i + 1}`, name));
+    env.state.gameConfig.timeLimitSecs = 60;
+    const game = env.startGame(new WordBuildGame(env.room) as any);
+    await game.onLoad();
+    env.state.phase = "instructions";
+    return { ...env, game };
+  }
+
+  const lastOf = (client: FakeClient, type: string) =>
+    [...client.sent].reverse().find((m) => m.type === type)?.payload;
+
+  it("goes back on their team and plays from the next round", async () => {
+    vi.useFakeTimers();
+    const env = await sevenPlayerGame();
+    const { game, state } = env;
+
+    const r1 = game._runConfiguredRound(1, 1, true);
+    await vi.advanceTimersByTimeAsync(3_600);
+    expect(game.round.stage).toBe("build");
+    const leaver = teamOf(game, "team-a")[0];
+    const name = state.players.get(leaver)!.name;
+    env.dropPastGrace(leaver);
+    expect(teamOf(game, "team-a")).not.toContain(leaver);
+
+    env.join("back", name);
+    const back = state.players.get("back")!;
+    expect(back.sittingOut).toBe(true);
+    const handleInput = vi.spyOn(game, "handleInput");
+    env.input("back", { action: "wb_done" });
+    expect(handleInput).not.toHaveBeenCalled();
+    expect(game.round.teamDone.size).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(80_000); // round 1 runs out
+    await r1;
+
+    void game._runConfiguredRound(2, 2, true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(back.sittingOut).toBe(false);
+    await vi.advanceTimersByTimeAsync(3_600);
+    expect(teamOf(game, "team-a")).toContain("back");
+    expect(lastOf(env.client("back"), "wb_round_setup")).toMatchObject({ myTeamId: "team-a", teamNote: "kept" });
+
+    env.input("back", { action: "wb_done" });
+    expect(game.round.teamDone.has("team-a")).toBe(true);
+    expect(game.round.teamDoneBy.get("team-a")).toBe(name);
+    game.teardown();
+  });
+
+  it("keeps the points their team scored before they dropped", async () => {
+    vi.useFakeTimers();
+    const env = await sevenPlayerGame();
+    const { game, state } = env;
+
+    const r1 = game._runConfiguredRound(1, 1, true);
+    await vi.advanceTimersByTimeAsync(3_600);
+    const [teamA, teamB] = [teamOf(game, "team-a"), teamOf(game, "team-b")];
+    env.input(teamA[0], { action: "wb_done" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    env.input(teamB[0], { action: "wb_done" });
+    await vi.advanceTimersByTimeAsync(CONFIRM_DURATION_MS); // both claims stand
+    expect(game.round.stage).toBe("results");
+
+    // Team A won; one of them drops during the results and is back later.
+    const leaver = teamA[1];
+    const name = state.players.get(leaver)!.name;
+    const before = state.players.get(leaver)!.score;
+    env.dropPastGrace(leaver);
+    await vi.advanceTimersByTimeAsync(RESULTS_DISPLAY_MS + 4_000);
+    await r1;
+    env.join("back", name);
+    expect(state.players.get("back")!.score).toBe(before + FIRST_CORRECT_POINTS);
+    expect(game.teams.find((t: TeamAssignment) => t.teamId === "team-a").playerIds).toContain("back");
+    expect(game.teamTotals.get("team-a")).toBe(FIRST_CORRECT_POINTS);
+    game.teardown();
+  });
+
+  it("one who dropped before the teams were drawn is on a team from the next round", async () => {
+    vi.useFakeTimers();
+    const env = await sevenPlayerGame();
+    const { game, state } = env;
+    // Gone during the instructions, back before the first round.
+    env.dropPastGrace("p7");
+    env.join("p7b", "Gray");
+    expect(state.players.get("p7b")!.sittingOut).toBe(true);
+
+    void game._runConfiguredRound(1, 1, true);
+    await vi.advanceTimersByTimeAsync(3_600);
+    expect(state.players.get("p7b")!.sittingOut).toBe(false);
+    expect([...teamOf(game, "team-a"), ...teamOf(game, "team-b")]).toContain("p7b");
+    game.teardown();
+  });
+
+  it("a returner this game never had keeps watching", async () => {
+    vi.useFakeTimers();
+    const env = await sevenPlayerGame();
+    const { game, state } = env;
+    const stranger = new PlayerState();
+    stranger.id = "p9";
+    stranger.name = "Harper";
+    stranger.isConnected = true;
+    stranger.sittingOut = true;
+    state.players.set("p9", stranger);
+    game.onPlayerReturned("old-game-id", "p9");
+
+    void game._runConfiguredRound(1, 1, true);
+    await vi.advanceTimersByTimeAsync(3_600);
+    expect(stranger.sittingOut).toBe(true);
+    expect([...teamOf(game, "team-a"), ...teamOf(game, "team-b")]).not.toContain("p9");
     game.teardown();
   });
 });

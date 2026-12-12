@@ -9,6 +9,7 @@
  *   and stay together for the whole game, as the design forms teams once.
  *   Late joiners go to the smaller team; if drops leave the teams more than
  *   one apart, the server moves a random player across to even them up.
+ *   A player back after a drop rejoins their old team at the next round.
  *   Team points are also banked per team (`teamTotals`).
  * - A word (5–10 letters) is selected and split into consecutive fragments,
  *   one per team member's phone. Phones show their letters and the number of
@@ -197,12 +198,38 @@ export default class WordBuildGame extends BaseGame {
   /** This round's team points, banked by scoreRound (never for practice). */
   private pendingTeamPoints: Map<string, number> = new Map();
   private _extraTimers: ReturnType<typeof setTimeout>[] = [];
+  /**
+   * RES-02: dropped player id → the game-long team they were on, or null
+   * when they dropped before the teams were drawn. Kept for a later return.
+   */
+  private droppedTeams: Map<string, string | null> = new Map();
+  /** RES-02: came back after a drop; they play again from the next round. */
+  private returningIds: Set<string> = new Set();
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
-  /** RES-02: groups are fixed in onLoad, so a player back after a drop watches until the game ends. */
+  /**
+   * RES-02: the teams are kept all game, so BaseGame must not readmit every
+   * returner. `clearSittingOut` readmits only the players this game had.
+   */
   protected override readmitsReturningPlayers(): boolean {
     return false;
+  }
+
+  /**
+   * RES-02: at the start of each round, a player who dropped out and came
+   * back plays again, on the team they were on (`onPlayerReturned` put them
+   * back on it; `reconcileTeams` keeps them there unless the teams need
+   * evening up). One who dropped before the teams were drawn joins the
+   * smaller team. A returner this game never had (one who joined between
+   * games) keeps watching until the game ends.
+   */
+  protected override clearSittingOut(): void {
+    for (const id of this.returningIds) {
+      const player = this.room.state.players.get(id);
+      if (player) player.sittingOut = false;
+    }
+    this.returningIds.clear();
   }
 
   protected override async onLoad(): Promise<void> {
@@ -360,11 +387,10 @@ export default class WordBuildGame extends BaseGame {
   }
 
   protected override scoreRound(_round: number): void {
+    // RES-02: by the id the player had, so one who dropped (or dropped and
+    // came back) after their team scored still gets the points.
     for (const [playerId, points] of this.pendingScores.entries()) {
-      const player = this.room.state.players.get(playerId);
-      if (player) {
-        player.score += points;
-      }
+      this.awardPoints(playerId, points);
     }
     this.pendingScores.clear();
     // Fixed teams: bank the team's points too (BaseGame never calls this
@@ -406,6 +432,30 @@ export default class WordBuildGame extends BaseGame {
     // player's assignment (including done-button holder) and pending score.
     // Without this, the holder's refresh made _handleDone/_handleConfirm find no
     // assignment and the team stalled to the full timeout every round (S52).
+    this._renamePlayer(oldId, newId);
+    // RES-02: a returner still waiting for the next round keeps their place.
+    if (this.returningIds.delete(oldId)) this.returningIds.add(newId);
+  }
+
+  /**
+   * RES-02: a player who dropped out came back under a new session id. They
+   * go back on the team they were on and play again from the next round
+   * (`clearSittingOut`); until then they watch. A round still on screen that
+   * lists them under the old id (a drop during the results leaves them on
+   * it) shows the new one.
+   */
+  override onPlayerReturned(previousId: string, newId: string): void {
+    if (!this.droppedTeams.has(previousId)) return;
+    const teamId = this.droppedTeams.get(previousId) ?? null;
+    this.droppedTeams.delete(previousId);
+    this._renamePlayer(previousId, newId);
+    const team = teamId === null ? undefined : this.teams?.find((t) => t.teamId === teamId);
+    if (team && !team.playerIds.includes(newId)) team.playerIds.push(newId);
+    this.returningIds.add(newId);
+  }
+
+  /** Rewrite a player's session id in the round and the game-long teams. */
+  private _renamePlayer(oldId: string, newId: string): void {
     if (this.round) {
       if (this.round.assignments.has(oldId)) {
         const assignment = this.round.assignments.get(oldId)!;
@@ -487,6 +537,17 @@ export default class WordBuildGame extends BaseGame {
    * whose letters or button changed get a fresh assignment.
    */
   override onPlayerDropped(sessionId: string): void {
+    // RES-02: remember their team in case they come back. A player who
+    // dropped before the teams were drawn has none yet but is still one of
+    // this game's players; a sitting-out stranger (back from an earlier
+    // game) is not.
+    const gameTeam = this.teams?.find((t) => t.playerIds.includes(sessionId));
+    const wasReturning = this.returningIds.delete(sessionId);
+    const sittingOut = this.room.state.players.get(sessionId)?.sittingOut === true;
+    if (gameTeam || wasReturning || (!this.teams && !sittingOut)) {
+      this.droppedTeams.set(sessionId, gameTeam?.teamId ?? null);
+    }
+
     // They leave their game-long team too (the next round evens the teams up).
     for (const t of this.teams ?? []) t.playerIds = t.playerIds.filter((id) => id !== sessionId);
 

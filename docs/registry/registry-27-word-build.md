@@ -146,6 +146,7 @@ One randomly chosen phone per team holds the big "Done" button, and any teammate
 - **Quiet judges** — any member of the judging team can answer; a claim nobody rules on within 15 s stands
 - **Refresh / late join** — the server replays the current stage; a refresh keeps the player on their team; a phone with no letters this round sits it out and joins the smaller team next round
 - **Teams uneven after players leave** — at the next round a random player moves from the bigger team until the teams are within one of each other
+- **Player back after a drop** (away past the reconnect grace, then rejoins mid-game) — they watch the rest of that round, then play again from the next one on the team they were on (the teams are still evened up to within one). One who dropped before the teams were drawn joins the smaller team. Points their team scored before they dropped still reach them
 - **Network lag on "Done" press** — completion time is the server's receive time, measured from the server's round start
 - **No valid word found for team sizes** — the dictionary covers every player count for 10 rounds + practice, after the ≤ 3-arrangements cap (tested); if it ever runs out the round is skipped
 - **Both teams fail to complete** — round is a draw; no points awarded
