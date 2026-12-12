@@ -18,6 +18,11 @@
    * Sends:
    *   game_input { action: "mix_update", mix } — only when the mix changed
    *   game_input { action: "mix_submit", mix }
+   *
+   * The mix is also kept on this phone (lib/drafts.ts, this round only), so
+   * slider moves sent into a dead socket before a reconnect are not lost: the
+   * replayed `color_target` puts the copy back and `color_mix_sync` prefers it
+   * to the server's mix unless the server says the mix is locked in.
    */
   import { onMount, onDestroy } from "svelte";
   import { tweened } from "svelte/motion";
@@ -32,6 +37,7 @@
   import Confetti from "../../components/Confetti.svelte";
   import { impactHaptic, selectionHaptic, successHaptic, vibrate, warningHaptic } from "../../lib/haptics";
   import { isNativeApp } from "../../lib/native";
+  import { isRecord, openDrafts, roundKey } from "../../lib/drafts";
   import { BUCKETS, EMPTY_MIX, isEmptyMix, matchPercent, mixToRGB, rgbCss } from "../shared/paintMix";
   import type { BucketKey, PaintMix, RGB } from "../shared/paintMix";
 
@@ -45,6 +51,16 @@
     (): void;
   }
   let unsubs: Unsubscribe[] = [];
+
+  const draftRound = roundKey(state);
+  const drafts = openDrafts(() => ({ roomCode: state?.roomCode, player: me?.name, game: "paint_match", round: draftRound }));
+
+  function isPaintMix(value: unknown): value is PaintMix {
+    return isRecord(value) && BUCKETS.every((b) => {
+      const amount = value[b.key];
+      return typeof amount === "number" && amount >= 0 && amount <= 1;
+    });
+  }
 
   interface Ranking {
     playerId: string;
@@ -102,6 +118,8 @@
     lastSentKey = key;
     room.send("game_input", { action: "mix_update", mix: { ...mix } });
   }
+
+  $: if (targetRGB && !submitted && !showResults) drafts.save("mix", isEmptyMix(mix) ? null : mix);
 
   // ── Tactile mixing: drops, squash, haptics ───────────────────
   let reducedMotion = false;
@@ -224,6 +242,9 @@
       warned = false;
       mix = { ...EMPTY_MIX };
       lastSentKey = mixKey(EMPTY_MIX);
+      // Back after a reconnect: the mix this phone had (sent on by the update loop).
+      const saved = drafts.load("mix", isPaintMix);
+      if (saved) mix = { ...saved };
       rankings = [];
       shownPct.set(0, { duration: 0 });
     }));
@@ -236,21 +257,28 @@
       submitted?: boolean;
       mixRGB?: RGB | null;
     }) => {
-      mix = {
+      const serverMix: PaintMix = {
         red: msg.mix.red,
         yellow: msg.mix.yellow,
         blue: msg.mix.blue,
         white: msg.mix.white,
         black: msg.mix.black,
       };
-      lastSentKey = mixKey(mix);
+      lastSentKey = mixKey(serverMix);
       if (msg.submitted) {
+        mix = serverMix;
         submitted = true;
         if (msg.mixRGB) submittedRGB = msg.mixRGB;
+        drafts.clear("mix");
+      } else {
+        // This phone's copy holds moves the server never got; the update loop sends it.
+        const saved = drafts.load("mix", isPaintMix);
+        mix = saved ? { ...saved } : serverMix;
       }
     }));
 
     unsubs.push(room.onMessage("submit_confirmed", (msg: { mixRGB: RGB }) => {
+      drafts.clear("mix");
       submittedRGB = msg.mixRGB;
       successHaptic();
     }));
@@ -261,6 +289,7 @@
     }));
 
     unsubs.push(room.onMessage("round_results", (msg: { rankings: Ranking[]; targetRGB?: RGB }) => {
+      drafts.clear();
       const firstShow = !showResults;
       rankings = msg.rankings;
       if (msg.targetRGB) targetRGB = msg.targetRGB;
@@ -276,6 +305,7 @@
   });
 
   onDestroy(() => {
+    drafts.close();
     if (timerInterval) clearInterval(timerInterval);
     if (updateInterval) clearInterval(updateInterval);
     for (const t of dropTimers) clearTimeout(t);
