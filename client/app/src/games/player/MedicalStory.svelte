@@ -21,6 +21,11 @@
    * When an author leaves for good mid-vote, `ms_entry_removed` takes their
    * card off the ballot at once (a short exit), and a voter who had picked
    * it is asked to vote again (`ms_vote_ack` with `removedId`).
+   *
+   * Unsent work survives a reconnect (lib/drafts.ts): the role picks and the
+   * phase's entry (text, body part, action, tests) are kept per round and
+   * come back when the replayed phase arrives, unless the server's
+   * `ms_role_vote_ack` / `ms_submit_ack` says it already has them.
    */
   import { onMount, onDestroy } from "svelte";
   import { flip } from "svelte/animate";
@@ -38,6 +43,7 @@
   import MedicalStoryAmbulance from "../shared/MedicalStoryAmbulance.svelte";
   import MedicalStoryHeartbeat from "../shared/MedicalStoryHeartbeat.svelte";
   import { errorHaptic, impactHaptic, selectionHaptic, successHaptic } from "../../lib/haptics";
+  import { isRecord, openDrafts, roundKey, textField } from "../../lib/drafts";
   import {
     ALL_PHASES,
     META_GLYPH,
@@ -71,6 +77,11 @@
     (): void;
   }
   let unsubs: Unsubscribe[] = [];
+
+  // ── Drafts: unsent work kept across a reconnect (this round only) ───
+  const draftRound = roundKey(state);
+  const drafts = openDrafts(() => ({ roomCode: state?.roomCode, player: me?.name, game: "medical_story", round: draftRound }));
+  const MAX_ENTRY_LENGTH = 60;
 
   // ── Sub-phase tracking ──────────────────────────────────────────────
   type SubPhase =
@@ -225,6 +236,7 @@
     roleVoteStatus = "idle";
     roleVoteError = "";
     progress = null;
+    restoreRolePicks();
     applyStory(data);
     startTimer(data);
   }
@@ -248,6 +260,7 @@
     // Accepted (a resync after a refresh sends `{ accepted: true }`).
     roleVoteStatus = "accepted";
     roleVoteError = "";
+    drafts.clear("roles");
   }
 
   function onRolesAssigned(data: StoryPayload & Timed & { practice?: boolean }) {
@@ -292,6 +305,7 @@
     mySubmittedText = "";
     showPartList = false;
     progress = null;
+    restoreEntry(data.phase);
     applyStory(data);
     startTimer(data);
   }
@@ -302,6 +316,7 @@
       submitted = true;
       submitError = "";
       mySubmittedText = mySubmittedText || submissionText.trim();
+      drafts.clear(`entry:${currentPhase}`);
       successHaptic();
     } else {
       submitError = data.reason ?? "Submission failed";
@@ -455,12 +470,54 @@
     stopTimers();
   }
 
+  // ── Drafts ───────────────────────────────────────────────────────────
+
+  /** Role picks made before a reconnect, for players still in the list. */
+  function restoreRolePicks() {
+    const saved = drafts.load("roles", isRecord);
+    if (!saved) return;
+    const ids = new Set(playerList.map((p) => p.id));
+    const keep = (id: string) => (ids.has(id) ? id : "");
+    picks = {
+      patient: keep(textField(saved, "patient", 64)),
+      doctor: keep(textField(saved, "doctor", 64)),
+      nurse: keep(textField(saved, "nurse", 64)),
+    };
+  }
+
+  /** This phase's entry as it was before a reconnect (the options still have to be on offer). */
+  function restoreEntry(phase: GamePhase) {
+    const saved = drafts.load(`entry:${phase}`, isRecord);
+    if (!saved) return;
+    submissionText = textField(saved, "text", MAX_ENTRY_LENGTH);
+    const bodyPart = textField(saved, "bodyPart", 64);
+    const actionName = textField(saved, "action", 64);
+    selectedBodyPart = bodyParts.includes(bodyPart) ? bodyPart : "";
+    selectedAction = actions.includes(actionName) ? actionName : "";
+    selectedTests = (Array.isArray(saved.tests) ? saved.tests : [])
+      .filter((t): t is string => typeof t === "string" && funnyTests.includes(t))
+      .slice(0, 3);
+  }
+
+  function saveEntry(phase: GamePhase, text: string, bodyPart: string, actionName: string, tests: string[]) {
+    const empty = !text && !bodyPart && !actionName && tests.length === 0;
+    drafts.save(`entry:${phase}`, empty ? null : { text, bodyPart, action: actionName, tests });
+  }
+
+  $: if (subPhase === "submission" && !submitted) {
+    saveEntry(currentPhase, submissionText, selectedBodyPart, selectedAction, selectedTests);
+  }
+  // Every other step means the role vote and the last entry are over (a
+  // resync replays only the current step, so this never fires mid-entry).
+  $: if (subPhase !== "waiting" && subPhase !== "role_voting" && subPhase !== "submission") drafts.clear();
+
   // ── Actions ──────────────────────────────────────────────────────────
 
   function pick(role: MainRole, playerId: string) {
     roleVoteError = "";
     picks = { ...picks, [role]: picks[role] === playerId ? "" : playerId };
     selectionHaptic();
+    drafts.save("roles", picks.patient || picks.doctor || picks.nurse ? picks : null);
   }
 
   /** The other role this player is already picked for, if any. */
@@ -600,6 +657,7 @@
   });
 
   onDestroy(() => {
+    drafts.close();
     stopTimers();
     clearWithdrawnNotice();
     // C9: deregister every room.onMessage handler so stale closures don't run
