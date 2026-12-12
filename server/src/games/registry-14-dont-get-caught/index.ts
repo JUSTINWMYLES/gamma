@@ -386,6 +386,11 @@ export default class DontGetCaughtGame extends BaseGame {
   /** Seeded per-round guard decision RNG. */
   private guardDecisionRng: () => number = seededRng(1);
 
+  /** RES-02: dropped player id → their map colour (P4), for a later return. */
+  private droppedColors = new Map<string, number>();
+  /** RES-02: a returner's new id → the colour their map state gets when it is created. */
+  private returnerColors = new Map<string, number>();
+
   /**
    * Get (creating if needed) the replicated per-player game state for a
    * sessionId. Entries live on `room.state.dgcPlayers`, keyed by sessionId —
@@ -395,7 +400,9 @@ export default class DontGetCaughtGame extends BaseGame {
     let s = this.room.state.dgcPlayers.get(sessionId);
     if (!s) {
       s = new DontGetCaughtPlayerState();
-      s.colorIndex = this._freeColorIndex();
+      // RES-02: a player back after a drop gets their own colour again.
+      s.colorIndex = this.returnerColors.get(sessionId) ?? this._freeColorIndex();
+      this.returnerColors.delete(sessionId);
       this.room.state.dgcPlayers.set(sessionId, s);
     }
     return s;
@@ -774,9 +781,30 @@ export default class DontGetCaughtGame extends BaseGame {
     }
     this._replaceBracketPlayerId(oldId, newId);
     if (this.waveParticipants?.delete(oldId)) this.waveParticipants.add(newId);
+    const color = this.returnerColors.get(oldId);
+    if (color !== undefined) {
+      this.returnerColors.delete(oldId);
+      this.returnerColors.set(newId, color);
+    }
+  }
+
+  /**
+   * RES-02: a player who dropped out came back under a new session id. They
+   * keep the map colour they had all game. (A bracket heat not yet played is
+   * theirs again: GammaRoom rewrote it, and the wave runner lets them in.)
+   */
+  override onPlayerReturned(previousId: string, newId: string): void {
+    const color = this.droppedColors.get(previousId);
+    if (color === undefined) return;
+    this.droppedColors.delete(previousId);
+    this.returnerColors.set(newId, color);
   }
 
   override onPlayerDropped(sessionId: string): void {
+    // RES-02: remember their colour, in case they come back.
+    const color = this.room.state.dgcPlayers.get(sessionId)?.colorIndex ?? this.returnerColors.get(sessionId);
+    if (color !== undefined) this.droppedColors.set(sessionId, color);
+    this.returnerColors.delete(sessionId);
     // A permanently-removed slot leaves orphaned per-session state behind:
     // dgcPlayers is replicated to every client, and the per-round maps linger
     // until the next round. Clean them up (onPlayerReconnected already

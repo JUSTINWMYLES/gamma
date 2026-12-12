@@ -12,6 +12,7 @@ import DontGetCaughtGame, {
 } from "../src/games/registry-14-dont-get-caught";
 import { seededRng } from "../src/utils/rng";
 import { generateMap, isWalkable, MAP_HEIGHT, MAP_WIDTH } from "../src/utils/tilemap";
+import { createReturningPlayerRoom } from "./helpers/returningPlayerRoom";
 
 function createPlayer(id: string, name: string) {
   return {
@@ -884,5 +885,77 @@ describe("DontGetCaughtGame scoring, coins and colours (P4/P7/P8/P9)", () => {
     expect(() => game.handleInput(client, { action: "move", dx: "1", dy: 2 })).not.toThrow();
     expect(() => game.handleInput(client, { action: "move", dx: Infinity, dy: 2 })).not.toThrow();
     expect(game.moveIntents.size).toBe(0);
+  });
+});
+
+describe("DontGetCaughtGame: a player back after a drop (RES-02)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const NAMES = ["Alex", "Blair", "Casey", "Drew"];
+
+  async function loadedGame(matchMode: "1v1_bracket" | "ffa") {
+    const env = createReturningPlayerRoom("DGCB");
+    NAMES.forEach((name, i) => env.join(`p${i + 1}`, name));
+    env.state.gameConfig.matchMode = matchMode;
+    env.state.gameConfig.timeLimitSecs = 2;
+    env.state.gameConfig.practiceRoundEnabled = false;
+    const game = env.startGame(makeGame(env.room));
+    await game.onLoad();
+    return { ...env, game };
+  }
+
+  it("bracket: plays the heat not yet played that is theirs again, in their own colour", async () => {
+    vi.useFakeTimers();
+    const env = await loadedGame("1v1_bracket");
+    const { game, state } = env;
+    const bracket = state.bracket;
+    void game.runRounds();
+
+    // Wave 1 plays out; then a finalist drops out past the grace and comes back.
+    for (let i = 0; i < 200 && !bracket.rounds[0]!.heats.every((h) => h.status === "complete"); i++) {
+      await vi.advanceTimersByTimeAsync(250);
+    }
+    const next = bracket.rounds[1]!.heats.find((h) => h.playerIds.some(Boolean))!;
+    expect(next.status).toBe("pending");
+    const leaver = next.playerIds.find(Boolean)!;
+    const name = state.players.get(leaver)!.name;
+    const color = state.dgcPlayers.get(leaver)!.colorIndex;
+    env.dropPastGrace(leaver);
+    env.join("back", name);
+    const back = state.players.get("back")!;
+    expect([...next.playerIds]).toContain("back");
+    expect(back.sittingOut).toBe(true);
+    const handleInput = vi.spyOn(game, "handleInput");
+    env.input("back", { action: "move", dx: 1, dy: 0 });
+    expect(handleInput).not.toHaveBeenCalled();
+
+    // Their wave: they are in it, on the map in their colour, and can move.
+    for (let i = 0; i < 200 && !game.waveParticipants?.has("back"); i++) {
+      await vi.advanceTimersByTimeAsync(250);
+    }
+    expect(game.waveParticipants?.has("back")).toBe(true);
+    expect(back.sittingOut).toBe(false);
+    expect(state.dgcPlayers.get("back")).toMatchObject({ colorIndex: color });
+    expect(state.dgcPlayers.get("back")!.x).toBeGreaterThan(0);
+    env.input("back", { action: "move", dx: 1, dy: 0 });
+    expect(game.moveIntents.has("back")).toBe(true);
+    game.teardown();
+  });
+
+  it("keeps their map colour even when a lower one is free", async () => {
+    const env = await loadedGame("ffa");
+    const { game, state } = env;
+    env.state.phase = "in_round";
+    const color = state.dgcPlayers.get("p3")!.colorIndex;
+    expect(state.dgcPlayers.get("p1")!.colorIndex).toBeLessThan(color);
+
+    env.dropPastGrace("p1");
+    env.dropPastGrace("p3");
+    env.join("p3b", "Casey");
+    expect(game._dgc("p3b").colorIndex).toBe(color);
+    // A new player (not a returner) still takes the lowest free colour.
+    expect(game._dgc("someone-new").colorIndex).toBe(0);
   });
 });

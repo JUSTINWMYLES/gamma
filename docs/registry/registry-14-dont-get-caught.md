@@ -104,6 +104,7 @@ Per round (server): spawn → tick at 20 Hz until the clock ends or no one is le
 
 - A phone that reconnects mid-round keeps its position, catches and survival time, and gets the coins again; any guard chasing it keeps chasing the new session
 - Disconnected players are drawn dimmed with a dashed outline; guards ignore them
+- A player who drops out past the reconnect grace and comes back sits out the rest of that round, then plays in their own map colour; in a bracket they play the heat they still hold when its wave starts
 - A TV that joins mid-round gets the coins and (if over) the round breakdown via `sendRoundStateSync`
 
 ## Test Cases / Acceptance Criteria
