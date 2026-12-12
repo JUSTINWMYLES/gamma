@@ -19,6 +19,12 @@
    *
    * Sound: a soft thunk per tier drop (`tierRankingFx.ts`), with an on/off
    * switch in the ranking header.
+   *
+   * Unsent work survives a reconnect (lib/drafts.ts), this round only: the
+   * chooser's category, the entry being typed and the tier picks (newer than
+   * the server's ranking draft). The replayed phase message puts them back;
+   * `tr_category_chosen`, an accepted `tr_entry_ack` and `tr_rankings_ack`
+   * clear them.
    */
   import { onMount, onDestroy } from "svelte";
   import { fade, fly } from "svelte/transition";
@@ -34,6 +40,7 @@
   import TierVoteBars from "../shared/TierVoteBars.svelte";
   import TierDoneRow from "../shared/TierDoneRow.svelte";
   import { impactHaptic, successHaptic, warningHaptic } from "../../lib/haptics";
+  import { isString, openDrafts, roundKey } from "../../lib/drafts";
   import { playTierDrop, setTierSoundEnabled, tierSoundEnabled, unlockTierAudio } from "../shared/tierRankingFx";
   import {
     TIERS,
@@ -61,6 +68,10 @@
     (): void;
   }
   let unsubs: Unsubscribe[] = [];
+
+  const MAX_TEXT_LENGTH = 60;
+  const draftRound = roundKey(state);
+  const drafts = openDrafts(() => ({ roomCode: state?.roomCode, player: me?.name, game: "tier_ranking", round: draftRound }));
 
   const reducedMotion =
     typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -231,6 +242,7 @@
     playTierDrop(tier);
     currentItem = nextUnranked(item);
     scheduleDraft();
+    drafts.save("ranks", currentRankings());
   }
 
   /** This phone's sound switch (persisted; shared with the TV page on the same device). */
@@ -324,6 +336,7 @@
     categoryInput = "";
     categoryError = "";
     categorySent = false;
+    if (me?.id === data.chooserId) categoryInput = (drafts.load("category", isString) ?? "").slice(0, MAX_TEXT_LENGTH);
     category = "";
     roundSkipped = false;
     result = null;
@@ -341,6 +354,7 @@
 
   function onCategoryChosen(data: { category: string; auto?: boolean }) {
     clearTimer();
+    drafts.clear("category");
     category = data.category;
     categoryAuto = data.auto === true;
   }
@@ -355,7 +369,7 @@
   }) {
     takeRoundToken(data.roundToken);
     category = data.category;
-    entryInput = "";
+    entryInput = (drafts.load("entry", isString) ?? "").slice(0, MAX_TEXT_LENGTH);
     entrySubmitted = false;
     entryAccepted = false;
     entryRejectedReason = "";
@@ -369,6 +383,7 @@
     if (data.accepted) {
       entryAccepted = true;
       entrySubmitted = true;
+      drafts.clear("entry");
       // G11-4: after a resync the input is empty — show the entry the server holds.
       if (typeof data.entry === "string" && data.entry) entryInput = data.entry;
       successHaptic();
@@ -408,10 +423,22 @@
         if (r && typeof r.item === "string" && rankingItems.includes(r.item) && isTier(r.tier)) restored.set(r.item, r.tier);
       }
     }
+    // This phone's own copy is newer still (picks that never reached the
+    // server before a drop): it wins, and goes back to the server.
+    const local = drafts.load("ranks", isRankingList);
+    if (local) {
+      restored.clear();
+      for (const r of local) if (rankingItems.includes(r.item)) restored.set(r.item, r.tier);
+    }
     choices = restored;
     currentItem = rankingItems.find((i) => !restored.has(i)) ?? null;
     subPhase = "tier_rank";
     startTimer(data.durationMs);
+    if (local) scheduleDraft();
+  }
+
+  function isRankingList(value: unknown): value is { item: string; tier: Tier }[] {
+    return Array.isArray(value) && value.every((r) => !!r && typeof r.item === "string" && isTier(r.tier));
   }
 
   function onRankingProgress(data: { submittedIds?: string[]; expectedIds?: string[] }) {
@@ -424,6 +451,7 @@
     // and this phone's own choices.
     rankingsSubmitted = true;
     currentItem = null;
+    drafts.clear("ranks");
     if (data && Array.isArray(data.rankings) && data.rankings.length > 0) {
       const restored = new Map(choices);
       for (const r of data.rankings) {
@@ -485,6 +513,7 @@
   });
 
   onDestroy(() => {
+    drafts.close();
     clearTimer();
     clearResultTick();
     if (draftTimer) clearTimeout(draftTimer);
@@ -494,6 +523,14 @@
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
+
+  // ── Drafts ───────────────────────────────────────────────────────
+  $: if (subPhase === "category_pick_chooser" && !categorySent) drafts.save("category", categoryInput || null);
+  $: if (subPhase === "entry_submit" && !entrySubmitted) drafts.save("entry", entryInput || null);
+  // A later phase ends the earlier parts (a resync replays only the current one).
+  $: if (subPhase === "entry_submit" || subPhase === "tier_rank") drafts.clear("category");
+  $: if (subPhase === "tier_rank") drafts.clear("entry");
+  $: if (subPhase === "result") drafts.clear();
 
   // ── Derived ──────────────────────────────────────────────────────
   $: timerDisplay = Math.ceil(timeLeft);
