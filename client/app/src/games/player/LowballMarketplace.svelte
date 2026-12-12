@@ -30,6 +30,11 @@
    * On a mid-round refresh the server's round-state sync replays the current
    * phase AND this player's own status (bid placed / item picked / message
    * sent / vote cast), so every handler below must be safe to re-run.
+   *
+   * Unsent work survives that remount (lib/drafts.ts), this round only: the
+   * offer on the slider and the FM message being written. The replayed
+   * `item_listing` / `fm_write_start` puts them back (same listing only);
+   * `bid_confirmed` / `fm_write_confirmed` and the reveal clear them.
    */
   import { onMount, onDestroy } from "svelte";
   import type { Room } from "colyseus.js";
@@ -41,6 +46,7 @@
   import Confetti from "../../components/Confetti.svelte";
   import LowballReactionFloats from "../shared/LowballReactionFloats.svelte";
   import { errorHaptic, impactHaptic, selectionHaptic, successHaptic, warningHaptic } from "../../lib/haptics";
+  import { isRecord, openDrafts, roundKey, textField } from "../../lib/drafts";
   import {
     lowballSoundEnabled,
     playReactionPop,
@@ -111,6 +117,10 @@
     (): void;
   }
   let unsubs: Unsubscribe[] = [];
+
+  const draftRound = roundKey(state);
+  const drafts = openDrafts(() => ({ roomCode: state?.roomCode, player: me?.name, game: "lowball_marketplace", round: draftRound }));
+  const MAX_FM_MESSAGE_LENGTH = 200;
 
   type SubPhase =
     | "waiting"
@@ -409,10 +419,16 @@
     const b = offerBounds(askingPrice);
     lastBucket = -1;
     offer = Math.min(b.max, Math.max(b.min, Math.round(askingPrice * 0.5)));
+    // The offer this phone had dialled in before a reconnect, for this listing.
+    const saved = drafts.load("offer", isRecord);
+    if (saved && textField(saved, "item", 200) === data.item?.name && Number.isFinite(saved.amount)) {
+      offer = Math.min(b.max, Math.max(b.min, Math.round(Number(saved.amount))));
+    }
     biddingClock = phaseClock(data.serverTimestamp, data.durationMs);
   }
 
   function onBidConfirmed(data: { amount: number }) {
+    drafts.clear("offer");
     const fresh = !bidConfirmed;
     bidConfirmed = true;
     bidSending = false;
@@ -485,6 +501,11 @@
     subPhase = "fm_writing";
     // Keep a draft if this is the same pick (refresh / coming back to it).
     if (fmWriteItem?.name !== data.item?.name) fmMessageText = "";
+    // After a remount the text lives only in this phone's draft copy.
+    const saved = fmMessageText ? null : drafts.load("fm_message", isRecord);
+    if (saved && textField(saved, "item", 200) === data.item?.name) {
+      fmMessageText = textField(saved, "text", MAX_FM_MESSAGE_LENGTH);
+    }
     fmWriteItem = data.item;
     fmDetailIndex = typeof data.itemIndex === "number" ? data.itemIndex : null;
     fmPickSending = false;
@@ -494,6 +515,7 @@
   }
 
   function onFmWriteConfirmed() {
+    drafts.clear("fm_message");
     const fresh = subPhase !== "fm_written";
     subPhase = "fm_written";
     fmSending = false;
@@ -590,6 +612,15 @@
     skipReason = data.reason;
   }
 
+  // ── Drafts ───────────────────────────────────────────────────────
+
+  $: if (subPhase === "bidding" && !bidConfirmed && item) drafts.save("offer", { item: item.name, amount: offer });
+  $: if (subPhase === "fm_writing" && fmWriteItem) {
+    drafts.save("fm_message", fmMessageText ? { item: fmWriteItem.name, text: fmMessageText } : null);
+  }
+  // Once the round reveals, nothing unsent is wanted any more.
+  $: if (["reveal", "results", "fm_reveal", "fm_voting", "fm_results"].includes(subPhase)) drafts.clear();
+
   // ── Lifecycle ────────────────────────────────────────────────────
 
   onMount(() => {
@@ -629,6 +660,7 @@
   });
 
   onDestroy(() => {
+    drafts.close();
     if (ticker) clearInterval(ticker);
     clearSendTimers();
     // C9: deregister every room.onMessage handler so stale closures don't run
