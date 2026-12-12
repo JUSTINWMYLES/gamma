@@ -1180,8 +1180,14 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     const player = this.state.players.get(sessionId);
     if (!player || player.isConnected) return;
 
-    // Double-check: still past grace?
-    if (player.disconnectedAt > 0 && Date.now() - player.disconnectedAt < RECONNECT_GRACE_MS) return;
+    // Not past the grace yet: check again when it is. The timer can fire a
+    // few ms early by Date.now() (Node times it from the event loop's cached
+    // clock, which lags on a busy server); returning without a new timer
+    // left the slot, and its name and host role, held for good.
+    if (player.disconnectedAt > 0 && Date.now() - player.disconnectedAt < RECONNECT_GRACE_MS) {
+      this._schedulePlayerSlotCleanup(sessionId);
+      return;
+    }
 
     // RES-01: once a game has started, park what the player needs to come
     // back (by name + device key); either way the slot goes exactly as before.
