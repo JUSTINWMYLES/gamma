@@ -41,7 +41,8 @@ Launch refusals (codes mirrored in `lib/roomConnector.ts`, all final for the rec
 ## LIB UTILITIES
 | File | Purpose |
 |------|---------|
-| `lib/permissions.ts` | Mic stream caching for games (`cacheMicStream`, `getCachedMicStream`, `releaseMicStream`) + iOS motion permission tracking. The lobby consent only obtains the permission and stops its stream. |
+| `lib/permissions.ts` | Mic stream caching for games (`cacheMicStream`, `getCachedMicStream`, `releaseMicStream`) + iOS motion permission tracking + this session's mic refusal. The lobby consent only obtains the permission and stops its stream. |
+| `lib/mediaResume.ts` | Re-arm after background / lock / a call: `watchMediaResume` (reports ended / muted mic streams and suspended / interrupted AudioContexts; `onHide`), `ensureMicStream` (live → cached → getUserMedia; "needs-gesture" instead of re-prompting a refusal), `resumeAudioContext` (now or on the next tap). Every game that records, analyses audio or reads motion uses it. |
 | `lib/deviceLockdown.ts` | Installed at startup via `main.ts`; blocks pinch-zoom only during gameplay (`setZoomLock`), pull-to-refresh and shake-to-undo; keeps the screen awake |
 | `lib/roomConnector.ts` | Join/host/reconnect wiring, `waitForFirstState`, close-code handling, last-room hint, error mapping (`describeError`, `isFatalJoinError`, `isUpdateRequiredError`; codes 4013–4015) |
 | `lib/clientUpdate.ts` | What the update screen offers: store link per platform (`storeUrlFor`, https/`itms-apps:`/`market:` only), `buildUpdatePrompt` |
