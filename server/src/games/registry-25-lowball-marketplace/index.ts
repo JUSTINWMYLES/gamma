@@ -25,6 +25,12 @@
  *   (G25-D): the reveal, the results screen and `scoreRound` all use the same
  *   object, so a player dropping mid-reveal can't shift ranks after the TV
  *   announced them.
+ * • A player who drops out (reconnect grace over) keeps what they already
+ *   sent this round — a bid, or a Funny Messages message and vote: it is
+ *   revealed, voted on and scored like everyone else's, and `scoreRound`
+ *   credits it with `awardPoints` (their parked score, or their new slot if
+ *   they came back). The waits only count players still here, so nobody
+ *   waits for them. An FM pick with no message is dropped.
  *
  * Mode 2: Funny Messages (gameMode = "funny_messages")
  * ─────────────────────────────────────────────────────
@@ -2171,15 +2177,18 @@ export default class LowballMarketplaceGame extends BaseGame {
     }
   }
 
-  /** D: apply the frozen results that were shown, never a recomputation. */
+  /**
+   * D: apply the frozen results that were shown, never a recomputation.
+   * RES-02: by the id the round knew the player by, so a player who dropped
+   * out after sending still gets their points (`awardPoints`).
+   */
   protected override scoreRound(_round: number): void {
     const scores = this._isFunnyMessagesMode()
       ? this.fmRoundData?.results?.scores
       : this.roundData?.results?.scores;
     if (!scores) return;
     for (const [playerId, points] of Object.entries(scores)) {
-      const player = this.room.state.players.get(playerId);
-      if (player) player.score += points;
+      if (points > 0) this.awardPoints(playerId, points);
     }
   }
 
@@ -2249,15 +2258,11 @@ export default class LowballMarketplaceGame extends BaseGame {
           client.send("fm_write_start", this._fmWriteStartPayload(pick));
         }
         if (rd.entries.has(id)) client.send("fm_write_confirmed", {});
-        client.send("fm_pick_update", {
-          picksIn: rd.picks.size,
-          totalPickers: this.getWaitBlockingPlayers().length,
-        });
+        const picks = this._progress(rd.picks);
+        client.send("fm_pick_update", { picksIn: picks.done, totalPickers: picks.total });
       }
-      client.send("fm_write_update", {
-        writtenIn: rd.entries.size,
-        totalWriters: this.getWaitBlockingPlayers().length,
-      });
+      const writes = this._progress(rd.entries);
+      client.send("fm_write_update", { writtenIn: writes.done, totalWriters: writes.total });
       return;
     }
 
@@ -2273,24 +2278,35 @@ export default class LowballMarketplaceGame extends BaseGame {
     if (type === "item_listing" && this.roundData) {
       const bid = this.roundData.bids.get(id);
       if (!isDisplay && bid) client.send("bid_confirmed", { amount: bid.amount });
-      client.send("bid_count_update", {
-        bidsIn: this.roundData.bids.size,
-        totalBidders: this.getWaitBlockingPlayers().length,
-      });
+      const bids = this._progress(this.roundData.bids);
+      client.send("bid_count_update", { bidsIn: bids.done, totalBidders: bids.total });
       return;
     }
 
     if (type === "fm_voting_start" && this.fmRoundData) {
       const vote = this.fmRoundData.votes.get(id);
       if (!isDisplay && vote) client.send("fm_vote_confirmed", { targetId: vote });
-      client.send("fm_vote_update", {
-        votesIn: this.fmRoundData.votes.size,
-        totalVoters: this.getWaitBlockingPlayers().length,
-      });
+      const votes = this._progress(this.fmRoundData.votes);
+      client.send("fm_vote_update", { votesIn: votes.done, totalVoters: votes.total });
     }
   }
 
   override onPlayerReconnected(oldId: string, newId: string, _client: Client): void {
+    this._migratePlayerId(oldId, newId);
+  }
+
+  /**
+   * RES-02: a player who dropped out came back under a new session id. What
+   * they sent before the drop (kept by `onPlayerDropped`) moves to the new id,
+   * so the reveal and results show it with their icon; they sit out the rest
+   * of the round (GammaRoom ignores their input until the next one).
+   */
+  override onPlayerReturned(previousId: string, newId: string): void {
+    this._migratePlayerId(previousId, newId);
+  }
+
+  /** Re-key every per-round record and cached payload from `oldId` to `newId`. */
+  private _migratePlayerId(oldId: string, newId: string): void {
     const newName = this.room.state.players.get(newId)?.name;
     this.idAliases.set(oldId, newId);
     for (const [from, to] of this.idAliases) {
@@ -2339,28 +2355,17 @@ export default class LowballMarketplaceGame extends BaseGame {
   }
 
   /**
-   * The reconnect grace expired. While bids/messages are still being
-   * collected, forget the player's input so the round stops waiting on it.
-   * D: from the reveal on, the round's inputs are frozen — what the room was
-   * shown is what gets scored (a dropped player simply isn't credited).
+   * The reconnect grace expired (or the player left). What they already sent
+   * this round stays — a bid, an FM message, a vote — and is revealed, voted
+   * on and scored like everyone else's (`scoreRound` credits it through
+   * `awardPoints`). The waits and the "n of m" counters only wait for players
+   * still here, so the round stops waiting on them. An FM pick they never
+   * wrote a message for is dropped.
    */
   override onPlayerDropped(sessionId: string): void {
-    const crd = this.roundData;
-    if (crd && crd.phase !== "reveal" && crd.phase !== "results") {
-      crd.bids.delete(sessionId);
-    }
-
     const rd = this.fmRoundData;
-    if (!rd) return;
-    if (rd.phase === "reveal" || rd.phase === "voting" || rd.phase === "results") return;
-
-    rd.picks.delete(sessionId);
-    rd.entries.delete(sessionId);
-    rd.votes.delete(sessionId);
-    for (const [voterId, targetId] of [...rd.votes.entries()]) {
-      if (targetId === sessionId) {
-        rd.votes.delete(voterId);
-      }
+    if (rd && rd.phase === "writing" && !rd.entries.has(sessionId)) {
+      rd.picks.delete(sessionId);
     }
   }
 
@@ -2504,10 +2509,8 @@ export default class LowballMarketplaceGame extends BaseGame {
 
     this.send(client.sessionId, "bid_confirmed", { amount: bid });
 
-    this.broadcast("bid_count_update", {
-      bidsIn: this.roundData.bids.size,
-      totalBidders: this.getWaitBlockingPlayers().length,
-    });
+    const progress = this._progress(this.roundData.bids);
+    this.broadcast("bid_count_update", { bidsIn: progress.done, totalBidders: progress.total });
   }
 
   // ── Classic helpers ───────────────────────────────────────────────────────
@@ -2719,7 +2722,7 @@ export default class LowballMarketplaceGame extends BaseGame {
     // G25-3: writing is closed. Players who never submitted get NO entry —
     // the old "(no message submitted)" filler earned participation points,
     // burned reveal time each and showed up on the ballot. D: from here on
-    // the entries are frozen (drops no longer remove them).
+    // the entries are frozen (a drop never removes a sent message).
     rd.phase = "reveal";
 
     // ── Phase 3: Reveal Messages ────────────────────────────────────
@@ -2850,8 +2853,7 @@ export default class LowballMarketplaceGame extends BaseGame {
     // Immediately send write start to this player with remaining time
     this.send(client.sessionId, "fm_write_start", this._fmWriteStartPayload(validItemIndex));
 
-    const picksIn = this.fmRoundData.picks.size;
-    const totalPickers = this.getWaitBlockingPlayers().length;
+    const { done: picksIn, total: totalPickers } = this._progress(this.fmRoundData.picks);
     const lastPickUpdate = this.fmRoundData.lastPickUpdate;
     if (!lastPickUpdate || lastPickUpdate.picksIn !== picksIn || lastPickUpdate.totalPickers !== totalPickers) {
       this.fmRoundData.lastPickUpdate = { picksIn, totalPickers };
@@ -2915,10 +2917,8 @@ export default class LowballMarketplaceGame extends BaseGame {
 
     this.send(client.sessionId, "fm_write_confirmed", {});
 
-    this.broadcast("fm_write_update", {
-      writtenIn: this.fmRoundData.entries.size,
-      totalWriters: this.getWaitBlockingPlayers().length,
-    });
+    const writes = this._progress(this.fmRoundData.entries);
+    this.broadcast("fm_write_update", { writtenIn: writes.done, totalWriters: writes.total });
 
     // Broadcast player status for TV dashboard
     this.broadcast("fm_player_status", {
@@ -2958,10 +2958,8 @@ export default class LowballMarketplaceGame extends BaseGame {
     this.fmRoundData.votes.set(client.sessionId, targetId);
     this.send(client.sessionId, "fm_vote_confirmed", { targetId });
 
-    this.broadcast("fm_vote_update", {
-      votesIn: this.fmRoundData.votes.size,
-      totalVoters: this.getWaitBlockingPlayers().length,
-    });
+    const votes = this._progress(this.fmRoundData.votes);
+    this.broadcast("fm_vote_update", { votesIn: votes.done, totalVoters: votes.total });
   }
 
   /**
@@ -3089,6 +3087,10 @@ export default class LowballMarketplaceGame extends BaseGame {
       if (rd.entries.has(p.id)) out.push({ playerId: p.id, playerName: p.name, status: "submitted" });
       else if (rd.picks.has(p.id)) out.push({ playerId: p.id, playerName: p.name, status: "writing" });
     }
+    // A message whose author dropped out is still in the round.
+    for (const [id, entry] of rd.entries) {
+      if (!this.room.state.players.has(id)) out.push({ playerId: id, playerName: entry.playerName, status: "submitted" });
+    }
     return out;
   }
 
@@ -3213,6 +3215,17 @@ export default class LowballMarketplaceGame extends BaseGame {
     return [...this.room.state.players.values()].filter(
       (p) => this.isPlayerActive(p),
     );
+  }
+
+  /**
+   * An "n of m" counter: the players in `done` out of everyone who is done
+   * or still waited on. A player who dropped out after sending stays in
+   * `done`, so they count on both sides (never "3 of 2").
+   */
+  private _progress(done: Map<string, unknown>): { done: number; total: number } {
+    const expected = new Set(done.keys());
+    for (const p of this.getWaitBlockingPlayers()) expected.add(p.id);
+    return { done: done.size, total: expected.size };
   }
 
   /**

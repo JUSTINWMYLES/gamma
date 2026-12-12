@@ -89,7 +89,7 @@ The crowd gets something to do during the reveal, and the TV shows the room laug
 ## Fairness rules
 
 - **Frozen results (D):** classic results are computed and frozen when the reveal starts. FM results are frozen once voting ends. `scoreRound` applies exactly the frozen object, so the scores shown are the scores applied, even when someone drops during the reveal or the results.
-- A player who drops during **bidding** loses their bid. One who drops during **writing** loses their pick and message. A player who drops after that keeps their bid, message and votes.
+- A player who drops out (gone past the reconnect grace, or left) keeps what they already sent that round: their bid, their message and their vote are revealed, voted on and scored like everyone else's, and the points reach them when they come back. The round stops waiting for them, and the "n of m" counters count them on both sides. A Funny Messages pick with no message is dropped. If they come back mid-round, their message shows under their new session; they sit out until the next round.
 - Repeat inputs are acknowledged with the stored value, and a refresh mid-round replays the phase plus the player's own status (`sendRoundStateSync`).
 
 ## Wire protocol

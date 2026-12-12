@@ -691,16 +691,131 @@ describe("Lowball classic frozen results (D)", () => {
     game.teardown();
   });
 
-  it("still drops a bid when the player leaves during bidding", () => {
+});
+
+// ── RES-02: work sent before a drop stays in the round ───────────────────────
+
+/** GammaRoom's `creditPoints`: records who was credited (by the id the game knew). */
+function trackCredits(room: RoomStub): Record<string, number> {
+  const credited: Record<string, number> = {};
+  room.creditPoints = (id: string, points: number) => {
+    credited[id] = (credited[id] ?? 0) + points;
+    return true;
+  };
+  return credited;
+}
+
+/** GammaRoom's drop: the game hears about it, then the slot goes. */
+function drop(room: RoomStub, game: any, id: string) {
+  game.onPlayerDropped(id);
+  room.state.players.delete(id);
+}
+
+describe("Lowball keeps a dropped player's sent work (RES-02)", () => {
+  it("a bid sent before the drop is revealed, ranked and scored; the wait and the counter skip them", async () => {
     vi.useFakeTimers();
     const room = createRoomStub(["p1", "p2", "p3"]);
+    const credited = trackCredits(room);
     const game = new LowballGame(room) as any;
     const round = game.runRound(1);
-    game.handleInput(client(room, "p2"), { action: "place_bid", amount: 5 });
-    game.onPlayerDropped("p2");
-    expect(game.roundData.bids.has("p2")).toBe(false);
-    game.teardown();
-    void round;
+    game.roundData.item = { ...game.roundData.item, askingPrice: 450 };
+    game.roundData.reserve = 180;
+
+    game.handleInput(client(room, "p2"), { action: "place_bid", amount: 190 });
+    await vi.advanceTimersByTimeAsync(5); // distinct timestamps
+    // p2's phone locks; the grace runs out while the others think.
+    drop(room, game, "p2");
+    expect(game.roundData.bids.has("p2")).toBe(true);
+
+    room.broadcast.mockClear();
+    game.handleInput(client(room, "p1"), { action: "place_bid", amount: 300 });
+    // 2 of 3, not "2 of 2": p2's bid counts on both sides.
+    expect(broadcastsOf(room, "bid_count_update")).toEqual([{ bidsIn: 2, totalBidders: 3 }]);
+    await vi.advanceTimersByTimeAsync(5);
+    game.handleInput(client(room, "p3"), { action: "place_bid", amount: 150 });
+
+    // Everyone still here has bid: the reveal starts without waiting on p2.
+    await vi.advanceTimersByTimeAsync(400);
+    const reveal = broadcastsOf(room, "reveal_start")[0];
+    expect(reveal.bids.map((b: { playerId: string }) => b.playerId)).toEqual(["p3", "p2", "p1"]);
+    expect(reveal.rankings[0]).toMatchObject({ playerId: "p2", playerName: "Player 2", rank: 1, accepted: true });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await round;
+    game.scoreRound(1);
+    expect(credited).toEqual({ p2: 25 + 100 + 25, p1: 25 + 50 });
+  });
+
+  it("a message sent before the drop is revealed, votable and scored; an unsent pick goes", async () => {
+    const { room, game, round, send } = startFm(["p1", "p2", "p3", "p4", "p5"]);
+    const credited = trackCredits(room);
+    send("p1", 0, "one");
+    send("p2", 1, "two");
+    game.handleInput(client(room, "p3"), { action: "fm_pick_item", itemIndex: 2 });
+
+    drop(room, game, "p2"); // sent: kept
+    drop(room, game, "p3"); // only picked: dropped
+    expect(game.fmRoundData.entries.has("p2")).toBe(true);
+    expect(game.fmRoundData.picks.has("p2")).toBe(true);
+    expect(game.fmRoundData.picks.has("p3")).toBe(false);
+
+    // A TV that rejoins now still lists p2 as sent; the counter reads 2 of 4.
+    const tv = client(room, "tv");
+    tv.send.mockClear();
+    game.sendRoundStateSync(tv);
+    expect(sentPayload(tv, "fm_browse_start").statuses).toContainEqual({ playerId: "p2", playerName: "Player 2", status: "submitted" });
+    expect(sentPayload(tv, "fm_write_update")).toEqual({ writtenIn: 2, totalWriters: 4 });
+
+    send("p4", 3, "four");
+    send("p5", 4, "five");
+    await vi.advanceTimersByTimeAsync(400);
+    expect(game.fmRoundData.phase).toBe("reveal");
+    expect(broadcastsOf(room, "fm_reveal_entry")[0].total).toBe(4);
+
+    await vi.advanceTimersByTimeAsync(4 * FM_REVEAL_ENTRY_MS + 100);
+    const ballot = broadcastsOf(room, "fm_voting_start")[0];
+    expect(ballot.entries.map((e: { playerId: string }) => e.playerId).sort()).toEqual(["p1", "p2", "p4", "p5"]);
+    game.handleInput(client(room, "p1"), { action: "fm_vote", targetId: "p2" });
+    game.handleInput(client(room, "p4"), { action: "fm_vote", targetId: "p2" });
+    game.handleInput(client(room, "p5"), { action: "fm_vote", targetId: "p1" });
+    expect(sentPayload(client(room, "p1"), "fm_vote_confirmed")).toEqual({ targetId: "p2" });
+
+    // Everyone still here voted: the vote ends without waiting on p2.
+    await vi.advanceTimersByTimeAsync(400);
+    const result = broadcastsOf(room, "fm_result")[0];
+    expect(result.winners).toEqual(["p2"]);
+    expect(result.entries.find((e: { playerId: string }) => e.playerId === "p2")).toMatchObject({ playerName: "Player 2", voteCount: 2 });
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    await round;
+    game.scoreRound(1);
+    expect(credited).toEqual({ p1: 25 + 50, p2: 25 + 2 * 50 + 100, p4: 25, p5: 25 });
+  });
+
+  it("a player who comes back finds their message under their new id", () => {
+    const room = createRoomStub(["p1", "p2", "p3"], { gameMode: "funny_messages" });
+    const game = new LowballGame(room) as any;
+    seedFmRound(game, "voting");
+    addEntry(game, "p1", 0, "one");
+    addEntry(game, "p2", 1, "two");
+    game.fmRoundData.votes.set("p3", "p2");
+    game.lastSync = {
+      type: "fm_voting_start",
+      payload: { durationMs: 20_000, serverTimestamp: 1, totalVoters: 3, entries: [{ playerId: "p2", message: "two" }] },
+    };
+
+    drop(room, game, "p2");
+    // Back under a new session (GammaRoom restores the slot, then tells the game).
+    room.state.players.set("p2b", { ...createPlayer("p2b", "Player 2"), sittingOut: true });
+    game.onPlayerReturned("p2", "p2b");
+
+    expect(game.fmRoundData.entries.get("p2b")).toMatchObject({ playerId: "p2b", message: "two" });
+    expect(game.fmRoundData.revealOrder).toEqual(["p1", "p2b"]);
+    expect(game.fmRoundData.votes.get("p3")).toBe("p2b");
+    expect(game.lastSync.payload.entries[0].playerId).toBe("p2b");
+    // A phone still holding the old id on its ballot reaches the new one.
+    game.handleInput(client(room, "p1"), { action: "fm_vote", targetId: "p2" });
+    expect(game.fmRoundData.votes.get("p1")).toBe("p2b");
   });
 });
 

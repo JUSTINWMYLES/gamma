@@ -89,25 +89,26 @@ describe("Representative game reconnect/drop handling", () => {
     await waitPromise;
   });
 
-  it("Lowball funny-messages cleanup removes dropped picks, entries, and votes", () => {
+  it("Lowball funny-messages drop keeps a sent message and drops an unsent pick", () => {
     const room = createRoomStub("registry-25-lowball-marketplace");
     const game = new LowballMarketplaceGame(room) as any;
 
     game.fmRoundData = {
       itemPool: [],
-      picks: new Map([["p2", 1]]),
+      picks: new Map([["p2", 1], ["p3", 2]]),
       entries: new Map([["p2", { playerId: "p2", playerName: "Blair", itemIndex: 1, item: { name: "Item" }, message: "Hi" }]]),
-      votes: new Map([["p1", "p2"], ["p2", "p1"]]),
+      votes: new Map(),
       votingResolve: null,
       browseWriteStartedAt: Date.now(),
+      phase: "writing",
     };
 
     game.onPlayerDropped("p2");
+    game.onPlayerDropped("p3");
 
-    expect(game.fmRoundData.picks.has("p2")).toBe(false);
-    expect(game.fmRoundData.entries.has("p2")).toBe(false);
-    expect(game.fmRoundData.votes.has("p2")).toBe(false);
-    expect(game.fmRoundData.votes.has("p1")).toBe(false);
+    expect(game.fmRoundData.entries.has("p2")).toBe(true);
+    expect(game.fmRoundData.picks.has("p2")).toBe(true);
+    expect(game.fmRoundData.picks.has("p3")).toBe(false);
   });
 
   it("Medical Story submissions stop waiting on players dropped past tolerance", async () => {
