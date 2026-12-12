@@ -883,6 +883,27 @@
     ? [...state.players.values()].sort((a, b) => b.score - a.score)
     : [];
   $: isPlayerHost = role === "player" && !!me && me.id === state?.hostSessionId;
+
+  // Say so when the host role moves while everyone is in the room: a host who
+  // dropped out hands it on, and the room's owner gets it back on return.
+  // The first host seen on each joined room is just noted.
+  let hostSeen: { room: Room<RoomState> | null; id: string } = { room: null, id: "" };
+  $: noteHostChange(room, state?.hostSessionId ?? "");
+  function noteHostChange(r: Room<RoomState> | null, hostId: string) {
+    if (role !== "player" || !r || !hostId) return;
+    if (hostSeen.room !== r) {
+      hostSeen = { room: r, id: hostId };
+      return;
+    }
+    if (hostSeen.id === hostId) return;
+    hostSeen = { room: r, id: hostId };
+    if (hostId === myId) {
+      showToast("You're the host now.", "info", 3500);
+    } else {
+      const name = state?.players?.get(hostId)?.name;
+      if (name) showToast(`${name} is the host now.`, "info", 3500);
+    }
+  }
   $: showHostEndToLobby = isPlayerHost && phase !== "lobby";
   $: inRoom = !!room && !!state && !error && !reconnecting && !reconnectFailed;
   $: inViewerRoom = role === "viewer" && viewerView === "room" && inRoom;
