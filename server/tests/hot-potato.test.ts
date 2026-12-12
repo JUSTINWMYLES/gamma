@@ -814,6 +814,21 @@ describe("HotPotatoGame standings match the verdict (P4 / P7)", () => {
     expect(room.creditPoints).toHaveBeenCalledTimes(3);
   });
 
+  it("a holder who drops out after the boom still takes the hit, under their name", () => {
+    const room = createRoomStub();
+    room.creditPoints = vi.fn(() => true);
+    const game = new HotPotatoGame(room) as any;
+    game.round = createRound({ exploded: true, juryCount: 1 });
+    const holderName = room.state.players.get("p2").name;
+    game.onPlayerDropped("p2");
+    room.state.players.delete("p2");
+    game._computeAndBroadcastResults();
+    const result = lastBroadcast(room, "potato_result");
+    expect(result).toMatchObject({ loserId: "p2", loserName: holderName });
+    expect(result.scores.p2).toBe(-50);
+    expect(room.creditPoints).toHaveBeenCalledWith("p2", -50);
+  });
+
   it("shows a practice result without banking it", () => {
     const room = createRoomStub();
     room.state.isPracticeRound = true;

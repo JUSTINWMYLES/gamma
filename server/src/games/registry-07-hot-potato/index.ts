@@ -266,6 +266,8 @@ export default class HotPotatoGame extends BaseGame {
    * screen; `scoreRound` applies anything left over.
    */
   private pendingScores: Map<string, number> = new Map();
+  /** Names of players who dropped out during this game (their slot is gone). */
+  private _droppedNames = new Map<string, string>();
 
   /** Extra timers tracked for cleanup. */
   private _extraTimers: ReturnType<typeof setTimeout>[] = [];
@@ -487,6 +489,9 @@ export default class HotPotatoGame extends BaseGame {
   }
 
   override onPlayerDropped(sessionId: string): void {
+    // Their slot is about to go: keep the name for this game's verdicts.
+    const leaving = this.room.state.players.get(sessionId);
+    if (leaving) this._droppedNames.set(sessionId, leaving.name);
     this.pendingScores.delete(sessionId);
 
     const rd = this.round;
@@ -527,10 +532,9 @@ export default class HotPotatoGame extends BaseGame {
     if (!rd) return;
 
     if (!rd.exploded) {
-      const potatoPlayer = this.room.state.players.get(rd.potatoDeviceId);
       client.send("potato_round_start", {
         potatoDeviceId: rd.potatoDeviceId,
-        potatoDeviceName: potatoPlayer?.name ?? "Unknown",
+        potatoDeviceName: this._nameOf(rd.potatoDeviceId),
       });
       if (rd.passCount > 0) {
         client.send("potato_accepted", this._acceptedPayload(rd));
@@ -538,10 +542,9 @@ export default class HotPotatoGame extends BaseGame {
       client.send("potato_target", this._targetPayload(rd));
       if (rd.heat > 0) client.send("potato_heat", { level: rd.heat });
       if (client.sessionId === rd.potatoDeviceId) {
-        const target = this.room.state.players.get(rd.targetId);
         client.send("potato_show_target", {
           targetId: rd.targetId,
-          targetName: target?.name ?? "Unknown",
+          targetName: this._nameOf(rd.targetId),
           passNumber: rd.passCount,
         });
       }
@@ -641,9 +644,9 @@ export default class HotPotatoGame extends BaseGame {
   private _targetPayload(rd: RoundData) {
     return {
       holderId: rd.holderId,
-      holderName: this.room.state.players.get(rd.holderId)?.name ?? "Unknown",
+      holderName: this._nameOf(rd.holderId),
       targetId: rd.targetId,
-      targetName: this.room.state.players.get(rd.targetId)?.name ?? "Unknown",
+      targetName: this._nameOf(rd.targetId),
       passNumber: rd.passCount,
     };
   }
@@ -911,6 +914,9 @@ export default class HotPotatoGame extends BaseGame {
       if (fastest && player.id === fastest.id) points += FASTEST_HANDS_BONUS;
       scores[player.id] = points;
     }
+    // The loser dropped out after the boom: leaving doesn't dodge the hit
+    // (awardPoints lands it on their parked score, or their new slot).
+    if (loserId && !(loserId in scores)) scores[loserId] = -LOSER_PENALTY;
 
     this.pendingScores.clear();
     for (const [id, pts] of Object.entries(scores)) {
@@ -921,11 +927,9 @@ export default class HotPotatoGame extends BaseGame {
     const practice = this.isPracticeRoundNow();
     if (!practice) this._applyPendingScores();
 
-    const loser = this.room.state.players.get(loserId);
-
     const resultPayload: PotatoResultPayload = {
       loserId,
-      loserName: loser?.name ?? "Unknown",
+      loserName: this._nameOf(loserId),
       loserPenalty: LOSER_PENALTY,
       survivalPoints: SURVIVAL_POINTS,
       scores,
@@ -936,7 +940,7 @@ export default class HotPotatoGame extends BaseGame {
       targetVotes,
       verdict,
       fastestId: fastest?.id ?? null,
-      fastestName: fastest ? (this.room.state.players.get(fastest.id)?.name ?? "Unknown") : null,
+      fastestName: fastest ? this._nameOf(fastest.id) : null,
       fastestAvgMs: fastest ? Math.round(fastest.avgMs) : 0,
       fastestPasses: fastest?.passes ?? 0,
       fastestBonus: FASTEST_HANDS_BONUS,
@@ -985,13 +989,18 @@ export default class HotPotatoGame extends BaseGame {
 
   // ── Payloads ──────────────────────────────────────────────────────────────
 
+  /** A player's name, also for one who dropped out during this game. */
+  private _nameOf(id: string): string {
+    return this.room.state.players.get(id)?.name ?? this._droppedNames.get(id) ?? "Unknown";
+  }
+
   private _explodedPayload() {
     const rd = this.round!;
     return {
       holderId: rd.holderId,
-      holderName: this.room.state.players.get(rd.holderId)?.name ?? "Unknown",
+      holderName: this._nameOf(rd.holderId),
       targetId: rd.targetId,
-      targetName: this.room.state.players.get(rd.targetId)?.name ?? "Unknown",
+      targetName: this._nameOf(rd.targetId),
       passCount: rd.passCount,
       // Whether a vote will follow the BOOM hold (false with nobody neutral left to judge).
       juryExpected: this._waitBlockingVoterIds().length > 0,
@@ -1002,11 +1011,11 @@ export default class HotPotatoGame extends BaseGame {
     const rd = this.round!;
     return {
       holderId: rd.holderId,
-      holderName: this.room.state.players.get(rd.holderId)?.name ?? "Unknown",
+      holderName: this._nameOf(rd.holderId),
       targetId: rd.targetId,
-      targetName: this.room.state.players.get(rd.targetId)?.name ?? "Unknown",
+      targetName: this._nameOf(rd.targetId),
       potatoDeviceId: rd.potatoDeviceId,
-      potatoDeviceName: this.room.state.players.get(rd.potatoDeviceId)?.name ?? "Unknown",
+      potatoDeviceName: this._nameOf(rd.potatoDeviceId),
       voterIds: this._waitBlockingVoterIds(),
       durationMs,
       serverTimestamp: Date.now(),
