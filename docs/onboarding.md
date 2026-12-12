@@ -116,7 +116,13 @@ make test-e2e
 npm run test:e2e
 ```
 
-`e2e/globalSetup.ts` spawns the server and client before the suite runs. Both processes must be able to bind their ports (2567, 5173).
+`e2e/globalSetup.ts` spawns the server and client before the suite runs. Both processes must be able to bind their ports (2567, 5173). To run the suite while `make dev` holds those ports, pick two free ones:
+
+```bash
+E2E_SERVER_PORT=2667 E2E_CLIENT_PORT=5273 npx playwright test
+```
+
+The client is then built into `client/app/dist-e2e` (ignored by git), so `client/app/dist` is never pointed at a test server.
 
 ---
 
