@@ -1,7 +1,7 @@
 /**
  * server/tests/gamma-room-input-replay.test.ts
  *
- * RES-08: game input lost in a dead connection is resent after a reconnect.
+ * RES-10: game input lost in a dead connection is resent after a reconnect.
  * Clients number their `game_input` (`_seq`); the room applies each number
  * once and, on `input_resume`, says the highest number it has applied.
  */
@@ -61,7 +61,7 @@ function createRoom() {
   return { room, join, game, input, resume };
 }
 
-describe("RES-08: numbered game input", () => {
+describe("RES-10: numbered game input", () => {
   it("is applied once, and the game never sees the number", () => {
     const { room, join, game, input } = createRoom();
     const alex = join("p1", "Alex", KEY_A);
@@ -110,7 +110,7 @@ describe("RES-08: numbered game input", () => {
   });
 });
 
-describe("RES-08: input_resume", () => {
+describe("RES-10: input_resume", () => {
   it("answers with the highest number applied for this slot", () => {
     const { room, join, game, input, resume } = createRoom();
     const alex = join("p1", "Alex", KEY_A);

@@ -110,7 +110,7 @@ describe("rainy day over a real socket", () => {
   }, 40_000);
 });
 
-describe("RES-08: input lost in a dead connection, over a real socket", () => {
+describe("RES-10: input lost in a dead connection, over a real socket", () => {
   it("after a reconnect, the room says what it applied and drops a repeat", async () => {
     const host = quiet(await client.create("gamma_room", { role: "player", name: "Avery", reclaimKey: KEY_A }));
     const roomId = host.roomId;

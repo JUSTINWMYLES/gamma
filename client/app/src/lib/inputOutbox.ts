@@ -1,7 +1,7 @@
 /**
  * client/app/src/lib/inputOutbox.ts
  *
- * RES-08: game input sent into a dead connection is resent after the
+ * RES-10: game input sent into a dead connection is resent after the
  * reconnect, once, and only while it still means the same thing.
  *
  * A socket can die without the page noticing for a few seconds (Wi-Fi ↔

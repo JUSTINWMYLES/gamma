@@ -282,7 +282,7 @@
     cleanupRoomListeners?.();
     cleanupRoomListeners = cleanup;
     leavingVoluntarily = false;
-    // RES-08: number this player's game input, and resend what a dead
+    // RES-10: number this player's game input, and resend what a dead
     // connection swallowed before this (re)join.
     const me = first.players?.get(r.sessionId);
     if (me) {

@@ -355,7 +355,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
   private messageRateMap = new Map<string, { count: number; windowStart: number }>();
 
   /**
-   * RES-08: the highest numbered `game_input` applied per player slot.
+   * RES-10: the highest numbered `game_input` applied per player slot.
    * Clients number their game input (`_seq`) and, after a reconnect, ask for
    * this number (`input_resume` → `input_ack`) to resend only what never
    * arrived; anything at or below it is a duplicate and is dropped. Created
@@ -1541,7 +1541,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
         return;
       }
 
-      // RES-08: numbered input is applied once. A client resends what was
+      // RES-10: numbered input is applied once. A client resends what was
       // lost in a dead connection after it reconnects; what did arrive the
       // first time is dropped here. Un-numbered input (older clients) passes.
       if ("_seq" in data) {
@@ -1563,7 +1563,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     });
 
     /**
-     * RES-08: a phone that reconnected asks which of its numbered game input
+     * RES-10: a phone that reconnected asks which of its numbered game input
      * arrived, to resend the rest (see `_inputSeq`).
      */
     this._on("input_resume", (client) => {
