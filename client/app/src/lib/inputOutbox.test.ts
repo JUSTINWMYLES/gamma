@@ -207,6 +207,23 @@ describe("inputOutbox", () => {
     ]);
   });
 
+  it("an answer after the timeout still lifts the numbering and resends what the server dropped", () => {
+    const { outbox, advance } = setup();
+    const room = fakeRoom();
+    outbox.attach(asRoom(room), "ABCD|alex");
+    outbox.resume(asRoom(room));
+    room.send("game_input", { action: "a" });
+    advance(OUTBOX_ACK_TIMEOUT_MS); // no answer in time: the held input goes out as 1
+    expect(gameInputs(room)).toEqual([{ action: "a", _seq: 1 }]);
+    room.handlers.get("input_ack")!({ seq: 40 }); // the server was at 40: 1 was dropped
+    room.send("game_input", { action: "b" });
+    expect(gameInputs(room)).toEqual([
+      { action: "a", _seq: 1 },
+      { action: "a", _seq: 41 },
+      { action: "b", _seq: 42 },
+    ]);
+  });
+
   it("asks on a first join too, and sends nothing until answered", () => {
     const { outbox } = setup();
     const room = fakeRoom({ phase: "lobby", phaseStartedAt: 0, currentRound: 0 });

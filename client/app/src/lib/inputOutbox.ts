@@ -134,6 +134,30 @@ export function createInputOutbox(opts: InputOutboxOptions = {}): InputOutbox {
     }
   };
 
+  /**
+   * The answer came after we stopped waiting. If the server was past our
+   * numbers (a reload on a slow link), what we sent since was dropped as a
+   * duplicate: number on after it and resend that input once, if its round
+   * phase is still on.
+   */
+  const lateAck = (room: Room, ackSeq: number | null) => {
+    if (ackSeq === null || ackSeq <= resumeFloor) return;
+    prune();
+    const dropped = entries
+      .filter((e) => e.via === room && e.seq > resumeFloor && e.seq <= ackSeq)
+      .sort((a, b) => a.seq - b.seq);
+    let next = Math.max(seq, ackSeq);
+    for (const e of dropped) {
+      next += 1;
+      e.seq = next;
+      e.data = { ...e.data, _seq: next };
+    }
+    seq = next;
+    resumeFloor = ackSeq;
+    const current = scopeOf(room);
+    for (const e of dropped) if (sameScope(e.scope, current)) transmit(room, e);
+  };
+
   const finishResume = (room: Room, ackSeq: number | null) => {
     if (resumingRoom !== room) return;
     resumingRoom = null;
@@ -202,8 +226,10 @@ export function createInputOutbox(opts: InputOutboxOptions = {}): InputOutbox {
       resumingRoom = room;
       resumeFloor = seq;
       room.onMessage("input_ack", (payload: { seq?: unknown } | undefined) => {
-        const ack = payload?.seq;
-        finishResume(room, typeof ack === "number" && Number.isFinite(ack) ? ack : null);
+        const raw = payload?.seq;
+        const ack = typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+        if (resumingRoom === room) finishResume(room, ack);
+        else lateAck(room, ack);
       });
       resumeTimer = setTimer(() => {
         resumeTimer = null;
