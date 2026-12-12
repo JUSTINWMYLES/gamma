@@ -2053,11 +2053,7 @@ export default class AudioOverlayGame extends BaseGame {
       }
 
       const check = setInterval(() => {
-        const eligibleVoterIds = this._currentVotingEligibleVoterIds();
-        const allVoted = eligibleVoterIds.every((playerId) =>
-          this.session?.votes.has(playerId),
-        );
-        if (allVoted) {
+        if (this._votingSettled()) {
           clearInterval(check);
           clearTimeout(fallback);
           resolve();
@@ -2424,6 +2420,22 @@ export default class AudioOverlayGame extends BaseGame {
 
   private _currentVotingEligibleVoterIds(): string[] {
     return this.session ? [...this.session.votingEligibleVoterIds] : [];
+  }
+
+  /**
+   * The vote can end: every voter on the roster has voted, or the only ones
+   * left are phones quiet for longer than the 15 s wait tolerance (as in the
+   * other games' waits). With nobody connected at all the timer runs, so a
+   * venue-wide Wi-Fi blip doesn't close the vote on an empty room.
+   */
+  private _votingSettled(): boolean {
+    const session = this.session;
+    if (!session) return true;
+    const waitingOn = this._currentVotingEligibleVoterIds().filter((id) => !session.votes.has(id));
+    if (waitingOn.length === 0) return true;
+    const players = this.room.state.players;
+    if (waitingOn.some((id) => this.isPlayerBlockingWait(players.get(id)))) return false;
+    return [...players.values()].some((p) => p.isConnected);
   }
 
   private _votesInCount(): number {

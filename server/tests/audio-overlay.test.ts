@@ -1995,3 +1995,66 @@ describe("A TV that rejoins mid-round gets the dub audio it missed", () => {
     expect(sentOf(tv, "dub_audio")).toHaveLength(0);
   });
 });
+
+describe("Voting waits like the other games (15 s tolerance)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("ends once the only voters left have been quiet for 15 s", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      stage: "voting",
+      votingEligibleVoterIds: new Set(["p1", "p2", "p3"]),
+      votes: new Map([["p1", "p2"], ["p2", "p1"]]),
+    });
+    const quiet = room.state.players.get("p3");
+    quiet.isConnected = false;
+    quiet.disconnectedAt = Date.now() - 16_000;
+    let done = false;
+    void game._waitForAllVotesOrTimeout(30_000).then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(done).toBe(true);
+  });
+
+  it("keeps waiting for a voter who dropped a moment ago", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2", "p3"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      stage: "voting",
+      votingEligibleVoterIds: new Set(["p1", "p2", "p3"]),
+      votes: new Map([["p1", "p2"], ["p2", "p1"]]),
+    });
+    const blip = room.state.players.get("p3");
+    blip.isConnected = false;
+    blip.disconnectedAt = Date.now();
+    let done = false;
+    void game._waitForAllVotesOrTimeout(30_000).then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(done).toBe(false);
+    game.teardown();
+  });
+
+  it("lets the timer run when nobody is connected", async () => {
+    vi.useFakeTimers();
+    const room = createRoomStub(["p1", "p2"]);
+    const game = new AudioOverlayGame(room) as any;
+    game.session = createSession({
+      stage: "voting",
+      votingEligibleVoterIds: new Set(["p1", "p2"]),
+      votes: new Map(),
+    });
+    for (const p of room.state.players.values()) {
+      p.isConnected = false;
+      p.disconnectedAt = Date.now() - 20_000;
+    }
+    let done = false;
+    void game._waitForAllVotesOrTimeout(30_000).then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(done).toBe(false);
+    game.teardown();
+  });
+});
