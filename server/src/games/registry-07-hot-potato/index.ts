@@ -914,8 +914,10 @@ export default class HotPotatoGame extends BaseGame {
       if (fastest && player.id === fastest.id) points += FASTEST_HANDS_BONUS;
       scores[player.id] = points;
     }
-    // The loser dropped out after the boom: leaving doesn't dodge the hit
-    // (awardPoints lands it on their parked score, or their new slot).
+    // The loser's own phone dropped out (before or after the boom): they
+    // were still the one holding, or blamed for, the potato phone, and
+    // leaving doesn't dodge the hit (awardPoints lands it on their parked
+    // score, or their new slot).
     if (loserId && !(loserId in scores)) scores[loserId] = -LOSER_PENALTY;
 
     this.pendingScores.clear();

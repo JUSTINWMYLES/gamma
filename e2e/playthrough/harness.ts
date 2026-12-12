@@ -25,8 +25,9 @@ import { writeFakeMic } from "./fakeMic";
 import { sleep } from "./helpers";
 import type { Bot, Ctx, Driver, Msg } from "./types";
 
-export const APP_URL = process.env.PLAYTHROUGH_APP_URL || "http://localhost:5173";
-export const SERVER_URL = process.env.PLAYTHROUGH_SERVER_URL || "ws://localhost:2567";
+// Follow the ports e2e/globalSetup.ts starts the stack on (E2E_*_PORT).
+export const APP_URL = process.env.PLAYTHROUGH_APP_URL || `http://localhost:${process.env.E2E_CLIENT_PORT || "5173"}`;
+export const SERVER_URL = process.env.PLAYTHROUGH_SERVER_URL || `ws://localhost:${process.env.E2E_SERVER_PORT || "2567"}`;
 const HTTP_URL = SERVER_URL.replace(/^ws/, "http");
 
 const NAMES = ["Avery", "Blake", "Casey", "Drew", "Emery", "Finley", "Gray", "Harper", "Indy", "Jules", "Kai", "Lane", "Milo", "Nico", "Oak", "Pax"];
