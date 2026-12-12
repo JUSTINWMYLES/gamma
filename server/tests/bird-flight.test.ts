@@ -42,6 +42,8 @@ import {
   type Course,
   type WingInput,
 } from "../src/games/registry-35-bird-flight/birdFlightLogic";
+import { createReturningPlayerRoom, type FakeClient } from "./helpers/returningPlayerRoom";
+import { PlayerState } from "../src/schema/PlayerState";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -753,5 +755,97 @@ describe("BirdFlightGame", () => {
     // It drifted right while the partner was "away" (< 3 s), then flew straight.
     expect(Math.abs(bird.vx)).toBeLessThan(0.5);
     game.teardown();
+  });
+});
+
+describe("BirdFlightGame: a player back after a drop (RES-02)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-09T12:00:00Z"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Players joined, birds paired and named; the first round is next. */
+  async function namedGame(names: string[]) {
+    const env = createReturningPlayerRoom("BIRD");
+    names.forEach((name, i) => env.join(`p${i + 1}`, name));
+    env.state.gameConfig.timeLimitSecs = 30;
+    env.state.gameConfig.roundCount = 2;
+    const game = env.startGame(new BirdFlightGame(env.room) as any);
+    await game.onLoad();
+    game.namingDone = true;
+    env.state.phase = "round_end";
+    return { ...env, game };
+  }
+
+  const flap = { action: "flap", a: 0.8, r: 2, m: "tap" };
+  const lastOf = (c: FakeClient, type: string) => [...c.sent].reverse().find((m) => m.type === type)?.payload;
+
+  it("flies their bird again, in their own seat, from the next round", async () => {
+    const env = await namedGame(["Alex", "Blair", "Casey", "Drew"]);
+    const { game, state } = env;
+    const bird = game.teams[0];
+    const wing = bird.members.find((m: any) => m.role === "right");
+    const name = state.players.get(wing.id)!.name;
+
+    void game._runConfiguredRound(1, 1, true);
+    await vi.advanceTimersByTimeAsync(3_600 + PREFLIGHT_MS + 1_000); // mid-flight
+    env.dropPastGrace(wing.id);
+    expect(bird.members.map((m: any) => m.id)).not.toContain(wing.id);
+
+    env.join("back", name);
+    const back = state.players.get("back")!;
+    expect(back.sittingOut).toBe(true);
+    const handleInput = vi.spyOn(game, "handleInput");
+    env.input("back", flap);
+    expect(handleInput).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(30_000 + RESULTS_MS + 4_000); // round 1 ends
+    void game._runConfiguredRound(2, 2, true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(back.sittingOut).toBe(false);
+    expect(bird.members).toContainEqual({ id: "back", role: "right" });
+
+    await vi.advanceTimersByTimeAsync(3_600); // preflight: wings respond
+    env.input("back", flap);
+    expect(game.inputs.has("back")).toBe(true);
+    game.sendRoundStateSync(env.client("back"));
+    expect(lastOf(env.client("back"), "bird_you")).toMatchObject({ teamId: bird.id, role: "right" });
+    game.teardown();
+  });
+
+  it("takes the tail when a trio's tail has taken their wing", async () => {
+    const env = await namedGame(["Alex", "Blair", "Casey", "Drew", "Ellis"]);
+    const { game, state } = env;
+    const trio = game.teams.find((t: any) => t.members.length === 3);
+    const wing = trio.members.find((m: any) => m.role === "left");
+    const tail = trio.members.find((m: any) => m.role === "tail");
+
+    const name = state.players.get(wing.id)!.name;
+    env.dropPastGrace(wing.id);
+    expect(tail.role).toBe("left");
+    env.join("back", name);
+    game.clearSittingOut();
+    expect(state.players.get("back")!.sittingOut).toBe(false);
+    expect(trio.members).toContainEqual({ id: "back", role: "tail" });
+    expect(trio.members.filter((m: any) => m.role === "left")).toEqual([{ id: tail.id, role: "left" }]);
+  });
+
+  it("a returner who never had a seat in this game keeps watching", async () => {
+    const env = await namedGame(["Alex", "Blair", "Casey", "Drew"]);
+    const { game, state } = env;
+    const stranger = new PlayerState();
+    stranger.id = "p9";
+    stranger.name = "Harper";
+    stranger.isConnected = true;
+    stranger.sittingOut = true;
+    state.players.set("p9", stranger);
+    game.onPlayerReturned("old-game-id", "p9");
+
+    game.clearSittingOut();
+    expect(stranger.sittingOut).toBe(true);
+    expect(game.teams.some((t: any) => t.members.some((m: any) => m.id === "p9"))).toBe(false);
   });
 });

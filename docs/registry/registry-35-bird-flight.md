@@ -175,6 +175,7 @@ Example `bird_results`:
 - **Phone refresh / reconnect:** `onPlayerReconnected` migrates the team membership, role, word ownership, lock and flap input; the remounted phone sends `request_round_state` and gets `bird_teams`, `bird_you`, `bird_phase` (and `bird_results` during results).
 - **TV joins / refreshes mid-round:** the room pushes `sendRoundStateSync`: `bird_teams`, `bird_phase`, `bird_course`, a `bird_tick` snapshot, `bird_results` during results.
 - **Player dropped for good:** removed from the team; a trio's tail takes over an empty wing, otherwise the wing mirrors the partner. A team with nobody left keeps its distance but glides to a stop. Naming no longer waits for them.
+- **Player back after a drop** (rejoins mid-game past the reconnect grace): they watch the rest of that round, then fly their bird again from the next one, in their own seat if it is free, else an empty wing, else as the tail (when a trio's tail took their wing). The bird keeps its name and points. A player who had no seat in this game watches until it ends.
 - **Motion missing / denied / silent:** tap-to-flap button after a 1.5 s probe (and at any time on request). If readings start arriving later (a slow sensor), the phone switches back to flapping after 0.35 s of steady readings, unless the player chose tap. iOS without a session grant: **Turn on motion** button (a tap) on the naming and preflight screens.
 - **Accidental drift:** the 0.1 dead zone keeps two roughly equal flappers flying straight.
 

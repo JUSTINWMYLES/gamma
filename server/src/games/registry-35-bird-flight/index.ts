@@ -16,7 +16,8 @@
  * nothing during the flight and only get the events they buzz for.
  *
  * All game state is in this class (no Schema fields); reconnecting phones
- * and TVs get snapshots through sendRoundStateSync.
+ * and TVs get snapshots through sendRoundStateSync. A player who drops out
+ * and comes back flies their bird again from the next round.
  */
 
 import { Client } from "@colyseus/core";
@@ -96,6 +97,12 @@ interface Team {
   suggestions: Map<string, string[]>;
 }
 
+/** RES-02: where a dropped player sat, so they can come back to it. */
+interface BirdSeat {
+  teamId: number;
+  role: Role;
+}
+
 interface FlapInput {
   a: number;
   r: number;
@@ -157,11 +164,41 @@ export default class BirdFlightGame extends BaseGame {
   private roundPoints = new Map<number, number>();
   private teamTotals = new Map<number, number>();
 
+  /** RES-02: dropped player id → the bird and seat they had, for a later return. */
+  private droppedSeats = new Map<string, BirdSeat>();
+  /** RES-02: came back after a drop (new id → their bird and seat); back in at the next round. */
+  private returningSeats = new Map<string, BirdSeat>();
+
   // ── Lifecycle ──────────────────────────────────────────────────────────────
 
-  /** RES-02: groups are fixed in onLoad, so a player back after a drop watches until the game ends. */
+  /**
+   * RES-02: the birds are fixed in onLoad, so BaseGame must not readmit
+   * every returner. `clearSittingOut` readmits only the ones who had a seat.
+   */
   protected override readmitsReturningPlayers(): boolean {
     return false;
+  }
+
+  /**
+   * RES-02: at the start of each round, a player who dropped out and came
+   * back flies their bird again: in their own seat if it is free, else an
+   * empty wing, else as the tail (a trio's tail took their wing when they
+   * left). A returner who never had a seat in this game (one who joined
+   * between games) keeps watching until the game ends.
+   */
+  protected override clearSittingOut(): void {
+    for (const [id, seat] of this.returningSeats) {
+      const player = this.room.state.players.get(id);
+      const team = this.teams.find((t) => t.id === seat.teamId);
+      if (!player || !team) continue;
+      player.sittingOut = false;
+      if (team.members.some((m) => m.id === id)) continue;
+      const role = this._freeRole(team, seat.role);
+      team.members.push({ id, role });
+      team.suggestions.set(id, suggestionsFor(role, stringSeed(`${this.seedPrefix}:names:${team.id}:${role}`)));
+      if (this.namingDone) player.teamName = this._teamName(team);
+    }
+    this.returningSeats.clear();
   }
 
   protected override async onLoad(): Promise<void> {
@@ -330,13 +367,35 @@ export default class BirdFlightGame extends BaseGame {
     };
     moveKey(this.inputs);
     moveKey(this.power);
+    // RES-02: a returner still waiting for the next round keeps their seat.
+    moveKey(this.returningSeats);
+  }
+
+  /**
+   * RES-02: a player who dropped out came back under a new session id. They
+   * fly their bird again from the next round (`clearSittingOut`); until then
+   * they watch.
+   */
+  override onPlayerReturned(previousId: string, newId: string): void {
+    const seat = this.droppedSeats.get(previousId);
+    if (!seat) return;
+    this.droppedSeats.delete(previousId);
+    this.returningSeats.set(newId, seat);
   }
 
   override onPlayerDropped(sessionId: string): void {
+    // RES-02: back from an earlier drop but gone again before the next round.
+    const returning = this.returningSeats.get(sessionId);
+    if (returning) {
+      this.returningSeats.delete(sessionId);
+      this.droppedSeats.set(sessionId, returning);
+    }
     for (const team of this.teams) {
       const idx = team.members.findIndex((m) => m.id === sessionId);
       if (idx === -1) continue;
       const [gone] = team.members.splice(idx, 1);
+      // RES-02: remember the seat, in case they come back.
+      this.droppedSeats.set(sessionId, { teamId: team.id, role: gone.role });
       team.locks.delete(sessionId);
       team.suggestions.delete(sessionId);
       // A trio's tail takes over an empty wing for good.
@@ -624,6 +683,14 @@ export default class BirdFlightGame extends BaseGame {
 
   private _teamOf(id: string): Team | undefined {
     return this.teams.find((t) => t.members.some((m) => m.id === id));
+  }
+
+  /** RES-02: the seat a returner takes: their own if free, else an empty wing, else the tail. */
+  private _freeRole(team: Team, own: Role): Role {
+    const taken = new Set(team.members.map((m) => m.role));
+    if (!taken.has(own)) return own;
+    const free = (["left", "right", "tail"] as const).find((role) => !taken.has(role));
+    return free ?? "tail";
   }
 
   private _teamName(team: Team): string {
