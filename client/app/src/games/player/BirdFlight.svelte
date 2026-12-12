@@ -12,6 +12,10 @@
    * wing: wave it (motion) or tap the big button, and it sends a flap
    * summary ten times a second. The screen stays plain (the TV is the show);
    * haptics mark take-off, bonks, the nest and the end.
+   *
+   * The word being typed is also kept on this phone (lib/drafts.ts) until the
+   * server echoes it back, so one typed into a dead socket before a reconnect
+   * is sent again once the team list arrives (unless the player locked in).
    */
   import { onDestroy, onMount } from "svelte";
   import type { Room } from "colyseus.js";
@@ -23,6 +27,7 @@
   import { impactHaptic, successHaptic, tapHaptic, vibrate } from "../../lib/haptics";
   import { isMotionPermissionGrantedThisSession, markMotionPermissionGranted } from "../../lib/permissions";
   import { watchMediaResume, type MediaResumeWatcher } from "../../lib/mediaResume";
+  import { isString, openDrafts, roundKey } from "../../lib/drafts";
   import {
     FLAP_SEND_MS,
     FlapDetector,
@@ -57,6 +62,9 @@
 
   let unsubs: Array<() => void> = [];
   let myId = room.sessionId;
+
+  const draftRound = roundKey(state);
+  const drafts = openDrafts(() => ({ roomCode: state?.roomCode, player: me?.name, game: "bird_flight", round: draftRound }));
 
   // ── Server state ──────────────────────────────────────────────────────────
   let teams: BirdTeam[] = [];
@@ -126,17 +134,45 @@
     const value = (e.currentTarget as HTMLInputElement | null)?.value ?? draft;
     const word = value.trim() === "" ? null : normalizeWord(value);
     if (!word) return;
+    drafts.save("word", word);
     wordTimer = setTimeout(() => sendWord(word), WORD_SEND_DEBOUNCE_MS);
   }
 
   function pickSuggestion(word: string): void {
     draft = word;
     tapHaptic();
+    drafts.save("word", word);
+    sendWord(word);
+  }
+
+  // The server has the word (it echoed it back), or naming is over: drop the copy.
+  $: if (serverWord && serverWord === drafts.load("word", isString)) drafts.clear("word");
+  $: if (phase && sub !== "naming") drafts.clear();
+
+  /**
+   * Once per mount, when the team list is in: a word typed before a reconnect
+   * that the server never got goes back in the field and to the server.
+   */
+  let wordRestoreChecked = false;
+  $: if (!wordRestoreChecked && phase && gotTeams && myTeam) {
+    wordRestoreChecked = true;
+    restoreWord();
+  }
+
+  function restoreWord(): void {
+    const saved = drafts.load("word", isString);
+    const word = saved === null ? null : normalizeWord(saved);
+    if (!word || word === serverWord || locked || sub !== "naming") {
+      drafts.clear("word");
+      return;
+    }
+    draft = word;
     sendWord(word);
   }
 
   function pickNoMiddle(): void {
     draft = "";
+    drafts.clear("word");
     tapHaptic();
     sendWord("");
   }
@@ -372,6 +408,7 @@
   });
 
   onDestroy(() => {
+    drafts.close();
     if (sendTimer) clearInterval(sendTimer);
     if (wordTimer) clearTimeout(wordTimer);
     media?.stop();
