@@ -15,6 +15,7 @@ node_modules/
 **/node_modules/
 .git/
 **/dist/
+**/dist-e2e/
 **/coverage/
 **/*.log
 test-results/

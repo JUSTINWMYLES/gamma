@@ -1,0 +1,64 @@
+# scripts/kind/gateway.yaml — the public edge of the kind-test cluster.
+#
+# Envoy Gateway (installed by scripts/kind/kind-test.sh) runs one Envoy for
+# the Gateway below, exposed on NodePort 30080, which kind publishes on
+# 127.0.0.1:<GAMMA_KIND_PORT>. The operator attaches its HTTPRoutes to it
+# (networking.mode: gateway in scripts/kind/gammainstance.yaml): /ws and
+# /api to the server Service, /ws/p/<n> to server pod n, the rest to the web
+# app. Plain HTTP, the way k8s/examples/gateway.yaml runs behind TLS.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: gamma-kind
+  namespace: envoy-gateway-system
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: 1
+        container:
+          # Small enough for a laptop; the default asks for 512Mi.
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+      envoyService:
+        type: NodePort
+        patch:
+          type: StrategicMerge
+          value:
+            spec:
+              ports:
+                - port: 80
+                  nodePort: 30080
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: gamma-kind
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+  parametersRef:
+    group: gateway.envoyproxy.io
+    kind: EnvoyProxy
+    name: gamma-kind
+    namespace: envoy-gateway-system
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: public
+  namespace: gamma
+spec:
+  gatewayClassName: gamma-kind
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      hostname: localhost
+      allowedRoutes:
+        namespaces:
+          from: Same

@@ -1,0 +1,13 @@
+# scripts/kind/kind-config.yaml — the kind-test cluster (scripts/kind/kind-test.sh).
+# One node. The gateway's NodePort 30080 (scripts/kind/gateway.yaml) is
+# published on 127.0.0.1:__PORT__ of the host, which is where the browser and
+# the checks reach Gamma, as players reach the public edge.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: __PORT__
+        listenAddress: "127.0.0.1"
+        protocol: TCP

@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-.PHONY: install dev dev-server dev-client compose-up compose-down compose-logs build docker-build docker-push test test-unit test-e2e test-e2e-headed test-playthrough test-multipod test-coverage smoke lint helm-lint helm-template helm-install-operator helm-uninstall-operator operator-manifests generate operator-build operator-test operator-docker-build operator-docker-push ios-build mobile-assets mobile-sync android-debug clean clean-deps help
+.PHONY: install dev dev-server dev-client compose-up compose-down compose-logs build docker-build docker-push test test-unit test-e2e test-e2e-headed test-playthrough test-multipod test-kind kind-up kind-down test-coverage smoke lint helm-lint helm-template helm-install-operator helm-uninstall-operator operator-manifests generate operator-build operator-test operator-docker-build operator-docker-push ios-build mobile-assets mobile-sync android-debug clean clean-deps help
 
 # ── Variables ────────────────────────────────────────────────────────────────
 # D52/L3/INF-08: the release workflow pushes to ghcr.io/<repository owner>,
@@ -10,6 +10,8 @@
 REGISTRY   ?= ghcr.io/justinwmyles
 TAG        ?= latest
 NAMESPACE  ?= gamma-system
+# docker, or nerdctl / podman (test-multipod; scripts/kind picks its own).
+CONTAINER_ENGINE ?= docker
 
 # ── Dependency installation ───────────────────────────────────────────────────
 install: ## Install all workspace dependencies + Playwright browsers
@@ -65,13 +67,22 @@ test-playthrough: ## Play every game to game_over in headless browsers (slow, ~9
 
 # ADR-009: two server processes on one Redis (a throwaway container on 6390,
 # flushed by the test). CI runs the same test with a Redis service.
-test-multipod: ## Room hand-off between two server processes over Redis (needs Docker)
+test-multipod: ## Room hand-off between two server processes over Redis (needs Docker; CONTAINER_ENGINE=nerdctl works)
 	npm run build --workspace=server
-	@docker rm -f gamma-multipod-redis >/dev/null 2>&1 || true
-	docker run -d --rm --name gamma-multipod-redis -p 6390:6379 redis:7-alpine >/dev/null
-	@until docker exec gamma-multipod-redis redis-cli ping >/dev/null 2>&1; do sleep 0.2; done
+	@$(CONTAINER_ENGINE) rm -f gamma-multipod-redis >/dev/null 2>&1 || true
+	$(CONTAINER_ENGINE) run -d --name gamma-multipod-redis -p 127.0.0.1:6390:6379 redis:7-alpine >/dev/null
+	@until $(CONTAINER_ENGINE) exec gamma-multipod-redis redis-cli ping >/dev/null 2>&1; do sleep 0.2; done
 	GAMMA_MULTIPOD_REDIS_URL=redis://localhost:6390/0 npm run test:multipod --workspace=server; \
-	  status=$$?; docker rm -f gamma-multipod-redis >/dev/null; exit $$status
+	  status=$$?; $(CONTAINER_ENGINE) rm -f gamma-multipod-redis >/dev/null; exit $$status
+
+test-kind: ## Full stack in a kind cluster (operator, Envoy Gateway, 2 server pods, Redis, web app), tested through the gateway
+	scripts/kind/kind-test.sh all
+
+kind-up: ## Build and deploy the kind cluster of test-kind and leave it running (http://localhost:8480)
+	scripts/kind/kind-test.sh up
+
+kind-down: ## Delete the kind cluster of test-kind
+	scripts/kind/kind-test.sh down
 
 test-coverage: ## Run server unit tests with coverage report
 	npm run test:coverage --workspace=server

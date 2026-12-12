@@ -61,7 +61,8 @@ make dev          # start server + client in watch mode
 make test-unit    # vitest server unit tests
 make test-e2e     # Playwright end-to-end (starts server + client itself)
 make test-playthrough # every game played to game_over (e2e/playthrough, ~90 min)
-make test-multipod    # room hand-off between two server processes over Redis (Docker)
+make test-multipod    # room hand-off between two server processes over Redis (Docker; CONTAINER_ENGINE=nerdctl)
+make test-kind    # whole stack in kind: operator, Envoy Gateway, 2 server pods, Redis, web app; tested through the gateway (scripts/kind/)
 make generate     # regenerate Go deepcopy + CRD manifests (operator)
 make build        # build server TypeScript + Svelte bundles (npm run build)
 make docker-build # production Docker images (server, client)
