@@ -300,14 +300,24 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
    * gone (parked, or never came back).
    */
   resolvePlayerId(sessionId: string): string | null {
-    let id = sessionId;
-    for (let hops = 0; hops <= GammaRoom.MAX_PARKED_PLAYERS; hops++) {
-      if (this.state.players.has(id)) return id;
-      const next = this._returnedIds.get(id);
-      if (!next) return null;
-      id = next;
+    const chain = this._idChain(sessionId);
+    const last = chain[chain.length - 1];
+    return this.state.players.has(last) ? last : null;
+  }
+
+  /**
+   * Every id a player has had in this game, from `sessionId` on: each
+   * drop-and-return adds one (`_returnedIds`). Bounded, so a malformed map
+   * can't loop.
+   */
+  private _idChain(sessionId: string): string[] {
+    const chain = [sessionId];
+    for (let hops = 0; hops < GammaRoom.MAX_PARKED_PLAYERS; hops++) {
+      const next = this._returnedIds.get(chain[chain.length - 1]);
+      if (!next || chain.includes(next)) break;
+      chain.push(next);
     }
-    return null;
+    return chain;
   }
 
   /**
@@ -318,14 +328,16 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
    */
   creditPoints(sessionId: string, points: number): boolean {
     if (!Number.isFinite(points) || points === 0) return false;
-    const id = this.resolvePlayerId(sessionId);
-    const player = id ? this.state.players.get(id) : undefined;
+    const chain = this._idChain(sessionId);
+    const player = this.state.players.get(chain[chain.length - 1]);
     if (player) {
       player.score += points;
       return true;
     }
+    // Away again: the parked record is under the last id they had (a player
+    // who dropped, came back and dropped again is parked under the new one).
     for (const rec of this._parkedPlayers.values()) {
-      if (rec.previousSessionId === sessionId) {
+      if (chain.includes(rec.previousSessionId)) {
         rec.score += points;
         return true;
       }

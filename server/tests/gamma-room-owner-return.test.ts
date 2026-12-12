@@ -235,6 +235,20 @@ describe("a player coming back mid-game", () => {
     expect([...wave2.heats[0]!.playerIds]).toEqual(["p1", "p2b"]);
   });
 
+  it("gets points given to their first id after dropping a second time", () => {
+    const { room, join, dropPastGrace, game } = createRoom();
+    join("p1", "Alex", KEY_A);
+    join("p2", "Blair", KEY_B);
+    room.state.phase = "in_round";
+    room.game = game;
+    dropPastGrace("p2");
+    join("p2b", "Blair", KEY_B);
+    dropPastGrace("p2b"); // parked under p2b now
+    expect(room.creditPoints("p2", 12)).toBe(true);
+    join("p2c", "Blair", KEY_B);
+    expect(room.state.players.get("p2c")!.score).toBe(12);
+  });
+
   it("keeps points the game gives while it lets the player go", () => {
     const { room, join, dropPastGrace, game } = createRoom();
     join("p1", "Alex", KEY_A);
