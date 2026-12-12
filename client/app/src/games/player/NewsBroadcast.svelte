@@ -9,6 +9,12 @@
    * latest draft instead of a canned stand-in; stand-ins are only for a part
    * left completely empty, and the phone says which happened (`nb_autofiled`).
    * The submit action of each stage sits in a sticky bar at the bottom.
+   *
+   * The phone also keeps its own copy of that unsent work (lib/drafts.ts):
+   * typing that never reached the server (the debounce, or a dead socket
+   * before the reconnect) comes back after a remount or a page reload. The
+   * `news_broadcast_sync` reply decides: a part the server already holds
+   * clears the copy, an open part in the current stage gets it back.
    */
   import { onDestroy, onMount } from "svelte";
   import type { Room } from "colyseus.js";
@@ -20,6 +26,7 @@
   import Confetti from "../../components/Confetti.svelte";
   import type { IconName } from "../../lib/icons";
   import { impactHaptic, selectionHaptic, successHaptic, warningHaptic } from "../../lib/haptics";
+  import { isRecord, isString, openDrafts, roundKey, textField } from "../../lib/drafts";
   import {
     createEmptyIconDesign,
     parseIconDesign,
@@ -197,6 +204,17 @@
   let logoDraftTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingDraft: Record<string, unknown> = {};
 
+  /** This phone's copy of unsent work, one part per stage (this round only). */
+  type LocalDraftPart = "headline" | "script" | "media" | "logo";
+  const LOCAL_DRAFT_STAGE: Record<LocalDraftPart, SubPhase> = {
+    headline: "headline_submission",
+    script: "script_voice_submission",
+    media: "gif_selection",
+    logo: "logo_creation",
+  };
+  const draftRound = roundKey(state);
+  const localDrafts = openDrafts(() => ({ roomCode: state?.roomCode, player: me?.name, game: "news_broadcast", round: draftRound }));
+
   let headlineInput = "";
   let headlineSubmitted = false;
   let headlineSubmitting = false;
@@ -308,6 +326,8 @@
 
   function clearTransientTimers() {
     clearStageTimer();
+    // A drawing still settling is filed, so a remount keeps its last strokes.
+    if (logoDraftTimer) fileLogoDraft();
     flushDraft();
     if (searchDebounceTimer) {
       clearTimeout(searchDebounceTimer);
@@ -316,10 +336,6 @@
     if (headlineDraftDebounceTimer) {
       clearTimeout(headlineDraftDebounceTimer);
       headlineDraftDebounceTimer = null;
-    }
-    if (logoDraftTimer) {
-      clearTimeout(logoDraftTimer);
-      logoDraftTimer = null;
     }
     if (countUpTimer) {
       clearInterval(countUpTimer);
@@ -401,10 +417,16 @@
   function onScriptInput() {
     if (scriptVoiceSubmitted) return;
     queueDraft({ script: scriptInput, voicePresetId: selectedVoicePresetId });
+    saveLocalScript();
+  }
+
+  function saveLocalScript() {
+    localDrafts.save("script", { script: scriptInput, voicePresetId: selectedVoicePresetId });
   }
 
   function queueHeadlineDraftSync() {
     if (subPhase !== "headline_submission") return;
+    if (!headlineSubmitted) localDrafts.save("headline", headlineInput || null);
     if (headlineDraftDebounceTimer) clearTimeout(headlineDraftDebounceTimer);
     headlineDraftDebounceTimer = setTimeout(() => {
       headlineDraftDebounceTimer = null;
@@ -419,14 +441,23 @@
   function onLogoChanged() {
     if (subPhase !== "logo_creation" || logoSubmitted) return;
     if (logoDraftTimer) clearTimeout(logoDraftTimer);
-    logoDraftTimer = setTimeout(() => {
-      logoDraftTimer = null;
-      const serialized = serializeIconDesign(logoDesign);
-      const draft = serialized === EMPTY_LOGO ? "" : serialized;
-      if (draft === lastLogoDraft) return;
-      lastLogoDraft = draft;
-      queueDraft({ logoDesign: draft }, 0);
-    }, 500);
+    logoDraftTimer = setTimeout(fileLogoDraft, 500);
+  }
+
+  /**
+   * File the drawing as a draft, on the server and in this phone's copy. Only
+   * a real change counts: the blank canvas a (replayed) stage start puts up
+   * must not wipe the copy before the sync can bring it back.
+   */
+  function fileLogoDraft() {
+    if (logoDraftTimer) clearTimeout(logoDraftTimer);
+    logoDraftTimer = null;
+    const serialized = serializeIconDesign(logoDesign);
+    const draft = serialized === EMPTY_LOGO ? "" : serialized;
+    if (draft === lastLogoDraft) return;
+    lastLogoDraft = draft;
+    localDrafts.save("logo", draft || null);
+    queueDraft({ logoDesign: draft }, 0);
   }
 
   $: {
@@ -441,6 +472,7 @@
     selectedVoicePresetId = voice.id;
     selectionHaptic();
     queueDraft({ script: scriptInput, voicePresetId: voice.id }, 150);
+    saveLocalScript();
   }
 
   // ── Voice previews ───────────────────────────────────────────────────────
@@ -593,6 +625,7 @@
     selectionHaptic();
     // A tap is a draft: the visual airs even if "Use this visual" never is.
     queueDraft({ media }, 150);
+    localDrafts.save("media", media);
   }
 
   function submitGif() {
@@ -659,6 +692,7 @@
   }
 
   function onHeadlineSubmissionConfirmed(data: { headline: string }) {
+    localDrafts.clear("headline");
     headlineSubmitted = true;
     headlineSubmitting = false;
     headlineError = "";
@@ -716,6 +750,7 @@
     }
     scriptVoiceSubmitted = true;
     scriptVoiceError = "";
+    localDrafts.clear("script");
     assignedHeadline = data.headline ?? assignedHeadline;
     scriptVoiceEstimatedSpeechMs = data.estimatedSpeechMs ?? scriptVoiceEstimatedSpeechMs;
   }
@@ -751,6 +786,7 @@
     }
     gifSelected = true;
     gifError = "";
+    localDrafts.clear("media");
   }
 
   function onLogoCreationStart(data: StageTimed & { totalPlayers: number }) {
@@ -774,6 +810,7 @@
     }
     logoSubmitted = true;
     logoError = "";
+    localDrafts.clear("logo");
   }
 
   function onMediaSearchResults(data: { query: string; media: MediaEntry[]; fallback?: boolean }) {
@@ -970,12 +1007,65 @@
         lastLogoDraft = data.draft.logoDesign;
       }
     }
+    restoreLocalDrafts();
     // G45-4: restore a vote already cast before the refresh.
     if (data.votedFor) {
       myVote = data.votedFor;
       voteConfirmed = true;
     }
     applySubmission(data.submission);
+  }
+
+  function isMediaEntry(value: unknown): value is MediaEntry {
+    if (!isRecord(value)) return false;
+    const fields = ["provider", "providerAssetId", "label", "previewUrl", "playbackUrl", "fallbackImageUrl", "mimeType"];
+    return fields.every((field) => typeof value[field] === "string");
+  }
+
+  /**
+   * After the server's sync: this phone's copy of the current stage's part is
+   * newer than the server's draft (it holds what never got through), so it
+   * wins, and goes to the server as a draft again. A part the server already
+   * holds is dropped (other stages' parts go when the stage changes, below).
+   */
+  function restoreLocalDrafts() {
+    if (headlineSubmitted) localDrafts.clear("headline");
+    if (scriptVoiceSubmitted) localDrafts.clear("script");
+    if (gifSelected) localDrafts.clear("media");
+    if (logoSubmitted) localDrafts.clear("logo");
+    if (subPhase === "headline_submission" && !headlineSubmitted) {
+      const headline = localDrafts.load("headline", isString);
+      if (headline) {
+        headlineInput = headline.slice(0, MAX_HEADLINE_LENGTH);
+        queueHeadlineDraftSync();
+      }
+    } else if (subPhase === "script_voice_submission" && !scriptVoiceSubmitted) {
+      const saved = localDrafts.load("script", isRecord);
+      if (saved) {
+        scriptInput = textField(saved, "script", MAX_SCRIPT_LENGTH);
+        const voiceId = textField(saved, "voicePresetId", 64);
+        if (voiceId) selectedVoicePresetId = voiceId;
+        queueDraft({ script: scriptInput, voicePresetId: selectedVoicePresetId });
+      }
+    } else if (subPhase === "gif_selection" && !gifSelected) {
+      const media = localDrafts.load("media", isMediaEntry);
+      if (media) {
+        pickedMedia = media;
+        queueDraft({ media }, 150);
+      }
+    } else if (subPhase === "logo_creation" && !logoSubmitted) {
+      // Setting the drawing files it with the server again (onLogoChanged).
+      const logo = localDrafts.load("logo", isString);
+      if (logo) logoDesign = parseIconDesign(logo) ?? logoDesign;
+    }
+  }
+
+  // A new stage: the parts of the other stages are over. (A resync replays the
+  // stage's opening message before the sync, so the current part survives.)
+  $: if (subPhase !== "waiting") {
+    for (const part of Object.keys(LOCAL_DRAFT_STAGE) as LocalDraftPart[]) {
+      if (LOCAL_DRAFT_STAGE[part] !== subPhase) localDrafts.clear(part);
+    }
   }
 
   onMount(() => {
@@ -1020,6 +1110,7 @@
 
   onDestroy(() => {
     clearTransientTimers();
+    localDrafts.close();
     stopPreviews();
     previewPlayer.destroy();
     // C22: deregister every room.onMessage handler so stale closures don't run
