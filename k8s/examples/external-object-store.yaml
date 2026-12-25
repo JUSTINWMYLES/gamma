@@ -1,0 +1,100 @@
+# k8s/examples/external-object-store.yaml
+#
+# GammaInstance that keeps Audio Overlay and News Broadcast clips in a
+# Cloudflare R2 bucket instead of an in-cluster SeaweedFS, with News Broadcast
+# voices from Google Cloud Text-to-Speech. With objectStore.external set, the
+# operator deploys no object store: no SeaweedFS pod, PVC or Secret of its own.
+#
+# R2 setup: create a bucket per feature (or one bucket and distinct prefixes),
+# then an R2 API token with Object Read & Write on them. The token's Access Key
+# ID and Secret Access Key go in the r2-credentials Secret below. Any
+# S3-compatible service works the same way (AWS S3: endpoint
+# s3.<region>.amazonaws.com and region <region>). Give the TTS bucket a 1-day
+# lifecycle rule on tts/rooms/ (<prefix>/rooms/): the server deletes a room's
+# clips when it ends, and the rule cleans up after a crashed pod.
+#
+# Google: the Text-to-Speech API needs a project with billing enabled. The
+# free tier covers about 1M characters a month for WaveNet, Neural2 and
+# Chirp 3 HD voices and 4M for Standard voices. Restrict the API key to the
+# Text-to-Speech API.
+#
+# Rather than commit real keys, create both Secrets with kubectl:
+#   kubectl -n gamma create secret generic r2-credentials \
+#     --from-literal=accessKey=<R2 Access Key ID> \
+#     --from-literal=secretKey=<R2 Secret Access Key>
+#   kubectl -n gamma create secret generic gamma-tts \
+#     --from-literal=GOOGLE_TTS_API_KEY=<Google API key>
+
+apiVersion: v1
+kind: Secret
+metadata:
+  name: r2-credentials
+  namespace: gamma
+type: Opaque
+stringData:
+  accessKey: "<R2 Access Key ID>"
+  secretKey: "<R2 Secret Access Key>"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: gamma-tts
+  namespace: gamma
+type: Opaque
+stringData:
+  GOOGLE_TTS_API_KEY: "<Google API key>"
+---
+apiVersion: gamma.io/v1alpha1
+kind: GammaInstance
+metadata:
+  name: gamma-r2
+  namespace: gamma
+spec:
+  server:
+    image: ghcr.io/justinwmyles/gamma-server:latest
+    replicas: 1
+    allowedOrigins:
+      - https://gamma.example.com
+
+  client:
+    image: ghcr.io/justinwmyles/gamma-client:latest
+    replicas: 1
+
+  redis:
+    enabled: true
+
+  # Recorded Audio Overlay clips go to the object store below.
+  audioOverlay:
+    objectStore:
+      enabled: true
+      bucketName: gamma-audio-overlay-clips
+
+  # News Broadcast speech from Google. With objectStore.enabled, clips are
+  # made ahead and wait in the bucket below until they air; the server pulls
+  # each one into memory just before its turn and deletes it once aired.
+  tts:
+    engine: google
+    secretRef:
+      name: gamma-tts # key GOOGLE_TTS_API_KEY (the default googleKey)
+    objectStore:
+      enabled: true
+      bucketName: gamma-tts-clips
+      prefix: tts
+
+  # The bucket service both features use. The server reaches it over HTTPS
+  # (useSSL defaults to true); browsers still fetch clips through the server.
+  objectStore:
+    external:
+      endpoint: <account-id>.r2.cloudflarestorage.com
+      region: auto
+      secretRef:
+        name: r2-credentials # keys accessKey and secretKey
+
+  # Cloudflare Tunnel (production.yaml explains the setup); the tunnel's
+  # credentials Secret is created from `cloudflared tunnel create` output.
+  networking:
+    host: gamma.example.com # tunnel mode, the default once host is set
+    tunnel:
+      tunnelId: 00000000-0000-0000-0000-000000000000 # <TUNNEL-UUID>
+      credentialsSecretRef:
+        name: gamma-tunnel

@@ -9,6 +9,8 @@
     bounty: string;
     reason: string;
     submittedAt?: number;
+    /** 1-based place on the wanted wall; the ballot uses the same numbers. */
+    number?: number;
     voteCount?: number;
     isWinner?: boolean;
   }
@@ -25,6 +27,11 @@
   export let showVoteCount = false;
   export let showAuthor = false;
   export let authorName = "";
+  /** Credit the outlaw's inventor ("Outlaw by …") — results only; posters are anonymous until then. */
+  export let showCreator = false;
+  export let creatorName = "";
+  /** The small "Top Pick" stamp; off where a bigger winner stamp sits on the card. */
+  export let showWinnerStamp = true;
   export let emphasis: "default" | "showcase" = "default";
 
   $: nameLine = poster.characterName?.trim() || "Unknown Outlaw";
@@ -45,13 +52,48 @@
   let matteWidth = 0;
   $: targetPortraitSize = compact ? 88 : emphasis === "showcase" ? 184 : 148;
   $: portraitSize = matteWidth > 0 ? Math.max(48, Math.min(targetPortraitSize, matteWidth - 12)) : targetPortraitSize;
+
+  /**
+   * In the narrow phone column a long word in the outlaw's name broke mid-word
+   * ("KETTLECOR / N"). Shrink the nameplate (to 60% at most) until its longest
+   * word fits; only past that does it fall back to breaking anywhere.
+   */
+  function fitName(node: HTMLElement, name: string) {
+    let lastWidth = -1;
+    const fit = (force = false) => {
+      const width = node.clientWidth;
+      if (!force && width === lastWidth) return;
+      lastWidth = width;
+      node.style.fontSize = "";
+      node.style.overflowWrap = "normal";
+      let size = parseFloat(getComputedStyle(node).fontSize);
+      const min = size * 0.6;
+      while (node.scrollWidth > node.clientWidth + 1 && size > min) {
+        size -= 1;
+        node.style.fontSize = `${size}px`;
+      }
+      if (node.scrollWidth > node.clientWidth + 1) node.style.overflowWrap = "anywhere";
+    };
+    fit(true);
+    void document.fonts?.ready.then(() => fit(true));
+    const ro = new ResizeObserver(() => fit());
+    ro.observe(node);
+    return {
+      update(next: string) {
+        if (next === name) return;
+        name = next;
+        fit(true);
+      },
+      destroy: () => ro.disconnect(),
+    };
+  }
 </script>
 
-<div class:compact class:showcase={emphasis === "showcase"} class="poster-shell" class:winner={poster.isWinner}>
+<div class:compact class:showcase={emphasis === "showcase"} class="poster-shell" class:winner={poster.isWinner} data-testid="wa-poster-card">
   {#if featuredLabel}
     <div class="stamp stamp-top">{featuredLabel}</div>
   {/if}
-  {#if poster.isWinner}
+  {#if poster.isWinner && showWinnerStamp}
     <div class="stamp stamp-bottom">Top Pick</div>
   {/if}
 
@@ -67,7 +109,7 @@
       </div>
 
       <div class="headline-block">
-        <p class="nameplate">{nameLine}</p>
+        <p class="nameplate" use:fitName={nameLine}>{nameLine}</p>
         <p class="character-description">{descriptionLine}</p>
       </div>
     </div>
@@ -89,6 +131,9 @@
     </div>
 
     <div class="footer-row">
+      {#if showCreator}
+        <div class="footer-pill">Outlaw by {creatorName || "Unknown Deputy"}</div>
+      {/if}
       {#if showAuthor}
         <div class="footer-pill">Poster by {authorName || "Unknown Deputy"}</div>
       {/if}
@@ -360,6 +405,10 @@
     display: flex;
     flex-wrap: wrap;
     gap: 0.45rem;
+  }
+
+  .footer-row:empty {
+    display: none;
   }
 
   .footer-pill {

@@ -12,8 +12,10 @@
  *     the spec cannot predict — so it detects which phone is the chooser from
  *     the DOM instead of guessing.
  *   - Votes are scripted so the aggregation outcome is fixed: "Anchovies"
- *     gets S (host) vs A (Alice) — a 1–1 tie the server breaks in favour of
- *     the higher tier (S); "Pineapple" gets D from both — a clean majority.
+ *     gets S (host) vs A (Alice) — a 1–1 split, which is "no agreement" (a
+ *     tier needs 2+ votes, so nobody scores); "Pineapple" gets D from both.
+ *   - A TV is connected, so phones follow the TV's reveal clock and show the
+ *     full results list once the TV has revealed every item.
  *   - No fixed sleeps: every step waits on visible state, and phases end
  *     early server-side once all players submit.
  */
@@ -32,12 +34,16 @@ import {
 
 // ── Local helpers ─────────────────────────────────────────────────────────────
 
-/** Click a tier button (S/A/B/C/D) on the card for a given item. */
+/**
+ * Rank one item: the phone shows one item at a time, so wait for its card,
+ * then tap the tier button (S/A/B/C/D).
+ */
 async function rankItem(page: Page, item: string, tier: string): Promise<void> {
-  const card = page.locator('[data-testid="tier-ranking"] div.rounded-xl.p-3', {
-    hasText: item,
-  });
-  await card.getByRole("button", { name: tier, exact: true }).click();
+  await expect(page.locator(`[data-testid="tr-current-item"][data-item="${item}"]`)).toBeVisible({ timeout: 10_000 });
+  // The phone swallows a second tier tap within 220 ms (an accidental double
+  // tap would rank the next card), so tap like a person: after it lands.
+  await page.waitForTimeout(300);
+  await page.locator(`[data-testid="tr-current-item"][data-item="${item}"] [data-testid="tr-tier-${tier}"]`).click();
 }
 
 /**
@@ -48,11 +54,11 @@ async function rankItem(page: Page, item: string, tier: string): Promise<void> {
  * timeout (the server would wait out the full 30s entry window).
  */
 async function submitEntry(page: Page, entry: string): Promise<void> {
-  await page.fill('input[placeholder="Your entry for this category..."]', entry);
-  await page.click('button:has-text("Submit Entry")');
-  await expect(page.getByText("✓ Entry submitted!").or(page.getByText("Rank Everything!"))).toBeVisible({
-    timeout: 10_000,
-  });
+  await page.fill('[data-testid="tr-entry-input"]', entry);
+  await page.click('[data-testid="tr-entry-submit"]');
+  await expect(
+    page.locator('[data-testid="tr-entry-accepted"]').or(page.locator('[data-testid="tr-rank-header"]')),
+  ).toBeVisible({ timeout: 10_000 });
 }
 
 /**
@@ -64,18 +70,19 @@ async function submitRankings(page: Page, votes: { item: string; tier: string }[
   for (const { item, tier } of votes) {
     await rankItem(page, item, tier);
   }
-  await page.click('button:has-text("Submit Rankings!")');
+  await page.click('[data-testid="tr-rankings-submit"]');
   await expect(
-    page.getByText("✓ Rankings submitted!").or(page.getByText("Results", { exact: true })),
-  ).toBeVisible({
-    timeout: 10_000,
-  });
+    page
+      .locator('[data-testid="tr-rankings-submitted"]')
+      .or(page.locator('[data-testid="tr-follow"]'))
+      .or(page.locator('[data-testid="tr-results-summary"]')),
+  ).toBeVisible({ timeout: 10_000 });
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 test.describe("S-Tier Ranking voting flow", () => {
-  // One full round includes a 15s results display plus phase transitions —
+  // One full round includes a ~15s results display plus phase transitions —
   // worst case well under this, but leave headroom like the bracket spec.
   test.setTimeout(120_000);
 
@@ -130,21 +137,21 @@ test.describe("S-Tier Ranking voting flow", () => {
     await expect
       .poll(
         async () =>
-          (await hostPage.getByText("You're the Chooser!").isVisible()) ||
-          (await phone1.getByText("You're the Chooser!").isVisible()),
+          (await hostPage.locator('[data-testid="tr-chooser"]').isVisible()) ||
+          (await phone1.locator('[data-testid="tr-chooser"]').isVisible()),
         { timeout: 20_000 },
       )
       .toBe(true);
-    const chooserPage = (await hostPage.getByText("You're the Chooser!").isVisible())
+    const chooserPage = (await hostPage.locator('[data-testid="tr-chooser"]').isVisible())
       ? hostPage
       : phone1;
 
-    await chooserPage.fill('input[placeholder="Type your own category..."]', "Pizza Toppings");
-    await chooserPage.click('button:has-text("Go")');
+    await chooserPage.fill('[data-testid="tr-category-input"]', "Pizza Toppings");
+    await chooserPage.click('[data-testid="tr-category-go"]');
 
     // ── Entry submission ─────────────────────────────────────────────────
     for (const phone of [hostPage, phone1]) {
-      await expect(phone.getByText("Submit Your Entry")).toBeVisible({ timeout: 10_000 });
+      await expect(phone.locator('[data-testid="tr-entry"]')).toBeVisible({ timeout: 10_000 });
     }
     // Entry order determines the ranking item order: Anchovies, Pineapple.
     await submitEntry(hostPage, "Anchovies");
@@ -152,11 +159,11 @@ test.describe("S-Tier Ranking voting flow", () => {
 
     // ── Tier ranking (the vote) ──────────────────────────────────────────
     for (const phone of [hostPage, phone1]) {
-      await expect(phone.getByText("Rank Everything!")).toBeVisible({ timeout: 10_000 });
+      await expect(phone.locator('[data-testid="tr-rank-header"]')).toBeVisible({ timeout: 10_000 });
     }
     // Scripted split vote on Anchovies (S vs A) and a unanimous D on
-    // Pineapple. G11-3: each player is scored against the OTHER players'
-    // votes only, so on a split neither side matches.
+    // Pineapple. A tier needs 2+ votes to be the room's pick, so on a 1–1
+    // split there is no agreement and neither side scores.
     await submitRankings(hostPage, [
       { item: "Anchovies", tier: "S" },
       { item: "Pineapple", tier: "D" },
@@ -166,43 +173,37 @@ test.describe("S-Tier Ranking voting flow", () => {
       { item: "Pineapple", tier: "D" },
     ]);
 
-    // ── Results on phones ────────────────────────────────────────────────
-    // Anchovies: host (S) vs Alice's A, Alice (A) vs host's S → both miss.
-    // Pineapple: both D → both match.
-    const hostAnchovies = hostPage.locator(
-      '[data-testid="tier-ranking"] div.rounded-xl.p-3',
-      { hasText: "Anchovies" },
-    );
-    await expect(hostAnchovies).toContainText("S:1", { timeout: 15_000 });
-    await expect(hostAnchovies).toContainText("A:1");
-    await expect(hostAnchovies).toContainText("(you: S ✕");
-
-    const aliceAnchovies = phone1.locator(
-      '[data-testid="tier-ranking"] div.rounded-xl.p-3',
-      { hasText: "Anchovies" },
-    );
-    await expect(aliceAnchovies).toContainText("(you: A ✕", { timeout: 15_000 });
-
-    const alicePineapple = phone1.locator(
-      '[data-testid="tier-ranking"] div.rounded-xl.p-3',
-      { hasText: "Pineapple" },
-    );
-    await expect(alicePineapple).toContainText("D:2");
-    await expect(alicePineapple).toContainText("(you: D ✓");
-
     // ── Results on TV ────────────────────────────────────────────────────
-    // The reveal animation runs on a client-side interval, which Chromium
-    // throttles on hidden pages — bring the TV to the front first.
+    // The reveal runs on a clock, which Chromium throttles on hidden pages —
+    // bring the TV to the front first.
     await tvPage.bringToFront();
+    await expect(tvPage.locator('[data-testid="tr-tv-results"]')).toBeVisible({ timeout: 15_000 });
     await expect(tvPage.locator('[data-testid="tier-ranking-tv"]')).toContainText(
-      "Consensus Tier Board",
+      /Consensus tier board|The final tier list|Round scores/,
       { timeout: 15_000 },
     );
-    // The reveal cadence is 5s per item; once both are revealed the TV shows
-    // the per-player round scores.
-    await expect(tvPage.locator('[data-testid="tier-ranking-tv"]')).toContainText("Round Scores", {
-      timeout: 20_000,
-    });
+
+    // ── Results on phones ────────────────────────────────────────────────
+    // With a TV connected the phones follow the reveal, then show the list.
+    // Anchovies: S vs A → no agreement, both miss. Pineapple: both D → match.
+    const hostAnchovies = hostPage.locator('[data-testid="tr-result-row"][data-item="Anchovies"]');
+    await expect(hostAnchovies).toHaveAttribute("data-status", "miss", { timeout: 20_000 });
+    await expect(hostAnchovies).toContainText("No agreement");
+    await expect(hostAnchovies).toContainText("you: S");
+
+    const aliceAnchovies = phone1.locator('[data-testid="tr-result-row"][data-item="Anchovies"]');
+    await expect(aliceAnchovies).toHaveAttribute("data-status", "miss", { timeout: 20_000 });
+
+    const alicePineapple = phone1.locator('[data-testid="tr-result-row"][data-item="Pineapple"]');
+    await expect(alicePineapple).toHaveAttribute("data-status", "match");
+    await expect(alicePineapple).toContainText("+1");
+    await expect(phone1.locator('[data-testid="tr-my-score"]')).toContainText("+1");
+
+    // Once every item has landed (and the final board has held a beat) the
+    // TV shows the round-score podium.
+    await tvPage.bringToFront();
+    await expect(tvPage.locator('[data-testid="tr-tv-summary"]')).toBeVisible({ timeout: 25_000 });
+    await expect(tvPage.locator('[data-testid="tier-ranking-tv"]')).toContainText("Round scores");
     await expect(tvPage.locator('[data-testid="tier-ranking-tv"]')).toContainText("Alice");
     await expect(tvPage.locator('[data-testid="tier-ranking-tv"]')).toContainText("HostPlayer");
 

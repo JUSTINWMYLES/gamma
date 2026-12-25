@@ -85,6 +85,7 @@ test.describe("Registry-14 full game flow", () => {
     await startAsHost(hostPage);
     const code = await getHostRoomCode(hostPage);
 
+    await joinAsViewer(tvPage, code);
     await joinAsPlayer(phone1, code, "Alice");
 
     // Host selects "Don't Get Caught" from the game list
@@ -122,6 +123,7 @@ test.describe("Registry-14 full game flow", () => {
   test("T05 — In-game: phone sends movement and hide inputs", async () => {
     await startAsHost(hostPage);
     const code = await getHostRoomCode(hostPage);
+    await joinAsViewer(tvPage, code);
     await joinAsPlayer(phone1, code, "Alice");
 
     // Select game, set short time limit (10s), start

@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
@@ -55,6 +56,8 @@ type GammaInstanceReconciler struct {
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses;networkpolicies,verbs=get;list;watch;create;update;patch;delete
+// Gateway API mode: HTTPRoutes attached to the user's Gateway.
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;update;patch;delete
 // INF-01: `bind` on exactly the per-namespace write role (default release name).
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,verbs=bind,resourceNames=gamma-operator-resources
@@ -67,7 +70,6 @@ type GammaInstanceReconciler struct {
 // Reconcile performs a single reconciliation loop for a GammaInstance CR.
 func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
-	requeueSoon := false
 
 	instance := &gammav1alpha1.GammaInstance{}
 	if err := r.Get(ctx, req.NamespacedName, instance); err != nil {
@@ -105,11 +107,16 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	// error — mark Failed and stop (no requeue will ever fix the spec).
 	if requested := instance.Spec.Server.ServerReplicas(); capServerReplicas(instance, requested) != requested {
 		return r.setFailedStatus(ctx, instance, "ServerReplicas", fmt.Errorf(
-			"spec.server.replicas must be 1 unless a @colyseus/proxy layer is deployed; "+
-				"Colyseus rooms live in local memory and multiple replicas cause "+
-				"'seat reservation expired' errors. Set the gamma.io/colyseus-proxy "+
-				"annotation on spec.server.annotations to opt into multi-replica (got %d)",
+			"spec.server.replicas > 1 (got %d) needs per-pod routing — Redis enabled and a public "+
+				"server URL (networking.host, networking.ingress.host in ingress mode, or client.serverUrl) so each pod gets its own "+
+				"path — or a @colyseus/proxy layer (the gamma.io/colyseus-proxy annotation). "+
+				"Colyseus rooms live in local memory, so a client must reach the pod that hosts its room",
 			requested))
+	}
+
+	// D11: so is a networking mode without its settings.
+	if err := networkingSpecError(instance); err != nil {
+		return r.setFailedStatus(ctx, instance, "Networking", err)
 	}
 
 	// D12: write the initial phase via a fresh fetch under RetryOnConflict so
@@ -126,14 +133,6 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 	}
 
-	if instance.Spec.TTS.IsTTSEnabled() && !instance.Spec.Redis.IsRedisEnabled() {
-		// D11: TTS without Redis is a permanent configuration error.
-		// (INF-11: the TTSDependenciesReady=True condition is written by
-		// updateStatus on the fresh copy it persists — setting it here on the
-		// in-memory instance was never saved.)
-		return r.setFailedStatus(ctx, instance, "TTSDependencies", fmt.Errorf("spec.tts.enabled=true requires spec.redis.enabled=true"))
-	}
-
 	// Step 0 (M10): grant the operator namespaced access to THIS instance's
 	// namespace (RoleBinding → resources ClusterRole) BEFORE managing any
 	// resource in it. The RoleBinding is owner-ref'd to the instance, so it is
@@ -145,7 +144,7 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	// Step 1: Reconcile Redis (if enabled).
 	if instance.Spec.Redis.IsRedisEnabled() {
 		// D2: provision an auth password before anything references it so the
-		// StatefulSet and the server/TTS env can embed it in the same pass.
+		// StatefulSet and the server env can embed it in the same pass.
 		if err := r.reconcileRedisAuthSecret(ctx, instance); err != nil {
 			return r.transientError(ctx, instance, "RedisAuthSecret", err)
 		}
@@ -160,7 +159,7 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 		// D18: single-replica Redis with persistent data — block voluntary
 		// disruption of the only replica.
-		if err := r.reconcilePodDisruptionBudget(ctx, instance, redisName(instance), "redis"); err != nil {
+		if err := r.reconcilePodDisruptionBudget(ctx, instance, redisName(instance), "redis", 0); err != nil {
 			return r.transientError(ctx, instance, "RedisPodDisruptionBudget", err)
 		}
 	} else {
@@ -182,78 +181,63 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 	}
 
-	// Step 2: Reconcile News Broadcast TTS stack.
-	if usesSharedObjectStore(instance) {
+	// Step 2: Reconcile the in-cluster object store (SeaweedFS), deployed only
+	// when Audio Overlay or News Broadcast clip storage uses the object store
+	// and no external bucket service is configured. (News Broadcast speech
+	// itself needs nothing in the cluster: the server calls the cloud speech
+	// API and only gets env, see buildTTSEnv.)
+	if deploysObjectStore(instance) {
 		// D1: generate random object-store credentials (when no user SecretRef)
 		// before the SeaweedFS deployment and its clients reference them.
 		if err := r.reconcileObjectStoreAuthSecret(ctx, instance); err != nil {
-			return r.transientError(ctx, instance, "TTSObjectStoreAuthSecret", err)
+			return r.transientError(ctx, instance, "ObjectStoreAuthSecret", err)
 		}
 		if err := r.reconcileObjectStorePVC(ctx, instance); err != nil {
-			return r.transientError(ctx, instance, "TTSObjectStorePVC", err)
+			return r.transientError(ctx, instance, "ObjectStorePVC", err)
 		}
 		if err := r.reconcileObjectStoreService(ctx, instance); err != nil {
-			return r.transientError(ctx, instance, "TTSObjectStoreService", err)
+			return r.transientError(ctx, instance, "ObjectStoreService", err)
 		}
 		if err := r.reconcileObjectStoreDeployment(ctx, instance); err != nil {
-			return r.transientError(ctx, instance, "TTSObjectStoreDeployment", err)
+			return r.transientError(ctx, instance, "ObjectStoreDeployment", err)
 		}
 		// INF-05: only this instance's pods may reach the S3 API.
 		if err := r.reconcileObjectStoreNetworkPolicy(ctx, instance); err != nil {
-			return r.transientError(ctx, instance, "TTSObjectStoreNetworkPolicy", err)
+			return r.transientError(ctx, instance, "ObjectStoreNetworkPolicy", err)
 		}
 		// D18: single-replica SeaweedFS with persistent data — block voluntary
 		// disruption of the only replica.
-		if err := r.reconcilePodDisruptionBudget(ctx, instance, ttsObjectStoreName(instance), "tts-object-store"); err != nil {
-			return r.transientError(ctx, instance, "TTSObjectStorePodDisruptionBudget", err)
+		if err := r.reconcilePodDisruptionBudget(ctx, instance, objectStoreName(instance), objectStoreComponent, 0); err != nil {
+			return r.transientError(ctx, instance, "ObjectStorePodDisruptionBudget", err)
 		}
 	} else {
-		if err := r.cleanupSharedObjectStore(ctx, instance); err != nil {
-			logger.Error(err, "failed to cleanup shared object store resources")
-		}
-	}
-
-	if instance.Spec.TTS.IsTTSEnabled() {
-		// D3: provision the shared TTS API bearer token before the API
-		// deployment and the server reference it.
-		if err := r.reconcileTTSAPIAuthSecret(ctx, instance); err != nil {
-			return r.transientError(ctx, instance, "TTSAPIAuthSecret", err)
-		}
-		// Gate API and worker creation on object store readiness.
-		objectStoreDeploy := &appsv1.Deployment{}
-		objectStoreErr := r.Get(ctx, types.NamespacedName{Name: ttsObjectStoreName(instance), Namespace: instance.Namespace}, objectStoreDeploy)
-		if objectStoreErr != nil {
-			if !errors.IsNotFound(objectStoreErr) {
-				return r.transientError(ctx, instance, "TTSObjectStoreCheck", objectStoreErr)
-			}
-			logger.Info("TTS object store deployment not found yet, skipping API and worker", "deployment", ttsObjectStoreName(instance))
-			requeueSoon = true
-		} else if objectStoreDeploy.Status.ReadyReplicas == 0 {
-			logger.Info("TTS object store deployment not ready yet, skipping API and worker", "deployment", ttsObjectStoreName(instance), "readyReplicas", objectStoreDeploy.Status.ReadyReplicas)
-			requeueSoon = true
-		} else {
-			if err := r.reconcileTTSAPIService(ctx, instance); err != nil {
-				return r.transientError(ctx, instance, "TTSAPIService", err)
-			}
-			if err := r.reconcileTTSAPIDeployment(ctx, instance); err != nil {
-				return r.transientError(ctx, instance, "TTSAPIDeployment", err)
-			}
-			if err := r.reconcileTTSWorkerDeployment(ctx, instance); err != nil {
-				return r.transientError(ctx, instance, "TTSWorkerDeployment", err)
-			}
-		}
-	} else {
-		if err := r.cleanupTTS(ctx, instance); err != nil {
-			logger.Error(err, "failed to cleanup TTS resources")
+		if err := r.cleanupObjectStore(ctx, instance); err != nil {
+			logger.Error(err, "failed to cleanup object store resources")
 		}
 	}
 
 	// Step 3: Reconcile Server.
-	if err := r.reconcileServerDeployment(ctx, instance); err != nil {
+	if err := r.reconcileServerWorkload(ctx, instance); err != nil {
 		return r.transientError(ctx, instance, "ServerDeployment", err)
 	}
 	if err := r.reconcileServerService(ctx, instance); err != nil {
 		return r.transientError(ctx, instance, "ServerService", err)
+	}
+	serverRoutes, err := r.serverPodRouteCount(ctx, instance)
+	if err != nil {
+		return r.transientError(ctx, instance, "ServerPodServices", err)
+	}
+	if err := r.reconcileServerPodServices(ctx, instance, serverRoutes); err != nil {
+		return r.transientError(ctx, instance, "ServerPodServices", err)
+	}
+	// Per-pod routing: evictions (node drains) take one server pod at a time,
+	// so the other can take over its rooms.
+	if usesPerPodRouting(instance) {
+		if err := r.reconcilePodDisruptionBudget(ctx, instance, serverName(instance), "server", 1); err != nil {
+			return r.transientError(ctx, instance, "ServerPodDisruptionBudget", err)
+		}
+	} else if err := r.getAndDelete(ctx, instance, clientObjectKey{name: serverName(instance), object: &policyv1.PodDisruptionBudget{}}); err != nil {
+		logger.Error(err, "failed to cleanup server PodDisruptionBudget")
 	}
 
 	// Step 4: Reconcile Client.
@@ -264,15 +248,12 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return r.transientError(ctx, instance, "ClientService", err)
 	}
 
-	// Step 5: Reconcile Ingress.
-	if instance.Spec.Networking.Ingress.Enabled {
-		if err := r.reconcileIngress(ctx, instance); err != nil {
-			return r.transientError(ctx, instance, "Ingress", err)
-		}
-	} else {
-		if err := r.cleanupIngress(ctx, instance); err != nil {
-			logger.Error(err, "failed to cleanup Ingress")
-		}
+	// Step 5: Reconcile networking: a Cloudflare Tunnel (cloudflared), Gateway
+	// API HTTPRoutes or the deprecated Ingress, and remove the other modes'
+	// objects.
+	networking, err := r.reconcileNetworking(ctx, instance, serverRoutes)
+	if err != nil {
+		return r.transientError(ctx, instance, "Networking", err)
 	}
 
 	// Step 6: Reconcile HPA.
@@ -287,14 +268,11 @@ func (r *GammaInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	// Step 7: Update status.
-	if err := r.updateStatus(ctx, instance); err != nil {
+	if err := r.updateStatus(ctx, instance, networking); err != nil {
 		logger.Error(err, "failed to update status")
 		return ctrl.Result{}, err
 	}
 
-	if requeueSoon {
-		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
-	}
 	return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 }
 
@@ -402,7 +380,7 @@ func (r *GammaInstanceReconciler) finalizeInstance(ctx context.Context, instance
 // updateStatus aggregates the status of all child resources and sets the phase.
 // The aggregation runs against a freshly fetched instance under
 // RetryOnConflict (D12).
-func (r *GammaInstanceReconciler) updateStatus(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
+func (r *GammaInstanceReconciler) updateStatus(ctx context.Context, instance *gammav1alpha1.GammaInstance, networking networkingOutcome) error {
 	key := types.NamespacedName{Name: instance.Name, Namespace: instance.Namespace}
 	return r.updateStatusWithRetry(ctx, key, func(fresh *gammav1alpha1.GammaInstance) error {
 		if err := r.updateServerStatus(ctx, fresh); err != nil {
@@ -414,21 +392,17 @@ func (r *GammaInstanceReconciler) updateStatus(ctx context.Context, instance *ga
 		if err := r.updateRedisStatus(ctx, fresh); err != nil {
 			return err
 		}
-		if err := r.updateTTSStatus(ctx, fresh); err != nil {
+		if err := r.updateObjectStoreStatus(ctx, fresh); err != nil {
+			return err
+		}
+		if err := r.updateNetworkingStatus(ctx, fresh, networking); err != nil {
 			return err
 		}
 
-		// INF-11: written on the fresh copy so it is actually persisted.
-		if fresh.Spec.TTS.IsTTSEnabled() {
-			meta.SetStatusCondition(&fresh.Status.Conditions, metav1.Condition{
-				Type:               "TTSDependenciesReady",
-				Status:             metav1.ConditionTrue,
-				Reason:             "DependenciesSatisfied",
-				Message:            "Redis is enabled for TTS",
-				LastTransitionTime: metav1.Now(),
-			})
-		} else {
-			removeCondition(&fresh.Status.Conditions, "TTSDependenciesReady")
+		// Conditions written by operators that still deployed the TTS API,
+		// worker and a TTS-owned object store; nothing sets them any more.
+		for _, legacy := range []string{"TTSDependenciesReady", "TTSAPIReady", "TTSWorkerReady", "TTSReady", "TTSObjectStoreReady"} {
+			removeCondition(&fresh.Status.Conditions, legacy)
 		}
 
 		// INF-11: updateStatus only runs after every reconcile step
@@ -461,9 +435,22 @@ func clearRecoveredErrorConditions(conditions *[]metav1.Condition) {
 }
 
 func (r *GammaInstanceReconciler) updateServerStatus(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
-	deploy := &appsv1.Deployment{}
 	name := serverName(instance)
-	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: instance.Namespace}, deploy)
+	var readyReplicas int32
+	var err error
+	if usesPerPodRouting(instance) {
+		sts := &appsv1.StatefulSet{}
+		err = r.Get(ctx, types.NamespacedName{Name: name, Namespace: instance.Namespace}, sts)
+		readyReplicas = sts.Status.ReadyReplicas
+	} else {
+		deploy := &appsv1.Deployment{}
+		err = r.Get(ctx, types.NamespacedName{Name: name, Namespace: instance.Namespace}, deploy)
+		readyReplicas = deploy.Status.ReadyReplicas
+	}
+	wanted := capServerReplicas(instance, instance.Spec.Server.ServerReplicas())
+	if usesPerPodRouting(instance) {
+		wanted = perPodServerReplicas(instance, wanted)
+	}
 	if err != nil {
 		if !errors.IsNotFound(err) {
 			return err
@@ -480,13 +467,13 @@ func (r *GammaInstanceReconciler) updateServerStatus(ctx context.Context, instan
 		return nil
 	}
 
-	instance.Status.ServerReadyReplicas = deploy.Status.ReadyReplicas
+	instance.Status.ServerReadyReplicas = readyReplicas
 	instance.Status.ServerEndpoint = serviceEndpoint(instance, name, instance.Spec.Server.ServerPort())
 	meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
 		Type:               "ServerReady",
-		Status:             conditionStatus(deploy.Status.ReadyReplicas >= instance.Spec.Server.ServerReplicas()),
+		Status:             conditionStatus(readyReplicas >= wanted),
 		Reason:             "DeploymentStatus",
-		Message:            fmt.Sprintf("%d/%d replicas ready", deploy.Status.ReadyReplicas, instance.Spec.Server.ServerReplicas()),
+		Message:            fmt.Sprintf("%d/%d replicas ready", readyReplicas, wanted),
 		LastTransitionTime: metav1.Now(),
 	})
 
@@ -566,123 +553,47 @@ func (r *GammaInstanceReconciler) updateRedisStatus(ctx context.Context, instanc
 	return nil
 }
 
-func (r *GammaInstanceReconciler) updateTTSStatus(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
-	if usesSharedObjectStore(instance) {
-		objectStoreDeploy := &appsv1.Deployment{}
-		objectStoreName := ttsObjectStoreName(instance)
-		objectStoreErr := r.Get(ctx, types.NamespacedName{Name: objectStoreName, Namespace: instance.Namespace}, objectStoreDeploy)
-		if objectStoreErr != nil {
-			if !errors.IsNotFound(objectStoreErr) {
-				return objectStoreErr
-			}
-			instance.Status.TTSObjectStoreReady = false
-			instance.Status.TTSObjectStoreEndpoint = ""
-			instance.Status.TTSObjectStoreConsoleEndpoint = ""
-			meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-				Type:               "TTSObjectStoreReady",
-				Status:             metav1.ConditionFalse,
-				Reason:             "DeploymentMissing",
-				Message:            "tts object store deployment not found",
-				LastTransitionTime: metav1.Now(),
-			})
-		} else {
-			instance.Status.TTSObjectStoreReady = objectStoreDeploy.Status.ReadyReplicas > 0
-			instance.Status.TTSObjectStoreEndpoint = serviceEndpoint(instance, objectStoreName, instance.Spec.TTS.ObjectStore.Ports.APIPort())
-			// D7: the filer/console port is no longer exposed on the Service,
-			// so the console endpoint field stays empty (deprecated).
-			instance.Status.TTSObjectStoreConsoleEndpoint = ""
-			meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-				Type:               "TTSObjectStoreReady",
-				Status:             conditionStatus(objectStoreDeploy.Status.ReadyReplicas > 0),
-				Reason:             "DeploymentStatus",
-				Message:            fmt.Sprintf("%d/1 replicas ready", objectStoreDeploy.Status.ReadyReplicas),
-				LastTransitionTime: metav1.Now(),
-			})
+// updateObjectStoreStatus reports the object store the server uses. Only the
+// in-cluster SeaweedFS has a readiness to report; an external service is not
+// probed by the operator (status.objectStoreEndpoint still names it).
+func (r *GammaInstanceReconciler) updateObjectStoreStatus(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
+	if !deploysObjectStore(instance) {
+		instance.Status.ObjectStoreReady = false
+		instance.Status.ObjectStoreEndpoint = ""
+		if usesObjectStore(instance) {
+			instance.Status.ObjectStoreEndpoint = instance.Spec.ObjectStore.External.Endpoint
 		}
-	} else {
-		instance.Status.TTSObjectStoreReady = false
-		instance.Status.TTSObjectStoreEndpoint = ""
-		instance.Status.TTSObjectStoreConsoleEndpoint = ""
-		removeCondition(&instance.Status.Conditions, "TTSObjectStoreReady")
-	}
-
-	if !instance.Spec.TTS.IsTTSEnabled() {
-		instance.Status.TTSReady = false
-		instance.Status.TTSAPIReadyReplicas = 0
-		instance.Status.TTSWorkerReadyReplicas = 0
-		instance.Status.TTSAPIEndpoint = ""
-		removeCondition(&instance.Status.Conditions, "TTSAPIReady")
-		removeCondition(&instance.Status.Conditions, "TTSWorkerReady")
-		removeCondition(&instance.Status.Conditions, "TTSReady")
+		removeCondition(&instance.Status.Conditions, "ObjectStoreReady")
 		return nil
 	}
 
-	apiDeploy := &appsv1.Deployment{}
-	apiName := ttsAPIName(instance)
-	apiErr := r.Get(ctx, types.NamespacedName{Name: apiName, Namespace: instance.Namespace}, apiDeploy)
-	if apiErr != nil {
-		if !errors.IsNotFound(apiErr) {
-			return apiErr
+	deploy := &appsv1.Deployment{}
+	name := objectStoreName(instance)
+	if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: instance.Namespace}, deploy); err != nil {
+		if !errors.IsNotFound(err) {
+			return err
 		}
-		instance.Status.TTSAPIReadyReplicas = 0
-		instance.Status.TTSAPIEndpoint = ""
+		instance.Status.ObjectStoreReady = false
+		instance.Status.ObjectStoreEndpoint = ""
 		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-			Type:               "TTSAPIReady",
+			Type:               "ObjectStoreReady",
 			Status:             metav1.ConditionFalse,
 			Reason:             "DeploymentMissing",
-			Message:            "tts api deployment not found",
+			Message:            "object store deployment not found",
 			LastTransitionTime: metav1.Now(),
 		})
-	} else {
-		instance.Status.TTSAPIReadyReplicas = apiDeploy.Status.ReadyReplicas
-		instance.Status.TTSAPIEndpoint = serviceURL(instance, apiName, instance.Spec.TTS.API.APIPort(), "http")
-		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-			Type:               "TTSAPIReady",
-			Status:             conditionStatus(apiDeploy.Status.ReadyReplicas >= instance.Spec.TTS.API.APIReplicas()),
-			Reason:             "DeploymentStatus",
-			Message:            fmt.Sprintf("%d/%d replicas ready", apiDeploy.Status.ReadyReplicas, instance.Spec.TTS.API.APIReplicas()),
-			LastTransitionTime: metav1.Now(),
-		})
+		return nil
 	}
 
-	workerDeploy := &appsv1.Deployment{}
-	workerName := ttsWorkerName(instance)
-	workerErr := r.Get(ctx, types.NamespacedName{Name: workerName, Namespace: instance.Namespace}, workerDeploy)
-	if workerErr != nil {
-		if !errors.IsNotFound(workerErr) {
-			return workerErr
-		}
-		instance.Status.TTSWorkerReadyReplicas = 0
-		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-			Type:               "TTSWorkerReady",
-			Status:             metav1.ConditionFalse,
-			Reason:             "DeploymentMissing",
-			Message:            "tts worker deployment not found",
-			LastTransitionTime: metav1.Now(),
-		})
-	} else {
-		instance.Status.TTSWorkerReadyReplicas = workerDeploy.Status.ReadyReplicas
-		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-			Type:               "TTSWorkerReady",
-			Status:             conditionStatus(workerDeploy.Status.ReadyReplicas >= instance.Spec.TTS.Worker.WorkerReplicas()),
-			Reason:             "DeploymentStatus",
-			Message:            fmt.Sprintf("%d/%d replicas ready", workerDeploy.Status.ReadyReplicas, instance.Spec.TTS.Worker.WorkerReplicas()),
-			LastTransitionTime: metav1.Now(),
-		})
-	}
-
-	instance.Status.TTSReady = instance.Status.TTSAPIReadyReplicas >= instance.Spec.TTS.API.APIReplicas() &&
-		instance.Status.TTSWorkerReadyReplicas >= instance.Spec.TTS.Worker.WorkerReplicas() &&
-		instance.Status.TTSObjectStoreReady
-
+	instance.Status.ObjectStoreReady = deploy.Status.ReadyReplicas > 0
+	instance.Status.ObjectStoreEndpoint = objectStoreServiceEndpoint(instance)
 	meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
-		Type:               "TTSReady",
-		Status:             conditionStatus(instance.Status.TTSReady),
-		Reason:             "ComponentStatus",
-		Message:            fmt.Sprintf("api=%d/%d worker=%d/%d objectStore=%t", instance.Status.TTSAPIReadyReplicas, instance.Spec.TTS.API.APIReplicas(), instance.Status.TTSWorkerReadyReplicas, instance.Spec.TTS.Worker.WorkerReplicas(), instance.Status.TTSObjectStoreReady),
+		Type:               "ObjectStoreReady",
+		Status:             conditionStatus(deploy.Status.ReadyReplicas > 0),
+		Reason:             "DeploymentStatus",
+		Message:            fmt.Sprintf("%d/1 replicas ready", deploy.Status.ReadyReplicas),
 		LastTransitionTime: metav1.Now(),
 	})
-
 	return nil
 }
 
@@ -691,18 +602,22 @@ func computePhase(instance *gammav1alpha1.GammaInstance) string {
 	serverReady := instance.Status.ServerReadyReplicas >= instance.Spec.Server.ServerReplicas()
 	clientReady := instance.Status.ClientReadyReplicas >= instance.Spec.Client.ClientReplicas()
 	redisReady := !instance.Spec.Redis.IsRedisEnabled() || instance.Status.RedisReady
-	ttsReady := !instance.Spec.TTS.IsTTSEnabled() || instance.Status.TTSReady
-	audioOverlayStoreReady := !instance.Spec.AudioOverlay.UsesObjectStore() || instance.Status.TTSObjectStoreReady
+	// An external object store is not the operator's to wait for.
+	objectStoreReady := !deploysObjectStore(instance) || instance.Status.ObjectStoreReady
 
-	if serverReady && clientReady && redisReady && ttsReady && audioOverlayStoreReady {
+	if serverReady && clientReady && redisReady && objectStoreReady {
+		// Running pods nobody can reach (no tunnel connection, a Gateway that
+		// rejects the route or no Gateway API) are not a working instance.
+		if meta.IsStatusConditionFalse(instance.Status.Conditions, networkingReadyCondition) {
+			return "Degraded"
+		}
 		return "Running"
 	}
 
 	if instance.Status.ServerReadyReplicas > 0 ||
 		instance.Status.ClientReadyReplicas > 0 ||
 		(instance.Spec.Redis.IsRedisEnabled() && instance.Status.RedisReady) ||
-		(instance.Spec.TTS.IsTTSEnabled() && (instance.Status.TTSAPIReadyReplicas > 0 || instance.Status.TTSWorkerReadyReplicas > 0 || instance.Status.TTSObjectStoreReady)) ||
-		(instance.Spec.AudioOverlay.UsesObjectStore() && instance.Status.TTSObjectStoreReady) {
+		(deploysObjectStore(instance) && instance.Status.ObjectStoreReady) {
 		return "Degraded"
 	}
 
@@ -765,28 +680,16 @@ func redisName(instance *gammav1alpha1.GammaInstance) string {
 	return fmt.Sprintf("%s-redis", instance.Name)
 }
 
-func ttsAPIName(instance *gammav1alpha1.GammaInstance) string {
-	return fmt.Sprintf("%s-tts-api", instance.Name)
+func objectStoreName(instance *gammav1alpha1.GammaInstance) string {
+	return fmt.Sprintf("%s-object-store", instance.Name)
 }
 
-func ttsWorkerName(instance *gammav1alpha1.GammaInstance) string {
-	return fmt.Sprintf("%s-tts-worker", instance.Name)
-}
-
-func ttsObjectStoreName(instance *gammav1alpha1.GammaInstance) string {
-	return fmt.Sprintf("%s-tts-object-store", instance.Name)
-}
-
-func ttsObjectStorePVCName(instance *gammav1alpha1.GammaInstance) string {
-	return fmt.Sprintf("%s-tts-object-store-data", instance.Name)
+func objectStorePVCName(instance *gammav1alpha1.GammaInstance) string {
+	return fmt.Sprintf("%s-object-store-data", instance.Name)
 }
 
 func serviceEndpoint(instance *gammav1alpha1.GammaInstance, serviceName string, port int32) string {
 	return fmt.Sprintf("%s.%s.svc.cluster.local:%d", serviceName, instance.Namespace, port)
-}
-
-func serviceURL(instance *gammav1alpha1.GammaInstance, serviceName string, port int32, scheme string) string {
-	return fmt.Sprintf("%s://%s", scheme, serviceEndpoint(instance, serviceName, port))
 }
 
 // redisServiceURL builds the Redis connection URL for the instance. When
@@ -800,16 +703,21 @@ func redisServiceURL(instance *gammav1alpha1.GammaInstance, password string) str
 	return fmt.Sprintf("redis://:%s@%s/0", url.QueryEscape(password), host)
 }
 
-func ttsAPIServiceURL(instance *gammav1alpha1.GammaInstance) string {
-	return serviceURL(instance, ttsAPIName(instance), instance.Spec.TTS.API.APIPort(), "http")
-}
-
 func objectStoreServiceEndpoint(instance *gammav1alpha1.GammaInstance) string {
-	return serviceEndpoint(instance, ttsObjectStoreName(instance), instance.Spec.TTS.ObjectStore.Ports.APIPort())
+	return serviceEndpoint(instance, objectStoreName(instance), instance.Spec.ObjectStore.Ports.APIPort())
 }
 
-func usesSharedObjectStore(instance *gammav1alpha1.GammaInstance) bool {
-	return instance.Spec.TTS.IsTTSEnabled() || instance.Spec.AudioOverlay.UsesObjectStore()
+// usesObjectStore reports whether the server stores clips in the object
+// store: Audio Overlay clip storage, or News Broadcast clip storage with a
+// speech engine configured.
+func usesObjectStore(instance *gammav1alpha1.GammaInstance) bool {
+	return instance.Spec.AudioOverlay.UsesObjectStore() || instance.Spec.TTS.UsesObjectStore()
+}
+
+// deploysObjectStore reports whether the operator runs SeaweedFS in the
+// cluster: something uses the object store and it is not external.
+func deploysObjectStore(instance *gammav1alpha1.GammaInstance) bool {
+	return usesObjectStore(instance) && !instance.Spec.ObjectStore.IsExternal()
 }
 
 // createOrUpdate is a helper that wraps controllerutil.CreateOrUpdate with owner references.
@@ -849,9 +757,34 @@ func (r *GammaInstanceReconciler) deleteResource(ctx context.Context, obj client
 	return nil
 }
 
+type clientObjectKey struct {
+	name   string
+	object client.Object
+}
+
+// getAndDelete deletes the named object in the instance's namespace if it
+// exists AND is controlled by this instance. INF-15: cleanup paths address
+// objects by a derived name only; without the ownership check, disabling a
+// feature deleted any same-named object a user (or another instance) owned.
+func (r *GammaInstanceReconciler) getAndDelete(ctx context.Context, instance *gammav1alpha1.GammaInstance, item clientObjectKey) error {
+	err := r.Get(ctx, types.NamespacedName{Name: item.name, Namespace: instance.Namespace}, item.object)
+	if errors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !metav1.IsControlledBy(item.object, instance) {
+		log.FromContext(ctx).Info("skipping cleanup of object not controlled by this instance",
+			"kind", fmt.Sprintf("%T", item.object), "name", item.name)
+		return nil
+	}
+	return r.deleteResource(ctx, item.object)
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *GammaInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	builder := ctrl.NewControllerManagedBy(mgr).
 		For(&gammav1alpha1.GammaInstance{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&appsv1.StatefulSet{}).
@@ -866,6 +799,15 @@ func (r *GammaInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&networkingv1.Ingress{}).
 		Owns(&networkingv1.NetworkPolicy{}).
 		Owns(&autoscalingv2.HorizontalPodAutoscaler{}).
-		Owns(&policyv1.PodDisruptionBudget{}).
-		Complete(r)
+		Owns(&policyv1.PodDisruptionBudget{})
+	// Watch HTTPRoutes only when the cluster has the Gateway API: a watch on
+	// a missing kind would keep the manager from starting. Without it (or
+	// with CRDs installed after the operator started), the periodic requeue
+	// still reconciles them.
+	if _, err := mgr.GetRESTMapper().RESTMapping(httpRouteGVK.GroupKind(), httpRouteGVK.Version); err == nil {
+		route := &unstructured.Unstructured{}
+		route.SetGroupVersionKind(httpRouteGVK)
+		builder = builder.Owns(route)
+	}
+	return builder.Complete(r)
 }

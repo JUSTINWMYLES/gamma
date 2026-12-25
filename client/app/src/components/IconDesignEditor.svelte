@@ -18,6 +18,8 @@
   export let previewName = "Preview";
   export let previewSize = 96;
   export let disabled = false;
+  /** Canvas size classes (games may want it bigger than the profile editor's). */
+  export let canvasClass = "w-40 h-40 sm:w-56 sm:h-56";
 
   const PALETTE = [
     "#ffffff",
@@ -245,7 +247,7 @@
         bind:this={canvasEl}
         role="img"
         aria-label="Player icon drawing canvas"
-        class="relative w-40 h-40 select-none sm:w-56 sm:h-56 rounded-full overflow-hidden border-2 border-white/10 shadow-inner touch-none"
+        class="relative {canvasClass} select-none rounded-full overflow-hidden border-2 border-white/10 shadow-inner touch-none"
         style="background:{design.bgColor};background-color:{design.bgColor};"
         on:pointerdown={startStroke}
         on:pointermove={moveStroke}

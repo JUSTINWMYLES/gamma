@@ -212,6 +212,17 @@ function deepFreezeMap(map: GeneratedMap): GeneratedMap {
 const _currentMap: GeneratedMap = deepFreezeMap(generateMap(42));
 
 /**
+ * Perf: walkability of every tile, computed once (the map is static). Guard
+ * AI asks "is this tile walkable?" thousands of times a second per room;
+ * this replaces a Set lookup per call with one typed-array read.
+ */
+const WALKABLE: Uint8Array = (() => {
+  const grid = new Uint8Array(MAP_WIDTH * MAP_HEIGHT);
+  for (let i = 0; i < grid.length; i++) grid[i] = WALL_TILE_IDS.has(_currentMap.tiles[i]) ? 0 : 1;
+  return grid;
+})();
+
+/**
  * Kept for API compatibility. The map is static, so there is nothing to
  * regenerate — and regenerating shared state per room would race (SRV-26).
  */
@@ -219,13 +230,14 @@ export function resetMap(_seed: number): void {
   /* static map — intentionally a no-op */
 }
 
-export const GAME_MAP: TileMap = {
-  // Lazy proxy — reads from _currentMap at call time
-  get width()  { return _currentMap.width; },
-  get height() { return _currentMap.height; },
-  get tiles()  { return _currentMap.tiles; },
+// Perf: plain (frozen) properties instead of getters — the map never changes
+// (SRV-26), and every LOS ray step read these through a getter call.
+export const GAME_MAP: TileMap = Object.freeze({
+  width: _currentMap.width,
+  height: _currentMap.height,
+  tiles: _currentMap.tiles,
   wallTileIds: WALL_TILE_IDS,
-};
+});
 
 export function getPatrolPath(): Vec2[]    { return _currentMap.patrolPath; }
 export function getSpawnPositions(): Vec2[] { return _currentMap.spawnPositions; }
@@ -250,7 +262,7 @@ export function refreshLegacyExports(): void {
  */
 export function isWalkable(col: number, row: number): boolean {
   if (col < 0 || row < 0 || col >= MAP_WIDTH || row >= MAP_HEIGHT) return false;
-  return !WALL_TILE_IDS.has(_currentMap.tiles[row * MAP_WIDTH + col]);
+  return WALKABLE[row * MAP_WIDTH + col] === 1;
 }
 
 /**
@@ -286,53 +298,62 @@ export function findPath(
 
   if (!isWalkable(goalCol, goalRow)) return null;
 
-  const w = _currentMap.width;
-  const h = _currentMap.height;
+  const w = MAP_WIDTH;
+  const h = MAP_HEIGHT;
   // BFS visits each walkable tile at most once, so the whole map bounds the
   // search. A fixed 200-step cap silently returned "unreachable" for far
   // corners on the 36×24 maze and froze guards mid-wander.
   const stepsBudget = maxSteps ?? (w * h);
 
-  // BFS
-  const visited = new Uint8Array(w * h);
-  const parentIdx = new Int32Array(w * h).fill(-1);
-  const queue: number[] = [];
+  // Perf: the BFS buffers are shared, not allocated per call (guards path-
+  // find several times a second in every room). findPath is synchronous, so
+  // sharing is safe; a visit stamp replaces clearing `visited` each call.
+  // The search order (up, down, left, right) and stopping rules are
+  // unchanged, so paths are identical to the allocating version.
+  if (++_bfsStamp === 0xffffffff) {
+    _bfsVisited.fill(0);
+    _bfsStamp = 1;
+  }
+  const stamp = _bfsStamp;
+  const visited = _bfsVisited;
+  const parentIdx = _bfsParent;
+  const queue = _bfsQueue;
+  let queueTail = 0;
 
   const startKey = startRow * w + startCol;
   const goalKey  = goalRow  * w + goalCol;
-  visited[startKey] = 1;
-  queue.push(startKey);
-
-  const dirs = [
-    [0, -1], [0, 1], [-1, 0], [1, 0], // 4-directional
-  ];
+  // A start outside the map has no array slot; it is never revisited
+  // because neighbours are bounds-checked (same as the old Uint8Array,
+  // whose out-of-range writes were silently dropped).
+  if (startKey >= 0 && startKey < w * h) visited[startKey] = stamp;
+  queue[queueTail++] = startKey;
 
   let found = false;
   let steps = 0;
   let queueHead = 0;
 
-  while (queueHead < queue.length && steps < stepsBudget) {
+  while (queueHead < queueTail && steps < stepsBudget) {
     const current = queue[queueHead++];
     steps++;
     const cr = Math.floor(current / w);
     const cc = current % w;
 
-    for (const [dc, dr] of dirs) {
-      const nc = cc + dc;
-      const nr = cr + dr;
+    for (let d = 0; d < 4; d++) {
+      const nc = cc + BFS_DC[d];
+      const nr = cr + BFS_DR[d];
       if (nc < 0 || nr < 0 || nc >= w || nr >= h) continue;
       const nk = nr * w + nc;
-      if (visited[nk]) continue;
-      if (!isWalkable(nc, nr)) continue;
+      if (visited[nk] === stamp) continue;
+      if (WALKABLE[nk] !== 1) continue;
 
-      visited[nk] = 1;
+      visited[nk] = stamp;
       parentIdx[nk] = current;
 
       if (nk === goalKey) {
         found = true;
         break;
       }
-      queue.push(nk);
+      queue[queueTail++] = nk;
     }
     if (found) break;
   }
@@ -351,3 +372,12 @@ export function findPath(
   path.reverse();
   return path;
 }
+
+/** BFS neighbour order: up, down, left, right (unchanged). */
+const BFS_DC = [0, 0, -1, 1];
+const BFS_DR = [-1, 1, 0, 0];
+const _bfsVisited = new Uint32Array(MAP_WIDTH * MAP_HEIGHT);
+const _bfsParent = new Int32Array(MAP_WIDTH * MAP_HEIGHT);
+// Every tile is enqueued at most once, plus the start (which may be off-map).
+const _bfsQueue = new Int32Array(MAP_WIDTH * MAP_HEIGHT + 1);
+let _bfsStamp = 0;

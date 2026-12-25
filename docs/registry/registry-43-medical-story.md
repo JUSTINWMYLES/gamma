@@ -8,11 +8,20 @@ registry-43-medical-story
 
 ## One-line Summary
 
-Players are assigned hospital roles and collaboratively invent the funniest diagnosis, emergency procedure, and doctor catchphrase for a patient brought in by ambulance.
+The room writes one patient's ER story together: pick the cast, then write and vote on the complaint, the diagnosis, the procedure and the doctor's brag, with each winner becoming part of the story.
 
 ## Long Description
 
-A patient arrives by ambulance and the lobby votes to assign roles: patient, doctor, and nurse. The remaining players are bystanders (none of these roles actually affect the game, its just for gun). The group then works through four creative rounds: first defining what the patients primary complaint is while selecting a body part that is the primary area. second inventing a hilariously made-up diagnosis (a fake medical term paired with a body part), next devising an emergency procedure (a made-up procedure name paired with a physical action from a preset list), and finally completing the doctor's classic boast — "well that's why they call me the ___ doctor in the country". After each submission phase, all players vote for their favourite entry, and points are awarded to the winning submission's author.
+A patient arrives by ambulance and the room votes on roles: patient, doctor and nurse. Everyone else is a bystander. Roles matter: the patient's vote counts double in the complaint, the nurse's in the diagnosis, and the doctor's in the catchphrase.
+
+Then come four parts, each a writing window followed by an anonymous vote:
+
+1. **Complaint**: what's wrong, plus where it hurts (a body part, required).
+2. **Diagnosis**: a made-up medical term, plus up to three optional "tests you ran".
+3. **Procedure**: an emergency procedure, plus a preset move (required).
+4. **Catchphrase**: the doctor's brag, "That's why they call me ___." (open-ended).
+
+Each part's winning entry becomes canon. The phones show "The story so far" above every prompt, and the TV keeps the patient's chart in a sidebar. The prompts use the cast's names and build on the earlier winners (for example "How does Dr Blair treat “Acute Wobble Syndrome”?"). The recap reads the four winners back as one continuous story.
 
 ## Target Platforms
 
@@ -21,15 +30,25 @@ A patient arrives by ambulance and the lobby votes to assign roles: patient, doc
 
 ## Core Mechanics
 
-- Role assignment by player vote (patient, doctor, nurse, bystanders)
-- Four sequential creative-submission phases per round
-- Peer voting after each submission phase to determine the funniest entry
-- Points awarded to the author of the highest-voted submission each phase
+- Role assignment by player vote. Ties, and roles nobody voted for, are broken with the seeded RNG. The practice round draws roles at random without a vote.
+- Each role has a double vote in one phase (`getPhaseVoteWeight`). Bystanders vote normally.
+- Four sequential writing phases per round. The practice round plays the complaint only, and its points don't count.
+- Voting is anonymous: entries appear in a seeded shuffle with no author names, and authors are revealed with the result. Players can't vote for their own entry. A vote can be changed until voting closes.
+- Scoring per phase: the winner scores 100, and every entry tied for first scores the full 100. With 4+ players, the runner-up (or every entry tied for second) scores 25. Points are banked at the end of the round.
+- No votes at all: nobody scores, and the story takes a seeded pick from the entries (`canon`) so it stays continuous. The pick is labelled "random pick" in the recap.
 
 ## Player Interactions
 
-- Controls: touch — tap to cast role vote, type free-text submission, tap to select body part or preset action, tap to cast content vote
-- Feedback: visual confirmation of submitted entry, animated reveal of votes, score update after each phase
+- Controls (touch):
+  - Role vote: tap one player per role, then "Lock in roles".
+  - Writing: type an entry (60 characters max). For the complaint, tap where it hurts on the 3D body; a list of parts is the fallback. For the diagnosis, add optional tests; for the procedure, pick a move. Then press Submit.
+  - Voting: tap an entry to select it, then press Vote. Pressing again on a different entry changes the vote.
+- Feedback:
+  - Live progress: "3 of 5 in" on phones, and avatar chips with check marks on the TV.
+  - Role card: "You're the nurse", with your double-vote phase. While writing and voting, a role chip and "Your vote ×2 this phase" when it applies.
+  - Phase result: a heartbeat drumroll, then the winning card flips over with confetti and "+100", and the line it adds to the chart. The top 3 are shown with vote bars.
+  - The recap stamps in the story one line at a time.
+  - Haptics on phones; light sound effects on the TV (siren, heartbeat, reveal).
 
 ## Required Inputs / Sensors
 
@@ -37,118 +56,129 @@ A patient arrives by ambulance and the lobby votes to assign roles: patient, doc
 
 ## Outputs / Network
 
-- Local display of prompts, submissions, and vote results
-- Messages: `{playerId, submissionText, bodyPart?, action?, votes}`
-- Vote tally broadcast to all players and TV at end of each phase
+Every phase message carries `roles` (playerId → role), `history` (revealed phases: `{phase, winner, canon}`) and `phases` (this round's phase list). Timed messages carry `durationMs` and `serverTimestamp`; clients count down with the skew-safe helper (`lib/countdown.ts`).
+
+Server → clients:
+
+| Message | Payload |
+|---|---|
+| `ms_intro` | `practice` |
+| `ms_role_phase` | `playerList` |
+| `ms_role_vote_ack` | `accepted`, `reason?`, `playerList?` (sent to the voter; a rejection says why) |
+| `ms_roles_assigned` | `practice` |
+| `ms_phase_preview` | `phase` |
+| `ms_submission_phase` | `phase`, `bodyParts?`, `actions?`, `tests?`, `promptExamples?` |
+| `ms_submit_ack` | `accepted`, `reason?` |
+| `ms_voting_phase` | `phase`, `submissions` (shuffled, no names) |
+| `ms_vote_ack` | `targetPlayerId`, `reason?`, `removedId?` (a rejection keeps the current vote) |
+| `ms_entry_removed` | `phase`, `stage` (`vote` or `pending`), `removedId`, `removedIds` (every id the writer had this round), `entryCount`, `submissions?` (the remaining ballot, during the vote). Sent to everyone when a writer leaves for good while their entry is on screen |
+| `ms_progress` | `stage` (`role`, `submit` or `vote`), `doneIds`, `expectedIds` |
+| `ms_results_pending` | `phase`, `entryCount` (never the winner) |
+| `ms_phase_result` | `phase`, `results`, `phaseWinner`, `phaseWinners`, `canon`, `points`, `roundScores` |
+| `ms_round_recap` | `phaseWinners`, `scores`, `recapTimeline`, `stepMs` |
+| `round_skipped` | `reason` |
+
+Players → server (`game_input`):
+
+- `{ action: "ms_role_vote", patient, doctor, nurse }`
+- `{ action: "ms_submit", text, bodyPart?, actionName?, tests? }`
+- `{ action: "ms_vote", targetPlayerId }`
+
+A phone or TV that refreshes mid-round gets the current phase re-sent, plus progress and the player's own acks.
 
 ## TV Requirement
 
-- `requiresTV`: false — all prompts and results are displayed on individual phones; TV display is optional but enhances the shared experience by showing vote reveals and role assignments to the whole room
+- `requiresTV`: false. The phones carry the whole game, including the story so far.
+- The TV adds the shared moments: the ambulance intro, the cast reveal, the story sidebar, who's in, the drumroll and winner flip, the recap and the leaderboard. It is display-only.
 
 ## Round Configuration
 
 - `defaultRoundCount`: 3
 - `minRounds`: 1
 - `maxRounds`: 6
+- `minPlayers`: 3, `maxPlayers`: 12. A round with fewer than 3 connected players is skipped, and "Round skipped" is held for 4 s.
 - `supportsBracket`: false
+- `defaultTimeLimitSecs`: 45. The lobby time limit sets the writing window.
+- Lobby estimate: about 15 minutes.
+
+## Timing
+
+| Beat | Length |
+|---|---|
+| Ambulance intro | 3 s |
+| Role vote | 30 s, ends early when everyone has voted |
+| Roles reveal | 5 s |
+| Phase preview (think time, prompt shown) | 5 s |
+| Writing | the lobby time limit, clamped to 20–90 s (default 45 s); ends early when everyone is in |
+| Voting | about half the writing window, at least 20 s (25 s by default); ends early when everyone has voted |
+| Drumroll | 3 s |
+| Phase result | 7 s |
+| Recap | 12 s (a line every 2 s) |
 
 ## Instructions Phase
 
 - `hasInstructionsPhase`: true
-- `instructionsDelivery`: `broadcast` — all players receive the same overview of the four phases before play begins
+- `instructionsDelivery`: `broadcast`. Five slides: the story, the cast and their double votes, the four parts, blind voting, and canon plus scoring.
 
 ## UI Flow
 
-1. Lobby / Join: players enter name and wait for host to start
-2. Game loading: no sensor permissions required
-3. Instructions: TV and phones show overview of the four phases; players tap "Got it"
-4. Role voting: all players vote to assign patient, doctor, and nurse from the lobby
-5. Complaint phase: players describe what the patient's primary complaint is and select a body part that is the primary area; votes reveal the winner
-6. Diagnosis phase: players submit a fake medical term and select a body part; votes reveal the winner
-7. Procedure phase: players submit a made-up procedure name and select a physical action (Compressions, Shock, Punch, Slap, Roll, Shake); votes reveal the winner
-8. Catchphrase phase: players complete "well that's why they call me the ___ doctor in the country"; votes reveal the winner
-9. Round end recap: phase winners and scores shown
-10. Scoreboard / final results after all rounds
-
-## State Machine
-
-- States: `idle` -> `lobby` -> `instructions` -> `role_voting` -> `complaint_submission` -> `complaint_voting` -> `diagnosis_submission` -> `diagnosis_voting` -> `procedure_submission` -> `procedure_voting` -> `catchphrase_submission` -> `catchphrase_voting` -> `round_end` -> `scoreboard`
-- Transitions:
-  - `hostStart` — `lobby` -> `instructions`
-  - `allReady` — `instructions` -> `role_voting`
-  - `roleVoteComplete` — `role_voting` -> `complaint_submission`
-  - `allSubmitted` — `*_submission` -> `*_voting`
-  - `voteTimerExpired` — `*_voting` -> next submission state or `round_end`
-  - `allRoundsComplete` — `round_end` -> `scoreboard`
-  - `hostRestart` — `scoreboard` -> `lobby`
+1. Lobby, then instructions.
+2. Intro: the ambulance arrives ("Patient incoming!").
+3. Role vote. In the practice round, roles are drawn at random.
+4. Roles: the phone shows your own role card first; the TV flips in the three cast cards.
+5. For each phase (the complaint only in practice):
+   1. Preview.
+   2. Writing.
+   3. Voting.
+   4. Drumroll.
+   5. Result.
+6. Recap: the whole story on the patient's chart, then round end.
+7. The final scoreboard after all rounds.
 
 ## Data Structures
 
-- Player: `{id, name, deviceId, role: "patient"|"doctor"|"nurse"|"bystander", score}`
-- Submission: `{playerId, phase: "complaint"|"diagnosis"|"procedure"|"catchphrase", text, bodyPart?: string, action?: string, votes: number}`
-- Round: `{id, patientId, doctorId, nurseId, submissions: Submission[], phaseWinners: {complaint, diagnosis, procedure, catchphrase}}`
+- Round (server, in memory): `roles: Map<playerId, Role>`, `roleVotes`, `submissions: Map<playerId, {playerId, text, bodyPart?, action?, tests?}>`, `phaseVotes: Map<voterId, targetId>`, `history: {phase, winner, canon}[]`.
+- Role: `"patient" | "doctor" | "nurse" | "bystander"`.
+- Scores: `pendingScores` are shown as this round's points and banked into `player.score` at round end.
 
 ## Assets
 
-- Ambulance arrival animation (intro sequence)
-- Hospital / ER themed background
-- Role badge icons (patient, doctor, nurse, bystander)
-- Body-part selector diagram (front/back human outline)
-- Preset action icons (Compressions, Shock, Punch, Slap, Roll, Shake)
-- Vote reveal animation (drumroll + result card)
-- Score badge and points pop-up
+- Ambulance arrival (SVG, `games/shared/MedicalStoryAmbulance.svelte`).
+- 3D body for the complaint (`components/MedicalStoryBodyModel.svelte`). Tap selects; a sideways drag turns it; vertical scroll passes through. There is a turn-around button and a list fallback.
+- Role and phase icons from `lib/icons.ts`, with emoji fallbacks until the requested icons land.
+- Heartbeat drumroll and patient-chart recap (`games/shared/`).
 
 ## Performance & Constraints
 
-- No high-frequency sensor polling required; standard 60 fps UI target
-- Submission text capped at 60 characters to fit vote-display cards
-- Vote phase timer: 30 s default; configurable by host
-- Bandwidth: low — text submissions only, no media uploads
+- 60 fps UI target. The body model stops auto-rotation while interactive and under reduced motion.
+- Entries are capped at 60 characters. Diagnosis tests: at most 3.
+- Text submissions only; low bandwidth.
 
 ## Failure Modes & Recovery
 
-- Player disconnects during submission phase -> their entry is dropped; remaining submissions proceed to vote
-- Player disconnects during role-voting -> host can manually reassign roles
-- All submissions empty for a phase -> skip vote and advance automatically
-- Vote tie -> both authors share points
-
-## AI Integration Guide
-
-- Purpose: generate creative prompt suggestions to help players who are stuck, auto-generate fallback submissions if a player does not submit in time, and produce body-part / action pairings for the diagnosis and procedure phases.
-- Input to model:
-```json
-{"phase":"diagnosis","patientName":"Jordan","bodyParts":["elbow","spleen","kneecap"],"style":"funny"}
-```
-- Expected model output:
-```json
-{"suggestions":[{"text":"Reverse Flibbertigibbitis","bodyPart":"spleen"},{"text":"Acute Wobble Syndrome","bodyPart":"kneecap"}]}
-```
-
-### Example prompt skeleton
-```
-Generate medical story content for: {"id":"registry-43-medical-story","phase":"diagnosis","players":6}
-Return: {"suggestions":[{"text":"...","bodyPart":"..."}]}
-```
+- A player who leaves mid-phase is no longer waited for. Their entry, their role and any votes for them are dropped. A departed winner scores nothing, but their line stays in the story.
+- "Leaves" means gone for good: they pressed Leave, or the 30 s reconnect grace ran out. A refresh, a locked screen or a network blip within the grace changes nothing: the entry stays on every ballot (under the player's new session id) and every vote for it stands.
+- A writer who leaves for good during the vote: the server sends `ms_entry_removed` to every phone and the TV at once. The TV's card shrinks, tips, greys out and drops off the grid while the others slide into its place, and the vote subtitle reads "An entry was withdrawn: its writer left" for a few seconds. Phones drop the card at once (a short slide-out) with the same note. The cached ballot loses it, so a phone or TV that resyncs never sees it.
+- Anyone who had voted for it gets `ms_vote_ack` with `removedId` and "The entry you voted for was withdrawn: its writer left. Vote again." and counts as not voted until they vote again. Someone who had only selected it is told to pick another. Role voters whose pick left get the fresh player list. Every vote gets an answer, and a rejection carries a reason.
+- During the drumroll, a withdrawn entry leaves the tally and the TV's face-down fan loses a card (votes for it are void; voting has closed).
+- A withdrawn entry never returns: the room can't re-admit a dropped player mid-game (a fresh join is refused until the lobby), and the server keeps nothing to restore.
+- No entries in a phase: the vote is skipped and the story notes it.
+- Everyone tied for first: each tied entry scores the full 100.
+- Refresh mid-round: the phase, progress and the player's own acks are re-sent. Reconnects keep authorship, votes and canon.
 
 ## Test Cases / Acceptance Criteria
 
-- Role voting correctly assigns exactly one patient, one doctor, and one nurse when ≥ 3 players are present
-- Complaint submission phase accepts a body part and free-text complaint; votes reveal the winner
-- Submission phase closes and advances when all connected players have submitted or the timer expires
-- Votes are tallied correctly and the highest-voted submission author receives points
-- Disconnected players do not block game progression
-- Catchphrase fill-in-the-blank renders correctly on all screen sizes
-- Scoreboard reflects cumulative points across all rounds
+Server unit tests are in `server/tests/medical-story.test.ts`; the client story helpers are tested in `client/app/src/games/shared/medicalStory.test.ts`.
 
-## Implementation Tasks
-
-1. Implement role-voting UI and assignment logic
-2. Build reusable submission + voting phase component (used for all four phases)
-3. Add body-part selector diagram for complaint and diagnosis phases
-4. Add preset action picker for procedure phase
-5. Build catchphrase fill-in-the-blank prompt UI
-6. Implement vote reveal animation and score update
-7. Add round recap and final scoreboard screens
-8. Integrate AI suggestion endpoint for fallback submissions
-9. Add 3D scene placeholders for body-part selector, action animations, and TV displays
-10. Add tests for role assignment, vote tallying, and disconnect recovery
+- Role voting assigns exactly one patient, doctor and nurse, with seeded tie-breaks.
+- Role votes are acknowledged, or rejected with a reason.
+- Double votes apply in the right phase.
+- Every phase message carries the roles, the history and the phase list. The history canon falls back to a seeded pick when nobody votes.
+- The drumroll never leaks the winner, and the tally runs after it.
+- Voting submissions are shuffled with the seeded RNG and carry no names.
+- Votes can be changed while voting is open.
+- The writing and voting windows follow the lobby time limit, and windows end early when everyone is in.
+- Progress is broadcast for role, submit and vote, and re-sent on resync.
+- The practice round plays the complaint only.
+- A writer who leaves for good mid-vote is withdrawn from every ballot (`ms_entry_removed`, every id they had), the resync ballot loses it, and their voters are asked to vote again. A writer who reconnects inside the grace keeps their entry and its votes; a withdrawn entry never comes back.
+- A skipped round holds its message.

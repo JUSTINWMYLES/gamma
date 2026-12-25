@@ -105,6 +105,26 @@ describe("GammaRoom reconnect/drop behavior", () => {
     expect(cleanupSpy).toHaveBeenCalledWith("p1");
   });
 
+  it("checks again when the cleanup timer fires a little before the grace is over", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-05-05T12:00:00.000Z"));
+    const room = createRoomHarness();
+    room.state.players.set(
+      "p1",
+      createPlayer("p1", "Host", { isConnected: false, disconnectedAt: Date.now() - RECONNECT_GRACE_MS + 3 }),
+    );
+    room.state.players.set("p2", createPlayer("p2", "Blair"));
+    room.state.hostSessionId = "p1";
+
+    // The timer fired 3 ms early by the wall clock (a busy event loop).
+    room._cleanupExpiredPlayerSlot("p1");
+    expect(room.state.players.has("p1")).toBe(true);
+
+    vi.advanceTimersByTime(3);
+    expect(room.state.players.has("p1")).toBe(false);
+    expect(room.state.hostSessionId).toBe("p2");
+  });
+
   it("allows name-based reclaim after allowReconnection times out", async () => {
     const room = createRoomHarness();
     const player = createPlayer("old", "Alex");

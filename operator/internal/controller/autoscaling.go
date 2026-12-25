@@ -10,7 +10,8 @@ import (
 	gammav1alpha1 "github.com/JUSTINWMYLES/gamma/operator/api/v1alpha1"
 )
 
-// reconcileHPA ensures the HorizontalPodAutoscaler exists for the server Deployment.
+// reconcileHPA ensures the HorizontalPodAutoscaler exists for the server workload
+// (the Deployment, or the StatefulSet in per-pod routing mode).
 func (r *GammaInstanceReconciler) reconcileHPA(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
 	hpaName := fmt.Sprintf("%s-server", instance.Name)
 	serverName := fmt.Sprintf("%s-server", instance.Name)
@@ -34,10 +35,18 @@ func (r *GammaInstanceReconciler) reconcileHPA(ctx context.Context, instance *ga
 		if maxReplicas <= 0 {
 			maxReplicas = 5
 		}
-		// Colyseus rooms are pod-local; scaling beyond 1 breaks room routing.
-		// Cap both bounds at 1 unless a @colyseus/proxy is deployed (D15).
-		minReplicas = capServerReplicas(instance, minReplicas)
+		// Colyseus rooms are pod-local; more than one pod needs per-pod
+		// routing or a @colyseus/proxy. Without either, cap both bounds at 1
+		// (D15). Per-pod routing never goes below 2 pods (perPodServerReplicas).
+		minReplicas = perPodServerReplicas(instance, capServerReplicas(instance, minReplicas))
 		maxReplicas = capServerReplicas(instance, maxReplicas)
+		if maxReplicas < minReplicas {
+			maxReplicas = minReplicas
+		}
+		targetKind := "Deployment"
+		if usesPerPodRouting(instance) {
+			targetKind = "StatefulSet"
+		}
 		cpuTarget := as.TargetCPUUtilizationPercentage
 		if cpuTarget <= 0 {
 			cpuTarget = 70
@@ -53,7 +62,7 @@ func (r *GammaInstanceReconciler) reconcileHPA(ctx context.Context, instance *ga
 		hpa.Spec = autoscalingv2.HorizontalPodAutoscalerSpec{
 			ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{
 				APIVersion: "apps/v1",
-				Kind:       "Deployment",
+				Kind:       targetKind,
 				Name:       serverName,
 			},
 			MinReplicas: &minReplicas,

@@ -60,6 +60,8 @@
     wobbleOffset: number;
     rotSpeed: number;
     t: number;
+    /** Solid confetti piece instead of an outline. */
+    filled: boolean;
   }
 
   let shapes: ShapeData[] = [];
@@ -78,7 +80,7 @@
       type: pick([...SHAPE_TYPES]),
       size: randBetween(8, 22),
       color: pick(palette),
-      alpha: randBetween(0.08, 0.22),
+      alpha: randBetween(0.1, 0.26),
       lineWidth: randBetween(1.2, 2.5),
       rotation: randBetween(0, Math.PI * 2),
       vx: Math.cos(angle) * speed * randBetween(-1.5, 1.5),
@@ -87,6 +89,7 @@
       wobbleOffset: randBetween(0, Math.PI * 2),
       rotSpeed: randBetween(-0.004, 0.004),
       t: 0,
+      filled: Math.random() < 0.28,
     };
   }
 
@@ -110,8 +113,9 @@
   function drawShape(s: ShapeData) {
     if (!ctx) return;
     ctx.save();
-    ctx.globalAlpha = s.alpha;
+    ctx.globalAlpha = s.filled ? s.alpha * 0.85 : s.alpha;
     ctx.strokeStyle = s.color;
+    ctx.fillStyle = s.color;
     ctx.lineWidth = s.lineWidth;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
@@ -119,7 +123,8 @@
     ctx.rotate(s.rotation);
     ctx.beginPath();
 
-    const sz = s.size;
+    // Confetti pieces are smaller and solid.
+    const sz = s.filled ? s.size * 0.45 : s.size;
     switch (s.type) {
       case "circle":
         ctx.arc(0, 0, sz, 0, Math.PI * 2);
@@ -149,7 +154,8 @@
         ctx.closePath();
         break;
     }
-    ctx.stroke();
+    if (s.filled) ctx.fill();
+    else ctx.stroke();
     ctx.restore();
   }
 
@@ -187,9 +193,18 @@
     }
   }
 
+  /** Size the backing store for the device's pixel density (capped at 2×). */
+  function fitCanvas() {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx?.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
   function handleResize() {
-    W = canvas.width = window.innerWidth;
-    H = canvas.height = window.innerHeight;
+    fitCanvas();
     if (reducedMotion) drawFrame(false);
   }
 
@@ -201,8 +216,7 @@
 
   onMount(() => {
     ctx = canvas.getContext("2d");
-    W = canvas.width = window.innerWidth;
-    H = canvas.height = window.innerHeight;
+    fitCanvas();
 
     reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
@@ -224,7 +238,10 @@
   });
 </script>
 
-<div class="app-aurora" aria-hidden="true"></div>
+<div class="app-aurora" aria-hidden="true">
+  <div class="app-aurora-teal"></div>
+  <div class="app-aurora-dots"></div>
+</div>
 <canvas
   bind:this={canvas}
   aria-hidden="true"

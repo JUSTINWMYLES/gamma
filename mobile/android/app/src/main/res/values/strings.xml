@@ -3,5 +3,6 @@
     <string name="app_name">Gamma Party</string>
     <string name="title_activity_main">Gamma Party</string>
     <string name="package_name">com.gamma.party</string>
-    <string name="custom_url_scheme">com.gamma.party</string>
+    <!-- Deep links: gammaparty://join/ABCD (see AndroidManifest.xml). -->
+    <string name="custom_url_scheme">gammaparty</string>
 </resources>

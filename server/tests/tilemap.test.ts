@@ -15,6 +15,7 @@ import {
   getGuardSpawnPositions,
 } from "../src/utils/tilemap";
 import { hasLineOfSight } from "../src/utils/los";
+import { seededRng } from "../src/utils/rng";
 
 // Regenerate a fresh deterministic map before each suite
 beforeEach(() => {
@@ -205,5 +206,75 @@ describe("fixed map generation", () => {
       }
     }
     expect(probed).toBeGreaterThan(0);
+  });
+});
+
+describe("findPath (perf: shared BFS buffers)", () => {
+  /** The pre-optimisation BFS, verbatim: fresh buffers on every call. */
+  function referenceFindPath(sx: number, sy: number, gx: number, gy: number, maxSteps?: number) {
+    const startCol = Math.floor(sx);
+    const startRow = Math.floor(sy);
+    const goalCol = Math.floor(gx);
+    const goalRow = Math.floor(gy);
+    if (startCol === goalCol && startRow === goalRow) return [];
+    if (!isWalkable(goalCol, goalRow)) return null;
+    const w = MAP_WIDTH;
+    const h = MAP_HEIGHT;
+    const stepsBudget = maxSteps ?? w * h;
+    const visited = new Uint8Array(w * h);
+    const parentIdx = new Int32Array(w * h).fill(-1);
+    const queue: number[] = [];
+    const startKey = startRow * w + startCol;
+    const goalKey = goalRow * w + goalCol;
+    visited[startKey] = 1;
+    queue.push(startKey);
+    const dirs = [[0, -1], [0, 1], [-1, 0], [1, 0]];
+    let found = false;
+    let steps = 0;
+    let head = 0;
+    while (head < queue.length && steps < stepsBudget) {
+      const current = queue[head++];
+      steps++;
+      const cr = Math.floor(current / w);
+      const cc = current % w;
+      for (const [dc, dr] of dirs) {
+        const nc = cc + dc;
+        const nr = cr + dr;
+        if (nc < 0 || nr < 0 || nc >= w || nr >= h) continue;
+        const nk = nr * w + nc;
+        if (visited[nk]) continue;
+        if (!isWalkable(nc, nr)) continue;
+        visited[nk] = 1;
+        parentIdx[nk] = current;
+        if (nk === goalKey) {
+          found = true;
+          break;
+        }
+        queue.push(nk);
+      }
+      if (found) break;
+    }
+    if (!found) return null;
+    const path: Array<{ x: number; y: number }> = [];
+    let cur = goalKey;
+    while (cur !== startKey && cur !== -1) {
+      path.push({ x: (cur % w) + 0.5, y: Math.floor(cur / w) + 0.5 });
+      cur = parentIdx[cur];
+    }
+    return path.reverse();
+  }
+
+  it("returns exactly the paths the allocating BFS returned", () => {
+    const rng = seededRng(14);
+    const any = (span: number) => rng() * span;
+    for (let i = 0; i < 3000; i++) {
+      // Fractional positions anywhere (walls included), occasional step caps.
+      const sx = any(MAP_WIDTH);
+      const sy = any(MAP_HEIGHT);
+      const gx = any(MAP_WIDTH);
+      const gy = any(MAP_HEIGHT);
+      const cap = i % 10 === 0 ? Math.floor(rng() * 300) : undefined;
+      expect(findPath(sx, sy, gx, gy, cap)).toEqual(referenceFindPath(sx, sy, gx, gy, cap));
+    }
   });
 });

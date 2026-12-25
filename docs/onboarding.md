@@ -17,7 +17,10 @@ This document walks a new developer through setting up the project locally, runn
 
 | Secret | Used by | How to get |
 |--------|---------|-----------|
-| `KLIPY_API_KEY` | Audio Overlay game (GIF search) | https://klipy.com |
+| `KLIPY_API_KEY` | Audio Overlay GIF search (optional: without it the game uses built-in stock clips) | https://klipy.com |
+| `TTS_ENGINE` + `AZURE_SPEECH_KEY` / `AZURE_SPEECH_REGION`, or `GOOGLE_TTS_API_KEY` | News Broadcast speech (optional: with `TTS_ENGINE` empty the game shows captions only). `TTS_ENGINE` is `azure` or `google`. | Azure: a Speech resource on the F0 (free) tier, 0.5M characters a month. Google: enable the Cloud Text-to-Speech API on a project with billing enabled, then create an API key restricted to it. About 1M characters a month are free for WaveNet/Neural2/Chirp 3 HD voices and 4M for Standard. |
+
+News Broadcast speech runs inside the game server, which calls Azure or Google directly. There is no separate TTS service to run. `TTS_DAILY_CHAR_LIMIT` caps the characters one server process sends per day, which is useful when you test with your own key. On the Azure F0 tier, also set `TTS_REQUESTS_PER_MINUTE=18`: F0 allows 20 requests a minute.
 
 ---
 
@@ -113,7 +116,45 @@ make test-e2e
 npm run test:e2e
 ```
 
-`e2e/globalSetup.ts` spawns the server and client before the suite runs. Both processes must be able to bind their ports (2567, 5173).
+`e2e/globalSetup.ts` spawns the server and client before the suite runs. Both processes must be able to bind their ports (2567, 5173). To run the suite while `make dev` holds those ports, pick two free ones:
+
+```bash
+E2E_SERVER_PORT=2667 E2E_CLIENT_PORT=5273 npx playwright test
+```
+
+The client is then built into `client/app/dist-e2e` (ignored by git), so `client/app/dist` is never pointed at a test server.
+
+### Room hand-off across two servers (Redis)
+
+```bash
+make test-multipod                          # Docker
+make test-multipod CONTAINER_ENGINE=nerdctl # or nerdctl / podman
+```
+
+Two built server processes share a throwaway Redis on 127.0.0.1:6390; a lobby and a running game move from one to the other on SIGTERM.
+
+### The whole stack in kind
+
+```bash
+make test-kind     # build, deploy, test, delete the cluster
+make kind-up       # build and deploy, leave it running at http://localhost:8480
+make kind-down     # delete it
+```
+
+`scripts/kind/kind-test.sh` builds the server, client and operator images from your checkout and runs them the way production does, in a one-node [kind](https://kind.sigs.k8s.io/) cluster:
+- Envoy Gateway as the public edge, on `127.0.0.1:8480`;
+- the operator from `helm/gamma-operator`;
+- a GammaInstance with two server pods, Redis and the web app (`scripts/kind/gammainstance.yaml`).
+
+It then tests through the gateway:
+- each pod's `/ws/p/<n>` route;
+- `scripts/uptime-check.mjs`;
+- a lobby moving to the other pod when its pod is deleted (`scripts/kind/handoff-check.mjs`);
+- the Playwright suite in a browser against the cluster (`playwright.kind.config.ts`).
+
+It needs Docker, nerdctl (rootless works) or Podman, plus about 3 GB of free memory and 10 GB of disk. kind, kubectl and Helm are used from your PATH when there, otherwise downloaded once at pinned versions, with pinned checksums, into `~/.cache/gamma-kind`. On failure the cluster state and pod logs are written to `test-results/kind/`.
+
+Settings: `KIND_KEEP=1` (keep the cluster after `test-kind`), `KIND_SKIP_BUILD=1` (reuse the `gamma-*:kind` images), `KIND_SKIP_BROWSER=1`, `GAMMA_KIND_PORT`, `CONTAINER_ENGINE`. To rerun only the checks against a running cluster, use `scripts/kind/kind-test.sh test`.
 
 ---
 
@@ -141,7 +182,7 @@ docker compose up --build
 docker compose down
 ```
 
-The compose file wires the server and client together for local development. Kubernetes deployments use runtime client config instead of baking the public server URL into the image.
+The compose file runs the server, the client and a SeaweedFS object store (`object-store`, S3 API on `127.0.0.1:8333`), which keeps Audio Overlay and News Broadcast clips. There is no Redis or TTS container. News Broadcast speech stays off until you export `TTS_ENGINE` and the matching key (see the table above) before `docker compose up`. Kubernetes deployments use runtime client config instead of baking the public server URL into the image.
 
 ---
 

@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -36,6 +37,7 @@ func (r *GammaInstanceReconciler) reconcileClientDeployment(ctx context.Context,
 				Value: serverURL,
 			})
 		}
+		clientEnv = append(clientEnv, appLinksEnv(instance.Spec.Client.AppLinks)...)
 
 		deploy.Spec = appsv1.DeploymentSpec{
 			Replicas: &replicas,
@@ -98,20 +100,46 @@ func (r *GammaInstanceReconciler) reconcileClientDeployment(ctx context.Context,
 	})
 }
 
+// appLinksEnv passes spec.client.appLinks to the client container, which
+// writes /.well-known/assetlinks.json and apple-app-site-association from it
+// at start (client/app/docker/40-gamma-runtime-config.sh). Each variable is
+// set only when its field is; lists are comma-separated.
+func appLinksEnv(links *gammav1alpha1.AppLinksSpec) []corev1.EnvVar {
+	if links == nil {
+		return nil
+	}
+	var env []corev1.EnvVar
+	if links.AndroidPackage != "" {
+		env = append(env, corev1.EnvVar{Name: "GAMMA_ANDROID_PACKAGE", Value: links.AndroidPackage})
+	}
+	if len(links.AndroidCertFingerprints) > 0 {
+		env = append(env, corev1.EnvVar{Name: "GAMMA_ANDROID_CERT_FINGERPRINTS", Value: strings.Join(links.AndroidCertFingerprints, ",")})
+	}
+	if len(links.IOSAppIDs) > 0 {
+		env = append(env, corev1.EnvVar{Name: "GAMMA_IOS_APP_IDS", Value: strings.Join(links.IOSAppIDs, ",")})
+	}
+	return env
+}
+
+// runtimeClientServerURL is the server URL browsers use (GAMMA_SERVER_URL):
+// client.serverUrl when set, else ws(s)://<public host>/ws from the
+// networking mode (NetworkingSpec.PublicHost: tunnel always wss, gateway per
+// gateway.tls, ingress per ingress.tls). It is also the base of each server
+// pod's public address (serverPublicBase). Empty when there is no public host.
 func runtimeClientServerURL(instance *gammav1alpha1.GammaInstance) string {
 	if instance.Spec.Client.ServerURL != "" {
 		return instance.Spec.Client.ServerURL
 	}
 
-	if instance.Spec.Networking.Ingress.Enabled && instance.Spec.Networking.Ingress.Host != "" {
-		protocol := "ws"
-		if instance.Spec.Networking.Ingress.TLS.Enabled {
-			protocol = "wss"
-		}
-		return fmt.Sprintf("%s://%s/ws", protocol, instance.Spec.Networking.Ingress.Host)
+	host, tls := instance.Spec.Networking.PublicHost()
+	if host == "" {
+		return ""
 	}
-
-	return ""
+	protocol := "ws"
+	if tls {
+		protocol = "wss"
+	}
+	return fmt.Sprintf("%s://%s/ws", protocol, host)
 }
 
 // reconcileClientService ensures the client Service exists.
@@ -132,7 +160,7 @@ func (r *GammaInstanceReconciler) reconcileClientService(ctx context.Context, in
 			Ports: []corev1.ServicePort{
 				{
 					Name:       "http",
-					Port:       80,
+					Port:       clientServicePort,
 					TargetPort: intstr.FromInt32(8080),
 					Protocol:   corev1.ProtocolTCP,
 				},

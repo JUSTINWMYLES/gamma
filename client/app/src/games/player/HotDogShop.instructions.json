@@ -1,0 +1,52 @@
+{
+  "gameId": "registry-41-hot-dog-shop",
+  "modes": {
+    "default": [
+      {
+        "heading": "Hot Dog Shop",
+        "body": "Pour ketchup and mustard on as many hot dogs as you can, head to head!",
+        "bgClass": "bg-gradient-to-br from-red-900 via-rose-900 to-amber-900",
+        "headingColor": "text-amber-300",
+        "bodyColor": "text-amber-100",
+        "fontClass": "font-black",
+        "icon": "mark-hot-dog-shop"
+      },
+      {
+        "heading": "Squeeze!",
+        "body": "Tap the ketchup or mustard, then drag your finger across the hot dog. The sauce lands where your finger is, and the faster you drag, the harder the bottle squirts.",
+        "bgClass": "bg-gradient-to-br from-red-900 via-red-800 to-orange-900",
+        "headingColor": "text-red-300",
+        "bodyColor": "text-red-100",
+        "fontClass": "font-black",
+        "icon": "swipe"
+      },
+      {
+        "heading": "Fill To The Line",
+        "body": "Watch the meter. Once it reaches the line, let go: the dog slides off and a new one slides in. You can go over the line, but sloppy dogs and sauce on the counter cost you points.",
+        "bgClass": "bg-gradient-to-br from-yellow-900 via-amber-900 to-orange-900",
+        "headingColor": "text-yellow-300",
+        "bodyColor": "text-yellow-100",
+        "fontClass": "font-bold",
+        "icon": "drop"
+      },
+      {
+        "heading": "Knockout Heats",
+        "body": "Every heat in a round plays at the same time, 30 to 45 seconds each. The higher score goes through. More dogs score more, and a dog right on the line scores the most.",
+        "bgClass": "bg-gradient-to-br from-blue-900 via-indigo-900 to-violet-900",
+        "headingColor": "text-blue-300",
+        "bodyColor": "text-blue-100",
+        "fontClass": "font-bold",
+        "icon": "trophy"
+      },
+      {
+        "heading": "Sloppiest Dog",
+        "body": "After every round, everyone sees the messiest dog served. Knocked out? Watch the other heats live until a champion is crowned.",
+        "bgClass": "bg-gradient-to-br from-rose-900 via-red-900 to-orange-900",
+        "headingColor": "text-rose-300",
+        "bodyColor": "text-rose-100",
+        "fontClass": "font-bold",
+        "icon": "crown"
+      }
+    ]
+  }
+}

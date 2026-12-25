@@ -24,16 +24,30 @@
  * Message Protocol
  * ────────────────
  *   Server → All:
- *     "color_target"   { targetRGB: [r,g,b] }
- *     "round_results"  { rankings: RoundResult[] }
- *     "submit_count"   { submitted: number, total: number }
+ *     "color_target"   { roundId, targetRGB: [r,g,b], endsInMs }
+ *                       (endsInMs: time left to mix, so screens run the
+ *                       countdown on their own clock — no server-clock skew)
+ *     "round_results"  { roundId, targetRGB, rankings: RoundResult[] }
+ *                       (each ranking carries `playerName`, so a player who
+ *                       dropped out after locking in still has a name)
+ *     "submit_count"   { submitted, total, submittedIds, playerIds }
+ *                       (ids drive the TV's "who's still mixing" stickers)
  *
  *   Server → one phone (round-state resync only):
  *     "color_mix_sync" { mix, submitted, mixRGB }
  *
  *   Client → Server (via handleInput):
- *     { action: "mix_update",  mix: PaintMix }
+ *     { action: "mix_update",  mix: PaintMix }   (sent only when the mix changes)
  *     { action: "mix_submit",  mix: PaintMix }
+ *
+ * The phone shows the target too whenever no TV is connected, so a round can
+ * still be played if the display drops mid-game.
+ *
+ * Drops (RES-02): a player who drops out after locking in their colour keeps
+ * it for the rest of the round — it is ranked, shown and scored like everyone
+ * else's, and `scoreRound` credits it with `awardPoints`. A mix they never
+ * locked in goes with them. The submit count and the "everyone submitted"
+ * wait only count players still here.
  */
 
 import { Client } from "@colyseus/core";
@@ -47,17 +61,21 @@ import {
   computeScore,
   isEmptyMix,
   rankResults,
-  generateTargetColor,
+  generateTarget,
 } from "./colorUtils";
 import { seededRng, stringSeed } from "../../utils/rng";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-/** Time allowed per round (ms).  Host timeLimitSecs overrides this. */
-const DEFAULT_ROUND_DURATION_MS = 30_000;
+/** Default mixing time (s); the host's timeLimitSecs (10–300) overrides it. */
+const DEFAULT_TIME_LIMIT_SECS = 45;
 
-/** Time to display results between rounds (ms). */
-const RESULTS_DISPLAY_MS = 6_000;
+/**
+ * Time to display results between rounds (ms): the TV reveals the cards
+ * last place first (capped at about 2.5 s for 16 players), then the winner
+ * lands with a crown, and the room still needs a moment to read it.
+ */
+const RESULTS_DISPLAY_MS = 8_000;
 
 /** Default paint mix (no paint = white canvas). */
 const EMPTY_MIX: PaintMix = { red: 0, yellow: 0, blue: 0, white: 0, black: 0 };
@@ -65,12 +83,13 @@ const EMPTY_MIX: PaintMix = { red: 0, yellow: 0, blue: 0, white: 0, black: 0 };
 // ── Per-round tracking ────────────────────────────────────────────────────────
 
 interface PlayerSubmission {
+  /** Kept with the colour: the player may drop out before the reveal. */
+  playerName: string;
   mix: PaintMix;
   rgb: RGB;
   distance: number;
   score: number;
   noPaint: boolean;
-  submittedAt: number;
 }
 
 interface RoundData {
@@ -79,8 +98,8 @@ interface RoundData {
   currentMixes: Map<string, PaintMix>;
   /** Locked submissions. */
   submissions: Map<string, PlayerSubmission>;
-  /** Epoch ms when the round started. */
-  startedAt: number;
+  /** Epoch ms when mixing ends (sent to clients as a relative `endsInMs`). */
+  endsAt: number;
   /** `round_results` payload once revealed (replayed by the round-state sync). */
   resultsPayload: { roundId: number; targetRGB: RGB; rankings: RoundResult[] } | null;
 }
@@ -103,6 +122,9 @@ export default class PaintMatchGame extends BaseGame {
   static override maxPlayers = 16;
   static override hasInstructionsPhase = true;
   static override instructionsDelivery = "broadcast" as const;
+
+  /** P9: 60 s of slider fiddling dragged; the room's 60 s default no longer applies. */
+  static override defaultTimeLimitSecs = DEFAULT_TIME_LIMIT_SECS;
 
   static override activityLevel: "none" | "some" | "full" = "none";
   static override requiresSameRoom = false;
@@ -134,15 +156,16 @@ export default class PaintMatchGame extends BaseGame {
 
     // 1. Generate target colour (distinct from previous rounds)
     const targetRng = seededRng(stringSeed(`${this.seedPrefix}:${this.roundSeedKey(round)}:target`));
-    const targetRGB = generateTargetColor(this.previousTargets, targetRng);
+    const targetRGB = generateTarget(this.previousTargets, targetRng).rgb;
     this.previousTargets.push(targetRGB);
 
     // 2. Initialise round data
+    const roundDurationMs = (this.room.state.gameConfig.timeLimitSecs || DEFAULT_TIME_LIMIT_SECS) * 1000;
     this.roundData = {
       targetRGB,
       currentMixes: new Map(),
       submissions: new Map(),
-      startedAt: Date.now(),
+      endsAt: Date.now() + roundDurationMs,
       resultsPayload: null,
     };
 
@@ -155,13 +178,13 @@ export default class PaintMatchGame extends BaseGame {
     this.broadcast("color_target", {
       roundId: round,
       targetRGB,
+      endsInMs: roundDurationMs,
     });
 
     // 4. Broadcast initial submit count
     this._broadcastSubmitCount();
 
     // 5. Wait for all submissions or timer expiry
-    const roundDurationMs = (this.room.state.gameConfig.timeLimitSecs || 30) * 1000;
     await this._waitForSubmissionsOrTimeout(roundDurationMs);
 
     // 6. Auto-submit for any player who didn't submit
@@ -183,12 +206,10 @@ export default class PaintMatchGame extends BaseGame {
     await this.delay(RESULTS_DISPLAY_MS);
   }
 
+  /** RES-02: by the id the round knew, so a locked-in colour scores after a drop. */
   protected override scoreRound(_round: number): void {
     for (const result of this.roundResults) {
-      const player = this.room.state.players.get(result.playerId);
-      if (player) {
-        player.score += result.score;
-      }
+      if (result.score > 0) this.awardPoints(result.playerId, result.score);
     }
   }
 
@@ -216,6 +237,20 @@ export default class PaintMatchGame extends BaseGame {
   }
 
   override onPlayerReconnected(oldId: string, newId: string): void {
+    this._migratePlayerId(oldId, newId);
+  }
+
+  /**
+   * RES-02: a player who dropped out came back under a new session id. Their
+   * locked-in colour (kept by `onPlayerDropped`) and result move to the new
+   * id, so a round-state sync shows them under it; they sit out until the
+   * next round.
+   */
+  override onPlayerReturned(previousId: string, newId: string): void {
+    this._migratePlayerId(previousId, newId);
+  }
+
+  private _migratePlayerId(oldId: string, newId: string): void {
     // GX-08: computed results (scored after the reveal) and the cached
     // results payload carry the session id too — a refresh during the
     // results screen used to forfeit the round's points.
@@ -239,17 +274,22 @@ export default class PaintMatchGame extends BaseGame {
       this.roundData.submissions.delete(oldId);
       this.roundData.submissions.set(newId, sub);
     }
+    // The TV's sticker strip is keyed by session id: re-send the ids so it
+    // doesn't keep showing the old one. (The reconnecting phone itself gets
+    // its snapshot through the round-state sync.)
+    if (!this.roundData.resultsPayload) this._broadcastSubmitCount();
   }
 
   /**
-   * G40-2: a player whose reconnect grace expired is gone for good — drop
-   * their in-flight mix/submission so the submit count can't read 4/3 and
-   * the "everyone submitted" check stops waiting on them.
+   * The reconnect grace expired (or the player left). A colour they locked
+   * in stays: it is ranked, shown and scored with the rest (RES-02). A mix
+   * they never locked in goes. G40-2: the submit count and the "everyone
+   * submitted" check only count players still here, so neither waits on
+   * them (nor reads 4/3).
    */
   override onPlayerDropped(sessionId: string): void {
     if (!this.roundData) return;
     this.roundData.currentMixes.delete(sessionId);
-    this.roundData.submissions.delete(sessionId);
     // GammaRoom calls this BEFORE deleting the slot, and after a voluntary
     // leave or a kick the player is still marked connected: leave them out
     // explicitly or the count reads "1/3" instead of "1/2".
@@ -270,6 +310,7 @@ export default class PaintMatchGame extends BaseGame {
     client.send("color_target", {
       roundId: this.room.state.currentRound,
       targetRGB: rd.targetRGB,
+      endsInMs: rd.resultsPayload ? 0 : Math.max(0, rd.endsAt - Date.now()),
     });
 
     if (!this.isViewScreenClient(client)) {
@@ -325,12 +366,12 @@ export default class PaintMatchGame extends BaseGame {
     const { rgb, distance, score, noPaint } = this._scoreMix(finalMix);
 
     this.roundData.submissions.set(client.sessionId, {
+      playerName: this.room.state.players.get(client.sessionId)?.name ?? "Player",
       mix: finalMix,
       rgb,
       distance,
       score,
       noPaint,
-      submittedAt: Date.now(),
     });
 
     // Confirm to the submitting player
@@ -374,22 +415,23 @@ export default class PaintMatchGame extends BaseGame {
   /** Wait until all active players have submitted or timeout elapses. */
   private _waitForSubmissionsOrTimeout(durationMs: number): Promise<void> {
     return new Promise<void>((resolve) => {
-      const check = setInterval(() => {
-        if (this._allSubmitted()) {
-          clearInterval(check);
-          clearTimeout(timeout);
-          resolve();
-        }
-      }, 200);
-
-      const timeout = setTimeout(() => {
+      // Perf: both ways out stop both timers and drop them from the teardown
+      // list (it grew by two dead handles every round).
+      const finish = (): void => {
         clearInterval(check);
+        clearTimeout(timeout);
+        this.untrackTimer(check);
+        this.untrackTimer(timeout);
         resolve();
-      }, durationMs);
+      };
+      const check = setInterval(() => {
+        if (this._allSubmitted()) finish();
+      }, 200);
+      const timeout = setTimeout(finish, durationMs);
 
       // Register both for cleanup in teardown.
-      this._registerTimer(check as unknown as ReturnType<typeof setTimeout>);
-      this._registerTimer(timeout);
+      this.trackTimer(check);
+      this.trackTimer(timeout);
     });
   }
 
@@ -415,12 +457,12 @@ export default class PaintMatchGame extends BaseGame {
       const { rgb, distance, score, noPaint } = this._scoreMix(mix);
 
       this.roundData.submissions.set(p.id, {
+        playerName: p.name,
         mix,
         rgb,
         distance,
         score,
         noPaint,
-        submittedAt: Date.now(),
       });
     }
   }
@@ -447,6 +489,7 @@ export default class PaintMatchGame extends BaseGame {
     for (const [playerId, sub] of this.roundData.submissions) {
       results.push({
         playerId,
+        playerName: sub.playerName,
         mixRGB: sub.rgb,
         distance: Math.round(sub.distance * 100) / 100,
         score: sub.score,
@@ -460,13 +503,25 @@ export default class PaintMatchGame extends BaseGame {
 
   /**
    * G40-2: count only submissions from players still in the round, so the
-   * numerator can never exceed the denominator (4/3).
+   * numerator can never exceed the denominator (4/3). P4: the ids let the TV
+   * show who is still mixing (stickers that get a check when they lock in);
+   * the mix itself is never sent, so nobody can copy a locked-in colour.
    */
-  private _submitCount(excludeId?: string): { submitted: number; total: number } {
+  private _submitCount(excludeId?: string): {
+    submitted: number;
+    total: number;
+    submittedIds: string[];
+    playerIds: string[];
+  } {
     const rd = this.roundData;
     const active = this._activePlayers().filter((p) => p.id !== excludeId);
-    const submitted = rd ? active.filter((p) => rd.submissions.has(p.id)).length : 0;
-    return { submitted, total: active.length };
+    const submittedIds = rd ? active.filter((p) => rd.submissions.has(p.id)).map((p) => p.id) : [];
+    return {
+      submitted: submittedIds.length,
+      total: active.length,
+      submittedIds,
+      playerIds: active.map((p) => p.id),
+    };
   }
 
   /** Broadcast the current submit count to all clients. */
@@ -475,13 +530,4 @@ export default class PaintMatchGame extends BaseGame {
     this.broadcast("submit_count", this._submitCount(excludeId));
   }
 
-  /**
-   * Register a timeout for cleanup in teardown.
-   * Uses the parent class's delay mechanism indirectly — we push to
-   * the parent's timer array.
-   */
-  private _registerTimer(timer: ReturnType<typeof setTimeout>): void {
-    // Access the parent's private _timers array
-    (this as unknown as { _timers: ReturnType<typeof setTimeout>[] })._timers.push(timer);
-  }
 }

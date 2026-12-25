@@ -9,34 +9,43 @@
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
         "fontClass": "font-black",
-        "icon": "✂️"
+        "icon": "mark-shave-the-yak"
       },
       {
         "heading": "Swipe to Shave",
-        "body": "Swipe across the yak on your phone to remove its fur. Stay on target!",
+        "body": "Swipe across the fur on your phone to shave it off. Drag the grass beside the yak to turn it and reach its back.",
         "bgClass": "bg-gradient-to-br from-green-900 via-emerald-900 to-teal-900",
         "headingColor": "text-green-300",
         "bodyColor": "text-green-100",
         "fontClass": "font-bold",
-        "icon": "✋"
+        "icon": "swipe"
       },
       {
         "heading": "Build Combos",
-        "body": "Each separate swipe that stays on the fur builds your combo. Swiping off the yak resets it and makes the yak move!",
+        "body": "Keep shaving without slipping off: every 2% in a row raises your multiplier, up to ×1.05. Slip off the yak and your combo resets — and the yak gets shoved and starts to wobble!",
         "bgClass": "bg-gradient-to-br from-orange-900 via-red-900 to-rose-900",
         "headingColor": "text-orange-300",
         "bodyColor": "text-orange-100",
         "fontClass": "font-black",
-        "icon": "🔥"
+        "icon": "flame"
+      },
+      {
+        "heading": "Shake to Steady",
+        "body": "A wobbly yak is hard to shave, and it only calms down slowly. Give your phone a quick shake to steady it. No motion sensor? Hold the Steady button instead.",
+        "bgClass": "bg-gradient-to-br from-fuchsia-900 via-pink-900 to-rose-900",
+        "headingColor": "text-pink-300",
+        "bodyColor": "text-pink-100",
+        "fontClass": "font-black",
+        "icon": "motion"
       },
       {
         "heading": "Beat the Clock",
-        "body": "Shave as much fur as you can before time runs out. Most fur removed wins!",
+        "body": "Shave as much fur as you can before time runs out. Your score is mostly the % you shaved — shave 90% for an S rank! The TV shows a photo of everyone's shaved yak at the end.",
         "bgClass": "bg-gradient-to-br from-blue-900 via-indigo-900 to-violet-900",
         "headingColor": "text-blue-300",
         "bodyColor": "text-blue-100",
         "fontClass": "font-bold",
-        "icon": "⏱️"
+        "icon": "timer"
       }
     ]
   }

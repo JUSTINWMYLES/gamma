@@ -16,6 +16,19 @@ import fs from "fs";
 
 const processes: ChildProcess[] = [];
 
+/**
+ * Ports for the stack under test. The defaults (2567 / 5173) match `make dev`;
+ * set E2E_SERVER_PORT / E2E_CLIENT_PORT to run the suite next to a running dev
+ * stack. With other ports the client is built into its own folder
+ * (`client/app/dist-e2e`) that knows the pair (VITE_DEV_CLIENT_PORT /
+ * VITE_DEV_SERVER_PORT), so the real `dist` (what the mobile shell ships)
+ * never points at a test server.
+ */
+export const E2E_SERVER_PORT = process.env.E2E_SERVER_PORT || "2567";
+export const E2E_CLIENT_PORT = process.env.E2E_CLIENT_PORT || "5173";
+const customPorts = E2E_SERVER_PORT !== "2567" || E2E_CLIENT_PORT !== "5173";
+const clientOutDir = customPorts ? "dist-e2e" : "dist";
+
 function waitForOutput(proc: ChildProcess, token: string, timeoutMs = 30_000): Promise<void> {
   const logStream = fs.createWriteStream("e2e-server.log", { flags: "a" });
   proc.stdout?.pipe(logStream);
@@ -79,8 +92,8 @@ async function startStack() {
     detached: true,
     env: {
       ...process.env,
-      PORT: "2567",
-      ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS || "http://localhost:5173",
+      PORT: E2E_SERVER_PORT,
+      ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS || `http://localhost:${E2E_CLIENT_PORT}`,
     },
   });
   processes.push(server);
@@ -98,13 +111,19 @@ async function startStack() {
   // silently tested a stale bundle from before the change under test. CI,
   // which builds in the step right before, opts out with
   // E2E_REUSE_CLIENT_BUILD=1.
-  const clientDist = "client/app/dist/index.html";
+  const clientDist = `client/app/${clientOutDir}/index.html`;
   const reuseBuild = process.env.E2E_REUSE_CLIENT_BUILD === "1" && fs.existsSync(clientDist);
   if (!reuseBuild) {
-    const buildProc = spawn("npm", ["run", "build", "--workspace=client/app"], {
+    const buildArgs = ["run", "build", "--workspace=client/app"];
+    if (customPorts) buildArgs.push("--", "--outDir", clientOutDir);
+    const buildProc = spawn("npm", buildArgs, {
       stdio: "pipe",
       shell: true,
-      env: process.env,
+      // The client finds a dev server from the page's port (colyseusClient
+      // `resolveServerUrl`); a localhost VITE_SERVER_URL is ignored by design.
+      env: customPorts
+        ? { ...process.env, VITE_DEV_CLIENT_PORT: E2E_CLIENT_PORT, VITE_DEV_SERVER_PORT: E2E_SERVER_PORT }
+        : process.env,
     });
     // Drain the pipes into the log: an unread pipe fills (~64 KB of vite
     // chunk listing) and blocks the build forever.
@@ -120,7 +139,7 @@ async function startStack() {
     });
   }
 
-  const client = spawn("npx", ["vite", "preview", "--port", "5173", "--strictPort"], {
+  const client = spawn("npx", ["vite", "preview", "--port", E2E_CLIENT_PORT, "--strictPort", "--outDir", clientOutDir], {
     stdio: "pipe",
     shell: true,
     detached: true,

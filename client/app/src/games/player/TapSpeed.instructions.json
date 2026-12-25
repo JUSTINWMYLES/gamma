@@ -9,34 +9,34 @@
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
         "fontClass": "font-black",
-        "icon": "⚡"
+        "icon": "mark-tap-speed"
       },
       {
-        "heading": "Bracket Matches",
-        "body": "You are in a single-elimination bracket. Win your match to advance!",
+        "heading": "Bracket Heats",
+        "body": "Everyone is drawn into a bracket. Every heat in a round plays at the same time. Most are 1v1; a 3-player heat sends its top 2 through.",
         "bgClass": "bg-gradient-to-br from-blue-900 via-indigo-900 to-violet-900",
         "headingColor": "text-blue-300",
         "bodyColor": "text-blue-100",
         "fontClass": "font-bold",
-        "icon": "🏆"
+        "icon": "trophy"
       },
       {
         "heading": "Tap Tap Tap!",
-        "body": "When the round starts, hammer the button as fast as you can. More taps wins.",
+        "body": "When GO! flashes, hammer the big button. The timer is a surprise: anywhere from 5 to 20 seconds. Most taps wins the heat.",
         "bgClass": "bg-gradient-to-br from-green-900 via-emerald-900 to-teal-900",
         "headingColor": "text-green-300",
         "bodyColor": "text-green-100",
         "fontClass": "font-black",
-        "icon": "📱"
+        "icon": "tap"
       },
       {
         "heading": "Last One Standing",
-        "body": "Keep winning head-to-head matches until only one champion remains.",
+        "body": "Win heats to reach the final. Knocked out? Cheer on the rest live on your phone. Points come from wins and tap speed.",
         "bgClass": "bg-gradient-to-br from-rose-900 via-red-900 to-orange-900",
         "headingColor": "text-rose-300",
         "bodyColor": "text-rose-100",
         "fontClass": "font-bold",
-        "icon": "👑"
+        "icon": "crown"
       }
     ]
   }

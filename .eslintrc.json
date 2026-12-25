@@ -112,7 +112,6 @@
     "node_modules/",
     "dist/",
     "operator/",
-    "tts/",
     "e2e/",
     "scripts/"
   ]

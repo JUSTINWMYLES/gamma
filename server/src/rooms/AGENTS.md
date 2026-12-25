@@ -7,8 +7,16 @@ here; everything game-specific lives in the game plugins (`../games`).
 
 ## KEY FILES
 - `GammaRoom.ts` — the room
+- `roomHandoff.ts` — the snapshot a room moves with (format, parsing, keys)
 - `playerNameUtils.ts` — `sanitizePlayerName` (NFKC, invisible-char stripping,
   20 code points) + comparison helpers
+- `../drain.ts` — SIGTERM drain, room placement across processes (incl. the
+  per-process room cap), per-pod public address
+- `../matchmakeGuards.ts` — checks on every `/matchmake/*` request (minimum
+  app version, per-address room-creation limit); see "Launch guards" below
+- `../clientAddress.ts` — real client address behind trusted proxies, CIDR
+  matcher
+- `../matchmakeRefusals.ts` — refusal codes 4013–4015, messages, OTEL counter
 
 ## GAMMAROOM INTERNALS
 
@@ -40,7 +48,8 @@ per-client control-message rate limit.
 | `start_game` | host | min/max players enforced |
 | `play_again` | host | advance playlist or reset to lobby |
 | `end_game_to_lobby` | host | abort the running game |
-| `game_input` | player | forwarded to `game.handleInput`; `request_round_state` → `game.requestRoundStateSync` (rate limited) |
+| `game_input` | player | forwarded to `game.handleInput`; `request_round_state` → `game.requestRoundStateSync` (rate limited). A numbered input (`_seq`, RES-10) is applied once per slot and the number is stripped before the game sees it |
+| `input_resume` | player | RES-10: answers `input_ack { seq }`, the highest `_seq` applied for this slot (`null` for a slot with none yet: new, moved in, or back from parking), so a reconnected phone resends only what was lost and a reloaded page numbers on from there |
 
 Displays (TVs) never send messages. When a display joins mid-round the room
 pushes `game.requestRoundStateSync(tv)` at +1.5 s and +4 s.
@@ -51,7 +60,12 @@ pushes `game.requestRoundStateSync(tv)` at +1.5 s and +4 s.
   `viewScreenSessionIds` (capped).
 - Close / ServerError codes: 4001 origin rejected, 4002 name taken, 4004 game in
   progress, 4006 bad role, 4008 session replaced (opened elsewhere), 4009 room
-  full, 4010 kicked, 4011 too many displays.
+  full, 4010 kicked, 4011 too many displays, 4012 room moved to another server,
+  4013 app update required, 4014 too many rooms created from this address,
+  4015 servers busy (every process at its room cap). 4013–4015 come from the
+  launch guards (below); the client treats them as final, never retried.
+- `onAuth` also stores the client's real address in `client.userData.address`
+  (server-only) and refuses a player build below `MIN_CLIENT_VERSION` (4013).
 
 ### Reconnect flow
 1. Colyseus `allowReconnection` with the client's reconnection token.
@@ -61,6 +75,76 @@ pushes `game.requestRoundStateSync(tv)` at +1.5 s and +4 s.
    ids migrate, and `game.onPlayerReconnected?.(oldId, newId, client)` runs.
    A matching key may also take over a half-open "connected" slot; the stale
    socket is closed with 4008.
+3. Grace (30 s) runs out: the slot is removed (`onPlayerDropped`, host
+   migrates). If a game has started it is first **parked** (RES-01,
+   `_parkPlayerSlot`: name, score, icon, permissions, device key; server-only,
+   ≤ 32 records, 1 h, cleared back in the lobby). The same name + key later
+   gets a *new* PlayerState with the saved score and `sittingOut = true`
+   (`_restoreParkedPlayer`, no `onPlayerReconnected` — to the game it is a
+   newcomer); `game_input` from a sitting-out player is ignored except
+   `request_round_state`. Another device asking for a parked name mid-game
+   gets 4002 explaining it is kept. Slots without a device key are not parked.
+   The running game hears `onPlayerReturned?.(previousId, newId)`;
+   `resolvePlayerId` / `creditPoints` (BaseGame `awardPoints`) follow the old
+   id, and bracket heats not yet played take the new id. Parked players on the
+   results screen travel with a room move (`_snapshot().parked`).
+   The room's owner (first host, by device key, `_ownerKey`) gets the host role
+   back when they return: at once in `lobby` / `game_over`, otherwise when the
+   game ends (`_returnHostToOwner`).
+4. Everyone gone mid-game (RES-03): `_maybeHoldEmptyRoom` turns `autoDispose`
+   off for `ROOM_EMPTY_KEEPALIVE_SECONDS` (300); any join releases it.
+5. Heartbeat (RES-04): `"hb"` is broadcast every 4 s; clients treat ~12 s of
+   silence as a dead socket. WebSocket ping is 6 s × 3 (RES-05).
+Fresh players may join in `lobby` and `game_over` (`_acceptsFreshPlayers`).
+See `docs/resilience-audit.md`.
+
+### Moving to another server (INF-10, ADR-009)
+When the process drains (SIGTERM with `GAMMA_DRAIN_MAX_SECONDS`), `drain.ts`
+calls `tryHandoff({ force })` on every room each second:
+- It moves only at a safe point: `lobby` (no start or game load in progress)
+  or `game_over` after 3 s. A running game finishes first. With `force` (the
+  drain limit), the game ends (scores kept) and the room moves in the lobby
+  (`interrupted: true`).
+- Moving: `_snapshot()` → presence `gamma:handoff:<random key>` (120 s) →
+  `matchMaker.createRoom("gamma_room", { handoff: key })` on another process,
+  whose `onCreate` reads/deletes the snapshot and `_restoreSnapshot`s it (slots
+  disconnected with their reclaim keys, host slot kept, cleanup after grace,
+  auto-dispose held off for the grace) → the old room re-points
+  `roomCode:<code>`, broadcasts `room_moved { roomId, interrupted }`, locks,
+  and closes with 4012 after 3 s. Control messages are ignored while moving.
+- A forged `create` with a `handoff` option fails (no readable snapshot).
+- Anything that does not survive a game boundary (game plugin state, bracket,
+  maps) is not moved. Keep `_snapshot`/`_restoreSnapshot` in step with new
+  lobby-level `RoomState`/`PlayerState` fields, and bump
+  `ROOM_SNAPSHOT_VERSION` when the format changes incompatibly.
+
+### Launch guards (LAUNCH-01…04)
+All off unless configured; env contract in README / `.env.example`.
+
+| Guard | Env | Enforced at | Refusal |
+|---|---|---|---|
+| Real client address | `CLIENT_IP_HEADER`, `TRUSTED_PROXY_CIDRS` | `clientAddress.ts` `resolveClientAddress`, used by the guards and `onAuth` | — (bad config stops the boot) |
+| Per-address creation limit | `ROOM_CREATE_PER_ADDRESS_LIMIT`, `ROOM_CREATE_WINDOW_SECONDS` | `matchmakeGuards.ts` `guardMatchmakeRequest` (`create`, `joinOrCreate`) | 4014 |
+| Room cap per process | `MAX_ROOMS_PER_PROCESS` | `drain.ts` `pickProcess` / `selectProcessIdToCreateRoom` | 4015 |
+| Minimum app version | `MIN_CLIENT_VERSION` (+ `APP_STORE_URL`, `PLAY_STORE_URL` at `GET /api/client-config`) | `matchmakeGuards.ts` (every method, incl. `reconnect`) and `onAuth` | 4013 |
+
+- Colyseus answers `/matchmake/*` before Express, so the guards wrap
+  `matchMaker.controller.invokeMethod` — the one call that sees the method,
+  the client's options and the HTTP request. Don't move them into Express
+  middleware (never runs) or a static `onAuth` (runs before the create/join
+  decision, and returning data from it skips the instance `onAuth`).
+- Hand-offs call `matchMaker.createRoom()` in-process: never counted, never
+  refused by the cap (a draining pod moves its rooms even when the others
+  are full). Joins and reconnects are never counted or capped.
+- A failed creation gives its count back. Counts live in Redis
+  (`gamma:roomcreate:<address>`, expiring with the window, via
+  `GammaRedisPresence`) with Redis, else in a swept in-memory map. IPv6
+  addresses count per /64.
+- The cap is soft: other pods' room counts are persisted about once a
+  second, so concurrent creation can overshoot by a room or two.
+- No version = compatible (builds from before the check, raw clients); view
+  screens are never version-checked.
+- Refusals are counted on `gamma.matchmake.refused` (`reason` attribute).
 
 ### Host selection
 - First player to join becomes host (`hostSessionId`).

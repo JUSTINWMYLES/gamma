@@ -15,6 +15,8 @@
   import { onMount, onDestroy, createEventDispatcher } from "svelte";
   import type { InstructionSlide } from "../../../shared/instructionSlides";
   import { SLIDE_DURATION_MS, SLIDE_TRANSITION_MS } from "../../../shared/instructionSlides";
+  import IconTile from "./IconTile.svelte";
+  import { isIconName } from "../lib/icons";
 
   /** The slides to display */
   export let slides: InstructionSlide[];
@@ -64,6 +66,7 @@
   $: headingSize = scale === "large" ? "text-6xl" : "text-3xl";
   $: bodySize = scale === "large" ? "text-2xl" : "text-lg";
   $: iconSize = scale === "large" ? "text-8xl" : "text-6xl";
+  $: tileSize = scale === "large" ? "clamp(6rem, 17vh, 9rem)" : "5.25rem";
   $: dotSize = scale === "large" ? "w-4 h-4" : "w-2.5 h-2.5";
 
   function goToSlide(index: number) {
@@ -161,7 +164,11 @@
   >
     <!-- Icon -->
     <div class="slide-icon {iconSize} mb-2 drop-shadow-lg">
-      {slide.icon}
+      {#if isIconName(slide.icon)}
+        <IconTile name={slide.icon} size={tileSize} />
+      {:else}
+        {slide.icon}
+      {/if}
     </div>
 
     <!-- Heading -->
@@ -291,6 +298,7 @@
   @media (max-height: 500px) {
     .slide-content { gap: 0.375rem; padding-top: 0.5rem; padding-bottom: 0.25rem; }
     .slide-icon { font-size: 2.5rem; line-height: 1; margin-bottom: 0; }
+    .slide-icon :global(.icon-tile) { --ts: 3.25rem !important; }
     .slide-heading { font-size: 1.5rem; }
     .slide-body { font-size: 1rem; line-height: 1.4; }
     .slide-controls { gap: 0.25rem; padding-bottom: calc(env(safe-area-inset-bottom) + 0.5rem); }

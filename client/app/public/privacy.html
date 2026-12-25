@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Gamma — Privacy Policy</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      max-width: 44rem;
+      margin: 0 auto;
+      padding: 2rem 1.25rem 4rem;
+    }
+    h1 { font-size: 1.8rem; margin-bottom: 0.25rem; }
+    h2 { font-size: 1.2rem; margin-top: 2rem; }
+    .updated { opacity: 0.7; margin-top: 0; }
+    li + li { margin-top: 0.35rem; }
+  </style>
+</head>
+<body>
+  <!--
+    Published with the web app at /privacy.html; use that URL as the App Store
+    and Google Play privacy policy link (docs/mobile-app-design.md §15.1).
+    Keep it in step with what the app does: if a game starts sending data to a
+    new service, or keeping it longer, update this page in the same change.
+  -->
+  <h1>Gamma Privacy Policy</h1>
+  <p class="updated">Last updated: 11 December 2026</p>
+
+  <p>
+    Gamma is a party game: a TV or computer shows the game and everyone plays on
+    their phone. This page explains what the game handles while you play and what
+    happens to it.
+  </p>
+
+  <h2>The short version</h2>
+  <ul>
+    <li>There are no accounts. We never ask for your email, phone number or real name.</li>
+    <li>There is no advertising, no analytics and no tracking, and we do not sell or share data for marketing.</li>
+    <li>What you make in a game lives on our game server only while the game is running. When the game ends it is gone.</li>
+  </ul>
+
+  <h2>What the game handles while you play</h2>
+  <ul>
+    <li><strong>The name you type</strong>, your player icon, your drawings, answers, votes and score. They are sent to our game server and shown to the other players and on the shared screen.</li>
+    <li><strong>Microphone recordings</strong>, only in games that use the microphone and only while you are recording. They are sent to our game server and played on the shared screen. Audio Overlay recordings may be kept briefly in our cloud storage so the shared screen can play them, and are deleted within 24 hours.</li>
+    <li><strong>Motion sensor readings</strong>, only in games played by moving your phone. They are used to play the game and are not kept.</li>
+    <li><strong>Text read aloud in News Broadcast.</strong> When speech is on, the lines you write are sent to a speech service (Microsoft Azure AI Speech or Google Cloud Text-to-Speech, depending on our setup), which turns them into audio. We delete the audio once it has played, and at the latest when the game ends.</li>
+    <li><strong>GIF searches.</strong> In games with GIFs, the words you search for are sent from our server to Klipy, our GIF provider. The GIFs then load on your device from Klipy's servers, which see your device's network address as any website would.</li>
+  </ul>
+  <p>
+    The app asks for microphone and motion access before a game that needs them. You can say no and change it
+    later in your phone's settings.
+  </p>
+
+  <h2>How long it is kept</h2>
+  <ul>
+    <li>Game data is held only in the game server's memory, for as long as the room exists. Rooms close shortly after everyone leaves. Nothing is written to a database.</li>
+    <li>To stop abuse, the server counts how many rooms each network address starts over a few minutes. The count is kept for at most an hour.</li>
+    <li>Our hosting and network providers, DigitalOcean and Cloudflare, process connection details such as network addresses to deliver and protect the service, under their own privacy policies.</li>
+  </ul>
+
+  <h2>On your device</h2>
+  <p>
+    The app saves your name, the code of the last room you joined and a reconnect key, so you can get back into a
+    game if your connection drops. Uninstalling the app (or clearing the site's data in a browser) removes them.
+  </p>
+
+  <h2>Services we use</h2>
+  <ul>
+    <li>DigitalOcean: runs our game servers.</li>
+    <li>Cloudflare: network delivery and protection.</li>
+    <li>Microsoft Azure AI Speech or Google Cloud Text-to-Speech: News Broadcast speech.</li>
+    <li>Klipy: GIF search and images.</li>
+  </ul>
+
+  <h2>Children</h2>
+  <p>
+    Gamma has no accounts or profiles and does not ask for personal information. It is not directed at children
+    under 13, and we do not knowingly collect personal information from them.
+  </p>
+
+  <h2>Changes and contact</h2>
+  <p>
+    If this policy changes we will update this page and its date. Questions:
+    <!-- TODO before launch: replace with a real, monitored contact address. -->
+    <strong>[add a contact email]</strong>.
+  </p>
+</body>
+</html>

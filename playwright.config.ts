@@ -2,6 +2,9 @@ import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./e2e",
+  // Play-throughs (every game to game_over, ~90 min) have their own config:
+  // playwright.playthrough.config.ts / npm run test:playthrough.
+  testIgnore: "**/playthrough/**",
   timeout: 60_000,
   expect: { timeout: 10_000 },
   fullyParallel: false, // e2e tests share a live server — run serially
@@ -17,7 +20,8 @@ export default defineConfig({
   globalTeardown: "./e2e/globalTeardown.ts",
 
   use: {
-    baseURL: "http://localhost:5173",
+    // E2E_CLIENT_PORT: see e2e/globalSetup.ts.
+    baseURL: `http://localhost:${process.env.E2E_CLIENT_PORT || "5173"}`,
     // INF-43: with retries: 0 "on-first-retry" never recorded a trace.
     trace: "retain-on-failure",
     video: "retain-on-failure",

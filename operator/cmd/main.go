@@ -62,7 +62,8 @@ func main() {
 	// of every Secret in the cluster (memory + blast radius). Restrict those
 	// informers to operator-managed objects (every managed object carries
 	// labelsForComponent's managed-by label). User-supplied Secrets
-	// (objectStore.credentials.secretRef, server.secretEnvVars) are only
+	// (tts.secretRef, objectStore.credentials.secretRef,
+	// objectStore.external.secretRef, server.secretEnvVars) are only
 	// referenced by name in pod env, never read by the operator.
 	managedByOperator := labels.SelectorFromSet(labels.Set{"app.kubernetes.io/managed-by": "gamma-operator"})
 

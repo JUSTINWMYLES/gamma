@@ -1,11 +1,11 @@
 # Gamma Mobile App — Implementation Plan (Android + iOS)
 
-**Status:** Draft for review — *not yet approved, nothing implemented.*
+**Status:** Partly implemented. The Capacitor shell, native plugins, icons and splash, deep links, back button, share sheet and CI build check are in the repo; store accounts, signing, App Links / Universal Links verification and device testing are still open. See [`mobile/README.md`](mobile/README.md) for how to build and what remains. The plan text below is kept as written.
 **Date:** 2026-08-09
 **Scope:** Turn the Gamma web client (Svelte 4 + Vite 5 SPA, Colyseus server) into native iOS + Android applications, end to end: architecture, repo changes, native configuration, CI/CD, store submission.
 **Prepared by:** Claude Code (research + repo audit; no code changed).
 
-> ⚠️ This document is a **plan only**. Phase 0 lists prerequisite changes to the existing repo (several are genuine bugs). No step in this document has been implemented yet.
+> ⚠️ This document was written as a **plan**. Phase 0 lists prerequisite changes to the existing repo (several are genuine bugs). For what has been built since, see the Status line above and [`mobile/README.md`](mobile/README.md).
 
 ---
 
@@ -401,9 +401,11 @@ All in `mobile/ios/App/App/Info.plist` (plus Capacitor's generated files). The `
 
 ```xml
 <key>NSMicrophoneUsageDescription</key>
-<string>Gamma records a short audio clip (only during Sound Replication / Audio
-  Overlay rounds) and sends it to the game server so the other players can
-  imitate it. Recordings are not stored.</string>
+<string>Gamma uses the microphone in a few games. In Sound Replication and Audio
+  Overlay you record short clips that are sent to the game server and played on
+  the shared screen. They are deleted when the game ends, and within 24 hours at
+  the latest. Camp Fire listens for you blowing on your phone; that sound stays
+  on the phone and is never recorded or sent.</string>
 <key>NSMotionUsageDescription</key>
 <string>Gamma uses motion sensors for tilt and shake controls in some games.</string>
 ```
@@ -417,6 +419,7 @@ All in `mobile/ios/App/App/Info.plist` (plus Capacitor's generated files). The `
 
 - Capacitor ships a `PrivacyInfo.xcprivacy`. Because we use `@capacitor/preferences` (backed by `UserDefaults`), add the approved reason **`CA92.1`** for the UserDefaults API under `NSPrivacyAccessedAPICategoryUserDefaults`. Verify no other required-reason APIs are used (we do not use file timestamps, disk space, or system boot time).
 - Keep a copy under `mobile/ios/App/App/PrivacyInfo.xcprivacy` and declare in the project.
+- `NSPrivacyCollectedDataTypes` lists what §15.1 declares in App Store Connect: **Audio Data** (recordings) and **Other User Content** (News Broadcast text sent to the speech provider), both not linked to the user, not used for tracking, App Functionality only. Keep the two in step: Xcode's privacy report is built from this file.
 
 ### 10.3 Project settings
 
@@ -636,10 +639,10 @@ With all app-store users pointed at the centrally-hosted server, the app and ser
 
 ### 15.1 Privacy policy + data safety (required on both stores)
 
-- Publish a privacy policy URL. **Content:** mic access and that recordings are transmitted to the game server (gammagames.xyz) and relayed to the shared display for a round, then **not stored**; TTS text is sent to the game server; WebSocket connections to the game server; **no accounts and no persistent server-side user data** (room state is ephemeral). Provide contact info.
+- Publish a privacy policy URL. **Content:** mic access and that recordings are transmitted to the game server (gammagames.xyz) and relayed to the shared display for a round, then deleted when the game ends (Audio Overlay clips in the object store within 24 hours at the latest, by its lifecycle rule); text typed for News Broadcast is sent to the game server and, when speech is on, to the speech provider (Microsoft Azure or Google Cloud) to be read aloud — the audio is deleted when the game ends (ADR-010); WebSocket connections to the game server; **no accounts and no persistent server-side user data** (room state is ephemeral). Provide contact info.
 - **App Privacy / Data safety forms:**
   - Declare **"Audio Data" / "Voice or sound recordings"** — collected, used for App Functionality (because a recording is transmitted off the phone to the TV/server; safe reading).
-  - Declare **User Content** for the typed TTS text.
+  - Declare **User Content** for the typed News Broadcast text, shared with a service provider (Azure or Google speech) for App Functionality only.
   - Declare **Data Not Collected** for everything else (no analytics, no crash reporters, no advertising).
 - **Account deletion:** not required — the app creates **no accounts** (room codes are not accounts; the phone-host is just a client). State this in review notes + policy. Avoid silently creating guest accounts.
 - **Apple 4.2 (minimum functionality):** the app is *not* a repackaged website because it uses real device sensors (mic, motion, haptics) and real-time gameplay. Call these out explicitly in review notes.

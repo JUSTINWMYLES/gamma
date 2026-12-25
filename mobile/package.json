@@ -16,10 +16,15 @@
   "dependencies": {
     "@capacitor-community/keep-awake": "^8.0.0",
     "@capacitor/android": "^8.0.0",
+    "@capacitor/app": "^8.1.2",
     "@capacitor/core": "^8.0.0",
     "@capacitor/haptics": "^8.0.0",
     "@capacitor/ios": "^8.0.0",
-    "@capacitor/preferences": "^8.0.0"
+    "@capacitor/keyboard": "^8.0.6",
+    "@capacitor/preferences": "^8.0.0",
+    "@capacitor/screen-orientation": "^8.0.2",
+    "@capacitor/share": "^8.0.3",
+    "@capacitor/splash-screen": "^8.0.2"
   },
   "devDependencies": {
     "@capacitor/cli": "^8.0.0"

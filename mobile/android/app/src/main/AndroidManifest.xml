@@ -22,6 +22,27 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- Deep link: gammaparty://join/ABCD opens the join form with the
+                 room code filled in (client/app/src/lib/native.ts). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="gammaparty" />
+            </intent-filter>
+
+            <!-- App Link: the TV's join QR code (https://gammagames.xyz/?join=ABCD)
+                 opens the app instead of the browser once the domain publishes
+                 /.well-known/assetlinks.json with the Play signing key
+                 (docs/mobile/README.md). Until then Android keeps opening the
+                 browser, which also works. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="gammagames.xyz" android:path="/" />
+            </intent-filter>
+
         </activity>
 
         <provider

@@ -4,54 +4,24 @@
 # ══════════════════════════════════════════════════════════════════════════
 # ⚠️  LOCAL DEVELOPMENT ONLY — DO NOT DEPLOY THIS FILE AS-IS.
 # This stack ships PUBLIC, well-known object-store credentials
-# (gamma / gammalocal) and runs Redis with NO password. It exists so
-# contributors can `docker compose up` with zero setup. Any shared or
-# production deployment must use the k8s operator (which auto-generates
-# per-instance object-store and Redis credentials) or inject unique
-# credentials + TTS_API_TOKEN via the environment.
+# (gamma / gammalocal). It exists so contributors can `docker compose up`
+# with zero setup. Any shared or production deployment must use the k8s
+# operator (which auto-generates per-instance object-store and Redis
+# credentials) or inject unique credentials via the environment.
 #
-# INF-42: the backing services (Redis, the S3 API, the TTS API) are published
-# on 127.0.0.1 only, so the passwordless Redis and the dev S3 credentials are
-# not reachable from the LAN. Only the game server (2567) and client (5173)
-# listen on all interfaces — phones on your Wi-Fi need those two.
+# INF-42: the backing service (the S3 API) is published on 127.0.0.1 only, so
+# the dev S3 credentials are not reachable from the LAN. Only the game server
+# (2567) and client (5173) listen on all interfaces — phones on your Wi-Fi
+# need those two.
+#
+# News Broadcast speech is off by default (captions only). To hear it, set
+# TTS_ENGINE=azure with AZURE_SPEECH_KEY + AZURE_SPEECH_REGION, or
+# TTS_ENGINE=google with GOOGLE_TTS_API_KEY, in your shell or a .env file.
+# The server calls the cloud speech API itself; there is no TTS container.
 # ══════════════════════════════════════════════════════════════════════════
 
-x-tts-common-env: &tts-common-env
-  REDIS_URL: redis://redis:6379/0
-  TTS_REDIS_KEY_PREFIX: ${TTS_REDIS_KEY_PREFIX:-gamma:tts}
-  # Dev-only public defaults — see warning above.
-  MINIO_ENDPOINT: object-store:8333
-  MINIO_USE_SSL: ${MINIO_USE_SSL:-false}
-  MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-gamma}
-  MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-gammalocal}
-  MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME:-gamma-tts-artifacts}
-  # D3: bearer token for the TTS API. Empty = API runs open (dev only).
-  TTS_API_TOKEN: ${TTS_API_TOKEN:-}
-  TTS_MAX_RETRIES: ${TTS_MAX_RETRIES:-3}
-  TTS_MODEL_VERSION: ${TTS_MODEL_VERSION:-OpenMOSS-Team/MOSS-TTS-Nano-100M-ONNX}
-
 services:
-  # ── Redis queue metadata for News Broadcast TTS ──────────────────
-  # DEV ONLY: no authentication (--requirepass unset). See warning at top.
-  redis:
-    # D5: pinned to a registry digest — refresh digest when bumping the tag.
-    image: redis:7-alpine@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
-    # D36/M31: AOF enabled (matching the operator's `appendonly yes`) so TTS
-    # job metadata survives a compose restart; the named volume makes it
-    # durable across `docker compose down && up`.
-    command: ["redis-server", "--appendonly", "yes", "--dir", "/data"]
-    ports:
-      - "127.0.0.1:6379:6379" # INF-42: host-only (no password)
-    volumes:
-      - redis-data:/data
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-
-  # ── S3-compatible artifact storage for generated audio (SeaweedFS) ────────────
+  # ── S3-compatible clip storage: Audio Overlay + News Broadcast (SeaweedFS) ──
   object-store:
     image: chrislusf/seaweedfs:4.21@sha256:e0b528145ea514040ab00d03ff0833f56acb1f0e07aeab232e20485af9278fd8
     command: ["weed", "server", "-dir=/data", "-s3", "-s3.port=8333", "-filer.port=9333"]
@@ -79,73 +49,6 @@ services:
       retries: 10
       start_period: 10s
 
-  # ── Go API for queued TTS jobs and artifacts ──────────────────────
-  tts-api:
-    build:
-      context: .
-      dockerfile: tts/api-go/Dockerfile
-    ports:
-      - "127.0.0.1:8090:8090" # INF-42: host-only (`make tts-health`)
-    environment:
-      <<: *tts-common-env
-      PORT: 8090
-      TTS_REQUIRE_WORKER_READY: ${TTS_REQUIRE_WORKER_READY:-true}
-      TTS_REQUIRE_CUSTOM_VOICE_PACK: ${TTS_REQUIRE_CUSTOM_VOICE_PACK:-false}
-      TTS_WORKER_HEARTBEAT_MAX_AGE: ${TTS_WORKER_HEARTBEAT_MAX_AGE:-45s}
-      TTS_RETENTION: ${TTS_RETENTION:-2h}
-      TTS_CLEANUP_INTERVAL: ${TTS_CLEANUP_INTERVAL:-10m}
-      TTS_LEASE_RECOVERY_INTERVAL: ${TTS_LEASE_RECOVERY_INTERVAL:-15s}
-    depends_on:
-      redis:
-        condition: service_healthy
-      object-store:
-        condition: service_healthy
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8090/readyz || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 60
-      start_period: 15s
-
-  # ── Python worker running MOSS-TTS-Nano ONNX on CPU ──────────────
-  tts-worker:
-    build:
-      context: .
-      dockerfile: tts/worker/Dockerfile
-    environment:
-      <<: *tts-common-env
-      TTS_MODEL_DIR: ${TTS_MODEL_DIR:-/tmp/tts-models}
-      TTS_WARMUP_ENABLED: ${TTS_WARMUP_ENABLED:-false}
-      TTS_CPU_THREADS: ${TTS_CPU_THREADS:-2}
-      TTS_LOG_LEVEL: ${TTS_LOG_LEVEL:-INFO}
-      TTS_WORKER_HEARTBEAT_INTERVAL: ${TTS_WORKER_HEARTBEAT_INTERVAL:-10s}
-      TTS_WORKER_HEARTBEAT_MAX_AGE: ${TTS_WORKER_HEARTBEAT_MAX_AGE:-45s}
-      TTS_WORKER_LEASE_DURATION: ${TTS_WORKER_LEASE_DURATION:-90s}
-      TTS_WORKER_POLL_INTERVAL: ${TTS_WORKER_POLL_INTERVAL:-250ms}
-      TTS_WORKER_QUEUE_CLAIM_BATCH_SIZE: ${TTS_WORKER_QUEUE_CLAIM_BATCH_SIZE:-10}
-      TTS_MP3_BITRATE_KBPS: ${TTS_MP3_BITRATE_KBPS:-128}
-    depends_on:
-      redis:
-        condition: service_healthy
-      object-store:
-        condition: service_healthy
-    volumes:
-      - tts-model-cache:/tmp/tts-models
-    restart: unless-stopped
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "python",
-          "-c",
-          "from tts.worker.settings import load_config; from tts.worker.redis_store import RedisStore; from tts.worker.object_store import ObjectStore; cfg = load_config(); RedisStore(cfg).ping(); ObjectStore(cfg).ensure_bucket()",
-        ]
-      interval: 30s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-
   # ── Colyseus game server ──────────────────────────────────────────
   server:
     build:
@@ -157,9 +60,6 @@ services:
       PORT: 2567
       LOG_LEVEL: ${LOG_LEVEL:-info}
       RECONNECT_GRACE_SECONDS: ${RECONNECT_GRACE_SECONDS:-30}
-      TTS_API_URL: http://tts-api:8090
-      # D3: must match the token on the tts-api service (empty = open, dev only).
-      TTS_API_TOKEN: ${TTS_API_TOKEN:-}
       # D19: browser origins allowed to connect. Compose serves the client on
       # host port 5173. To play from phones on your LAN, add the LAN origin
       # the phones load, e.g. ALLOWED_ORIGINS=http://192.168.1.20:5173,...
@@ -170,8 +70,9 @@ services:
       # 1.5: default the Audio Overlay clip store on in the full stack so
       # generated clips stream over the HTTP proxy instead of being shipped as
       # base64 through the WebSocket. The SeaweedFS service auto-creates the
-      # bucket on first upload. Set to empty to fall back to inline base64.
-      AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT: ${AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT:-object-store:8333}
+      # bucket on first upload. Set AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT= (empty)
+      # to fall back to inline base64.
+      AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT: ${AUDIO_OVERLAY_OBJECT_STORE_ENDPOINT-object-store:8333}
       AUDIO_OVERLAY_OBJECT_STORE_USE_SSL: ${AUDIO_OVERLAY_OBJECT_STORE_USE_SSL:-false}
       AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY: ${AUDIO_OVERLAY_OBJECT_STORE_ACCESS_KEY:-gamma}
       AUDIO_OVERLAY_OBJECT_STORE_SECRET_KEY: ${AUDIO_OVERLAY_OBJECT_STORE_SECRET_KEY:-gammalocal}
@@ -180,14 +81,39 @@ services:
       # D51: without this the server logs "KLIPY_API_KEY: NOT SET" and GIF
       # search silently degrades in the full compose stack.
       KLIPY_API_KEY: ${KLIPY_API_KEY:-}
-    # INF-36: start once the TTS API is up, not once it is READY — readiness
-    # waits for a worker heartbeat, i.e. the first-run Hugging Face model
-    # download + warmup (minutes). Gating on it blocked ALL gameplay until
-    # then; only News Broadcast needs TTS, and it already handles the API
-    # being unavailable.
+      # News Broadcast speech: empty TTS_ENGINE = no speech, captions only.
+      # azure needs AZURE_SPEECH_KEY + AZURE_SPEECH_REGION (AZURE_SPEECH_ENDPOINT
+      # optionally overrides the regional endpoint); google needs
+      # GOOGLE_TTS_API_KEY. The limits below are per server process and empty
+      # means the server default: TTS_DAILY_CHAR_LIMIT caps characters a day,
+      # TTS_REQUESTS_PER_MINUTE caps engine requests (Azure F0 allows 20 a
+      # minute: set 18), TTS_MAX_CONCURRENT caps requests in flight, and
+      # TTS_MEMORY_CACHE_MB sizes the in-memory clip cache.
+      TTS_ENGINE: ${TTS_ENGINE:-}
+      AZURE_SPEECH_KEY: ${AZURE_SPEECH_KEY:-}
+      AZURE_SPEECH_REGION: ${AZURE_SPEECH_REGION:-}
+      AZURE_SPEECH_ENDPOINT: ${AZURE_SPEECH_ENDPOINT:-}
+      GOOGLE_TTS_API_KEY: ${GOOGLE_TTS_API_KEY:-}
+      TTS_DAILY_CHAR_LIMIT: ${TTS_DAILY_CHAR_LIMIT:-}
+      TTS_REQUESTS_PER_MINUTE: ${TTS_REQUESTS_PER_MINUTE:-}
+      TTS_MAX_CONCURRENT: ${TTS_MAX_CONCURRENT:-}
+      TTS_MEMORY_CACHE_MB: ${TTS_MEMORY_CACHE_MB:-}
+      # With a bucket (the object-store service, wired like Audio Overlay
+      # above; only used when TTS_ENGINE is set), clips are made ahead and
+      # wait in the bucket until they air. Set TTS_OBJECT_STORE_ENDPOINT=
+      # (empty) to make them just in time in memory instead.
+      TTS_OBJECT_STORE_ENDPOINT: ${TTS_OBJECT_STORE_ENDPOINT-object-store:8333}
+      TTS_OBJECT_STORE_USE_SSL: ${TTS_OBJECT_STORE_USE_SSL:-false}
+      TTS_OBJECT_STORE_ACCESS_KEY: ${TTS_OBJECT_STORE_ACCESS_KEY:-gamma}
+      TTS_OBJECT_STORE_SECRET_KEY: ${TTS_OBJECT_STORE_SECRET_KEY:-gammalocal}
+      TTS_OBJECT_STORE_BUCKET: ${TTS_OBJECT_STORE_BUCKET:-gamma-tts-clips}
+      TTS_OBJECT_STORE_PREFIX: ${TTS_OBJECT_STORE_PREFIX:-tts}
+      # Only for an external bucket service (e.g. auto for Cloudflare R2).
+      TTS_OBJECT_STORE_REGION: ${TTS_OBJECT_STORE_REGION:-}
+    # The clip stores above need the S3 port up (a fast TCP check).
     depends_on:
-      tts-api:
-        condition: service_started
+      object-store:
+        condition: service_healthy
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:2567/health || exit 1"]
@@ -225,5 +151,3 @@ services:
 
 volumes:
   object-store-data:
-  tts-model-cache:
-  redis-data:

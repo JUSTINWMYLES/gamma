@@ -46,7 +46,7 @@
 | registry-25-lowball-marketplace | Lowball Marketplace | ✅ | Diffs — see §2.11 |
 | registry-26-audio-overlay | Audio Overlay | ✅ | Diffs — see §2.12 |
 | registry-26-phone-stack | Phone Stack | ❌ | **Empty doc file** — see §3.2 |
-| registry-27-word-build | Word Build | ✅ | Diffs — see §2.13 |
+| registry-27-word-build | Word Build | ✅ | Aligned — see §2.13 |
 | registry-28-wanted-ad | Wanted Ad | ✅ | Diffs — see §2.14 |
 | registry-29-space-invaders | Space Invaders | ❌ | Unimplemented |
 | registry-30-top-down-race | Top Down Race | ❌ | Unimplemented |
@@ -54,19 +54,19 @@
 | registry-32-whackamole | Whack-a-Mole | ❌ | Unimplemented |
 | registry-33-partner-maze | Partner Maze | ❌ | Unimplemented |
 | registry-34-stack-em | Stack 'Em | ❌ | Unimplemented |
-| registry-35-bird-flight | Bird Flight | ❌ | Unimplemented |
+| registry-35-bird-flight | Bird Flight | ✅ | New (see docs/registry/registry-35-bird-flight.md) |
 | registry-36-balance | Balance | ❌ | Unimplemented |
 | registry-37-pizza-parlor | Pizza Parlor | ❌ | Unimplemented |
 | registry-38-a-bad-day | A Bad Day | ❌ | Unimplemented |
 | registry-39-patient-operation | Patient Operation | ❌ | Unimplemented |
 | registry-40-paint-match | Paint Match | ✅ | Diffs — see §2.15 |
-| registry-41-hot-dog-shop | Hot Dog Shop | ❌ | Unimplemented |
+| registry-41-hot-dog-shop | Hot Dog Shop | ✅ | New (see docs/registry/registry-41-hot-dog-shop.md) |
 | registry-42-pump-gas | Pump Gas | ❌ | Unimplemented |
 | registry-43-medical-story | Medical Story | ✅ | Diffs — see §2.16 |
 | registry-44-western-standoff | Western Standoff | ✅ | Diffs — see §2.17 |
 | registry-45-news-broadcast | News Broadcast | ✅ | Diffs — see §2.18 |
 
-**Headline numbers:** 18 games implemented and audited; 27 design docs have **no server plugin**; 2 structural doc gaps (empty `registry-26-phone-stack.md`, `registry-22`↔`26` numbering mismatch); registry index (`docs/registry.md`) and `server/src/games/AGENTS.md` stop at registry-43.
+**Headline numbers:** 20 games implemented (18 audited, plus Bird Flight and Hot Dog Shop built new); 25 design docs have **no server plugin**; 2 structural doc gaps (empty `registry-26-phone-stack.md`, `registry-22`↔`26` numbering mismatch); registry index (`docs/registry.md`) and `server/src/games/AGENTS.md` stop at registry-43.
 
 ---
 
@@ -90,7 +90,11 @@
 5. **Feature in code not in doc:** bracket mode, per-round maze regeneration, WALL_REMOVAL_RATIO loops + shortcut carving. **Resolution:** backfill doc.
 6. **GameMeta/detail drift:** "swipe/tilt/maze-on-phone" copy (see #3). **Resolution:** correct `types.ts:366`.
 
+**Status 2026-12:** rows 1–6 resolved. The registry doc documents the growing mazes (10×7 → 14×10 cells), the all-motion 4/8/12/16 team rule and fallback, the tap pad with hold-to-repeat, the honoured time limit (default 60 s) and no bracket mode (removed). GameMeta copy is corrected in types.ts.
+
 ### 2.3 registry-06-sound-replication
+
+**Status 2026-12:** rows 1–5 resolved — 4-clip library (no category pick), the phone sends a 25 Hz loudness envelope (audio only for playback), scoring compares it with each clip's measured envelope (shape/timing/clean), timings follow each clip, constants documented in the registry doc.
 
 1. **Single sound vs library** — DOC: "Random user selects category (or category is auto-selected)"; "Sound library (short target clips)." CODE: no category selection; target is hardcoded `"whoosh"`, only `audio/whoosh.flac` exists (`index.ts:228, 480`). Contradicts GameMeta `detailDescription` "Multiple rounds with increasingly tricky sounds" (types.ts:380). **Resolution:** implement a sound library + category selection, or trim the doc/GameMeta to a single-sound MVP.
 2. **Privacy / feature extraction** — DOC: "record locally and upload only the minimal representation… consider on-device feature extraction." CODE: the phone uploads full base64 WebM audio (10–50 KB/turn; server cap 500 KB). **Resolution:** document the raw-audio transfer as an accepted trade-off, or move feature extraction client-side.
@@ -115,10 +119,14 @@
 6. **Mode 2 dead code** — GameMeta tags advertise "memory" and the server header promises "Mode 2 – Color Sequence Memory," but `generateColorSequence`/`scoreColorSequenceRound`/`countSequenceErrors` are fully implemented and **never called** (`gridTapLogic.ts:201-284`). **Resolution:** implement Mode 2 or remove the helpers/tags/header text.
 7. **Instructions** — slide "One Player at a Time" directly contradicts implemented concurrency. **Resolution:** update the slide (part of #1).
 
+**Status 2026-12:** rows 3 (placement now 90 s with a countdown and "Phones are ready"), 5 (taps fixed at 10, shown as a lobby row), 6 (memory mode removed) and 7 (slide 4 rewritten) resolved.
+
 ### 2.6 registry-11-tier-ranking
 
 1. **Skip threshold** — DOC: round is skipped when "fewer than 2 unique entries are collected." CODE: skips only when `entries.length < 1` (`index.ts:179`), so a single valid entry proceeds to ranking with one item. **Resolution:** align (skip when `< 2` or fix the doc).
 2. **Doc claims match on everything else** — statics, GameMeta, instructions, pacing (chooser 30 s → entries 30 s → ranking 90 s → reveal) all match. **Clean otherwise.**
+
+**Status 2026-12:** row 1 resolved (rounds with fewer than 2 entries are skipped). Consensus changed to "top tier(s) with 2+ votes, ties count", one function for display and scoring; the lobby time limit now sets the ranking window (default 90 s). The registry doc is updated.
 
 ### 2.7 registry-14-dont-get-caught
 
@@ -158,7 +166,7 @@ This game's `docs/registry-14-design.md` describes a **different game** to what 
 
 ### 2.10 registry-20-odd-one-out
 
-1. **Normal players have no action** — DOC: "Everyone gets a secret action." CODE: normal players get `prompt: ""` (`index.ts:166-171`) — the "perform a normal action" mechanic is dropped in favour of "do nothing". **Resolution:** decide and align doc + instructions slide ("Normal players get nothing to do — watch for the odd behaviour").
+1. **Normal players have no action** — DOC: "Everyone gets a secret action." CODE: normal players get `prompt: ""` (`index.ts:166-171`) — the "perform a normal action" mechanic is dropped in favour of "do nothing". **Resolution:** decide and align doc + instructions slide ("Normal players get nothing to do — watch for the odd behaviour"). **Resolved (2026-12):** normal players now get the pair's shared action and the odd one(s) a related one; doc and slides aligned.
 2. **Ready/acknowledge gate added** — DOC: prompt → observe → vote → results. CODE adds a 15 s ready gate not in the doc. **Resolution:** document it or drop it.
 3. **Pacing** — DOC implies continuous 10 s windows; CODE runs 3 × 10 s observation + 2 × 2 s pauses + 20 s final vote — roughly matches. **Clean otherwise.**
 
@@ -177,7 +185,7 @@ This game's `docs/registry-14-design.md` describes a **different game** to what 
 > Numbering: the design doc is `docs/registry/registry-22-audio-overlay.md` with internal ID `registry-22-audio-overlay`, but the implementation, plugin dir, GameMeta and instructions all use `registry-26`. And `docs/registry/registry-26-phone-stack.md` is **empty (0 bytes)**. See §3.2.
 
 1. **Win condition / scoring** — DOC: no win condition, no points. CODE: most votes wins; 25 + 50/vote + 100 to all tied top. **Resolution:** document.
-2. **Dropped doc features (the big one)** — DOC: **plug-your-ears prompt**, **laugh-alignment-to-GIF timing**, and **audio effects (reverb, pitch)**. CODE: none of these are implemented — no alignment feature, no effects pipeline. **Resolution:** delete from the doc or implement.
+2. **Dropped doc features (the big one)** — DOC: **plug-your-ears prompt**, **laugh-alignment-to-GIF timing**, and **audio effects (reverb, pitch)**. CODE: none of these are implemented — no alignment feature, no effects pipeline. **Resolution:** delete from the doc or implement. **Update (2026-12):** the plug-your-ears prompt (phones and TV) and clip/dub alignment (the clip restarts from its first frame when recording and playback start) are implemented; audio effects (reverb, pitch) remain dropped on purpose.
 3. **Modes** — DOC: no modes described. CODE: **randomized** (default, derangement) and **record_own**. **Resolution:** doc must enumerate both.
 4. **Round structure** — DOC: no structure given. CODE: one continuous round: category 30 s → GIF selection 120 s → recording 60 s/turn → voting 30 s. **Resolution:** document.
 5. **Pacing** — DOC: "2 minutes to select a gif" (matches 120 s) and "60 seconds for their turn" (matches). **Resolution:** minor.
@@ -192,6 +200,8 @@ This game's `docs/registry-14-design.md` describes a **different game** to what 
 4. **Player counts (CRITICAL)** — DOC: 6–20; GameMeta min 6 / max 20; `wordBuildLogic.MAX_PLAYERS = 20`. But the lobby caps at **16** (17–20 impossible) and the server class declares no statics, so a 4-player lobby starts a game that skips every round ("need 6+"). **Resolution:** `minPlayers = 6; maxPlayers = 16` statics (or raise the lobby cap to 20).
 5. **Latent empty-fragment bug** — `selectWord`'s fallback can emit empty fragments when `count >= word.length` — unreachable today only because 16 players → max team 8 → covered by 8-letter words. Reachable the moment maxPlayers is honored or the cap is raised. **Resolution:** re-scope the fallback to words with `len >= count`.
 
+**Resolved 2026-12:** phones no longer see their position; each team's word is judged by the other team (self-confirm only when nobody on the other team is connected; an unjudged claim stands); the reveal is part of the doc; min 6 / max 16 declared; the empty-fragment fallback is fixed; the word list covers 10 rounds + practice at every player count. Item 2 resolved 2026-12: every word lists its hand-checked real rearrangements; each team's list is worked out from its own pieces, shown at the reveal and on the judging card, and a word is never dealt if any team's pieces allow more than 3. Teams are now fixed for the whole game, as the design intended.
+
 ### 2.14 registry-28-wanted-ad
 
 1. **Character-creation phase (largest added scope)** — DOC: **no character-creation phase**. CODE: adds a 120 s character-creation phase, 120 s poster submission, and reveal/voting loop (`index.ts:79-162`). **Resolution:** decide if character creation is a keeper (it's fully implemented and wired); if yes the doc is simply stale — update it.
@@ -200,6 +210,8 @@ This game's `docs/registry-14-design.md` describes a **different game** to what 
 4. **Player counts** — DOC: "Up to 12." GameMeta min 2 / max 12; server statics omit min/max → nothing enforced. **Resolution:** add statics.
 5. **Score reset on load** — CODE `onLoad` resets `player.score = 0` (`index.ts:73`) — the only one of the four audited games to do so; in a multi-game **queue** this silently wipes cumulative score. See §3.5. **Resolution:** remove the reset or document the intent.
 6. **Win condition / scoring** — matches (25/50/100 + tied-max winners all marked). **Clean otherwise.**
+
+**Updated 2026-12:** posters are revealed for 10 s each; outlaws are invented in round 1 only and re-dealt (never your own) in later rounds; the outlaw's inventor scores +25 per vote alongside the poster's writer; posters stay anonymous until results.
 
 ### 2.15 registry-40-paint-match
 
@@ -217,10 +229,12 @@ This game's `docs/registry-14-design.md` describes a **different game** to what 
 4. **Round duration vs GameMeta** — each "round" is 4 sub-phases (~95 s each) + role voting → a 3-round session is ~15–20 min, notably over the GameMeta `estimatedMinutes: 10`. **Resolution:** update estimate or trim pacing.
 5. **Player counts** — GameMeta min 3 / max 12 matches logic; server statics omit min/max (S17 gap). **Resolution:** add statics.
 
+**Status 2026-12:** rows 1–4 resolved. The registry doc now describes the shipped game: double-vote roles, the open-ended brag ("That's why they call me ___.") used everywhere, runner-up +25 with 4+ players and every tied winner scoring 100, and the real timings. Each round's fixed time dropped from ~123 s to ~80 s and the lobby time limit now sets the writing window (20–90 s), so `estimatedMinutes` moves to 15. Also shipped: winners become canon in a running story, anonymous seeded-order voting, live progress (`ms_progress`), changeable votes, acked role votes, practice = complaint only.
+
 ### 2.17 registry-44-western-standoff
 
-1. **No scoring section in the doc** — DOC has no scoring/win rule. CODE: +1 per duel win, forfeit wins also +1, applied once at tournament end; champion gets **no bonus** — players can tie on score even though the bracket has a single champion. **Resolution:** document the scoring rule.
-2. **Bracket semantics** — `supportsBracket=true` uses the **legacy** round-by-round bracket (buildBracket/advanceBracket/resolveHeat1v1), not the fixed-tree `bracketCapable` runner; `GameScreen` deliberately doesn't list it as bracket-capable — the game TV renders its own bracket UI. Consistent, but the flag semantics differ from the newer bracket games. **Resolution:** doc note (or unify on one bracket system).
+1. **No scoring section in the doc** — DOC has no scoring/win rule. CODE: +1 per duel win, forfeit wins also +1, applied once at tournament end; champion gets **no bonus** — players can tie on score even though the bracket has a single champion. **Resolution:** document the scoring rule. **Resolved (2026-12):** the registry doc now has a Scoring section (100 per duel won, 50 per bye, +200 champion, +100 runner-up).
+2. **Bracket semantics** — `supportsBracket=true` uses the **legacy** round-by-round bracket (buildBracket/advanceBracket/resolveHeat1v1), not the fixed-tree `bracketCapable` runner; `GameScreen` deliberately doesn't list it as bracket-capable — the game TV renders its own bracket UI. Consistent, but the flag semantics differ from the newer bracket games. **Resolution:** doc note (or unify on one bracket system). **Update (2026-12):** the game TV now renders its own bracket strip from `state.bracket`, so `GameScreen`'s `BRACKET_CAPABLE` comment holds.
 3. **Doc/impl otherwise align** — statics, GameMeta, instructions, round structure (10 s preview → calibrate → 3 paces → 12 s live window → single-elimination). **Clean otherwise.**
 
 ### 2.18 registry-45-news-broadcast
@@ -234,6 +248,8 @@ This game's `docs/registry-14-design.md` describes a **different game** to what 
 ---
 
 ## 3. Cross-cutting / structural issues
+
+**Status 2026-12:** rows 1–4 resolved in the doc: the registry doc now describes the shipped stages (script+voice 90 s, visual 120 s, logo 120 s), the 40 s prebuffer cap, the 150-char script cap and the real protocol names. Also shipped: drafts are filed at every deadline (stand-ins only for empty parts, reported via `nb_autofiled`), stock clips make the visual stage work without Klipy, a 20 s "last call" in rooms of 3+, the spoken text is headline + script, no practice round, and a newsroom TV presentation (anchor sticker, desk logo, lower third, captions).
 
 ### 3.1 Registry index and AGENTS.md are stale
 - `docs/registry.md` lists entries only through **registry-43**. Both **registry-44-western-standoff** and **registry-45-news-broadcast** are missing even though their design docs exist (`docs/registry/registry-44-western-standoff.md`, `registry-45-news-broadcast.md`).
@@ -254,9 +270,10 @@ This game's `docs/registry-14-design.md` describes a **different game** to what 
 Three games reset cumulative score when they load: **wanted-ad** (`index.ts:73`), **western-standoff** (`index.ts:104`), **news-broadcast** (`index.ts:144`). In a multi-game **queue** this silently wipes each player's running total from prior games. The other 15 games do not reset.
 - **Resolution:** decide the intended semantics (per-game leaderboards vs a session-wide score) and either remove the resets or document them.
 
-### 3.5 Refresh-mid-round resilience is inconsistent (M21/S52 convention)
-The convention — client calls `requestRoundState(room)` on mount; server overrides `sendRoundStateSync` (bypasses the rate limiter) — is implemented in: **shave-yak, paint-match (phone only), medical-story, western-standoff** (added this pass), and the broadcast-based games fixed in the Part A pass. **Not implemented** (server, client, or both): **word-build, wanted-ad** (neither side), **paint-match TV**, **odd-one-out** (server sync omits `voting_open` so a refreshed player can't vote), **tier-ranking**, **hot-potato**, **grid-tap**, **sound-replication** (partial), **dont-get-caught**, **escape-maze** (one-shot broadcasts, no sync), **lowball** (`lastSync` stale during reveal/results), **audio-overlay** (several phases not cached). For one-shot-broadcast games a refresh strands the player for the whole phase.
-- **Resolution:** implement `sendRoundStateSync` + `requestRoundState` everywhere. (Many were fixed in the Part A pass; the remaining list above is what's still outstanding.)
+### 3.5 Refresh-mid-round resilience (M21/S52 convention)
+The convention — client calls `requestRoundState(room)` on mount; server overrides `sendRoundStateSync` (bypasses the rate limiter).
+
+**Status 2026-12: resolved.** All 20 games implement `sendRoundStateSync`, and every phone component calls `requestRoundState` on mount. Displays never send messages (ADR-004), so `GammaRoom` pushes the round state to a TV that (re)joins mid-round (GX-02, `VIEW_SCREEN_SYNC_DELAYS_MS`). The earlier gaps listed here (word-build, wanted-ad, odd-one-out `votingOpen`, hot-potato, grid-tap, sound-replication, dont-get-caught, escape-maze, lowball, audio-overlay, paint-match TV) are all covered.
 
 ### 3.6 paint-match `supportsBracket` without `bracketCapable` (the "lie")
 See §2.15 #1. The flag is declared but no bracket exists; `GammaRoom` routes brackets only via `bracketCapable`, so the flag is inert and misleading.
@@ -276,7 +293,7 @@ See §2.14 #3. Doc schema says `number|null`; code coerces to string.
 
 ---
 
-## 4. Unimplemented design docs (27) — no server plugin exists
+## 4. Unimplemented design docs (25) — no server plugin exists
 
 These registry entries have a design doc (and in one case nothing at all) but **no `server/src/games/registry-<id>/` plugin**; they are not playable:
 
@@ -303,12 +320,10 @@ These registry entries have a design doc (and in one case nothing at all) but **
 | 32 | Whack-a-Mole | |
 | 33 | Partner Maze | |
 | 34 | Stack 'Em | |
-| 35 | Bird Flight | |
 | 36 | Balance | |
 | 37 | Pizza Parlor | |
 | 38 | A Bad Day | |
 | 39 | Patient Operation | |
-| 41 | Hot Dog Shop | |
 | 42 | Pump Gas | |
 
 ---

@@ -34,14 +34,24 @@ const REFERENCED_AUDIO = new Set([
   "le_grand_chase.mp3", "thinking_music.mp3", "the_entertainer.mp3",
   "ouroboros.mp3", "two_finger_johnny.mp3", "pinball_spring_160.mp3",
   "hyperfun.mp3", "celebration.mp3",
-  // SFX: SoundReplicationTV (viewer), WesternStandoff player (phone), LowballMarketplaceTV (viewer)
-  "whoosh.flac", "whip_crack.wav", "disco_clap.wav",
+  // SFX: SoundReplication targets (phone + TV), WesternStandoff player + TV, LowballMarketplaceTV + PaintMatchTV (viewer)
+  "whoosh.flac", "whip_crack.wav", "disco_clap.wav", "men_shouting_hey.wav",
+  // LowballMarketplaceTV: the SOLD! results sting (viewer only)
+  "cash_register.mp3",
   // CC BY 4.0 attribution — required with the Kevin MacLeod tracks
   "ATTRIBUTION.txt",
 ]);
 
-/** §8.8: audio that actually plays on a phone (Western Standoff draw). */
-const MOBILE_ONLY_AUDIO = new Set(["whip_crack.wav"]);
+/** §8.8: audio that actually plays on a phone (Western Standoff draw; Sound Replication targets, played by the phones when there's no TV and on "Hear it"). */
+const MOBILE_ONLY_AUDIO = new Set(["whip_crack.wav", "whoosh.flac", "disco_clap.wav", "men_shouting_hey.wav"]);
+
+/**
+ * LAUNCH-04: the app's version, sent to the server with every join so it can
+ * turn away builds older than MIN_CLIENT_VERSION. One source of truth: this
+ * package.json, which release-please bumps with every release (its version
+ * equals the release tag, which is also what the store builds carry).
+ */
+const APP_VERSION: string = JSON.parse(fs.readFileSync(resolve(__dirname, "package.json"), "utf8")).version;
 
 /** Build-profile switch: mobile release builds ship only phone-played SFX. */
 const MOBILE_BUILD = process.env.VITE_MOBILE_BUILD === "1";
@@ -166,5 +176,6 @@ export default defineConfig({
     __SERVER_URL__: process.env.VITE_SERVER_URL
       ? JSON.stringify(process.env.VITE_SERVER_URL)
       : "undefined",
+    __APP_VERSION__: JSON.stringify(APP_VERSION),
   },
 });

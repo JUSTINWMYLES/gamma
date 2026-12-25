@@ -1,0 +1,82 @@
+# k8s/examples/gateway.yaml
+#
+# GammaInstance behind a Gateway API Gateway instead of a Cloudflare Tunnel.
+# The operator creates HTTPRoutes (gateway.networking.k8s.io/v1) attached to
+# the Gateway named below; it does not install the Gateway API CRDs, a Gateway
+# controller or the Gateway itself. Without the CRDs the instance still
+# deploys and its NetworkingReady condition says what is missing.
+#
+# You provide (see "Gateway API mode" in docs/deployment-architecture.md):
+#   1. The Gateway API CRDs (standard channel, v1.2 or later for HTTPRoute
+#      timeouts).
+#   2. A Gateway controller, e.g. Envoy Gateway or NGINX Gateway Fabric. On
+#      DigitalOcean its Service of type LoadBalancer gets a DO load balancer,
+#      which sits in front of the Gateway.
+#   3. A Gateway with an HTTPS listener for the host, a TLS certificate
+#      (cert-manager or your own Secret) and allowedRoutes that admit the
+#      gamma namespace, for example:
+#
+#   apiVersion: gateway.networking.k8s.io/v1
+#   kind: Gateway
+#   metadata:
+#     name: public
+#     namespace: gateway-system
+#   spec:
+#     gatewayClassName: eg            # your controller's GatewayClass
+#     listeners:
+#       - name: https
+#         protocol: HTTPS
+#         port: 443
+#         hostname: gamma.example.com
+#         tls:
+#           certificateRefs:
+#             - name: gamma-example-com-tls
+#         allowedRoutes:
+#           namespaces:
+#             from: All                # or a Selector matching the gamma namespace
+#
+# The routes disable the request timeout (timeouts.request: "0s"), so the
+# Gateway cannot cut game WebSockets. HTTPRoute timeouts are an Extended
+# feature: Envoy Gateway supports them; check other controllers.
+
+apiVersion: gamma.io/v1alpha1
+kind: GammaInstance
+metadata:
+  name: gamma-gw
+  namespace: gamma
+spec:
+  server:
+    image: ghcr.io/justinwmyles/gamma-server:latest
+    replicas: 2 # per-pod routing: one HTTPRoute per pod (/ws/p/<n>)
+    allowedOrigins:
+      - https://gamma.example.com
+      - capacitor://localhost
+      - https://localhost
+    maxRoomsPerPod: 40
+    roomCreateLimit:
+      perAddress: 10
+      windowSeconds: 600
+
+  client:
+    image: ghcr.io/justinwmyles/gamma-client:latest
+    replicas: 2
+
+  redis:
+    enabled: true
+
+  networking:
+    mode: gateway
+    host: gamma.example.com
+    gateway:
+      parentRef:
+        name: public
+        namespace: gateway-system # empty = the instance's namespace
+        sectionName: https # attach to this listener only
+      # The listener serves HTTPS, so clients get wss://gamma.example.com/ws.
+      # false → ws:// (plain HTTP listener).
+      tls: true
+      # true when Cloudflare's proxy sits in front of the Gateway: the server
+      # then reads the client address from CF-Connecting-IP instead of
+      # X-Forwarded-For. Only let Cloudflare's address ranges reach the load
+      # balancer, or clients can forge the header.
+      behindCloudflare: false

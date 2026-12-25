@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Brand dark: matches the bg-base token in client/app/src/global.css and
+         backgroundColor in capacitor.config.ts, so launch → splash → WebView
+         never flashes white. -->
+    <color name="brand_dark">#0C0B14</color>
+</resources>

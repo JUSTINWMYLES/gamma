@@ -18,16 +18,17 @@ const (
 )
 
 func objectStoreAuthSecretName(instance *gammav1alpha1.GammaInstance) string {
-	return fmt.Sprintf("%s-tts-object-store-auth", instance.Name)
+	return fmt.Sprintf("%s-object-store-auth", instance.Name)
 }
 
-// objectStoreSecretName returns the Secret name that holds the object-store
-// credentials for the instance: the user-supplied SecretRef when one is set,
-// otherwise the operator-generated auth Secret. D1: when no SecretRef is given
-// the operator now generates random credentials instead of baking the
-// publicly-known "gamma"/"gammalocal" defaults into the binary.
+// objectStoreSecretName returns the Secret name that holds the in-cluster
+// object-store credentials for the instance: the user-supplied SecretRef when
+// one is set, otherwise the operator-generated auth Secret. D1: when no
+// SecretRef is given the operator now generates random credentials instead of
+// baking the publicly-known "gamma"/"gammalocal" defaults into the binary.
+// (An external object store has its own objectStore.external.secretRef.)
 func objectStoreSecretName(instance *gammav1alpha1.GammaInstance) string {
-	if ref := instance.Spec.TTS.ObjectStore.Credentials.SecretRef; ref != nil && ref.Name != "" {
+	if ref := instance.Spec.ObjectStore.Credentials.SecretRef; ref != nil && ref.Name != "" {
 		return ref.Name
 	}
 	return objectStoreAuthSecretName(instance)
@@ -39,7 +40,7 @@ func objectStoreSecretName(instance *gammav1alpha1.GammaInstance) string {
 // across reconciles so the SeaweedFS server and its clients stay in sync.
 func (r *GammaInstanceReconciler) reconcileObjectStoreAuthSecret(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {
 	// Respect a user-supplied SecretRef; do not generate one.
-	if ref := instance.Spec.TTS.ObjectStore.Credentials.SecretRef; ref != nil && ref.Name != "" {
+	if ref := instance.Spec.ObjectStore.Credentials.SecretRef; ref != nil && ref.Name != "" {
 		return nil
 	}
 
@@ -51,7 +52,7 @@ func (r *GammaInstanceReconciler) reconcileObjectStoreAuthSecret(ctx context.Con
 	}
 
 	return r.createOrUpdate(ctx, instance, secret, func() error {
-		secret.Labels = labelsForComponent(instance, "tts-object-store")
+		secret.Labels = labelsForComponent(instance, objectStoreComponent)
 		secret.Type = corev1.SecretTypeOpaque
 		if secret.Data == nil {
 			secret.Data = map[string][]byte{}
@@ -85,28 +86,12 @@ func generateRandomSecretValue(n int) (string, error) {
 
 // objectStoreCredEnvVars returns the access/secret key env vars sourced from
 // the given Secret, under the names the consuming container reads: the
-// SeaweedFS server (objectStoreServerAccessKeyEnv/objectStoreServerSecretKeyEnv),
-// the TTS API/worker (MINIO_*), or the Gamma server (AUDIO_OVERLAY_*).
+// SeaweedFS server (objectStoreServerAccessKeyEnv/objectStoreServerSecretKeyEnv)
+// or the Gamma server (AUDIO_OVERLAY_OBJECT_STORE_*, TTS_OBJECT_STORE_*).
 func objectStoreCredEnvVars(secretName, accessKeyEnv, secretKeyEnv string) []corev1.EnvVar {
 	return []corev1.EnvVar{
-		{
-			Name: accessKeyEnv,
-			ValueFrom: &corev1.EnvVarSource{
-				SecretKeyRef: &corev1.SecretKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: secretName},
-					Key:                  objectStoreAccessKey,
-				},
-			},
-		},
-		{
-			Name: secretKeyEnv,
-			ValueFrom: &corev1.EnvVarSource{
-				SecretKeyRef: &corev1.SecretKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: secretName},
-					Key:                  objectStoreSecretKey,
-				},
-			},
-		},
+		secretKeyEnvVar(accessKeyEnv, secretName, objectStoreAccessKey),
+		secretKeyEnvVar(secretKeyEnv, secretName, objectStoreSecretKey),
 	}
 }
 

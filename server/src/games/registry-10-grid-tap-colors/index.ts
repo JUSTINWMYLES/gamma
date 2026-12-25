@@ -8,8 +8,11 @@
  * ─────────
  *   One phone lights up at a time; tap it ASAP.
  *   Next phone lights immediately after tap.
- *   Configurable number of taps (default 10).
- *   Score: fastest completion, fastest average tap, fastest single tap.
+ *   A run is a fixed 10 taps (the lobby's time stepper is hidden for this
+ *   game), capped at 20 s.
+ *   Score: place points on completion time (100 / 80 / 65 / …) plus +50 for
+ *   each of the three prizes — fastest run, best average press, quickest
+ *   single press — shown on the TV as award cards before the round ends.
  *
  * Concurrency (head-to-head)
  * ──────────────────────────
@@ -23,13 +26,25 @@
  *   racer whose current target it is — targets never overlap (G10-1).
  *
  *   Targets are picked one at a time from the phones that are tappable right
- *   now (owner connected), so a disconnected or dropped phone never stalls a
- *   run; a target that goes offline is re-targeted by a watchdog (G10-3).
+ *   now (owner connected and not sitting out), so a disconnected or dropped
+ *   phone never stalls a run; a target that goes offline is re-targeted by a
+ *   watchdog (G10-3).
+ *
+ *   A player who drops out and comes back (RES-02) gets their phone's place
+ *   in the grid back and rejoins the rotation at the next round.
+ *
+ *   Lanes are bands of whole rows (`planLaneGrid`): 8 → 4×2, 9–10 → 5×2,
+ *   11–12 → 3×4, 13–16 → 4×4, so no row is shared by two racers. Display
+ *   numbers still run in reading order over the floor grid.
+ *
+ *   A slapped phone that nobody is chasing is a miss: the phone buzzes on its
+ *   own and the TV marks the cell (`grid_miss`, display only).
  *
  * Pre-game
  * ────────
  *   Devices show numbered placement indicators (colour-coded by lane in
- *   head-to-head games); the host confirms placement once.
+ *   head-to-head games); the host confirms placement once, or the 90 s
+ *   placement clock (shown on the TV and the host's phone) runs out.
  */
 
 import { Client } from "@colyseus/core";
@@ -39,25 +54,26 @@ import {
   buildPlayerGroups,
   getConcurrentPlayerCount,
   getSpeedTapMetrics,
-  scoreSpeedTapRound,
-  getGridLayout,
+  laneGridLayout,
+  planLaneGrid,
   pickNextTarget,
+  scoreSpeedTapRoundDetailed,
   LANE_COLORS,
+  type CategoryWinner,
+  type LaneGridLayout,
   type PhoneAssignment,
+  type SpeedTapPlacement,
   type SpeedTapPlayerResult,
 } from "./gridTapLogic";
-import { seededRng, stringSeed } from "../../utils/rng";
+import { seededRng, seededShuffle, stringSeed } from "../../utils/rng";
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
-/** Default number of taps per Speed Tap round. */
-const DEFAULT_TOTAL_TAPS = 10;
-
-/** Minimum taps per round. */
-const MIN_TOTAL_TAPS = 3;
-
-/** Maximum taps per round. */
-const MAX_TOTAL_TAPS = 20;
+/**
+ * P3: taps per run. Fixed — the lobby's "Time limit" stepper used to set it
+ * secretly; the lobby now shows "10 taps per run" for this game instead.
+ */
+const RUN_TAPS = 10;
 
 /** Maximum total duration for a Speed Tap round per player (ms). */
 const MODE1_ROUND_CAP_MS = 20_000;
@@ -71,14 +87,26 @@ const MUSIC_TRACK_ID = "ouroboros";
 /** Time for the player to get in position before their turn (ms). */
 const PLAYER_READY_DELAY_MS = 10_000;
 
-/** Pause between "group start" and the first light (ms). */
-const GROUP_START_DELAY_MS = 2_000;
+/** Pause between "group start" and the first light: the TV's 3·2·1 (ms). */
+const GROUP_START_DELAY_MS = 3_000;
 
-/** Max time to wait for phone-placement confirmation once the round screen is live. */
-const GRID_READY_TIMEOUT_MS = 20_000;
+/**
+ * P2: placement clock. The host normally proceeds early with "Phones are
+ * ready"; the game only moves on by itself when this runs out.
+ */
+const GRID_READY_TIMEOUT_MS = 90_000;
+
+/** P10: every phone glows white for a moment at round start (grid check). */
+const WHITE_READY_MS = 2_000;
+
+/** P4: how long the round's award cards stay up before round_end (ms). */
+const AWARDS_DISPLAY_MS = 5_000;
 
 /** G10-3: how often lit targets are checked for a phone that went offline. */
 const TARGET_WATCHDOG_MS = 500;
+
+/** A slapped phone that isn't lit shows on the TV at most this often (ms). */
+const MISS_COOLDOWN_MS = 400;
 
 // ── Per-run tracking ─────────────────────────────────────────────────────────
 
@@ -154,14 +182,20 @@ export default class GridTapColorsGame extends BaseGame {
   /** Phone grid assignments. */
   private phoneAssignments: PhoneAssignment[] = [];
 
+  /** Lane-aware grid (size + each lane's rows) sent to the clients. */
+  private gridLayout: LaneGridLayout = { cols: 2, rows: 1, lanes: [{ lane: 0, rowStart: 0, rowEnd: 0 }] };
+
+  /** Phone index → when it last reported a miss (unlit phone slapped mid-run). */
+  private lastMissAt: Map<number, number> = new Map();
+
   /** Player groups for round rotation. */
   private playerGroups: string[][] = [];
 
   /** Active runs keyed by racer playerId. */
   private activeSpeedTaps: Map<string, ActiveSpeedTap> = new Map();
 
-  /** Configurable total taps for Mode 1. */
-  private totalTaps: number = DEFAULT_TOTAL_TAPS;
+  /** Taps per run (fixed, P3). */
+  private totalTaps: number = RUN_TAPS;
 
   /** Resolve function for the current tap wait. */
   private tapResolve: (() => void) | null = null;
@@ -198,6 +232,11 @@ export default class GridTapColorsGame extends BaseGame {
   private musicPlaying = false;
   private lastGroupResults: { round: number; groupIndex: number; results: GroupResultEntry[] } | null = null;
   private lastRoundScores: Record<string, number> | null = null;
+  /** P4: the round's prize winners and places, for the award cards (and resync). */
+  private lastCategoryWinners: CategoryWinner[] = [];
+  private lastPlacements: SpeedTapPlacement[] = [];
+  /** When the current group's first lights come on (ms epoch). */
+  private groupGoAt = 0;
 
   /** Results of every run this round (instance field so reconnects can migrate ids). */
   private roundResults: SpeedTapPlayerResult[] = [];
@@ -205,7 +244,40 @@ export default class GridTapColorsGame extends BaseGame {
   /** GX-05: scores computed in runRound, applied in scoreRound (never for practice). */
   private pendingScores: Map<string, number> = new Map();
 
+  /** RES-02: dropped player id → the grid phone they owned, for a later return. */
+  private droppedPhones: Map<string, number> = new Map();
+
+  /** RES-02: came back after a drop (new id → their phone); back in at the next round. */
+  private returningPhones: Map<string, number> = new Map();
+
   // ── Lifecycle ────────────────────────────────────────────────────
+
+  /**
+   * RES-02: the grid and the turn rotation are fixed in onLoad, so BaseGame
+   * must not readmit every returner. `clearSittingOut` readmits only the ones
+   * who had a phone in this game's grid.
+   */
+  protected override readmitsReturningPlayers(): boolean {
+    return false;
+  }
+
+  /**
+   * RES-02: at the start of each round, a player who dropped out and came
+   * back gets their phone back in the grid and rejoins the turn rotation
+   * (`runRound` reshuffles it). A returner the game never placed (one who
+   * joined between games) keeps watching until the game ends.
+   */
+  protected override clearSittingOut(): void {
+    for (const [id, phoneIndex] of this.returningPhones) {
+      const player = this.room.state.players.get(id);
+      if (!player) continue;
+      player.sittingOut = false;
+      const assignment = this.phoneAssignments[phoneIndex];
+      if (assignment && !assignment.phoneId) assignment.phoneId = id;
+      if (!this.playerGroups.some((group) => group.includes(id))) this.playerGroups.push([id]);
+    }
+    this.returningPhones.clear();
+  }
 
   protected override async onLoad(): Promise<void> {
     for (const p of this.room.state.players.values()) {
@@ -213,12 +285,8 @@ export default class GridTapColorsGame extends BaseGame {
       p.isEliminated = false;
     }
 
-    const configTaps = this.room.state.gameConfig.timeLimitSecs;
-    if (configTaps >= MIN_TOTAL_TAPS && configTaps <= MAX_TOTAL_TAPS) {
-      this.totalTaps = configTaps;
-    } else {
-      this.totalTaps = DEFAULT_TOTAL_TAPS;
-    }
+    // P3: a run is always RUN_TAPS taps; `timeLimitSecs` is not read.
+    this.totalTaps = RUN_TAPS;
 
     const playerIds = this._activePlayers().map((p) => p.id);
 
@@ -226,7 +294,10 @@ export default class GridTapColorsGame extends BaseGame {
     // ran alone (assignPhones(…, 1)), making 16-player rounds take ~9.6 min.
     // Groups of 2/4 now compete simultaneously, each in their own lane.
     this.concurrentPlayerCount = getConcurrentPlayerCount(playerIds.length);
+    // Lane-aware grid: head-to-head lanes are bands of whole rows, and the
+    // display numbers run in reading order over the physical grid.
     this.phoneAssignments = assignPhones(playerIds, this.concurrentPlayerCount);
+    this.gridLayout = laneGridLayout(planLaneGrid(playerIds.length, this.concurrentPlayerCount));
     this.playerGroups = buildPlayerGroups(playerIds, this.concurrentPlayerCount);
 
     this.gridSetupComplete = false;
@@ -244,10 +315,13 @@ export default class GridTapColorsGame extends BaseGame {
     this.pendingScores = new Map();
     this.lastGroupResults = null;
     this.lastRoundScores = null;
+    this.lastCategoryWinners = [];
+    this.lastPlacements = [];
     this.currentGroupIndex = -1;
     this.currentRound = round;
     this.musicPlaying = false;
     this.syncPhase = "idle";
+    this._shuffleTurnOrder(round);
 
     this._syncGridSetupState();
     if (!this.gridSetupComplete) {
@@ -257,7 +331,8 @@ export default class GridTapColorsGame extends BaseGame {
       this.gridSetupComplete = true;
     }
 
-    // Broadcast round start — all phones go white
+    // Broadcast round start — all phones go white for a moment, so a phone
+    // that slept or fell over stands out before the first racer runs.
     this.syncPhase = "white_ready";
     this.broadcast("grid_round_start", this._roundStartPayload());
 
@@ -266,6 +341,9 @@ export default class GridTapColorsGame extends BaseGame {
       action: "play",
       track: MUSIC_TRACK_ID,
     });
+
+    await this.delay(WHITE_READY_MS);
+    if (this.isCancelled()) return;
 
     await this._runSpeedTapRound(round);
     if (this.isCancelled()) return;
@@ -279,10 +357,11 @@ export default class GridTapColorsGame extends BaseGame {
 
   protected override scoreRound(_round: number): void {
     // GX-05: BaseGame only calls this for scored rounds, so practice points
-    // computed in runRound never reach PlayerState.
+    // computed in runRound never reach PlayerState. RES-02: by the id the
+    // racer had, so a racer who dropped (or dropped and came back) since
+    // their run still gets the points.
     for (const [playerId, points] of this.pendingScores) {
-      const player = this.room.state.players.get(playerId);
-      if (player) player.score += points;
+      this.awardPoints(playerId, points);
     }
     this.pendingScores.clear();
   }
@@ -361,6 +440,18 @@ export default class GridTapColorsGame extends BaseGame {
       this.lastRoundScores[newId] = this.lastRoundScores[oldId];
       delete this.lastRoundScores[oldId];
     }
+    for (const w of this.lastCategoryWinners) {
+      if (w.playerId === oldId) w.playerId = newId;
+    }
+    for (const p of this.lastPlacements) {
+      if (p.playerId === oldId) p.playerId = newId;
+    }
+    // RES-02: a returner still waiting for the next round keeps their place.
+    const returningPhone = this.returningPhones.get(oldId);
+    if (returningPhone !== undefined) {
+      this.returningPhones.delete(oldId);
+      this.returningPhones.set(newId, returningPhone);
+    }
   }
 
   /**
@@ -392,10 +483,32 @@ export default class GridTapColorsGame extends BaseGame {
     }
 
     // Blank their phone so it is never lit as a tap target again, and move
-    // any run currently aimed at it to a live phone (G10-3).
-    const assignment = this.phoneAssignments.find((a) => a.phoneId === sessionId);
-    if (assignment) assignment.phoneId = "";
+    // any run currently aimed at it to a live phone (G10-3). RES-02: remember
+    // which phone it was, in case they come back.
+    const phoneIndex = this.phoneAssignments.findIndex((a) => a.phoneId === sessionId);
+    if (phoneIndex >= 0) {
+      this.phoneAssignments[phoneIndex].phoneId = "";
+      this.droppedPhones.set(sessionId, phoneIndex);
+    }
+    // Back from an earlier drop but gone again before the next round.
+    const returningPhone = this.returningPhones.get(sessionId);
+    if (returningPhone !== undefined) {
+      this.returningPhones.delete(sessionId);
+      this.droppedPhones.set(sessionId, returningPhone);
+    }
     this._retargetStalledRuns();
+  }
+
+  /**
+   * RES-02: a player who dropped out came back under a new session id. They
+   * keep their phone's place in the grid and rejoin the rotation when the
+   * next round starts (`clearSittingOut`); until then they watch.
+   */
+  override onPlayerReturned(previousId: string, newId: string): void {
+    const phoneIndex = this.droppedPhones.get(previousId);
+    if (phoneIndex === undefined) return;
+    this.droppedPhones.delete(previousId);
+    this.returningPhones.set(newId, phoneIndex);
   }
 
   /**
@@ -422,6 +535,7 @@ export default class GridTapColorsGame extends BaseGame {
         out("grid_waiting_for_admin", {
           message: "Waiting for host to confirm phone placement",
           timeoutMs: Math.max(0, this.waitingAdminEndsAt - Date.now()),
+          totalMs: GRID_READY_TIMEOUT_MS,
         });
         return;
       case "white_ready":
@@ -483,6 +597,8 @@ export default class GridTapColorsGame extends BaseGame {
       if (this.isCancelled()) return;
 
       this.syncPhase = "playing";
+      this.groupGoAt = Date.now() + GROUP_START_DELAY_MS;
+      this.lastMissAt.clear();
       this.broadcast("grid_group_start", this._groupStartPayload(gi));
 
       await this.delay(GROUP_START_DELAY_MS);
@@ -517,17 +633,22 @@ export default class GridTapColorsGame extends BaseGame {
       if (this.isCancelled()) return;
     }
 
-    this.pendingScores = scoreSpeedTapRound(this.roundResults);
-    this.lastRoundScores = Object.fromEntries(this.pendingScores);
+    const outcome = scoreSpeedTapRoundDetailed(this.roundResults);
+    this.pendingScores = outcome.scores;
+    this.lastRoundScores = Object.fromEntries(outcome.scores);
+    this.lastCategoryWinners = outcome.categoryWinners;
+    this.lastPlacements = outcome.placements;
     this.syncPhase = "round_scores";
     this.broadcast("grid_round_scores", this._roundScoresPayload());
+
+    // P4: keep the award cards up before BaseGame moves on to round_end.
+    await this.delay(AWARDS_DISPLAY_MS);
   }
 
   private async _runSpeedTapGroup(
     group: string[],
     round: number,
   ): Promise<SpeedTapPlayerResult[]> {
-    const practice = this.isPracticeRoundNow();
     const racers: string[] = [];
     const now = Date.now();
     group.forEach((playerId) => {
@@ -541,7 +662,7 @@ export default class GridTapColorsGame extends BaseGame {
         previousPhoneIndex: -1,
         // Practice and round 1 share `round`; keep their target orders apart.
         rng: seededRng(
-          stringSeed(`${this.seedPrefix}:${practice ? "practice" : round}:seq:${playerId}`),
+          stringSeed(`${this.seedPrefix}:${this.roundSeedKey(round)}:seq:${playerId}`),
         ),
         litAt: now,
         tapTimesMs: [],
@@ -596,13 +717,16 @@ export default class GridTapColorsGame extends BaseGame {
         break;
       }
     }
-    if (!run) return;
+    if (!run) {
+      this._reportMiss(phoneIndex);
+      return;
+    }
 
     const now = Date.now();
     const tapTime = now - run.litAt;
     run.tapTimesMs.push(tapTime);
 
-    this._sendLight(run, phoneIndex, false);
+    this._sendLight(run, phoneIndex, false, true);
     run.previousPhoneIndex = phoneIndex;
     run.currentPhoneIndex = -1;
 
@@ -619,6 +743,28 @@ export default class GridTapColorsGame extends BaseGame {
     } else {
       this._advanceTarget(run, now);
     }
+  }
+
+  /**
+   * A phone nobody is chasing was slapped mid-run (a racer hit the wrong
+   * cell). The phone buzzes on its own; the TV marks the cell. Only after GO
+   * while some run is still going, at most once per MISS_COOLDOWN_MS a phone.
+   */
+  private _reportMiss(phoneIndex: number): void {
+    if (this.syncPhase !== "playing") return;
+    const now = Date.now();
+    if (now < this.groupGoAt) return;
+    let racing = false;
+    for (const r of this.activeSpeedTaps.values()) {
+      if (!r.completed) {
+        racing = true;
+        break;
+      }
+    }
+    if (!racing) return;
+    if (now - (this.lastMissAt.get(phoneIndex) ?? -Infinity) < MISS_COOLDOWN_MS) return;
+    this.lastMissAt.set(phoneIndex, now);
+    this.sendToViewScreens("grid_miss", { phoneIndex });
   }
 
   /** Pick and light the run's next target (or leave it at -1 if none is tappable). */
@@ -654,11 +800,17 @@ export default class GridTapColorsGame extends BaseGame {
     return unclaimed.length > 0 ? unclaimed : free;
   }
 
-  /** A phone can be lit only while its owner's session is connected. */
+  /**
+   * A phone can be lit only while its owner's session is connected and in
+   * the game: not sitting out after a drop (the room ignores that phone's
+   * taps, so a light there would run the racer out to the cap) and not
+   * eliminated.
+   */
   private _isPhoneLive(phoneIndex: number): boolean {
     const assignment = this.phoneAssignments[phoneIndex];
     if (!assignment || !assignment.phoneId) return false;
-    return this.room.state.players.get(assignment.phoneId)?.isConnected === true;
+    const owner = this.room.state.players.get(assignment.phoneId);
+    return owner?.isConnected === true && this.isPlayerActive(owner);
   }
 
   /** G10-3: move runs off phones that went offline; retry runs with no target. */
@@ -690,14 +842,20 @@ export default class GridTapColorsGame extends BaseGame {
     }
   }
 
-  /** Light/unlight `phoneIndex` for `run` on that phone and on the TV. */
-  private _sendLight(run: ActiveSpeedTap, phoneIndex: number, lit: boolean): void {
+  /**
+   * Light/unlight `phoneIndex` for `run` on that phone and on the TV.
+   * `tapped` marks an unlight caused by a landed tap (the TV ripples it).
+   */
+  private _sendLight(run: ActiveSpeedTap, phoneIndex: number, lit: boolean, tapped = false): void {
     const assignment = this.phoneAssignments[phoneIndex];
     if (!assignment) return;
     if (assignment.phoneId) {
       this.send(assignment.phoneId, "grid_phone_light", this._lightPayload(run, phoneIndex, lit));
     }
-    this.sendToViewScreens("grid_phone_state", this._phoneStatePayload(run, phoneIndex, lit));
+    this.sendToViewScreens("grid_phone_state", {
+      ...this._phoneStatePayload(run, phoneIndex, lit),
+      ...(tapped ? { tapped: true } : {}),
+    });
   }
 
   private _waitForAllSpeedTapsComplete(playerIds: string[]): Promise<void> {
@@ -764,7 +922,7 @@ export default class GridTapColorsGame extends BaseGame {
       gameMode: "speed_tap",
       totalTaps: this.totalTaps,
       musicTrack: MUSIC_TRACK_ID,
-      gridLayout: getGridLayout(this.phoneAssignments.length),
+      gridLayout: this.gridLayout,
       playerGroups: this.playerGroups.map((group, gi) => ({
         groupIndex: gi,
         playerIds: group,
@@ -778,8 +936,11 @@ export default class GridTapColorsGame extends BaseGame {
       displayNumber: assignment.displayNumber,
       color: assignment.color,
       groupIndex: assignment.groupIndex,
+      // Lane-aware grid: where this phone lies (0-based), for the mini-map.
+      row: assignment.row,
+      col: assignment.col,
       totalGroups: this.playerGroups.length,
-      gridLayout: getGridLayout(this.phoneAssignments.length),
+      gridLayout: this.gridLayout,
     };
   }
 
@@ -795,11 +956,16 @@ export default class GridTapColorsGame extends BaseGame {
 
   private _lanes(gi: number) {
     const group = this.playerGroups[gi] ?? [];
-    return group.map((playerId) => ({
-      playerId,
-      playerName: this._playerName(playerId),
-      color: this._laneColor(this._laneOf(playerId, group)),
-    }));
+    return group.map((playerId) => {
+      const lane = this._laneOf(playerId, group);
+      return {
+        playerId,
+        playerName: this._playerName(playerId),
+        // The racer's phone block (`PhoneAssignment.groupIndex`) head-to-head.
+        lane,
+        color: this._laneColor(lane),
+      };
+    });
   }
 
   private _announcePayload(gi: number, readyDurationMs: number) {
@@ -812,19 +978,24 @@ export default class GridTapColorsGame extends BaseGame {
       playerNames: group.map((id) => this._playerName(id)),
       lanes: this._lanes(gi),
       readyDurationMs,
-      gridLayout: getGridLayout(this.phoneAssignments.length),
+      gridLayout: this.gridLayout,
       concurrentPlayers: this.concurrentPlayerCount,
     };
   }
 
   private _groupStartPayload(gi: number) {
     const group = this.playerGroups[gi] ?? [];
+    const now = Date.now();
     return {
       round: this.currentRound,
       groupIndex: gi,
       playerIds: [...group],
       playerNames: group.map((id) => this._playerName(id)),
       lanes: this._lanes(gi),
+      // P7: relative times (clock-skew safe) for the TV's 3·2·1·GO and run clock.
+      startsInMs: Math.max(0, this.groupGoAt - now),
+      runCapMs: MODE1_ROUND_CAP_MS,
+      runEndsInMs: Math.max(0, this.groupGoAt + MODE1_ROUND_CAP_MS - now),
     };
   }
 
@@ -904,6 +1075,16 @@ export default class GridTapColorsGame extends BaseGame {
       round: this.currentRound,
       scores: { ...(this.lastRoundScores ?? {}) },
       practice: this.isPracticeRoundNow(),
+      // P4: the three prizes (a tie lists each tied player) and every racer's place.
+      categoryWinners: this.lastCategoryWinners.map((w) => ({
+        ...w,
+        playerName: this._playerName(w.playerId),
+      })),
+      placements: this.lastPlacements.map((p) => ({
+        ...p,
+        playerName: this._playerName(p.playerId),
+      })),
+      displayMs: AWARDS_DISPLAY_MS,
     };
   }
 
@@ -913,6 +1094,18 @@ export default class GridTapColorsGame extends BaseGame {
     return [...this.room.state.players.values()].filter(
       (p) => this.isPlayerActive(p),
     );
+  }
+
+  /**
+   * P10: a fresh (seeded) turn order each round, so the host — first to join
+   * — doesn't always race first and head-to-head pairings vary. Lanes stay
+   * the racers' positions in their group, so phone blocks never move.
+   */
+  private _shuffleTurnOrder(round: number): void {
+    const ids = this.playerGroups.flat();
+    if (ids.length < 2) return;
+    const order = seededShuffle(ids, stringSeed(`${this.seedPrefix}:${this.roundSeedKey(round)}:order`));
+    this.playerGroups = buildPlayerGroups(order, this.concurrentPlayerCount);
   }
 
   /**
@@ -934,12 +1127,14 @@ export default class GridTapColorsGame extends BaseGame {
       this.waitingAdminEndsAt = Date.now() + GRID_READY_TIMEOUT_MS;
 
       // Broadcast that we're waiting for admin confirmation
+      // `timeoutMs` = time left (P2: the TV and host phone count it down).
       this.broadcast("grid_waiting_for_admin", {
         message: "Waiting for host to confirm phone placement",
         timeoutMs: GRID_READY_TIMEOUT_MS,
+        totalMs: GRID_READY_TIMEOUT_MS,
       });
 
-      // Timeout quickly so the game never appears stuck loading.
+      // Auto-proceed only when the placement clock runs out (P2).
       const timeout = setTimeout(() => {
         this.gridReadyResolve = null;
         resolve();

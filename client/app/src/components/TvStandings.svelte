@@ -5,13 +5,15 @@
    */
   import type { PlayerState } from "../../../shared/types";
   import PlayerIcon from "./PlayerIcon.svelte";
+  import Icon from "./Icon.svelte";
+  import type { IconName } from "../lib/icons";
   import { displayRank } from "../lib/ranking";
 
   export let players: PlayerState[];
   export let limit = 5;
   export let highlightLeader = true;
 
-  const MEDALS = ["🥇", "🥈", "🥉"];
+  const MEDALS: IconName[] = ["medal-1", "medal-2", "medal-3"];
   $: shown = players.slice(0, limit);
 </script>
 
@@ -19,7 +21,7 @@
   {#each shown as p, i (p.id)}
     {@const rank = displayRank(players, i)}
     <li class="row" class:is-leader={highlightLeader && rank === 1 && p.score > 0} class:is-out={p.isEliminated}>
-      <span class="rank">{rank <= 3 && p.score > 0 ? MEDALS[rank - 1] : `#${rank}`}</span>
+      <span class="rank">{#if rank <= 3 && p.score > 0}<Icon name={MEDALS[rank - 1]} size="1.45em" />{:else}#{rank}{/if}</span>
       <PlayerIcon player={p} size={40} />
       <span class="name">{p.name}</span>
       <span class="score">{p.score}</span>

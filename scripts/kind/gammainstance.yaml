@@ -1,0 +1,69 @@
+# scripts/kind/gammainstance.yaml — what scripts/kind/kind-test.sh deploys.
+# __PORT__ is replaced with GAMMA_KIND_PORT (the gateway's port on the host).
+#
+# Two server pods behind the Gateway (scripts/kind/gateway.yaml), as in
+# k8s/examples/gateway.yaml: each pod advertises ws://localhost:__PORT__/ws/p/<n>
+# (from client.serverUrl, which carries the port the host name alone can't),
+# and rooms are found through Redis. Images are the ones built from this
+# checkout and loaded into the cluster (gamma-*:kind, never pulled).
+# Resources are cut down to fit a laptop next to the control plane.
+apiVersion: gamma.io/v1alpha1
+kind: GammaInstance
+metadata:
+  name: gamma
+  namespace: gamma
+spec:
+  server:
+    image: gamma-server:kind
+    replicas: 2
+    allowedOrigins:
+      - http://localhost:__PORT__
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 384Mi
+
+  client:
+    image: gamma-client:kind
+    replicas: 1
+    serverUrl: ws://localhost:__PORT__/ws
+    # Test values. The checks fetch the /.well-known/ files the web app makes
+    # from them (the fingerprint is given in lower case on purpose: it must
+    # come out upper case).
+    appLinks:
+      androidCertFingerprints:
+        - "ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89"
+      iosAppIds:
+        - KINDTEST01.com.gamma.party
+    resources:
+      requests:
+        cpu: 25m
+        memory: 16Mi
+      limits:
+        cpu: 200m
+        memory: 64Mi
+
+  redis:
+    enabled: true
+    maxMemory: "96mb"
+    storage:
+      size: 256Mi
+    resources:
+      requests:
+        cpu: 25m
+        memory: 32Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+
+  networking:
+    mode: gateway
+    host: localhost
+    gateway:
+      parentRef:
+        name: public
+        sectionName: http
+      tls: false

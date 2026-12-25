@@ -1,5 +1,7 @@
 # News Broadcast Design
 
+> **Speech backend superseded (2026-12):** the TTS sections below (MOSS-TTS-Nano, the `tts-api`/`tts-worker` services, the Redis queue and SeaweedFS artifacts) describe the original design. Speech now comes from a cloud engine (Azure or Google) called by the game server; see [ADR-010](adr/010-in-server-tts.md) and `server/src/tts/`. The game flow, priorities and captions fallback are unchanged.
+
 ## Document Status
 
 - **Game title:** News Broadcast
@@ -950,7 +952,8 @@ Recommended endpoints:
 | `POST /tts/jobs` | Submit async synthesis request |
 | `GET /tts/jobs/{jobId}` | Query job status |
 | `GET /tts/jobs/{jobId}/artifact` | Fetch or redirect to stored artifact |
-| `GET /tts/voices` | List allowed voice presets |
+| `GET /tts/voices` | List allowed voice presets (`previewAvailable` when a curated preview clip is packaged) |
+| `GET /tts/voices/{voiceId}/preview` | Curated preview clip from `tts/voices/previews/`; 404 when there is none (the game then synthesises its preview line through `POST /tts/jobs` and caches it) |
 | `GET /healthz` | Liveness probe |
 | `GET /readyz` | Readiness after model warmup |
 | `GET /metrics` | Prometheus-style metrics |

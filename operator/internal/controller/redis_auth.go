@@ -15,9 +15,9 @@ import (
 
 const redisPasswordKey = "redis-password"
 
-// redisURLKey stores the FULL `redis://:<pw>@host/0` URL so the server/TTS
-// deployments can reference it via secretKeyRef instead of embedding the
-// password in the Deployment spec (L8).
+// redisURLKey stores the FULL `redis://:<pw>@host/0` URL so the server
+// workload can reference it via secretKeyRef instead of embedding the
+// password in its spec (L8).
 const redisURLKey = "redis-url"
 
 func redisAuthSecretName(instance *gammav1alpha1.GammaInstance) string {
@@ -26,7 +26,7 @@ func redisAuthSecretName(instance *gammav1alpha1.GammaInstance) string {
 
 // reconcileRedisAuthSecret ensures a Secret holding a random Redis password
 // exists. D2: the generated redis.conf never set requirepass, so any pod in the
-// namespace could read/write game state and the TTS queue. The password is
+// namespace could read/write the room directory and presence. The password is
 // generated once and persisted in the Secret; subsequent reconciles reuse it
 // (so rotating it intentionally requires deleting the Secret).
 func (r *GammaInstanceReconciler) reconcileRedisAuthSecret(ctx context.Context, instance *gammav1alpha1.GammaInstance) error {

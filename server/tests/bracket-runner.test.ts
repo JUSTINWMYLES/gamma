@@ -53,6 +53,9 @@ class TestBracketGame extends BaseGame {
   /** Pre-set finishers for specific heats (overrides dynamic scoring). */
   finishersByHeat: Map<string, Finisher[]> = new Map();
 
+  /** Called as each wave's heats start (assertions on the room at that point). */
+  onWave: ((heats: Heat[]) => void) | null = null;
+
   protected override async onLoad(): Promise<void> {}
   protected override async runRound(): Promise<void> {}
   protected override scoreRound(): void {}
@@ -92,6 +95,7 @@ class TestBracketGame extends BaseGame {
     this.finishersByHeat = finishersByHeat;
     await this.runBracketWaves({
       runWave: async (_waveIndex, heats) => {
+        this.onWave?.(heats);
         const out = new Map<string, Finisher[]>();
         for (const h of heats) {
           if (finishersByHeat.has(h.id)) {
@@ -214,6 +218,32 @@ describe("BaseGame.runBracketWaves", () => {
     expect(advances.length).toBe(bracket.totalWaves);
   });
 
+  it("lets in a player who came back during the reveal or countdown when their heat starts (RES-02)", async () => {
+    const ids = PLAYER_IDS.slice(0, 2);
+    const room = createRoomStub(ids);
+    const game = new TestBracketGame(room);
+    game.blocking = true;
+    game.scoreByPlayerId = scoreByIndex(ids);
+    room.state.bracket = buildFixedBracket(ids, 7);
+    const tick = () => new Promise<void>((r) => setTimeout(r, 0));
+
+    const done = game.run(new Map());
+    await tick();
+    game.releaseDelay(); // mount grace → the wave's entrants are let in, reveal starts
+    await tick();
+    // Back during the reveal: GammaRoom gave them their (pending) place and
+    // they are sitting out.
+    room.state.players.get("p1").sittingOut = true;
+    let sittingOutWhenPlayed: boolean | undefined;
+    game.onWave = () => {
+      sittingOutWhenPlayed = room.state.players.get("p1").sittingOut;
+    };
+    game.blocking = false;
+    game.releaseDelay(); // the reveal; the rest no longer blocks
+    await done;
+    expect(sittingOutWhenPlayed).toBe(false);
+  });
+
   it("cancels mid-bracket so no further waves run after teardown", async () => {
     const ids = PLAYER_IDS.slice(0, 8);
     const room = createRoomStub(ids);
@@ -318,12 +348,11 @@ describe("BaseGame.runBracketWaves", () => {
 describe("bracket-capable games declare S17 min/max players", () => {
   // GammaRoom._startGame enforces these; here we assert the static metadata is
   // present so the enforcement fires (§3.5 / S17).
-  it("tap-speed, shave-yak, fire-match, escape-maze, dont-get-caught set minPlayers/maxPlayers + bracketCapable", async () => {
+  it("tap-speed, shave-yak, fire-match, dont-get-caught set minPlayers/maxPlayers + bracketCapable", async () => {
     const mods = [
       await import("../src/games/registry-03-tap-speed"),
       await import("../src/games/registry-19-shave-the-yak"),
       await import("../src/games/registry-17-fire-match-blow-shake"),
-      await import("../src/games/registry-04-escape-maze"),
       await import("../src/games/registry-14-dont-get-caught"),
     ];
     for (const mod of mods) {

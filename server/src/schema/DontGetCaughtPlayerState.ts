@@ -20,4 +20,12 @@ export class DontGetCaughtPlayerState extends Schema {
   @type("number") detectionMeter: number = 0;
   /** Number of times caught this round. */
   @type("number") timesCaught: number = 0;
+  /**
+   * Stable map colour (index into the client's 12-colour player palette).
+   * Assigned once per game in `onLoad` and carried with this object across a
+   * reconnect, so a refresh never recolours anyone on the TV (P4/P5).
+   */
+  @type("number") colorIndex: number = 0;
+  /** Coins picked up this round (+10 each at round end, P7). */
+  @type("number") coins: number = 0;
 }

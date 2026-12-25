@@ -42,7 +42,17 @@ import {
   resolveAllowedMedia,
   mediaSelectionKey,
   toPublicVoiceOption,
+  captionsOnlyDurationMs,
+  CAPTIONS_ONLY_MAX_MS,
+  CAPTIONS_ONLY_MIN_MS,
+  countHeadlineWords,
+  LAST_CALL_MS,
+  searchStockMedia,
+  stockMediaCatalogue,
+  stockMediaEntry,
+  STOCK_MEDIA_PROVIDER,
 } from "../src/games/registry-45-news-broadcast/newsBroadcastLogic";
+import { STOCK_CLIPS } from "../src/games/registry-26-audio-overlay/stockClips";
 import NewsBroadcastGame from "../src/games/registry-45-news-broadcast";
 
 // ── Constants ───────────────────────────────────────────────────────────────
@@ -333,16 +343,79 @@ describe("pickFallbackHeadline", () => {
 // ── buildFallbackScript ─────────────────────────────────────────────────────
 
 describe("buildFallbackScript", () => {
-  it("includes the headline", () => {
-    const headline = "Test headline";
-    const result = buildFallbackScript(headline);
-    expect(result).toContain(headline);
+  it("is a stand-in line that does not repeat the headline (the anchor reads it first)", () => {
+    const result = buildFallbackScript(0, 7);
+    expect(result.length).toBeGreaterThan(20);
+    expect(buildSpokenText("Raccoon elected mayor", result).startsWith("Raccoon elected mayor.")).toBe(true);
+    expect(result).not.toContain("Raccoon");
   });
 
-  it("does not exceed MAX_SCRIPT_LENGTH", () => {
-    const longHeadline = "a".repeat(200);
-    const result = buildFallbackScript(longHeadline);
-    expect(result.length).toBeLessThanOrEqual(MAX_SCRIPT_LENGTH);
+  it("is deterministic per seed and stays within MAX_SCRIPT_LENGTH", () => {
+    for (let pick = 0; pick < 8; pick++) {
+      expect(buildFallbackScript(pick, 3)).toBe(buildFallbackScript(pick, 3));
+      expect(buildFallbackScript(pick, 3).length).toBeLessThanOrEqual(MAX_SCRIPT_LENGTH);
+    }
+  });
+
+  it("varies across producers", () => {
+    const lines = new Set([0, 1, 2, 3, 4].map((pick) => buildFallbackScript(pick, 11)));
+    expect(lines.size).toBeGreaterThan(1);
+  });
+});
+
+// ── Read-out pacing helpers ─────────────────────────────────────────────────
+
+describe("countHeadlineWords / captionsOnlyDurationMs", () => {
+  it("counts the headline's words inside the spoken text", () => {
+    const spoken = buildSpokenText("Local raccoon elected mayor", "Witnesses cheered.");
+    expect(countHeadlineWords("Local raccoon elected mayor", spoken)).toBe(4);
+  });
+
+  it("never counts more words than were spoken", () => {
+    expect(countHeadlineWords("one two three four five", "one two.")).toBe(2);
+  });
+
+  it("clamps the captions-only segment to its window", () => {
+    expect(captionsOnlyDurationMs(1_000)).toBe(CAPTIONS_ONLY_MIN_MS);
+    expect(captionsOnlyDurationMs(9_000)).toBe(9_000);
+    expect(captionsOnlyDurationMs(60_000)).toBe(CAPTIONS_ONLY_MAX_MS);
+    expect(captionsOnlyDurationMs(Number.NaN)).toBe(CAPTIONS_ONLY_MIN_MS);
+  });
+
+  it("LAST_CALL_MS is 20_000", () => {
+    expect(LAST_CALL_MS).toBe(20_000);
+  });
+});
+
+// ── Stock clips as media ────────────────────────────────────────────────────
+
+describe("stock clip media", () => {
+  it("offers every Audio Overlay stock clip, drawn by id on the client", () => {
+    const catalogue = stockMediaCatalogue();
+    expect(catalogue.map((entry) => entry.providerAssetId)).toEqual(STOCK_CLIPS.map((clip) => clip.id));
+    for (const entry of catalogue) {
+      expect(entry.provider).toBe(STOCK_MEDIA_PROVIDER);
+      expect(entry.providerAssetId.startsWith("stock:")).toBe(true);
+      // Still frame for anything that can't draw the clip; passes normalizeMediaEntry.
+      expect(normalizeMediaEntry(entry)).not.toBeNull();
+    }
+  });
+
+  it("searches the clips by keyword", () => {
+    const results = searchStockMedia("rocket");
+    expect(results[0]?.providerAssetId).toBe("stock:rocket-launch");
+    expect(searchStockMedia("zzzzqq")).toEqual([]);
+  });
+
+  it("resolves a stock pick to the catalogue copy, never the client's URLs", () => {
+    const entry = stockMediaEntry("stock:dance-frog")!;
+    const spoofed = { ...entry, fallbackImageUrl: "https://evil.example/x.jpg", playbackUrl: "https://evil.example/x.mp4" };
+    expect(resolveAllowedMedia(spoofed, new Map())).toEqual(entry);
+  });
+
+  it("rejects an unknown stock id", () => {
+    expect(stockMediaEntry("stock:nope")).toBeNull();
+    expect(resolveAllowedMedia({ provider: STOCK_MEDIA_PROVIDER, providerAssetId: "stock:nope" }, new Map())).toBeNull();
   });
 });
 

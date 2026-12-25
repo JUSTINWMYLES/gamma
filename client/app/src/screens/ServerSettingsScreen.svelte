@@ -25,6 +25,7 @@
     normalizeServerUrl,
     testServerConnection,
   } from "../../../shared/colyseusClient";
+  import { getAppVersion, isNativeApp, nativePlatform } from "../lib/native";
 
   export let onClose: () => void;
 
@@ -37,10 +38,12 @@
   let status: "idle" | "testing" | "ok" | "fail" = "idle";
   let statusMessage = "";
   let presets: string[] = [];
+  let appVersion = "";
 
   onMount(async () => {
     currentUrl = await getServerUrl();
     presets = loadPresets();
+    appVersion = await getAppVersion();
   });
 
   function loadPresets(): string[] {
@@ -168,5 +171,11 @@
         {/each}
       </div>
     </div>
+  {/if}
+
+  {#if isNativeApp && appVersion}
+    <p class="mt-5 text-center text-xs font-semibold text-app-faint" data-testid="app-version">
+      Gamma Party for {nativePlatform === "ios" ? "iOS" : "Android"} · v{appVersion}
+    </p>
   {/if}
 </Modal>

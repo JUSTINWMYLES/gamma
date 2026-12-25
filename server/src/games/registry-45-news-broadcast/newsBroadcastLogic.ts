@@ -1,4 +1,9 @@
 import { seededShuffle } from "../../utils/rng";
+import {
+  getStockClip,
+  searchStockClips,
+  STOCK_CLIPS,
+} from "../registry-26-audio-overlay/stockClips";
 
 export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 12;
@@ -18,6 +23,17 @@ export const PRESENTATION_END_HOLD_MS = 4_000;
 export const PRESENTATION_EXTRA_WAIT_MS = 20_000;
 export const VOTING_DURATION_MS = 30_000;
 export const RESULTS_DISPLAY_MS = 8_000;
+/** A captions-only segment (no TTS audio) is on screen for its estimated
+ * read-out time (headline + script), clamped to this window. */
+export const CAPTIONS_ONLY_MIN_MS = 5_000;
+export const CAPTIONS_ONLY_MAX_MS = 14_000;
+/**
+ * "Last call": when everyone but one producer has turned a creative stage
+ * in (rooms of 3+), the time left is cut to this, so one wandering guest
+ * doesn't hold the room for the whole stage.
+ */
+export const LAST_CALL_MS = 20_000;
+export const LAST_CALL_MIN_PLAYERS = 3;
 
 export const MIN_HEADLINE_LENGTH = 12;
 export const MAX_HEADLINE_LENGTH = 90;
@@ -73,7 +89,13 @@ export interface HeadlineSubmission {
   playerId: string;
   headline: string;
   submittedAt: number;
+  /** "submitted" (pressed Submit), "draft" (typed, filed at the deadline) or
+   * "wire" (the player wrote nothing: a stand-in from the newsroom pool). */
+  source?: "submitted" | "draft" | "wire";
 }
+
+/** The parts of a segment the newsroom can file for a producer at a deadline. */
+export type SegmentPart = "script" | "visual" | "logo";
 
 export interface BroadcastSubmission {
   playerId: string;
@@ -92,6 +114,13 @@ export interface BroadcastSubmission {
   ttsStatus?: string;
   audioDurationMs?: number;
   audioMimeType?: string;
+  /** Words of `spokenText` that belong to the headline (the anchor reads the
+   * headline first): the TV paces its lower third and captions with it. */
+  headlineWordCount?: number;
+  /** Parts filed from the producer's unsubmitted draft at the deadline. */
+  autoFiled?: SegmentPart[];
+  /** Parts the producer left empty: the newsroom filled in a stand-in. */
+  standIns?: SegmentPart[];
 }
 
 export type TTSJobPriority = "blocker" | "next" | "background";
@@ -188,9 +217,36 @@ export function pickFallbackHeadline(index: number, seed: number): string {
   return shuffled[index % shuffled.length] ?? FALLBACK_HEADLINES[0];
 }
 
-export function buildFallbackScript(headline: string): string {
-  const fallback = `${headline} Witnesses say the situation escalated quickly, and officials promise a full update after the commercial break.`;
-  return normalizeText(fallback, MAX_SCRIPT_LENGTH);
+/**
+ * Stand-in scripts for a producer who wrote nothing at all. They never repeat
+ * the headline: the anchor reads the headline first anyway
+ * (`buildSpokenText`), so a stand-in that began with it was read twice.
+ */
+const FALLBACK_SCRIPTS = [
+  "Witnesses say the situation escalated quickly, and officials promise a full update after the commercial break.",
+  "Our reporter on the scene was unavailable for comment, mostly because they were also confused.",
+  "Experts are baffled. Neighbors are thrilled. Nobody has been able to explain any of it.",
+  "We are still waiting on the details, but sources describe the scene as deeply unusual.",
+  "Authorities urge everyone to remain calm, and to stop sending us photos of it.",
+];
+
+export function buildFallbackScript(pick = 0, seed = 0): string {
+  const shuffled = seededShuffle(FALLBACK_SCRIPTS, seed);
+  const index = Math.abs(Math.trunc(pick)) % shuffled.length;
+  return normalizeText(shuffled[index] ?? FALLBACK_SCRIPTS[0], MAX_SCRIPT_LENGTH);
+}
+
+/** How many words of the spoken text the headline takes (see buildSpokenText). */
+export function countHeadlineWords(headline: string, spokenText: string): number {
+  const headlineWords = normalizeSpokenText(headline).split(/\s+/).filter(Boolean).length;
+  const spokenWords = spokenText.split(/\s+/).filter(Boolean).length;
+  return Math.min(headlineWords, spokenWords);
+}
+
+/** On-screen time of a captions-only segment (no TTS audio). */
+export function captionsOnlyDurationMs(estimatedSpeechMs: number): number {
+  const estimate = Number.isFinite(estimatedSpeechMs) ? estimatedSpeechMs : CAPTIONS_ONLY_MIN_MS;
+  return Math.min(CAPTIONS_ONLY_MAX_MS, Math.max(CAPTIONS_ONLY_MIN_MS, Math.round(estimate)));
 }
 
 export function trimTextToSpeechBudget(text: string): string {
@@ -314,6 +370,49 @@ export function normalizeMediaEntry(value: unknown): NormalizedMediaEntry | null
   };
 }
 
+// ── Stock clips (no GIF service needed) ────────────────────────────────────
+//
+// The built-in animated stock clips Audio Overlay draws in SVG
+// (`registry-26-audio-overlay/stockClips.ts`, client
+// `games/shared/stockClips/`). Offered in the visual stage alongside (or, with
+// no `KLIPY_API_KEY`, instead of) GIF search, so the stage can always be
+// finished. A stock clip travels as a normal media entry; clients see the
+// provider and draw `<StockClip id={providerAssetId}>`. Its
+// `fallbackImageUrl` is the stock frame, for anything that can't draw it.
+
+export const STOCK_MEDIA_PROVIDER = "gamma_stock";
+export const STOCK_MEDIA_MIME_TYPE = "application/x-gamma-stock-clip";
+
+export function stockMediaEntry(id: string): NormalizedMediaEntry | null {
+  const clip = getStockClip(id);
+  if (!clip) return null;
+  return {
+    provider: STOCK_MEDIA_PROVIDER,
+    providerAssetId: clip.id,
+    label: clip.label,
+    previewUrl: "",
+    playbackUrl: "",
+    fallbackImageUrl: FALLBACK_MEDIA_ENTRY.previewUrl,
+    mimeType: STOCK_MEDIA_MIME_TYPE,
+    width: 1600,
+    height: 1000,
+  };
+}
+
+/** Every stock clip, in catalogue order. */
+export function stockMediaCatalogue(): NormalizedMediaEntry[] {
+  return STOCK_CLIPS
+    .map((clip) => stockMediaEntry(clip.id))
+    .filter((entry): entry is NormalizedMediaEntry => entry !== null);
+}
+
+/** Keyword search over the stock clips (best matches first; [] for none). */
+export function searchStockMedia(query: string): NormalizedMediaEntry[] {
+  return searchStockClips(query)
+    .map((clip) => stockMediaEntry(clip.url))
+    .filter((entry): entry is NormalizedMediaEntry => entry !== null);
+}
+
 /** Stable identity of a media pick: provider + provider asset id. */
 export function mediaSelectionKey(media: Pick<NormalizedMediaEntry, "provider" | "providerAssetId">): string {
   return `${media.provider}\u0000${media.providerAssetId}`;
@@ -335,6 +434,9 @@ export function resolveAllowedMedia(
   if (media.provider === FALLBACK_MEDIA_ENTRY.provider && media.providerAssetId === FALLBACK_MEDIA_ENTRY.providerAssetId) {
     return { ...FALLBACK_MEDIA_ENTRY };
   }
+  // Stock clips are always on offer; rebuilt from the catalogue, never from
+  // the client's copy.
+  if (media.provider === STOCK_MEDIA_PROVIDER) return stockMediaEntry(media.providerAssetId);
   const known = allowedMedia.get(mediaSelectionKey(media));
   return known ? { ...known } : null;
 }

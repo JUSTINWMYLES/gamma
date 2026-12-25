@@ -85,6 +85,11 @@ rules:
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses", "networkpolicies"]
     verbs: ["get", "list", "watch"]
+  # Gateway API mode (spec.networking.mode: gateway): HTTPRoutes attached to
+  # the user's Gateway. Harmless on clusters without the Gateway API CRDs.
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes"]
+    verbs: ["get", "list", "watch"]
 
 # ── Per-namespace WRITE role (M10) ────────────────────────────────────────────
 # The create/update/patch/delete verbs for each instance's resources. NOT bound
@@ -115,5 +120,10 @@ rules:
   # S3 port to the instance's own pods.
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses", "networkpolicies"]
+    verbs: ["create", "update", "patch", "delete"]
+  # Gateway API mode: the instance's HTTPRoutes. (Tunnel mode needs nothing
+  # new: cloudflared is a Deployment + ConfigMap + PodDisruptionBudget.)
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes"]
     verbs: ["create", "update", "patch", "delete"]
 {{- end }}
