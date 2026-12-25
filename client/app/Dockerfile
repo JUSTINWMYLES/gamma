@@ -41,10 +41,10 @@ RUN npm run build --workspace=client/app
 # non-root user (uid 101) and listens on 8080 out of the box, so the container
 # never runs as root. The operator's client Service exposes :80 and targets
 # container port 8080.
-# INF-33: nginx 1.25 left support long ago — track the current STABLE line
-# (1.30; digest = multi-arch index of 1.30-alpine == stable-alpine, 1.30.6,
-# as of 2026-10-19).
-FROM nginxinc/nginx-unprivileged:1.30-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03 AS runtime
+# INF-33: track current nginx-unprivileged slim Alpine image (1.31.7,
+# multi-arch index as of 2026-12-25) — fixes nginx 1.30.6 CVEs and omits
+# unused dynamic modules (geoip, njs, image-filter, xslt).
+FROM nginxinc/nginx-unprivileged:1.31-alpine-slim@sha256:a8cb0f33d51fa107c96fd2bd3a71aaf564ec131e9d2bdf8700944f0ed8b170d7 AS runtime
 
 COPY --from=builder /app/client/app/dist /usr/share/nginx/html
 
