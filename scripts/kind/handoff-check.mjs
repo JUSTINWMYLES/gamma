@@ -38,6 +38,7 @@ const GAME = "registry-11-tier-ranking";
 const KEY_A = "kind-device-key-avery-01";
 const KEY_B = "kind-device-key-blake-02";
 
+/** @param {number} ms */
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** @template T @param {() => T} fn @param {string} what @param {number} [ms] @returns {Promise<NonNullable<T>>} */
@@ -51,29 +52,42 @@ async function until(fn, what, ms = 20_000) {
   }
 }
 
+/** @param {...string} args */
 function kubectl(...args) {
   const ctx = CONTEXT ? ["--context", CONTEXT] : [];
   return execFileSync(KUBECTL, [...ctx, "-n", NS, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }
 
+/**
+ * @param {boolean} ok
+ * @param {string} label
+ * @param {string} [detail]
+ */
 function check(ok, label, detail) {
   if (!ok) throw new Error(`${label}${detail ? `: ${detail}` : ""}`);
   console.log(`ok    ${label}${detail ? ` (${detail})` : ""}`);
 }
 
-/** The server pod a socket URL goes to: /ws/p/<n>/… → n. */
+/**
+ * The server pod a socket URL goes to: /ws/p/<n>/… → n.
+ * @param {string} path
+ */
 function ordinalOf(path) {
   const m = /\/ws\/p\/(\d+)(\/|$)/.exec(path);
   return m ? Number(m[1]) : null;
 }
 
+/** @typedef {{ roomId: string, interrupted: boolean }} RoomMovedPayload */
+/** @typedef {import("colyseus.js").Room<any>} GammaClientRoom */
+
 /** One phone or TV; remembers which pod its room socket went to. */
 class Device {
+  /** @param {string} name */
   constructor(name) {
     this.name = name;
     /** @type {number | null} */ this.pod = null;
-    /** @type {import("colyseus.js").Room | undefined} */ this.room = undefined;
-    /** @type {{ roomId: string, interrupted: boolean } | undefined} */ this.moved = undefined;
+    /** @type {GammaClientRoom | undefined} */ this.room = undefined;
+    /** @type {RoomMovedPayload | undefined} */ this.moved = undefined;
   }
 
   client() {
@@ -85,18 +99,24 @@ class Device {
     });
   }
 
+  /** @param {GammaClientRoom} room */
   watch(room) {
     this.room = room;
     this.moved = undefined;
-    room.onMessage("room_moved", (payload) => (this.moved = payload));
+    room.onMessage("room_moved", (/** @type {RoomMovedPayload} */ payload) => (this.moved = payload));
     room.onMessage("*", () => {});
     return room;
   }
 
+  /** @param {Record<string, unknown>} options */
   async create(options) {
     return this.watch(await this.client().create("gamma_room", options));
   }
 
+  /**
+   * @param {string} roomId
+   * @param {Record<string, unknown>} options
+   */
   async join(roomId, options) {
     return this.watch(await this.client().joinById(roomId, options));
   }
@@ -109,16 +129,22 @@ class Device {
   }
 }
 
+/**
+ * @param {string} code
+ * @returns {Promise<string | null>}
+ */
 async function lookup(code) {
   const res = await fetch(`${serverHttp}/api/rooms/${code}`);
   if (res.status === 404) return null;
-  const body = await res.json();
+  const body = /** @type {{ roomId?: string }} */ (await res.json());
   return body.roomId ?? null;
 }
 
+/** @param {GammaClientRoom} room */
 function players(room) {
+  /** @type {string[]} */
   const list = [];
-  room.state.players.forEach((p) => list.push(`${p.name}:${p.isConnected ? "in" : "away"}`));
+  room.state.players.forEach((/** @type {{ name: string, isConnected: boolean }} */ p) => list.push(`${p.name}:${p.isConnected ? "in" : "away"}`));
   return list.sort().join(",");
 }
 
@@ -130,7 +156,7 @@ const devices = [host, guest, tv];
 async function main() {
   // K1
   const room = await host.create({ role: "player", name: "Avery", reclaimKey: KEY_A });
-  const code = await until(() => room.state?.roomCode, "room code");
+  const code = await until(() => /** @type {string | undefined} */ (room.state?.roomCode), "room code");
   await guest.join(room.roomId, { role: "player", name: "Blake", reclaimKey: KEY_B });
   await tv.join(room.roomId, { role: "view_screen" });
   await until(() => room.state.players.size === 2 && room.state.viewScreenConnected, "everyone in");
@@ -153,8 +179,9 @@ async function main() {
   console.log(`      deleted pod ${podName}`);
   await until(() => devices.every((d) => d.moved), "room_moved on all three devices", 60_000);
   const target = host.moved;
+  if (!target) throw new Error("K2 host did not receive room_moved");
   check(
-    !target.interrupted && target.roomId !== room.roomId && devices.every((d) => d.moved.roomId === target.roomId),
+    !target.interrupted && target.roomId !== room.roomId && devices.every((d) => d.moved?.roomId === target.roomId),
     "K2 everyone was told the lobby moved",
     `new room ${target.roomId}`,
   );
@@ -167,20 +194,21 @@ async function main() {
     roomId = await lookup(code);
   }
   check(roomId === target.roomId, "K3 the code now resolves to the moved room");
-  await host.join(roomId, { role: "player", name: "Avery", reclaimKey: KEY_A });
+  if (!roomId) throw new Error("K3 moved room lookup returned null");
+  const hostRoom = await host.join(roomId, { role: "player", name: "Avery", reclaimKey: KEY_A });
   await guest.join(roomId, { role: "player", name: "Blake", reclaimKey: KEY_B });
   await tv.join(roomId, { role: "view_screen" });
-  const st = host.room.state;
-  await until(() => players(host.room) === "Avery:in,Blake:in" && st.viewScreenConnected, "everyone back");
+  const st = hostRoom.state;
+  await until(() => players(hostRoom) === "Avery:in,Blake:in" && st.viewScreenConnected, "everyone back");
   check(
     devices.every((d) => d.pod !== null && d.pod !== home),
     "K3 everyone followed to the other pod",
     devices.map((d) => `${d.name}→${d.pod}`).join(" "),
   );
   check(st.roomCode === code && st.phase === "lobby", "K3 same code, still the lobby");
-  check(st.hostSessionId === host.room.sessionId, "K3 the host is still the host");
+  check(st.hostSessionId === hostRoom.sessionId, "K3 the host is still the host");
   check(st.selectedGame === GAME && st.gameConfig.roundCount === 5, "K3 the game and settings came along");
-  host.room.send("update_config", { roundCount: 6 });
+  hostRoom.send("update_config", { roundCount: 6 });
   await until(() => st.gameConfig.roundCount === 6, "host config after the move");
   check(true, "K3 the host still runs the room");
   await Promise.all(devices.map((d) => d.leave()));
