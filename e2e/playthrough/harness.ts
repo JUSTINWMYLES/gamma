@@ -133,7 +133,7 @@ export async function runPlaythrough(driver: Driver, opts: RunOptions): Promise<
 
     const newPage = async (name: string, viewport: { width: number; height: number }, scale: number, skipConsent: boolean) => {
       const c = await b.newContext({ viewport, deviceScaleFactor: scale, colorScheme: opts.theme, hasTouch: viewport.width < 600, isMobile: false });
-      await c.grantPermissions(["microphone", "camera"], { origin: APP_URL }).catch(() => {});
+      await c.grantPermissions(["microphone", "camera", "accelerometer", "gyroscope", "magnetometer"], { origin: APP_URL }).catch(() => {});
       await c.addInitScript(
         ([theme, skip]) => {
           try {

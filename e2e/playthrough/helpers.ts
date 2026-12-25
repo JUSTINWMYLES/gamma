@@ -119,13 +119,24 @@ export function orient(p: Page, { alpha = 0, beta = 0, gamma = 0 } = {}): Promis
  * the phone's own chip no longer says "Mic: Not enabled".
  */
 export async function enableMic(p: Page): Promise<boolean> {
+  const dialog = p.getByTestId("consent-dialog");
   for (let attempt = 0; attempt < 4; attempt++) {
-    if (!(await visible(p, "text=/Mic: Not enabled/"))) return true;
-    await clickText(p, /^Enable$/);
-    await p.locator('button:has-text("Enable Permissions")').first().waitFor({ state: "visible", timeout: 4000 }).catch(() => {});
-    await clickText(p, /Enable Permissions/);
-    await p.getByTestId("consent-dialog").waitFor({ state: "hidden", timeout: 6000 }).catch(() => {});
-    await p.waitForTimeout(800);
+    const needsMic = !!(await visible(p, "text=/Mic: Not enabled/"));
+    if (!needsMic) {
+      if (await dialog.isVisible().catch(() => false)) {
+        await clickText(p, /^Continue$/);
+        await dialog.waitFor({ state: "hidden", timeout: 4000 }).catch(() => {});
+      }
+      return true;
+    }
+    if (!(await dialog.isVisible().catch(() => false))) {
+      await clickText(p, /^Enable$/);
+    }
+    const enableBtn = dialog.locator('button:has-text("Enable Permissions"), button:has-text("Try again")').first();
+    await enableBtn.waitFor({ state: "visible", timeout: 4000 }).catch(() => {});
+    await enableBtn.click({ timeout: 4000 }).catch(() => {});
+    await dialog.waitFor({ state: "hidden", timeout: 6000 }).catch(() => {});
+    await p.waitForTimeout(400);
   }
   return false;
 }
