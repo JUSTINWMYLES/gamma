@@ -94,6 +94,10 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          cache: "gradle"
+          cache-dependency-path: |
+            mobile/android/**/*.gradle*
+            mobile/android/gradle/wrapper/gradle-wrapper.properties
 
       # INF-37: the script lives in mobile/scripts (the old root-relative path
       # did not exist), and versionName follows the release tag instead of a

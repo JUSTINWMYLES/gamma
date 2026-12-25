@@ -4,6 +4,9 @@ buildscript {
     
     repositories {
         google()
+        // Mirror of Maven Central hosted on GCS; avoids HTTP 429 rate limits
+        // that repo.maven.apache.org occasionally returns to CI runner IPs.
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
         mavenCentral()
     }
     dependencies {
@@ -20,6 +23,7 @@ apply from: "variables.gradle"
 allprojects {
     repositories {
         google()
+        maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
         mavenCentral()
     }
 }
