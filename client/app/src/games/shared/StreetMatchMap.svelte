@@ -318,18 +318,19 @@
 >
   {#if webglFallback}
     <!-- Graceful non-WebGL interactive world map fallback -->
-    <div
-      class="relative w-full h-full overflow-hidden select-none cursor-crosshair"
-      role="application"
-      tabindex={mode === "picker" ? 0 : -1}
-      aria-label="World map"
-      on:click={handleFallbackSvgClick}
-      on:keydown={() => {}}
-    >
+    <div class="relative w-full h-full overflow-hidden select-none">
       <div
         class="w-full h-full relative"
         style="transform: {fallbackTransform}; transform-origin: center center; transition: transform {mode === 'tv_fly_in' ? `${Math.max(1200, flyDurationMs)}ms cubic-bezier(0.22, 1, 0.36, 1)` : '300ms ease-out'};"
       >
+        {#if mode === "picker"}
+          <button
+            type="button"
+            aria-label="Pick location on world map"
+            class="absolute inset-0 w-full h-full bg-transparent border-0 p-0 cursor-crosshair z-[5]"
+            on:click={handleFallbackSvgClick}
+          ></button>
+        {/if}
         <svg viewBox="0 0 360 180" preserveAspectRatio="none" class="w-full h-full block">
           <defs>
             <linearGradient id="sm-ocean-bg" x1="0" y1="0" x2="0" y2="1">

@@ -31,7 +31,6 @@
     type PlaceSearchResult,
     type PublicPromptChoice,
     type SpotRevealDetail,
-    type StandingsEntry,
     type StockLocationItem,
     type StreetSpot,
   } from "../shared/streetMatch";
@@ -101,7 +100,6 @@
   let activeReveal: SpotRevealDetail | null = null;
   let revealIndex = 0;
   let revealCount = 0;
-  let standings: StandingsEntry[] = [];
   let myRoundPoints = 0;
 
   const initialRoundKey = roundKey(state);
@@ -530,7 +528,6 @@
     unsubs.push(
       room.onMessage("sm_round_result", (msg: Record<string, unknown>) => {
         stage = "summary";
-        standings = Array.isArray(msg.standings) ? (msg.standings as StandingsEntry[]) : [];
         const rp = (msg.roundPoints as Record<string, number>) ?? {};
         myRoundPoints = me?.id ? (rp[me.id] ?? 0) : 0;
         startClock(Number(msg.durationMs ?? 6000), Number(msg.elapsedMs ?? 0));
@@ -708,7 +705,12 @@
           </button>
         </div>
 
-        {#if searchResults.length > 0 && huntSubView === "map"}
+        {#if searchBusy && huntSubView === "map"}
+          <div class="panel px-3 py-2 text-xs text-app-muted flex items-center gap-2">
+            <span class="spinner !w-3.5 !h-3.5"></span>
+            <span>Searching places…</span>
+          </div>
+        {:else if searchResults.length > 0 && huntSubView === "map"}
           <div class="panel p-1.5 max-h-44 overflow-y-auto flex flex-col gap-1 shadow-xl">
             {#each searchResults as res}
               <button
