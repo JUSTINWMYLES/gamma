@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.1.0](https://github.com/JUSTINWMYLES/gamma/compare/v1.0.0...v1.1.0) (2026-12-26)
+
+
+### Features
+
+* **games:** add Street Match (registry-46-street-match) ([e30a8a4](https://github.com/JUSTINWMYLES/gamma/commit/e30a8a47986097696de5223583d5519020ad049a))
+* **turnstile:** add optional Cloudflare Turnstile verification on room creation ([e58096c](https://github.com/JUSTINWMYLES/gamma/commit/e58096c41996d5300132da077bb4152e313fd01c))
+
+
+### Bug Fixes
+
+* **client:** resolve ESLint and Svelte a11y issues in Street Match ([3ccb33e](https://github.com/JUSTINWMYLES/gamma/commit/3ccb33ed461fccaf377b138e2cc2ded1b6858219))
+* **e2e:** harden phone and TV lobby join in playthrough harness ([5a779ce](https://github.com/JUSTINWMYLES/gamma/commit/5a779ce6490a1533f5adff6847de4ff982558cce))
+* **tests:** use PlayerState.id in street-match reconnect test ([32e46d0](https://github.com/JUSTINWMYLES/gamma/commit/32e46d0f3b32defad0d8918bb40a420a29a775dc))
+
 ## [1.0.0](https://github.com/JUSTINWMYLES/gamma/compare/v0.4.0...v1.0.0) (2026-12-26)
 
 
