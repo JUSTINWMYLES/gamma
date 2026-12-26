@@ -3,29 +3,126 @@
    * client/app/src/screens/player/HostScreen.svelte
    *
    * Create a room. The creator's phone becomes the host controller; failures
-   * stay on this screen with the reason (CLI-24).
+   * stay on this screen with the reason (CLI-24). When a Cloudflare Turnstile
+   * site key is configured in runtime `/config.js`, renders a managed widget
+   * and attaches its single-use token to the room creation request.
    */
-  import { createEventDispatcher, onMount } from "svelte";
+  import { createEventDispatcher, onDestroy, onMount } from "svelte";
   import Icon from "../../components/Icon.svelte";
+  import { theme } from "../../stores/theme";
+  import {
+    getTurnstileSiteKey,
+    loadTurnstileApi,
+    type TurnstileApi,
+  } from "../../lib/turnstile";
 
-  const dispatch = createEventDispatcher<{ host: { name: string }; back: void }>();
+  const dispatch = createEventDispatcher<{
+    host: { name: string; turnstileToken?: string };
+    back: void;
+  }>();
 
   export let initialName: string = "";
   export let error: string = "";
   export let busy = false;
+  /** Incremented by the parent after a create attempt/error so single-use tokens reset. */
+  export let resetNonce = 0;
 
   let name = initialName;
   let localError = "";
   let lastInitialName = initialName;
   let nameInput: HTMLInputElement;
 
+  const turnstileSiteKey = getTurnstileSiteKey();
+  let turnstileContainer: HTMLDivElement | null = null;
+  let turnstileApi: TurnstileApi | null = null;
+  let turnstileWidgetId: string | null = null;
+  let turnstileToken = "";
+  let turnstileError = "";
+  let destroyed = false;
+  let lastResetNonce = resetNonce;
+  let renderedTheme: "dark" | "light" | null = null;
+
   $: if (initialName !== lastInitialName) {
     lastInitialName = initialName;
     name = initialName;
   }
 
+  $: if (resetNonce !== lastResetNonce) {
+    lastResetNonce = resetNonce;
+    resetTurnstileWidget();
+  }
+
+  $: if (turnstileApi && turnstileWidgetId && renderedTheme && $theme !== renderedTheme) {
+    renderTurnstileWidget(turnstileApi, $theme);
+  }
+
+  function renderTurnstileWidget(api: TurnstileApi, currentTheme: "dark" | "light") {
+    if (!turnstileContainer || !turnstileSiteKey || destroyed) return;
+    if (turnstileWidgetId) {
+      try {
+        api.remove(turnstileWidgetId);
+      } catch {
+        // Ignore teardown errors from an already-removed widget.
+      }
+      turnstileWidgetId = null;
+    }
+    turnstileToken = "";
+    turnstileError = "";
+    renderedTheme = currentTheme;
+    turnstileWidgetId = api.render(turnstileContainer, {
+      sitekey: turnstileSiteKey,
+      theme: currentTheme,
+      callback: (token: string) => {
+        turnstileToken = token;
+        turnstileError = "";
+      },
+      "expired-callback": () => {
+        turnstileToken = "";
+        turnstileError = "Verification expired — please complete the check again.";
+      },
+      "error-callback": () => {
+        turnstileToken = "";
+        turnstileError = "Verification check failed to load — please try again.";
+      },
+    });
+  }
+
+  function resetTurnstileWidget() {
+    turnstileToken = "";
+    if (turnstileApi && turnstileWidgetId) {
+      try {
+        turnstileApi.reset(turnstileWidgetId);
+      } catch {
+        // Ignore reset errors if widget was unmounted.
+      }
+    }
+  }
+
   onMount(() => {
     if (!name) nameInput?.focus();
+    if (!turnstileSiteKey) return;
+    void loadTurnstileApi()
+      .then((api) => {
+        if (destroyed) return;
+        turnstileApi = api;
+        renderTurnstileWidget(api, $theme);
+      })
+      .catch(() => {
+        if (destroyed) return;
+        turnstileError = "Could not load verification check — please refresh and try again.";
+      });
+  });
+
+  onDestroy(() => {
+    destroyed = true;
+    if (turnstileApi && turnstileWidgetId) {
+      try {
+        turnstileApi.remove(turnstileWidgetId);
+      } catch {
+        // Non-critical on unmount.
+      }
+      turnstileWidgetId = null;
+    }
   });
 
   function handleHost() {
@@ -34,7 +131,12 @@
       localError = "Enter your name.";
       return;
     }
-    dispatch("host", { name: name.trim() });
+    if (turnstileSiteKey && !turnstileToken) {
+      localError = turnstileError || "Please complete the verification check first.";
+      return;
+    }
+    const token = turnstileToken || undefined;
+    dispatch("host", { name: name.trim(), ...(token ? { turnstileToken: token } : {}) });
   }
 </script>
 
@@ -61,13 +163,22 @@
       data-testid="host-name-input"
     />
 
-    {#if localError || error}
-      {#key localError || error}
-        <p class="form-error mt-4 animate-shake" role="alert" data-testid="host-error">{localError || error}</p>
+    {#if turnstileSiteKey}
+      <div class="mt-4 flex justify-center" bind:this={turnstileContainer} data-testid="turnstile-widget"></div>
+    {/if}
+
+    {#if localError || turnstileError || error}
+      {#key localError || turnstileError || error}
+        <p class="form-error mt-4 animate-shake" role="alert" data-testid="host-error">{localError || turnstileError || error}</p>
       {/key}
     {/if}
 
-    <button type="submit" class="btn btn-primary btn-lg btn-block mt-6" disabled={busy} data-testid="host-btn">
+    <button
+      type="submit"
+      class="btn btn-primary btn-lg btn-block mt-6"
+      disabled={busy || (!!turnstileSiteKey && !turnstileToken)}
+      data-testid="host-btn"
+    >
       {#if busy}<span class="spinner !h-5 !w-5 !border-2" aria-hidden="true"></span> Creating…{:else}Create room{/if}
     </button>
 

@@ -59,20 +59,25 @@ export const CLOSE_CODE_ROOM_MOVED = 4012;
  *         (create, join or reconnect) → the "Please update Gamma" screen
  *   4014  this address started too many rooms recently (create only)
  *   4015  every server is at its room cap (create only)
+ *   4016  Cloudflare Turnstile verification failed or unavailable (create only)
  */
 export const ERROR_CODE_UPDATE_REQUIRED = 4013;
 export const ERROR_CODE_ROOM_CREATE_LIMITED = 4014;
 export const ERROR_CODE_SERVERS_BUSY = 4015;
+export const ERROR_CODE_TURNSTILE_FAILED = 4016;
 
 export const UPDATE_REQUIRED_MESSAGE =
   "This version of Gamma is out of date. Please update the app (or reload the page) to keep playing.";
 export const ROOM_CREATE_LIMITED_MESSAGE = "You've started a lot of rooms — try again in a few minutes.";
 export const SERVERS_BUSY_MESSAGE = "Servers are busy — try again shortly.";
+export const TURNSTILE_FAILED_MESSAGE =
+  "Verification failed — please complete the check and try again.";
 
 /** Join/close codes that end a connection attempt for good (never retried). */
 const FINAL_JOIN_ERROR_CODES = [
   4002, 4004, 4006, 4009, CLOSE_CODE_KICKED, 4011,
   ERROR_CODE_UPDATE_REQUIRED, ERROR_CODE_ROOM_CREATE_LIMITED, ERROR_CODE_SERVERS_BUSY,
+  ERROR_CODE_TURNSTILE_FAILED,
 ];
 
 /** The numeric code of a Colyseus join/matchmaking error, if it has one. */
@@ -259,6 +264,14 @@ export function describeError(e: unknown): string {
     case ERROR_CODE_UPDATE_REQUIRED: return UPDATE_REQUIRED_MESSAGE;
     case ERROR_CODE_ROOM_CREATE_LIMITED: return ROOM_CREATE_LIMITED_MESSAGE;
     case ERROR_CODE_SERVERS_BUSY: return SERVERS_BUSY_MESSAGE;
+    case ERROR_CODE_TURNSTILE_FAILED: {
+      const serverMessage = e instanceof Error
+        ? e.message
+        : typeof (e as { message?: unknown } | null)?.message === "string"
+          ? (e as { message: string }).message
+          : "";
+      return serverMessage || TURNSTILE_FAILED_MESSAGE;
+    }
   }
   if (e instanceof Error) return e.message || "Something went wrong.";
 
@@ -402,8 +415,9 @@ export async function onJoin(
 export async function onHost(
   name: string,
   signal?: AbortSignal,
+  turnstileToken?: string,
 ): Promise<Room<RoomState>> {
-  return createRoom(name, signal) as Promise<Room<RoomState>>;
+  return createRoom(name, signal, turnstileToken) as Promise<Room<RoomState>>;
 }
 
 export async function onReconnect(

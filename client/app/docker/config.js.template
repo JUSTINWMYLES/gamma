@@ -1,3 +1,4 @@
 window.__GAMMA_CONFIG__ = {
-  serverUrl: "${GAMMA_SERVER_URL}"
+  serverUrl: "${GAMMA_SERVER_URL}",
+  turnstileSiteKey: "${GAMMA_TURNSTILE_SITE_KEY}"
 };

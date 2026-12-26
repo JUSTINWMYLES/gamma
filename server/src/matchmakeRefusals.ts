@@ -18,19 +18,32 @@ export const ERROR_CODE_UPDATE_REQUIRED = 4013;
 export const ERROR_CODE_ROOM_CREATE_LIMITED = 4014;
 /** Every server process is at MAX_ROOMS_PER_PROCESS (new rooms only). */
 export const ERROR_CODE_SERVERS_BUSY = 4015;
+/** Turnstile verification failed or could not be completed (new rooms only). */
+export const ERROR_CODE_TURNSTILE_FAILED = 4016;
 
 export const UPDATE_REQUIRED_MESSAGE =
   "This version of Gamma is out of date. Please update the app (or reload the page) to keep playing.";
 export const ROOM_CREATE_LIMITED_MESSAGE =
   "You've started a lot of rooms — try again in a few minutes.";
 export const SERVERS_BUSY_MESSAGE = "Servers are busy — try again shortly.";
+export const TURNSTILE_FAILED_MESSAGE =
+  "Verification failed — please complete the check and try again.";
+export const TURNSTILE_UNAVAILABLE_MESSAGE =
+  "Verification is temporarily unavailable — please try again shortly.";
 
-export type RefusalReason = "update_required" | "room_create_limited" | "servers_busy";
+export type RefusalReason =
+  | "update_required"
+  | "room_create_limited"
+  | "servers_busy"
+  | "turnstile_failed"
+  | "turnstile_unavailable";
 
 const REFUSALS: Record<RefusalReason, { code: number; message: string }> = {
   update_required: { code: ERROR_CODE_UPDATE_REQUIRED, message: UPDATE_REQUIRED_MESSAGE },
   room_create_limited: { code: ERROR_CODE_ROOM_CREATE_LIMITED, message: ROOM_CREATE_LIMITED_MESSAGE },
   servers_busy: { code: ERROR_CODE_SERVERS_BUSY, message: SERVERS_BUSY_MESSAGE },
+  turnstile_failed: { code: ERROR_CODE_TURNSTILE_FAILED, message: TURNSTILE_FAILED_MESSAGE },
+  turnstile_unavailable: { code: ERROR_CODE_TURNSTILE_FAILED, message: TURNSTILE_UNAVAILABLE_MESSAGE },
 };
 
 const refusals = meter.createCounter("gamma.matchmake.refused", {

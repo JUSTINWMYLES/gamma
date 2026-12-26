@@ -342,4 +342,25 @@ func TestEnvtest_CRDAdmissionValidations(t *testing.T) {
 			gi.Spec.Client.AppLinks = &appLinks
 		})
 	}
+
+	// 13. Turnstile: requires a valid siteKey and secretRef.name; secretRef.key defaults.
+	tsGI := accepted("turnstile-valid", func(gi *gammav1alpha1.GammaInstance) {
+		gi.Spec.Turnstile = &gammav1alpha1.TurnstileSpec{
+			SiteKey:          "0x4AAAAAAA_valid-key",
+			SecretRef:        gammav1alpha1.TurnstileSecretRef{Name: "gamma-turnstile"},
+			ExpectedHostname: "gammagames.xyz",
+		}
+	})
+	require.Equal(t, "TURNSTILE_SECRET_KEY", tsGI.Spec.Turnstile.SecretRef.Key, "default Turnstile secret key name")
+
+	for i, bad := range []gammav1alpha1.TurnstileSpec{
+		{SiteKey: "", SecretRef: gammav1alpha1.TurnstileSecretRef{Name: "gamma-turnstile"}},
+		{SiteKey: `bad"key`, SecretRef: gammav1alpha1.TurnstileSecretRef{Name: "gamma-turnstile"}},
+		{SiteKey: "0x4AAAAAAA_valid", SecretRef: gammav1alpha1.TurnstileSecretRef{Name: ""}},
+	} {
+		ts := bad
+		rejected(fmt.Sprintf("turnstile-bad-%d", i), func(gi *gammav1alpha1.GammaInstance) {
+			gi.Spec.Turnstile = &ts
+		})
+	}
 }

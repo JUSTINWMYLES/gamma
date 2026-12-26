@@ -188,6 +188,15 @@ spec:
         name: gamma-tunnel # key credentials.json (the default key)
       replicas: 2 # spread across the nodes
 
+  # Optional: Cloudflare Turnstile verification on room creation (create /
+  # joinOrCreate). Leave omitted unless you only serve web hosts (native
+  # Capacitor apps cannot complete a browser Turnstile widget yet).
+  # turnstile:
+  #   siteKey: "0x4AAAAAAA..."
+  #   secretRef:
+  #     name: gamma-turnstile # key TURNSTILE_SECRET_KEY (default)
+  #   # expectedHostname defaults to networking.host when omitted.
+
   # Two fixed server pods. An HPA also works with per-pod routing (a route
   # for every pod up to maxReplicas), but every change of that maximum
   # rewrites cloudflared's rules and restarts it, which reconnects players.

@@ -392,6 +392,7 @@ func buildServerEnv(instance *gammav1alpha1.GammaInstance) []corev1.EnvVar {
 
 	env = append(env, serverSettingsEnv(instance)...)
 	env = append(env, clientAddressEnv(instance)...)
+	env = append(env, turnstileServerEnv(instance)...)
 
 	// Append user-supplied env vars.
 	env = append(env, instance.Spec.Server.Env...)
@@ -411,6 +412,40 @@ func buildServerEnv(instance *gammav1alpha1.GammaInstance) []corev1.EnvVar {
 		})
 	}
 
+	return env
+}
+
+// turnstileServerEnv passes optional Cloudflare Turnstile verification config
+// to the server container. The secret key is always mounted via secretKeyRef;
+// TURNSTILE_EXPECTED_HOSTNAME defaults to the instance's public host when unset.
+func turnstileServerEnv(instance *gammav1alpha1.GammaInstance) []corev1.EnvVar {
+	ts := instance.Spec.Turnstile
+	if ts == nil || ts.SecretRef.Name == "" {
+		return nil
+	}
+	env := []corev1.EnvVar{
+		{
+			Name: "TURNSTILE_SECRET_KEY",
+			ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{
+						Name: ts.SecretRef.Name,
+					},
+					Key: ts.SecretRef.SecretKeyName(),
+				},
+			},
+		},
+	}
+	expectedHost := ts.ExpectedHostname
+	if expectedHost == "" {
+		expectedHost, _ = instance.Spec.Networking.PublicHost()
+	}
+	if expectedHost != "" {
+		env = append(env, corev1.EnvVar{
+			Name:  "TURNSTILE_EXPECTED_HOSTNAME",
+			Value: expectedHost,
+		})
+	}
 	return env
 }
 

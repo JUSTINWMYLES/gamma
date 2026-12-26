@@ -83,6 +83,17 @@ Native app builds (Capacitor) connect from WebView origins that are not browser 
 
 Example: `ALLOWED_ORIGINS=http://localhost:5173,capacitor://localhost,https://localhost,http://localhost`. Production deployments should list the public web origin plus the WebView origins.
 
+### Cloudflare Turnstile Verification (Optional)
+
+Room creation (`create` and `joinOrCreate` matchmaking requests) can optionally require a Cloudflare Turnstile token to deter automated room flooding alongside per-address rate limiting (`ROOM_CREATE_PER_ADDRESS_LIMIT`) and per-process room caps (`MAX_ROOMS_PER_PROCESS`).
+
+- **Opt-in / disabled by default:** Enabled on the server only when `TURNSTILE_SECRET_KEY` is non-empty, and on the web client only when `window.__GAMMA_CONFIG__.turnstileSiteKey` (`GAMMA_TURNSTILE_SITE_KEY` in container deployments) is set.
+- **Scope:** Enforced on **all** `create` and `joinOrCreate` requests when enabled — never on `join`, `joinById`, `reconnect`, or ADR-009 pod hand-offs. Runs before per-address room-creation quota accounting so rejected or expired tokens do not consume a host's room quota.
+- **Verification:** The server validates token syntax locally, verifies it server-side against Cloudflare's `siteverify` endpoint (forwarding the real client address from `resolveClientAddress` when available), checks the returned `hostname` against `TURNSTILE_EXPECTED_HOSTNAME` (or the first non-loopback `https://` entry in `ALLOWED_ORIGINS`), and strips `turnstileToken` before Colyseus room creation.
+- **Fail-closed:** Missing/invalid tokens, hostname mismatches, and `siteverify` timeouts or upstream 5xx/network errors all refuse room creation with ServerError code `4016` and a retryable error message. Neither `TURNSTILE_SECRET_KEY` nor client tokens are ever logged.
+- **CSP:** The client container's Content-Security-Policy allows `https://challenges.cloudflare.com` in `script-src` and `frame-src`. The Turnstile script is only fetched when `turnstileSiteKey` is configured.
+- **Native builds (Capacitor):** Because Turnstile is enforced on all room-creation requests without an `Origin`-based bypass, native mobile apps cannot complete a browser Turnstile widget today. Keep Turnstile disabled on deployments serving native app hosts until native attestation (App Attest / Play Integrity) is added.
+
 ---
 
 ## Room Code Enumeration

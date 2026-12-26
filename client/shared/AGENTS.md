@@ -16,12 +16,13 @@ Server URL resolution (async, first match wins — see the file header):
 
 Steps 2–4 ignore localhost / `*.svc` URLs that a phone on the LAN could never reach.
 `window.__GAMMA_CONFIG__.publicUrl` (optional) is the web URL TVs show in their join QR code.
+`window.__GAMMA_CONFIG__.turnstileSiteKey` (optional) enables the Cloudflare Turnstile widget on the Host screen.
 
 **Key exports:**
 ```typescript
-getClient(): Promise<Colyseus.Client>                 // lazy singleton
-createRoom(name, signal?): Promise<Room>              // host creates room (role: "player")
-joinRoom(code, name, signal?): Promise<Room>          // join by room code (looked up via GET /api/rooms/:code)
+getClient(): Promise<Colyseus.Client>                               // lazy singleton
+createRoom(name, signal?, turnstileToken?): Promise<Room>           // host creates room (role: "player")
+joinRoom(code, name, signal?): Promise<Room>                        // join by room code (looked up via GET /api/rooms/:code)
 joinAsViewer(code, signal?): Promise<Room>            // join as display (role: "view_screen")
 reconnectRoom(reconnectionToken, signal?): Promise<Room>
 getReclaimKey(): Promise<string>                      // per-device secret sent as `reclaimKey`

@@ -97,6 +97,12 @@ function logLaunchGuards(guards: MatchmakeGuardOptions): void {
   if (guards.clientConfig.minClientVersion) {
     console.log(`[gamma] minimum app version: ${guards.clientConfig.minClientVersion}`);
   }
+  if (guards.turnstile) {
+    const hostInfo = guards.turnstile.expectedHostname
+      ? `hostname=${guards.turnstile.expectedHostname}`
+      : "any hostname";
+    console.log(`[gamma] turnstile: enabled (${hostInfo}, timeout=${guards.turnstile.timeoutMs}ms)`);
+  }
 }
 
 async function main() {

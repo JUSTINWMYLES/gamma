@@ -39,6 +39,13 @@ describe("the version goes with every create, join and reconnect", () => {
     const create = vi.spyOn(Colyseus.Client.prototype, "create").mockResolvedValue(fakeRoom());
     await createRoom("Avery");
     expect(create).toHaveBeenCalledWith("gamma_room", expect.objectContaining({ role: "player", name: "Avery", clientVersion: CLIENT_VERSION }));
+    expect((create.mock.calls[0]?.[1] as Record<string, unknown>)?.turnstileToken).toBeUndefined();
+
+    await createRoom("Avery", undefined, "turnstile-token-xyz");
+    expect(create).toHaveBeenLastCalledWith(
+      "gamma_room",
+      expect.objectContaining({ role: "player", name: "Avery", clientVersion: CLIENT_VERSION, turnstileToken: "turnstile-token-xyz" }),
+    );
   });
 
   it("join (player and display)", async () => {
