@@ -60,6 +60,12 @@ type GammaInstanceSpec struct {
 	// Observability configures OpenTelemetry tracing and metrics export.
 	// +optional
 	Observability ObservabilitySpec `json:"observability,omitempty"`
+	// Turnstile configures optional Cloudflare Turnstile verification on room
+	// creation. When set, the client container receives GAMMA_TURNSTILE_SITE_KEY
+	// and the server container receives TURNSTILE_SECRET_KEY (via secretKeyRef)
+	// plus TURNSTILE_EXPECTED_HOSTNAME. Omitting this field leaves Turnstile off.
+	// +optional
+	Turnstile *TurnstileSpec `json:"turnstile,omitempty"`
 	// Region is an informational label for future multi-region federation.
 	// +optional
 	Region string `json:"region,omitempty"`
@@ -1063,4 +1069,43 @@ func (s *AudioOverlayObjectStoreSpec) PrefixValue() string {
 		}
 	}
 	return "audio-overlay-clips"
+}
+
+// TurnstileSpec configures optional Cloudflare Turnstile verification on room
+// creation (issue #27). Both siteKey and secretRef are required so client and
+// server stay in sync.
+type TurnstileSpec struct {
+	// SiteKey is the public Cloudflare Turnstile site key exposed to browsers
+	// via /config.js (GAMMA_TURNSTILE_SITE_KEY).
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_-]{1,128}$`
+	SiteKey string `json:"siteKey"`
+	// SecretRef names the Kubernetes Secret in the same namespace holding the
+	// Turnstile secret key (injected into server pods as TURNSTILE_SECRET_KEY).
+	SecretRef TurnstileSecretRef `json:"secretRef"`
+	// ExpectedHostname restricts accepted tokens to this hostname
+	// (TURNSTILE_EXPECTED_HOSTNAME). When omitted, the operator uses the
+	// instance's public host (networking.host / networking.ingress.host) if set.
+	// +kubebuilder:validation:MaxLength=255
+	// +optional
+	ExpectedHostname string `json:"expectedHostname,omitempty"`
+}
+
+// TurnstileSecretRef names the Secret key holding the Cloudflare Turnstile
+// secret key.
+type TurnstileSecretRef struct {
+	// Name of the Secret in the instance's namespace.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// Key in the Secret holding the Turnstile secret key.
+	// +kubebuilder:default="TURNSTILE_SECRET_KEY"
+	// +optional
+	Key string `json:"key,omitempty"`
+}
+
+// SecretKeyName returns the Secret key holding the Turnstile secret key.
+func (r *TurnstileSecretRef) SecretKeyName() string {
+	if r != nil && r.Key != "" {
+		return r.Key
+	}
+	return "TURNSTILE_SECRET_KEY"
 }

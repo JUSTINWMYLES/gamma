@@ -13,10 +13,12 @@ here; everything game-specific lives in the game plugins (`../games`).
 - `../drain.ts` — SIGTERM drain, room placement across processes (incl. the
   per-process room cap), per-pod public address
 - `../matchmakeGuards.ts` — checks on every `/matchmake/*` request (minimum
-  app version, per-address room-creation limit); see "Launch guards" below
+  app version, optional Cloudflare Turnstile on room creation, per-address
+  room-creation limit); see "Launch guards" below
+- `../turnstile.ts` — optional Cloudflare Turnstile `siteverify` client & token helpers
 - `../clientAddress.ts` — real client address behind trusted proxies, CIDR
   matcher
-- `../matchmakeRefusals.ts` — refusal codes 4013–4015, messages, OTEL counter
+- `../matchmakeRefusals.ts` — refusal codes 4013–4016, messages, OTEL counter
 
 ## GAMMAROOM INTERNALS
 
@@ -62,7 +64,8 @@ pushes `game.requestRoundStateSync(tv)` at +1.5 s and +4 s.
   progress, 4006 bad role, 4008 session replaced (opened elsewhere), 4009 room
   full, 4010 kicked, 4011 too many displays, 4012 room moved to another server,
   4013 app update required, 4014 too many rooms created from this address,
-  4015 servers busy (every process at its room cap). 4013–4015 come from the
+  4015 servers busy (every process at its room cap), 4016 Turnstile
+  verification failed or unavailable. 4013–4016 come from the
   launch guards (below); the client treats them as final, never retried.
 - `onAuth` also stores the client's real address in `client.userData.address`
   (server-only) and refuses a player build below `MIN_CLIENT_VERSION` (4013).
@@ -127,6 +130,7 @@ All off unless configured; env contract in README / `.env.example`.
 | Per-address creation limit | `ROOM_CREATE_PER_ADDRESS_LIMIT`, `ROOM_CREATE_WINDOW_SECONDS` | `matchmakeGuards.ts` `guardMatchmakeRequest` (`create`, `joinOrCreate`) | 4014 |
 | Room cap per process | `MAX_ROOMS_PER_PROCESS` | `drain.ts` `pickProcess` / `selectProcessIdToCreateRoom` | 4015 |
 | Minimum app version | `MIN_CLIENT_VERSION` (+ `APP_STORE_URL`, `PLAY_STORE_URL` at `GET /api/client-config`) | `matchmakeGuards.ts` (every method, incl. `reconnect`) and `onAuth` | 4013 |
+| Cloudflare Turnstile | `TURNSTILE_SECRET_KEY`, `TURNSTILE_EXPECTED_HOSTNAME`, `TURNSTILE_VERIFY_TIMEOUT_MS` | `matchmakeGuards.ts` `guardMatchmakeRequest` (`create`, `joinOrCreate`, before per-address limit) | 4016 |
 
 - Colyseus answers `/matchmake/*` before Express, so the guards wrap
   `matchMaker.controller.invokeMethod` — the one call that sees the method,

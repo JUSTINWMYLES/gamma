@@ -19,21 +19,52 @@ import {
 } from "../src/matchmakeGuards";
 import {
   ERROR_CODE_ROOM_CREATE_LIMITED,
+  ERROR_CODE_TURNSTILE_FAILED,
   ERROR_CODE_UPDATE_REQUIRED,
   ROOM_CREATE_LIMITED_MESSAGE,
+  TURNSTILE_FAILED_MESSAGE,
+  TURNSTILE_UNAVAILABLE_MESSAGE,
 } from "../src/matchmakeRefusals";
 import { MemoryCreationCountStore, RoomCreationLimiter } from "../src/roomCreationLimit";
+import {
+  TURNSTILE_MAX_TOKEN_LENGTH,
+  TURNSTILE_SITEVERIFY_URL,
+  turnstileConfigFromEnv,
+  type TurnstileConfig,
+} from "../src/turnstile";
 
 function request(peer: string, headers: Record<string, string> = {}): IncomingMessage {
   return { socket: { remoteAddress: peer }, headers } as unknown as IncomingMessage;
 }
 
-function options(limit: number, header: "x-forwarded-for" | null = null): MatchmakeGuardOptions {
+function options(
+  limit: number,
+  header: "x-forwarded-for" | "cf-connecting-ip" | null = null,
+  extra: Partial<MatchmakeGuardOptions> = {},
+): MatchmakeGuardOptions {
   return {
     clientConfig: { minClientVersion: "2.0.0" },
     addressConfig: { header, trusted: createCidrMatcher(DEFAULT_TRUSTED_PROXY_CIDRS) },
     createLimiter: new RoomCreationLimiter({ limit, windowSeconds: 600 }, new MemoryCreationCountStore()),
+    ...extra,
   };
+}
+
+function turnstileConfig(overrides: Partial<TurnstileConfig> = {}): TurnstileConfig {
+  return {
+    secretKey: "test-secret-key",
+    expectedHostname: "gammagames.xyz",
+    timeoutMs: 200,
+    verifyUrl: TURNSTILE_SITEVERIFY_URL,
+    ...overrides,
+  };
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
 }
 
 async function codeOf(p: Promise<unknown>): Promise<number | undefined> {
@@ -42,6 +73,15 @@ async function codeOf(p: Promise<unknown>): Promise<number | undefined> {
     return undefined;
   } catch (err) {
     return (err as { code?: number }).code;
+  }
+}
+
+async function errorOf(p: Promise<unknown>): Promise<{ code?: number; message?: string } | undefined> {
+  try {
+    await p;
+    return undefined;
+  } catch (err) {
+    return err as { code?: number; message?: string };
   }
 }
 
@@ -84,6 +124,152 @@ describe("guardMatchmakeRequest", () => {
     expect(await codeOf(guardMatchmakeRequest("create", { clientVersion: "1.0.0" }, request("198.51.100.1"), opts)))
       .toBe(ERROR_CODE_UPDATE_REQUIRED);
     expect(await codeOf(guardMatchmakeRequest("create", {}, request("198.51.100.1"), opts))).toBeUndefined();
+  });
+
+  describe("Turnstile verification", () => {
+    it("is completely disabled when turnstile config is null/undefined", async () => {
+      const fetchMock = vi.fn();
+      const opts = options(0, null, { turnstile: null, turnstileFetch: fetchMock as unknown as typeof fetch });
+      expect(await guardMatchmakeRequest("create", {}, request("198.51.100.1"), opts)).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("verifies valid tokens on create and joinOrCreate with resolved remoteip and skips joins/reconnects", async () => {
+      const fetchMock = vi.fn(async () => jsonResponse({ success: true, hostname: "gammagames.xyz" }));
+      const opts = options(0, "cf-connecting-ip", {
+        turnstile: turnstileConfig(),
+        turnstileFetch: fetchMock as unknown as typeof fetch,
+      });
+      const viaCf = request("10.0.0.5", { "cf-connecting-ip": "203.0.113.42" });
+
+      expect(await guardMatchmakeRequest("create", { turnstileToken: "valid-token-1" }, viaCf, opts)).toBeNull();
+      expect(await guardMatchmakeRequest("joinOrCreate", { turnstileToken: "valid-token-2" }, viaCf, opts)).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      expect(url).toBe(TURNSTILE_SITEVERIFY_URL);
+      expect(init.method).toBe("POST");
+      expect(JSON.parse(String(init.body))).toEqual({
+        secret: "test-secret-key",
+        response: "valid-token-1",
+        remoteip: "203.0.113.42",
+      });
+
+      // Joins and reconnects never require Turnstile.
+      expect(await guardMatchmakeRequest("join", {}, viaCf, opts)).toBeNull();
+      expect(await guardMatchmakeRequest("joinById", {}, viaCf, opts)).toBeNull();
+      expect(await guardMatchmakeRequest("reconnect", {}, viaCf, opts)).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("rejects missing, empty, non-string, or overlong tokens without calling siteverify or burning a limiter ticket", async () => {
+      const fetchMock = vi.fn(async () => jsonResponse({ success: true, hostname: "gammagames.xyz" }));
+      const opts = options(1, null, {
+        turnstile: turnstileConfig(),
+        turnstileFetch: fetchMock as unknown as typeof fetch,
+      });
+
+      for (const bad of [{}, { turnstileToken: "" }, { turnstileToken: "   " }, { turnstileToken: 123 }, { turnstileToken: "a".repeat(TURNSTILE_MAX_TOKEN_LENGTH + 1) }]) {
+        const err = await errorOf(guardMatchmakeRequest("create", bad, request("198.51.100.1"), opts));
+        expect(err?.code).toBe(ERROR_CODE_TURNSTILE_FAILED);
+        expect(err?.message).toBe(TURNSTILE_FAILED_MESSAGE);
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // The single room-creation allowance is still intact.
+      expect(await guardMatchmakeRequest("create", { turnstileToken: "good-token" }, request("198.51.100.1"), opts)).not.toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses when siteverify returns success=false without burning a limiter ticket", async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse({ success: false, "error-codes": ["invalid-input-response"] }))
+        .mockResolvedValueOnce(jsonResponse({ success: true, hostname: "gammagames.xyz" }));
+      const opts = options(1, null, {
+        turnstile: turnstileConfig(),
+        turnstileFetch: fetchMock as unknown as typeof fetch,
+      });
+
+      const err = await errorOf(guardMatchmakeRequest("create", { turnstileToken: "bad-token" }, request("198.51.100.1"), opts));
+      expect(err?.code).toBe(ERROR_CODE_TURNSTILE_FAILED);
+      expect(err?.message).toBe(TURNSTILE_FAILED_MESSAGE);
+
+      // Next request with a valid token still gets the room-creation ticket.
+      expect(await guardMatchmakeRequest("create", { turnstileToken: "good-token" }, request("198.51.100.1"), opts)).not.toBeNull();
+    });
+
+    it("refuses when siteverify hostname does not match expectedHostname", async () => {
+      const fetchMock = vi.fn(async () => jsonResponse({ success: true, hostname: "evil.example.com" }));
+      const opts = options(0, null, {
+        turnstile: turnstileConfig({ expectedHostname: "gammagames.xyz" }),
+        turnstileFetch: fetchMock as unknown as typeof fetch,
+      });
+
+      const err = await errorOf(guardMatchmakeRequest("create", { turnstileToken: "other-site-token" }, request("198.51.100.1"), opts));
+      expect(err?.code).toBe(ERROR_CODE_TURNSTILE_FAILED);
+      expect(err?.message).toBe(TURNSTILE_FAILED_MESSAGE);
+    });
+
+    it("fails closed on siteverify HTTP 5xx, network errors, and timeouts", async () => {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        // HTTP 500
+        const err500 = await errorOf(
+          guardMatchmakeRequest(
+            "create",
+            { turnstileToken: "tok" },
+            request("198.51.100.1"),
+            options(1, null, {
+              turnstile: turnstileConfig(),
+              turnstileFetch: vi.fn(async () => new Response("err", { status: 503 })) as unknown as typeof fetch,
+            }),
+          ),
+        );
+        expect(err500?.code).toBe(ERROR_CODE_TURNSTILE_FAILED);
+        expect(err500?.message).toBe(TURNSTILE_UNAVAILABLE_MESSAGE);
+
+        // Network failure
+        const errNet = await errorOf(
+          guardMatchmakeRequest(
+            "create",
+            { turnstileToken: "tok" },
+            request("198.51.100.1"),
+            options(1, null, {
+              turnstile: turnstileConfig(),
+              turnstileFetch: vi.fn(async () => {
+                throw new Error("ECONNRESET");
+              }) as unknown as typeof fetch,
+            }),
+          ),
+        );
+        expect(errNet?.code).toBe(ERROR_CODE_TURNSTILE_FAILED);
+        expect(errNet?.message).toBe(TURNSTILE_UNAVAILABLE_MESSAGE);
+
+        // Abort/timeout
+        const slowFetch = vi.fn((_url: unknown, init?: RequestInit) => new Promise<Response>((_res, rej) => {
+          init?.signal?.addEventListener("abort", () => {
+            const abortErr = new Error("aborted");
+            abortErr.name = "AbortError";
+            rej(abortErr);
+          });
+        }));
+        const errTimeout = await errorOf(
+          guardMatchmakeRequest(
+            "create",
+            { turnstileToken: "tok" },
+            request("198.51.100.1"),
+            options(1, null, {
+              turnstile: turnstileConfig({ timeoutMs: 25 }),
+              turnstileFetch: slowFetch as unknown as typeof fetch,
+            }),
+          ),
+        );
+        expect(errTimeout?.code).toBe(ERROR_CODE_TURNSTILE_FAILED);
+        expect(errTimeout?.message).toBe(TURNSTILE_UNAVAILABLE_MESSAGE);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
   });
 });
 
@@ -128,6 +314,18 @@ describe("installMatchmakeGuards", () => {
     expect(inner).toHaveBeenCalledTimes(2);
   });
 
+  it("strips turnstileToken before forwarding clientOptions to Colyseus", async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ success: true, hostname: "gammagames.xyz" }));
+    uninstall = installMatchmakeGuards(
+      options(0, null, {
+        turnstile: turnstileConfig(),
+        turnstileFetch: fetchMock as unknown as typeof fetch,
+      }),
+    );
+    await call("create", { role: "player", name: "A", turnstileToken: "secret-single-use-token" });
+    expect(inner).toHaveBeenCalledWith("create", "gamma_room", { role: "player", name: "A" }, expect.anything());
+  });
+
   it("passes everything else through unchanged", async () => {
     uninstall = installMatchmakeGuards(options(1));
     await call("joinById", { role: "player", name: "A" });
@@ -167,5 +365,35 @@ describe("configuration", () => {
     expect(opts.clientConfig.minClientVersion).toBe("1.2.0");
     expect(opts.addressConfig.header).toBe("cf-connecting-ip");
     expect(opts.createLimiter).toBeNull();
+    expect(opts.turnstile).toBeNull();
+  });
+
+  it("parses Turnstile config and skips loopback origins when deriving expectedHostname", () => {
+    expect(turnstileConfigFromEnv({})).toBeNull();
+    expect(turnstileConfigFromEnv({ TURNSTILE_SECRET_KEY: "   " })).toBeNull();
+
+    const derived = turnstileConfigFromEnv({
+      TURNSTILE_SECRET_KEY: "sec-123",
+      ALLOWED_ORIGINS: "capacitor://localhost,https://localhost,http://gamma.local,https://gammagames.xyz",
+    });
+    expect(derived).toEqual({
+      secretKey: "sec-123",
+      expectedHostname: "gammagames.xyz",
+      timeoutMs: 5000,
+      verifyUrl: TURNSTILE_SITEVERIFY_URL,
+    });
+
+    const explicit = turnstileConfigFromEnv({
+      TURNSTILE_SECRET_KEY: "sec-123",
+      TURNSTILE_EXPECTED_HOSTNAME: "https://Play.GammaGames.xyz:443/path",
+      ALLOWED_ORIGINS: "https://other.example.com",
+      TURNSTILE_VERIFY_TIMEOUT_MS: "2500",
+    });
+    expect(explicit).toEqual({
+      secretKey: "sec-123",
+      expectedHostname: "play.gammagames.xyz",
+      timeoutMs: 2500,
+      verifyUrl: TURNSTILE_SITEVERIFY_URL,
+    });
   });
 });

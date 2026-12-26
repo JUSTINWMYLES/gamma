@@ -44,6 +44,13 @@ import {
   roomCreateLimitFromEnv,
   type CreationTicket,
 } from "./roomCreationLimit";
+import {
+  extractTurnstileToken,
+  stripTurnstileToken,
+  turnstileConfigFromEnv,
+  verifyTurnstileToken,
+  type TurnstileConfig,
+} from "./turnstile";
 
 /** Methods that can create a room. */
 const CREATING_METHODS = new Set(["create", "joinOrCreate"]);
@@ -53,6 +60,10 @@ export interface MatchmakeGuardOptions {
   addressConfig: ClientAddressConfig;
   /** Null (or a limiter with limit 0) = no per-address limit. */
   createLimiter: RoomCreationLimiter | null;
+  /** Null/undefined = Cloudflare Turnstile verification is disabled. */
+  turnstile?: TurnstileConfig | null;
+  /** Injectable fetch implementation for unit tests. */
+  turnstileFetch?: typeof fetch;
 }
 
 /**
@@ -67,9 +78,23 @@ export async function guardMatchmakeRequest(
   opts: MatchmakeGuardOptions,
 ): Promise<CreationTicket | null> {
   assertClientVersionAllowed(clientOptions, opts.clientConfig);
-  if (!CREATING_METHODS.has(method) || !opts.createLimiter?.enabled) return null;
+  if (!CREATING_METHODS.has(method)) return null;
+
+  const needsTurnstile = !!opts.turnstile;
+  const needsLimiter = !!opts.createLimiter?.enabled;
+  if (!needsTurnstile && !needsLimiter) return null;
+
   const address = resolveClientAddress(request, opts.addressConfig);
-  const ticket = await opts.createLimiter.tryCreate(addressLimitKey(address));
+
+  if (opts.turnstile) {
+    const token = extractTurnstileToken(clientOptions);
+    const outcome = await verifyTurnstileToken(token, address, opts.turnstile, opts.turnstileFetch);
+    if (outcome === "invalid") throw matchmakeRefusal("turnstile_failed");
+    if (outcome === "unavailable") throw matchmakeRefusal("turnstile_unavailable");
+  }
+
+  if (!needsLimiter) return null;
+  const ticket = await opts.createLimiter!.tryCreate(addressLimitKey(address));
   if (!ticket.allowed) throw matchmakeRefusal("room_create_limited");
   return ticket;
 }
@@ -87,8 +112,9 @@ export function installMatchmakeGuards(opts: MatchmakeGuardOptions): () => void 
   originalInvokeMethod = original;
   controller.invokeMethod = async function guardedInvokeMethod(method, roomName, clientOptions = {}, authOptions) {
     const ticket = await guardMatchmakeRequest(method, clientOptions, authOptions?.request, opts);
+    const sanitizedOptions = stripTurnstileToken(clientOptions);
     try {
-      return await original.call(controller, method, roomName, clientOptions, authOptions);
+      return await original.call(controller, method, roomName, sanitizedOptions, authOptions);
     } catch (err) {
       await ticket?.release();
       throw err;
@@ -127,5 +153,6 @@ export function matchmakeGuardOptionsFromEnv(
     clientConfig: clientConfigFromEnv(env),
     addressConfig: clientAddressConfigFromEnv(env),
     createLimiter: createLimiterFromEnv(presence, env),
+    turnstile: turnstileConfigFromEnv(env),
   };
 }

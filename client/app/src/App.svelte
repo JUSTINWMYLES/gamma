@@ -456,14 +456,16 @@
     }
   }
 
-  async function onHost(name: string) {
+  let hostTurnstileResetNonce = 0;
+
+  async function onHost(name: string, turnstileToken?: string) {
     const signal = beginConnection();
     error = "";
     hostError = "";
     hostBusy = true;
     const trimmedName = name.trim();
     try {
-      const r = await doHost(trimmedName, signal);
+      const r = await doHost(trimmedName, signal, turnstileToken);
       if (!(await attachRoom(r, signal))) return;
       playerView = "room";
       joinError = "";
@@ -474,8 +476,10 @@
       successHaptic();
     } catch (e) {
       // CLI-24: stay on the host screen with the reason, instead of bouncing.
-      // 4014 / 4015 read as "try again in a few minutes" / "servers are busy".
+      // 4014 / 4015 / 4016 stay on HostScreen; always reset Turnstile since
+      // tokens are single-use.
       if (!signal.aborted) {
+        hostTurnstileResetNonce += 1;
         if (isUpdateRequiredError(e)) showUpdatePrompt();
         else hostError = describeError(e);
         errorHaptic();
@@ -1260,8 +1264,9 @@
       <HostScreen
         error={hostError}
         busy={hostBusy}
+        resetNonce={hostTurnstileResetNonce}
         initialName={savedPlayerName}
-        on:host={(e) => onHost(e.detail.name)}
+        on:host={(e) => onHost(e.detail.name, e.detail.turnstileToken)}
         on:back={() => { cancelPendingConnection(); playerView = "landing"; hostError = ""; }}
       />
 

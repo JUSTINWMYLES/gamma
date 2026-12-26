@@ -38,6 +38,12 @@ func (r *GammaInstanceReconciler) reconcileClientDeployment(ctx context.Context,
 			})
 		}
 		clientEnv = append(clientEnv, appLinksEnv(instance.Spec.Client.AppLinks)...)
+		if ts := instance.Spec.Turnstile; ts != nil && ts.SiteKey != "" {
+			clientEnv = append(clientEnv, corev1.EnvVar{
+				Name:  "GAMMA_TURNSTILE_SITE_KEY",
+				Value: ts.SiteKey,
+			})
+		}
 
 		deploy.Spec = appsv1.DeploymentSpec{
 			Replicas: &replicas,

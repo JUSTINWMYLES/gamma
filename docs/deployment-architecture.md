@@ -333,6 +333,25 @@ The server believes the header only from peers in `TRUSTED_PROXY_CIDRS`, the
 private ranges cluster pods connect from. Setting either variable in
 `spec.server.env` or `secretEnvVars` replaces the operator's value.
 
+### Optional Cloudflare Turnstile on room creation
+
+Set `spec.turnstile` to require a Cloudflare Turnstile challenge on room
+creation (`create` / `joinOrCreate`). Leave it unset to disable Turnstile
+(default). Joins, reconnects and pod hand-offs are never challenged.
+
+| Field | Effect |
+|---|---|
+| `spec.turnstile.siteKey` | Injected as `GAMMA_TURNSTILE_SITE_KEY` on the client container, written to `/config.js` as `window.__GAMMA_CONFIG__.turnstileSiteKey`. |
+| `spec.turnstile.secretRef` | Referenced via `secretKeyRef` as `TURNSTILE_SECRET_KEY` on the server pods (default key: `TURNSTILE_SECRET_KEY`). |
+| `spec.turnstile.expectedHostname` | Injected as `TURNSTILE_EXPECTED_HOSTNAME` on the server pods. Defaults to `spec.networking.host` when omitted. |
+
+Create the Secret in the instance's namespace (e.g.
+`kubectl -n gamma create secret generic gamma-turnstile --from-literal=TURNSTILE_SECRET_KEY=<secret>`).
+As with TTS credentials, user-managed Secrets are never read or hashed by the
+operator (`INF-09`), so rotating the Turnstile secret requires a manual server
+rollout restart (`kubectl -n gamma rollout restart statefulset/<name>-server`
+or `deployment/<name>-server`).
+
 ### News Broadcast speech and clip storage
 
 News Broadcast speech runs inside the game server. There is no TTS

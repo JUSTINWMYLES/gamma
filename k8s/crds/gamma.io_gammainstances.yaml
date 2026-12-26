@@ -1242,6 +1242,47 @@ spec:
                 - message: tts.azure.region is required when tts.engine is azure
                   rule: '!has(self.engine) || self.engine != ''azure'' || (has(self.azure)
                     && has(self.azure.region) && size(self.azure.region) > 0)'
+              turnstile:
+                description: |-
+                  Turnstile configures optional Cloudflare Turnstile verification on room
+                  creation. When set, the client container receives GAMMA_TURNSTILE_SITE_KEY
+                  and the server container receives TURNSTILE_SECRET_KEY (via secretKeyRef)
+                  plus TURNSTILE_EXPECTED_HOSTNAME. Omitting this field leaves Turnstile off.
+                properties:
+                  expectedHostname:
+                    description: |-
+                      ExpectedHostname restricts accepted tokens to this hostname
+                      (TURNSTILE_EXPECTED_HOSTNAME). When omitted, the operator uses the
+                      instance's public host (networking.host / networking.ingress.host) if set.
+                    maxLength: 255
+                    type: string
+                  secretRef:
+                    description: |-
+                      SecretRef names the Kubernetes Secret in the same namespace holding the
+                      Turnstile secret key (injected into server pods as TURNSTILE_SECRET_KEY).
+                    properties:
+                      key:
+                        default: TURNSTILE_SECRET_KEY
+                        description: Key in the Secret holding the Turnstile secret
+                          key.
+                        type: string
+                      name:
+                        description: Name of the Secret in the instance's namespace.
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  siteKey:
+                    description: |-
+                      SiteKey is the public Cloudflare Turnstile site key exposed to browsers
+                      via /config.js (GAMMA_TURNSTILE_SITE_KEY).
+                    pattern: ^[A-Za-z0-9_-]{1,128}$
+                    type: string
+                required:
+                - secretRef
+                - siteKey
+                type: object
             required:
             - client
             - server

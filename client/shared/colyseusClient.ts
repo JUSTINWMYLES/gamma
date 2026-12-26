@@ -57,6 +57,8 @@ declare global {
       serverUrl?: string;
       /** Public web URL phones should open to join (TV QR code, UI-03). */
       publicUrl?: string;
+      /** Optional Cloudflare Turnstile site key for room creation (issue #27). */
+      turnstileSiteKey?: string;
     };
   }
 }
@@ -594,13 +596,23 @@ export async function joinAsViewer(roomCode: string, signal?: AbortSignal): Prom
  * The creating player becomes the host/admin and drives the setup wizard
  * from their device.
  *
- * @param name  Player display name (max 20 chars)
+ * @param name            Player display name (max 20 chars)
+ * @param signal          Optional abort signal
+ * @param turnstileToken  Optional Cloudflare Turnstile response token (issue #27)
  */
-export async function createRoom(name: string, signal?: AbortSignal): Promise<Colyseus.Room> {
+export async function createRoom(
+  name: string,
+  signal?: AbortSignal,
+  turnstileToken?: string,
+): Promise<Colyseus.Room> {
   const client = await getClient();
   const reclaimKey = await getReclaimKey();
+  const options: Record<string, unknown> = { role: ROLE_PLAYER, name, reclaimKey };
+  if (turnstileToken) {
+    options.turnstileToken = turnstileToken;
+  }
   return withConnectionTimeout(
-    client.create("gamma_room", withClientVersion({ role: ROLE_PLAYER, name, reclaimKey })),
+    client.create("gamma_room", withClientVersion(options)),
     signal,
   );
 }
