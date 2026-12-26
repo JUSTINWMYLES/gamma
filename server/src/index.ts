@@ -314,6 +314,7 @@ async function main() {
   console.log(`[gamma] server listening on http://localhost:${PORT}`);
   console.log(`[gamma] WebSocket endpoint  ws://localhost:${PORT}`);
   console.log(`[gamma] KLIPY_API_KEY: ${process.env.KLIPY_API_KEY ? "configured" : "NOT SET — GIF search will not work"}`);
+  console.log(`[gamma] MAPILLARY_TOKEN: ${process.env.MAPILLARY_TOKEN ? "configured" : "NOT SET — Street Match will use built-in stock locations"}`);
   // ADR-010: News Broadcast speech runs in this process. Check the key once
   // (costs no characters) so a bad key shows up in the logs at boot.
   const tts = ttsService();

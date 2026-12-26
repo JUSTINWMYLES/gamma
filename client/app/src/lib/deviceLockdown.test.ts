@@ -200,6 +200,27 @@ describe("deviceLockdown", () => {
     expect(prevented).toBe(true);
   });
 
+  it("should allow multi-touch pinch inside [data-allow-pinch] containers", () => {
+    installDeviceLockdown();
+    const mapWrap = document.createElement("div");
+    mapWrap.setAttribute("data-allow-pinch", "true");
+    const inner = document.createElement("canvas");
+    mapWrap.appendChild(inner);
+    document.body.appendChild(mapWrap);
+
+    const evt = new TouchEvent("touchmove", {
+      bubbles: true,
+      cancelable: true,
+      touches: [
+        { identifier: 0, clientX: 0, clientY: 0, target: inner } as unknown as Touch,
+        { identifier: 1, clientX: 50, clientY: 50, target: inner } as unknown as Touch,
+      ],
+    });
+    inner.dispatchEvent(evt);
+    expect(evt.defaultPrevented).toBe(false);
+    mapWrap.remove();
+  });
+
   // ── Shake-to-undo suppression ────────────────────────────────────
 
   it("should prevent devicemotion default when acceleration exceeds threshold", () => {

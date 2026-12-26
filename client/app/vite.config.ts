@@ -162,6 +162,12 @@ export default defineConfig({
           if (id.includes("node_modules/three") || id.includes("node_modules/@react-three")) {
             return "three";
           }
+          if (id.includes("node_modules/maplibre-gl")) {
+            return "maplibre";
+          }
+          if (id.includes("node_modules/mapillary-js")) {
+            return "mapillary";
+          }
           if (id.includes("node_modules")) {
             return "vendor";
           }

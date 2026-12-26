@@ -25,6 +25,7 @@ import { tierRanking } from "./tier-ranking";
 import { wantedAd } from "./wanted-ad";
 import { westernStandoff } from "./western-standoff";
 import { wordBuild } from "./word-build";
+import { streetMatch } from "./street-match";
 
 export const DRIVERS: Record<string, Driver> = {
   "tap-speed": tapSpeed,
@@ -50,4 +51,5 @@ export const DRIVERS: Record<string, Driver> = {
   "medical-story": medicalStory,
   "western-standoff": westernStandoff,
   "news-broadcast": newsBroadcast,
+  "street-match": streetMatch,
 };

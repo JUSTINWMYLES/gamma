@@ -81,6 +81,9 @@ services:
       # D51: without this the server logs "KLIPY_API_KEY: NOT SET" and GIF
       # search silently degrades in the full compose stack.
       KLIPY_API_KEY: ${KLIPY_API_KEY:-}
+      # Free Mapillary client token for Street Match street-level imagery.
+      # Empty = falls back to built-in curated locations.
+      MAPILLARY_TOKEN: ${MAPILLARY_TOKEN:-}
       # News Broadcast speech: empty TTS_ENGINE = no speech, captions only.
       # azure needs AZURE_SPEECH_KEY + AZURE_SPEECH_REGION (AZURE_SPEECH_ENDPOINT
       # optionally overrides the regional endpoint); google needs

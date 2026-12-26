@@ -71,13 +71,17 @@ function onTouchStart(e: TouchEvent): void {
     : null;
 }
 
+function allowsPinchTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("[data-allow-pinch]") !== null;
+}
+
 /**
  * Prevent multi-touch gestures (pinch-to-zoom) and downward top-edge pulls
  * that would otherwise trigger browser pull-to-refresh.
  */
 function onTouchMovePreventZoom(e: TouchEvent): void {
   if (e.touches.length > 1) {
-    if (zoomLocked) e.preventDefault();
+    if (zoomLocked && !allowsPinchTarget(e.target)) e.preventDefault();
     return;
   }
 
@@ -96,6 +100,7 @@ function onTouchMovePreventZoom(e: TouchEvent): void {
   if (
     previousTouchY !== null &&
     currentTouchY > previousTouchY &&
+    !allowsPinchTarget(e.target) &&
     shouldPreventPullToRefresh(e.target)
   ) {
     e.preventDefault();
@@ -138,7 +143,7 @@ function isVerticallyScrollable(element: HTMLElement): boolean {
  * Safari-specific `gesturestart` (pinch/rotate) prevention.
  */
 function onGestureStart(e: Event): void {
-  if (zoomLocked) e.preventDefault();
+  if (zoomLocked && !allowsPinchTarget(e.target)) e.preventDefault();
 }
 
 // ── Shake-to-undo suppression ────────────────────────────────────────────────
