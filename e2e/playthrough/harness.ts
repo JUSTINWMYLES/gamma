@@ -111,6 +111,7 @@ export async function runPlaythrough(driver: Driver, opts: RunOptions): Promise<
   let browser: Browser | undefined;
   let observer: Room | undefined;
   const botRooms: Room[] = [];
+  const openPages: Array<{ name: string; page: Page }> = [];
   let botTimer: ReturnType<typeof setInterval> | undefined;
   let finished = false;
   // The room as it was when play stopped, taken before anyone leaves: the
@@ -164,22 +165,87 @@ export async function runPlaythrough(driver: Driver, opts: RunOptions): Promise<
     const phoneScale = driver.phoneScale ?? 2;
     const phones: Page[] = [];
 
+    const waitForPhoneLobby = async (p: Page, label: string, maxMs = 15_000): Promise<{ ok: true } | { ok: false; reason: string }> => {
+      const deadline = Date.now() + maxMs;
+      while (Date.now() < deadline) {
+        if (await p.getByTestId("phone-lobby").isVisible().catch(() => false)) {
+          return { ok: true };
+        }
+        const skipConsent = p.locator("button:has-text('Skip for now')");
+        if (await skipConsent.isVisible().catch(() => false)) {
+          await skipConsent.click({ timeout: 2000 }).catch(() => {});
+        }
+        const joinErr = p.getByTestId("join-error");
+        if (await joinErr.isVisible().catch(() => false)) {
+          const text = ((await joinErr.textContent().catch(() => "")) || "").trim();
+          const btnDisabled = await p.getByTestId("join-btn").isDisabled().catch(() => false);
+          if (text && !btnDisabled) {
+            return { ok: false, reason: `${label} join-error: ${text}` };
+          }
+        }
+        await sleep(250);
+      }
+      const codeVal = await p.getByTestId("room-code-input").inputValue().catch(() => "n/a");
+      const nameVal = await p.getByTestId("name-input").inputValue().catch(() => "n/a");
+      const busy = await p.getByTestId("join-btn").isDisabled().catch(() => false);
+      return { ok: false, reason: `${label} timed out waiting for phone-lobby (code=${JSON.stringify(codeVal)}, name=${JSON.stringify(nameVal)}, busy=${busy})` };
+    };
+
+    const joinPhoneToLobby = async (p: Page, label: string, playerName: string, code: string) => {
+      await p.goto(APP_URL);
+      await p.getByTestId("role-player-btn").click();
+      await p.getByTestId("landing-join-btn").click();
+      await p.getByTestId("join-screen").waitFor({ state: "visible", timeout: 15_000 });
+
+      let lastReason = "unknown";
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        // Re-verify inputs before every click in case focus/mount raced with fill.
+        const codeInput = p.getByTestId("room-code-input");
+        const nameInput = p.getByTestId("name-input");
+        await codeInput.fill(code);
+        await nameInput.fill(playerName);
+        if ((await codeInput.inputValue().catch(() => "")).toUpperCase() !== code.toUpperCase()) {
+          await codeInput.fill(code);
+        }
+        if ((await nameInput.inputValue().catch(() => "")) !== playerName) {
+          await nameInput.fill(playerName);
+        }
+        await p.getByTestId("join-btn").click();
+        const res = await waitForPhoneLobby(p, label, 15_000);
+        if (res.ok) return;
+        lastReason = res.reason;
+        log(`retry ${attempt}/3: ${lastReason}`);
+        if (attempt < 3) await sleep(800);
+      }
+      await p.screenshot({ path: path.join(opts.out, `join-failed-${label}.png`) }).catch(() => {});
+      throw new Error(`Failed to join ${label} (${playerName}) to ${code}: ${lastReason}`);
+    };
+
     // ── Host creates the room ──────────────────────────────────────────────
     const host = await newPage("p1", phoneSize, phoneScale, false);
+    openPages.push({ name: "p1", page: host });
     phones.push(host);
     await host.goto(APP_URL);
     await host.getByTestId("role-player-btn").click();
     await host.getByTestId("landing-host-btn").click();
     await host.getByTestId("host-name-input").fill(NAMES[0]);
     await host.getByTestId("host-btn").click();
-    await host.getByTestId("consent-dialog").waitFor({ timeout: 20_000 });
+    await host.getByTestId("consent-dialog").waitFor({ timeout: 25_000 });
     await host.locator("button:has-text('Skip for now')").click();
+    await host.locator("button:has-text('Together')").waitFor({ state: "visible", timeout: 15_000 });
     await host.locator("button:has-text('Together')").click();
     const activity = driver.activity ?? "full";
-    if (activity === "none") await host.getByTestId("setup-activity-none").click();
-    else await host.locator(".setup-option", { hasText: activity === "full" ? "Full" : "Some" }).first().click();
+    if (activity === "none") {
+      await host.getByTestId("setup-activity-none").waitFor({ state: "visible", timeout: 15_000 });
+      await host.getByTestId("setup-activity-none").click();
+    } else {
+      const actBtn = host.locator(".setup-option", { hasText: activity === "full" ? "Full" : "Some" }).first();
+      await actBtn.waitFor({ state: "visible", timeout: 15_000 });
+      await actBtn.click();
+    }
+    await host.locator("button:has-text('TV, laptop')").waitFor({ state: "visible", timeout: 15_000 });
     await host.locator("button:has-text('TV, laptop')").click();
-    await host.getByTestId("phone-lobby").waitFor({ timeout: 20_000 });
+    await host.getByTestId("phone-lobby").waitFor({ timeout: 25_000 });
     ctx.code = ((await host.getByTestId("lobby-room-code").textContent()) || "").trim();
     log("room", ctx.code);
 
@@ -204,22 +270,25 @@ export async function runPlaythrough(driver: Driver, opts: RunOptions): Promise<
     });
 
     const tv = await newPage("tv", { width: 1280, height: 720 }, 1, true);
+    openPages.push({ name: "tv", page: tv });
     await tv.goto(APP_URL);
     await tv.getByTestId("role-viewer-btn").click();
-    await tv.fill('input[placeholder="ROOM CODE"]', ctx.code);
-    await tv.click('button:has-text("Join as Display")');
-    await tv.getByTestId("room-code").waitFor({ timeout: 20_000 });
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      await tv.fill('input[placeholder="ROOM CODE"]', ctx.code);
+      await tv.click('button:has-text("Join as Display")');
+      const ok = await tv.getByTestId("room-code").waitFor({ timeout: 20_000 }).then(() => true).catch(() => false);
+      if (ok) break;
+      if (attempt === 2) throw new Error(`TV failed to join room ${ctx.code}`);
+      log(`retry ${attempt}/2: tv timed out waiting for room-code`);
+      await sleep(800);
+    }
 
     // ── Other phones ───────────────────────────────────────────────────────
     for (let i = 1; i < nPhones; i++) {
-      const p = await newPage(`p${i + 1}`, phoneSize, phoneScale, true);
-      await p.goto(APP_URL);
-      await p.getByTestId("role-player-btn").click();
-      await p.getByTestId("landing-join-btn").click();
-      await p.getByTestId("room-code-input").fill(ctx.code);
-      await p.getByTestId("name-input").fill(NAMES[i]);
-      await p.getByTestId("join-btn").click();
-      await p.getByTestId("phone-lobby").waitFor({ timeout: 20_000 });
+      const label = `p${i + 1}`;
+      const p = await newPage(label, phoneSize, phoneScale, true);
+      openPages.push({ name: label, page: p });
+      await joinPhoneToLobby(p, label, NAMES[i], ctx.code);
       await p.getByTestId("ready-btn").click();
       phones.push(p);
     }
@@ -352,6 +421,11 @@ export async function runPlaythrough(driver: Driver, opts: RunOptions): Promise<
   } catch (e) {
     errors.push(`HARNESS: ${String((e as Error).message).split("\n").slice(0, 6).join(" | ")}`);
     log("HARNESS ERROR", (e as Error).message);
+    await Promise.all(
+      openPages.map(async ({ name, page }) => {
+        await page.screenshot({ path: path.join(opts.out, `error-${name}.png`) }).catch(() => {});
+      }),
+    );
   } finally {
     if (botTimer) clearInterval(botTimer);
     finalState = ctx.state;
