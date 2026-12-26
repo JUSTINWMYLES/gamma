@@ -48,22 +48,25 @@ test.describe("Rainy day: flaky phones", () => {
     await p1Ctx?.close();
   });
 
-  async function startDontGetCaught(rounds: number, timeSecs: number) {
+  // Use Paint Match instead of a guard-elimination game: a round cannot end
+  // early on random patrol catches while the test waits out the reconnect
+  // grace, and locking in the host's mix lets RS02 advance cleanly to round 2.
+  async function startPaintMatch(rounds: number, timeSecs: number) {
     await startAsHost(hostPage);
     const code = await getHostRoomCode(hostPage);
     await joinAsViewer(tvPage, code);
     await joinAsPlayer(phone1, code, "Alice");
-    await hostSelectGame(hostPage, "Don't Get Caught");
-    await hostConfigureGame(hostPage, { expectDefaultRounds: 3, rounds, timeSecs });
+    await hostSelectGame(hostPage, "Paint Match");
+    await hostConfigureGame(hostPage, { expectDefaultRounds: 5, rounds, timeSecs });
     await hostStartGame(hostPage);
     await confirmInstructions(hostPage, [phone1]);
-    await expect(phone1.locator('[data-testid="phone-game"]')).toBeVisible({ timeout: 15_000 });
+    await expect(phone1.getByTestId("paint-match-player")).toBeVisible({ timeout: 15_000 });
     return code;
   }
 
   test("RS01 — a phone that loses its network mid-round reconnects by itself", async () => {
     test.setTimeout(150_000);
-    await startDontGetCaught(1, 90);
+    await startPaintMatch(1, 95);
 
     await p1Ctx.setOffline(true);
     // Either the socket closes or the heartbeat watchdog notices the silence.
@@ -71,13 +74,15 @@ test.describe("Rainy day: flaky phones", () => {
     await expect(phone1.getByTestId("reconnecting-panel")).toContainText(/offline/i, { timeout: 10_000 });
 
     await p1Ctx.setOffline(false);
-    await expect(phone1.locator('[data-testid="phone-game"]')).toBeVisible({ timeout: 30_000 });
+    await expect(phone1.getByTestId("paint-match-player")).toBeVisible({ timeout: 30_000 });
     await expect(phone1.getByTestId("reconnecting-panel")).toBeHidden();
   });
 
   test("RS02 — a phone gone past the grace comes back mid-game from a fresh tab", async () => {
     test.setTimeout(GRACE_MS + 200_000);
-    await startDontGetCaught(2, Math.min(180, Math.ceil((GRACE_MS + 40_000) / 10_000) * 10));
+    // Paint Match defaults to 45 s and steps by 10 s (45, 55, 65, 75, …).
+    const roundSecs = Math.min(185, 45 + Math.max(0, Math.ceil((GRACE_MS + 40_000 - 45_000) / 10_000)) * 10);
+    await startPaintMatch(2, roundSecs);
 
     // The app is killed / the tab is closed: no goodbye, sessionStorage gone.
     await phone1.close();
@@ -93,7 +98,9 @@ test.describe("Rainy day: flaky phones", () => {
     // Back in the room, sitting out the rest of this round…
     await expect(phone1.getByTestId("game-sitting-out")).toBeVisible({ timeout: 20_000 });
     await expect(phone1.getByTestId("error-panel")).toBeHidden();
-    // …and playing again when the next one starts.
-    await expect(phone1.locator('[data-testid="phone-game"]')).toBeVisible({ timeout: 150_000 });
+    // Host locks in so round 1 wraps up immediately (sitting-out players must
+    // not block the round from finishing), then Alice plays again in round 2.
+    await hostPage.getByTestId("submit-button").click();
+    await expect(phone1.getByTestId("paint-match-player")).toBeVisible({ timeout: 60_000 });
   });
 });
