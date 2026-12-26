@@ -1,0 +1,52 @@
+{
+  "gameId": "registry-46-street-match",
+  "modes": {
+    "default": [
+      {
+        "heading": "Street Match",
+        "body": "Write a prompt, roam the world map to find a street view that nails someone else's prompt, then guess which prompt matches each spot on the TV!",
+        "bgClass": "bg-gradient-to-br from-teal-900 via-cyan-900 to-sky-900",
+        "headingColor": "text-teal-300",
+        "bodyColor": "text-teal-100",
+        "fontClass": "font-black",
+        "icon": "mark-street-match"
+      },
+      {
+        "heading": "Write A Prompt",
+        "body": "Type a funny or visual prompt on your phone — like 'Worst spot for a first date' or 'Secret supervillain lair'. Need ideas? Tap Inspire Me.",
+        "bgClass": "bg-gradient-to-br from-indigo-900 via-violet-900 to-purple-900",
+        "headingColor": "text-violet-300",
+        "bodyColor": "text-violet-100",
+        "fontClass": "font-bold",
+        "icon": "pencil"
+      },
+      {
+        "heading": "Prompts Get Shuffled",
+        "body": "Everyone receives a prompt written by another player. Keep your assigned prompt a secret!",
+        "bgClass": "bg-gradient-to-br from-slate-900 via-slate-800 to-teal-950",
+        "headingColor": "text-cyan-300",
+        "bodyColor": "text-cyan-100",
+        "fontClass": "font-bold",
+        "icon": "swap"
+      },
+      {
+        "heading": "Roam & Frame Your Shot",
+        "body": "Search anywhere on Earth, tap a street on the map, walk down the road to frame the perfect angle, and lock in your spot.",
+        "bgClass": "bg-gradient-to-br from-emerald-900 via-teal-900 to-cyan-900",
+        "headingColor": "text-emerald-300",
+        "bodyColor": "text-emerald-100",
+        "fontClass": "font-bold",
+        "icon": "compass"
+      },
+      {
+        "heading": "Watch The Tour & Guess",
+        "body": "The TV zooms across the globe to each location one by one. Match each street view to its prompt to earn +100, plus +50 for every player who guesses your spot!",
+        "bgClass": "bg-gradient-to-br from-amber-900 via-orange-900 to-rose-900",
+        "headingColor": "text-amber-300",
+        "bodyColor": "text-amber-100",
+        "fontClass": "font-black",
+        "icon": "vote"
+      }
+    ]
+  }
+}

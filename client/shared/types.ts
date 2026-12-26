@@ -532,6 +532,21 @@ export const GAME_REGISTRY: GameMeta[] = [
     maxRounds: 5,
     musicTrack: "hyperfun",
   },
+  {
+    id: "registry-46-street-match",
+    label: "Street Match",
+    description: "Write a prompt, hunt the world map for a matching street view, then guess which prompt fits each spot on the TV!",
+    detailDescription: "Everyone writes a funny or visual prompt on their phone, and the prompts get shuffled so you receive someone else's. Roam the world map (with search and street-level walking) to find and frame a real street view that nails your prompt. Then the TV flies across the globe to each location one by one, showing the big street view, a side 2D map, and the location name while everyone guesses which prompt matches. At the end, every spot reveals its true prompt and awards points to correct guessers (+100) and the spot's finder (+50 per correct guesser). Needs a TV and at least 4 players.",
+    activityLevel: "none",
+    requiresSameRoom: false,
+    requiresTV: true,
+    minPlayers: 4,
+    maxPlayers: 10,
+    tags: ["creative", "map", "party", "guessing"],
+    estimatedMinutes: 8,
+    maxRounds: 3,
+    musicTrack: "thinking",
+  },
 ];
 
 /**

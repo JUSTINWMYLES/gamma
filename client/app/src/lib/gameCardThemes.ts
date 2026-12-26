@@ -93,6 +93,7 @@ const THEMES: Record<string, GameCardTheme> = {
   "registry-45-news-broadcast":        theme({ accent: "#f87171", dark: ["#4a1020", "#13205a"], light: ["#ff6b81", "#5b7cfa"] }),
   "registry-41-hot-dog-shop":          theme({ accent: "#ffd23f", dark: ["#0d4650", "#5a1222"], light: ["#2bbfc4", "#ff7a59"] }),
   "registry-35-bird-flight":           theme({ accent: "#ffc94a", dark: ["#0b3a6a", "#0f4a3a"], light: ["#5ab8ff", "#6fd68a"], angle: 180 }),
+  "registry-46-street-match":          theme({ accent: "#2dd4bf", dark: ["#0b3b54", "#0f4c45"], light: ["#22d3ee", "#10b981"] }),
 };
 
 const FALLBACK = theme({ accent: "#a5a1c8", dark: ["#2a2550", "#141228"], light: ["#8b86d8", "#5f58b8"] });

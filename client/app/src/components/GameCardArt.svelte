@@ -1043,6 +1043,42 @@
     </g>
   </svg>
 
+{:else if gameId === "registry-46-street-match"}
+  <!-- Street Match: a folded world map with a bouncing pin linked to a street-view frame -->
+  <svg viewBox="0 0 200 100" class="card-svg" aria-hidden="true">
+    <!-- folded 2D map panel -->
+    <g transform="translate(64 56) rotate(-4)">
+      <path d="M-38 -26 L-12 -32 L14 -24 L38 -30 V26 L14 32 L-12 24 L-38 30 Z" fill="#0d3b52" stroke={accent} stroke-width="1.5" stroke-linejoin="round"/>
+      <path d="M-12 -32 V24 M14 -24 V32" stroke="#fff" stroke-opacity="0.22" stroke-width="1.2"/>
+      <!-- stylized green road coverage line -->
+      <path d="M-30 12 Q-12 -4 6 6 T30 -10" fill="none" stroke="#34d399" stroke-width="2.4" stroke-linecap="round"/>
+      <path d="M-24 -14 Q0 -10 18 14" fill="none" stroke="#38bdf8" stroke-opacity="0.7" stroke-width="1.6" stroke-linecap="round"/>
+      <!-- pulsing radar ring + bouncing location pin -->
+      <g transform="translate(6 4)">
+        <circle r="7" fill="none" stroke={accent} stroke-width="1.6" class="sm-art-ring"/>
+        <g class="sm-art-pin">
+          <path d="M0 0 C-5.5 -6 -7.5 -10.5 -7.5 -14.5 A7.5 7.5 0 1 1 7.5 -14.5 C7.5 -10.5 5.5 -6 0 0 Z" fill="#ff5f6d" stroke="#5b1224" stroke-width="1.3"/>
+          <circle cy="-14.5" r="2.7" fill="#fff"/>
+        </g>
+      </g>
+    </g>
+    <!-- framed Street View postcard -->
+    <g transform="translate(142 52) rotate(5)">
+      <rect x="-32" y="-24" width="64" height="48" rx="6" fill="#0f172a" stroke="#fff" stroke-opacity="0.85" stroke-width="1.6"/>
+      <rect x="-27" y="-19" width="54" height="31" rx="3" fill="#0ea5e9"/>
+      <!-- horizon + perspective street -->
+      <rect x="-27" y="-2" width="54" height="14" fill="#1e293b"/>
+      <polygon points="-5,-2 5,-2 17,12 -17,12" fill="#475569"/>
+      <line x1="0" y1="0" x2="0" y2="11" stroke="#facc15" stroke-width="1.5" stroke-dasharray="3 2"/>
+      <!-- tiny buildings & sun -->
+      <circle cx="14" cy="-11" r="4" fill="#fde047"/>
+      <rect x="-23" y="-13" width="12" height="11" fill="#334155"/>
+      <rect x="11" y="-10" width="12" height="8" fill="#1e3a5f"/>
+      <!-- caption bar -->
+      <text y="20" text-anchor="middle" class="art-display" font-size="9.5" fill={accent}>STREET VIEW</text>
+    </g>
+  </svg>
+
 {:else}
   <!-- Fallback: dice -->
   <svg viewBox="0 0 200 100" class="card-svg" aria-hidden="true">
@@ -1715,6 +1751,18 @@
   @keyframes bfl-phone-r {
     from { transform: rotate(24deg); }
     to { transform: rotate(-18deg); }
+  }
+
+  /* ── Street Match ── */
+  .sm-art-pin { animation: sm-art-pin 2.2s ease-in-out infinite; }
+  .sm-art-ring { animation: sm-art-ring 2.2s ease-out infinite; }
+  @keyframes sm-art-pin {
+    0%, 100% { transform: translateY(0); }
+    45% { transform: translateY(-5px); }
+  }
+  @keyframes sm-art-ring {
+    0% { transform: scale(0.5); opacity: 0.9; }
+    100% { transform: scale(1.8); opacity: 0; }
   }
 
   /* ── Light mode: parts that would blend into the brighter backdrops ── */

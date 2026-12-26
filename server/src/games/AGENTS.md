@@ -97,6 +97,7 @@ All available in game plugin via `this.*`:
 | registry-43-medical-story | MedicalStoryGame | Role vote (double votes per phase), 4 write+vote phases whose winners form one story; helper: `medicalStoryLogic.ts`, client helpers `games/shared/medicalStory.ts` |
 | registry-44-western-standoff | WesternStandoffGame | Motion-pose duels, bracket, spectator "Who wins?" picks, server-ruled false starts; helper: `westernStandoffLogic.ts` (mirrored in `client/app/src/games/shared/westernStandoffPose.ts`, parity-tested) |
 | registry-45-news-broadcast | NewsBroadcastGame | Script writing + optional TTS jobs via `server/src/tts` (cloud engine called in-process, ADR-010; the TV fetches clips through `artifactPath` with per-pod routing); voice previews cached per process (`voicePreviews.ts`); visuals from Klipy or Audio Overlay's stock clips; helper: `newsBroadcastLogic.ts` |
+| registry-46-street-match | StreetMatchGame | Write prompts → seeded derangement deal → world-map hunt (MapLibre GL + OpenFreeMap + Photon + Mapillary `mapillary-js` when `MAPILLARY_TOKEN` set, built-in stock locations fallback) → TV zoomed-out fly-in + big street view + side 2D map + guessing + reveal; helper: `streetMatchLogic.ts`; shared UI: `games/shared/streetMatch.ts`, `StreetMatchMap.svelte`, `StreetMatchViewer.svelte` |
 
 ## ANTI-PATTERNS
 - Do not store raw WebSocket client objects across async awaits — use `sessionId` and `room.clients` lookup.

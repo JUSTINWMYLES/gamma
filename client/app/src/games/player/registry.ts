@@ -45,6 +45,7 @@ const REGISTRY: Record<string, GameLoader> = {
   "registry-44-western-standoff":      () => import("./WesternStandoff.svelte").then((m) => m.default),
   "registry-45-news-broadcast":        () => import("./NewsBroadcast.svelte").then((m) => m.default),
   "registry-35-bird-flight":           () => import("./BirdFlight.svelte").then((m) => m.default),
+  "registry-46-street-match":          () => import("./StreetMatch.svelte").then((m) => m.default),
 };
 
 export function getPlayerGameLoader(gameId: string): GameLoader | null {

@@ -479,6 +479,17 @@ const ICONS = defineIcons({
     colors: [K.coral, K.sun, K.tangerine],
     tile: K.sky,
   },
+  "mark-street-match": {
+    // A folded map with a bold dropped location pin rising above a street road.
+    parts: [
+      P("M3 8.5L8.5 6.5L15.5 9L21 7v11.5l-5.5 2-7-2.5L3 20z", "g"),
+      P("M8.5 6.5v11.5M15.5 9v11.5", "dk thin"),
+      P("M12 3a4.6 4.6 0 0 1 4.6 4.6c0 3.3-4.6 7.9-4.6 7.9S7.4 10.9 7.4 7.6A4.6 4.6 0 0 1 12 3z", "f"),
+      C(12, 7.6, 1.7, "w"),
+    ],
+    colors: [K.coral, "#2dd4bf"],
+    tile: K.teal,
+  },
 });
 
 export type IconName = keyof typeof ICONS;

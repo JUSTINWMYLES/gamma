@@ -19,6 +19,7 @@ import MedicalStoryGame from "../src/games/registry-43-medical-story";
 import WesternStandoffGame from "../src/games/registry-44-western-standoff";
 import NewsBroadcastGame from "../src/games/registry-45-news-broadcast";
 import HotDogShopGame from "../src/games/registry-41-hot-dog-shop";
+import StreetMatchGame from "../src/games/registry-46-street-match";
 
 const ALL_GAMES = [
   TapSpeedGame,
@@ -39,6 +40,7 @@ const ALL_GAMES = [
   WesternStandoffGame,
   NewsBroadcastGame,
   HotDogShopGame,
+  StreetMatchGame,
 ];
 
 const REQUIRED_STATIC_FIELDS = [

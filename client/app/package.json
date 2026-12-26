@@ -25,6 +25,8 @@
     "@fontsource/bebas-neue": "^5.3.1",
     "@types/three": "^0.183.1",
     "colyseus.js": "^0.15.0",
+    "mapillary-js": "^4.1.2",
+    "maplibre-gl": "^6.23.1",
     "qrcode-generator": "^2.0.4",
     "svelte": "^4.2.15",
     "three": "^0.183.2"
