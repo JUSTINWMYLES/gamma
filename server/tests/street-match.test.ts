@@ -375,7 +375,7 @@ describe("StreetMatchGame plugin lifecycle", () => {
 
     const p1State = state.players.get("p1")!;
     state.players.delete("p1");
-    p1State.sessionId = "p1-new";
+    p1State.id = "p1-new";
     state.players.set("p1-new", p1State);
     clients[0].sessionId = "p1-new";
     clients[0].messages = [];
