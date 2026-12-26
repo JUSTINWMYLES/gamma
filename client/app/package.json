@@ -1,6 +1,6 @@
 {
   "name": "@gamma/client",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Gamma unified client — viewer + player in one app — Svelte + Tailwind + Vite",
   "private": true,
   "type": "module",
