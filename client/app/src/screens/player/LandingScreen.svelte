@@ -30,8 +30,8 @@
   $: previewPlayer = createProfilePreviewPlayer(savedName, savedDrawing);
 </script>
 
-<div class="relative z-10 flex flex-1 flex-col">
-  <div class="flex flex-1 flex-col items-center justify-center gap-6 px-5 pb-6 pt-[calc(env(safe-area-inset-top)+4.25rem)]">
+<div class="relative z-10 flex min-h-0 flex-1 flex-col">
+  <div class="fit-screen gap-[clamp(0.75rem,2.6vh,1.5rem)] px-5 pb-3 pt-[calc(env(safe-area-inset-top)+3.75rem)]">
     <div class="animate-rise-in">
       <GammaTitle subtitle="Party games for your phone" size="md" />
     </div>
@@ -57,7 +57,7 @@
           <div class="min-w-0 flex-1">
             <p class="eyebrow">{hasSavedProfile ? "Playing as" : "This phone"}</p>
             <p class="truncate text-xl font-extrabold tracking-tight text-app-primary">{savedName || "No profile yet"}</p>
-            <p class="text-xs text-app-muted">{hasSavedProfile ? "Used in every room you join." : "Pick a name and draw your icon."}</p>
+            <p class="hide-shorter text-xs text-app-muted">{hasSavedProfile ? "Used in every room you join." : "Pick a name and draw your icon."}</p>
           </div>
           <button
             type="button"
@@ -121,15 +121,14 @@
             <svg class="tile-chevron text-app-faint" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M7.21 14.77a.75.75 0 0 1 .02-1.06L11.17 10 7.23 6.29a.75.75 0 1 1 1.04-1.08l4.5 4.25a.75.75 0 0 1 0 1.08l-4.5 4.25a.75.75 0 0 1-1.06-.02Z" clip-rule="evenodd"/></svg>
           </button>
         </div>
+        <p class="hide-short mx-auto max-w-xs pt-2 text-center text-sm leading-relaxed text-app-muted">
+          Your phone is the controller. A TV or laptop shows the game for everyone.
+        </p>
       </div>
-
-      <p class="max-w-xs text-center text-sm leading-relaxed text-app-muted">
-        Your phone is the controller. A TV or laptop shows the game for everyone.
-      </p>
     {/if}
   </div>
 
-  <footer class="flex items-center justify-center gap-1 px-6 pb-[calc(env(safe-area-inset-bottom)+1.25rem)]">
+  <footer class="flex shrink-0 items-center justify-center gap-1 px-6 pb-[calc(env(safe-area-inset-bottom)+0.75rem)]">
     <button type="button" class="btn btn-ghost btn-sm" on:click={() => dispatch("server")} aria-label="Server settings">
       <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4" aria-hidden="true"><path fill-rule="evenodd" d="M7.84 1.8A1 1 0 0 1 8.82 1h2.36a1 1 0 0 1 .98.8l.28 1.4c.5.2.96.47 1.38.79l1.36-.45a1 1 0 0 1 1.18.45l1.18 2.04a1 1 0 0 1-.2 1.25l-1.08.95a6.6 6.6 0 0 1 0 1.54l1.08.95a1 1 0 0 1 .2 1.25l-1.18 2.04a1 1 0 0 1-1.18.45l-1.36-.45c-.42.32-.88.58-1.38.79l-.28 1.4a1 1 0 0 1-.98.8H8.82a1 1 0 0 1-.98-.8l-.28-1.4a6.3 6.3 0 0 1-1.38-.79l-1.36.45a1 1 0 0 1-1.18-.45L2.46 13a1 1 0 0 1 .2-1.25l1.08-.95a6.6 6.6 0 0 1 0-1.54l-1.08-.95A1 1 0 0 1 2.46 7l1.18-2.04a1 1 0 0 1 1.18-.45l1.36.45c.42-.32.88-.58 1.38-.79l.28-1.4ZM10 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" clip-rule="evenodd"/></svg>
       Server

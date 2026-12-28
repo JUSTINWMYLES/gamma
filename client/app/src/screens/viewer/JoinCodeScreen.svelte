@@ -27,16 +27,18 @@
   }
 </script>
 
-<div class="relative z-10 flex flex-1 flex-col items-center justify-center gap-8 px-6 py-16" data-testid="viewer-join-screen">
-  <GammaTitle subtitle="Display" size="sm" />
+<div class="relative z-10 fit-screen gap-[clamp(0.75rem,2.5vh,1.5rem)] px-6 pb-4 pt-6" data-testid="viewer-join-screen">
+  <div>
+    <GammaTitle subtitle="Display" size="sm" />
+  </div>
 
-  <form class="panel w-full max-w-md p-6 sm:p-8 animate-rise-in" on:submit|preventDefault={submit}>
+  <form class="panel w-full max-w-md p-6 sm:p-7 animate-rise-in" on:submit|preventDefault={submit}>
     <h1 class="text-2xl font-extrabold tracking-tight text-app-primary">Connect this screen</h1>
-    <p class="mt-2 text-sm leading-relaxed text-app-muted">
+    <p class="mt-1.5 text-sm leading-relaxed text-app-muted">
       Everyone will watch the game here. Enter the room code from the host's phone.
     </p>
 
-    <label class="field-label mt-6" for="viewer-room-code">Room code</label>
+    <label class="field-label mt-5" for="viewer-room-code">Room code</label>
     <input
       id="viewer-room-code"
       type="text"
@@ -56,11 +58,11 @@
       <p class="form-error mt-3" role="alert">{localError || error}</p>
     {/if}
 
-    <button type="submit" class="btn btn-primary btn-lg btn-block mt-5" disabled={busy} data-testid="viewer-join-btn">
+    <button type="submit" class="btn btn-primary btn-lg btn-block mt-4" disabled={busy} data-testid="viewer-join-btn">
       {#if busy}<span class="spinner !h-5 !w-5 !border-2"></span> Connecting…{:else}Join as Display{/if}
     </button>
 
-    <div class="mt-6 rounded-xl border border-app bg-app-surface-alt/60 p-4">
+    <div class="hide-short mt-5 rounded-xl border border-app bg-app-surface-alt/60 p-3.5">
       <p class="eyebrow">No code yet?</p>
       <ol class="mt-2 space-y-1.5 text-sm text-app-secondary">
         <li><span class="font-bold text-app-accent">1.</span> On a phone, open this site and choose <strong>Player</strong>.</li>
