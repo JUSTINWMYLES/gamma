@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.1](https://github.com/JUSTINWMYLES/gamma/compare/v1.1.0...v1.1.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **client:** fix landing centering, 720p guides, and status panel overflow ([96f7a8b](https://github.com/JUSTINWMYLES/gamma/commit/96f7a8ba55cbc5db23b773be4e8dfe78e614f159))
+* **client:** make pre-room start screens fixed, no page scroll ([89ddaa8](https://github.com/JUSTINWMYLES/gamma/commit/89ddaa85eb2dae54b9c4a5a7ea1c3a407e834294))
+
 ## [1.1.0](https://github.com/JUSTINWMYLES/gamma/compare/v1.0.0...v1.1.0) (2026-12-26)
 
 

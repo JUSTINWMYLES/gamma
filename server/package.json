@@ -1,6 +1,6 @@
 {
   "name": "@gamma/server",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Gamma game server — Colyseus + TypeScript",
   "private": true,
   "main": "dist/index.js",
