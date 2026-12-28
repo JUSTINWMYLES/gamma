@@ -77,10 +77,10 @@
 
 <div class="relative z-10 fit-screen gap-[clamp(0.75rem,3vh,1.75rem)] px-5 pb-4 pt-[calc(env(safe-area-inset-top)+3.75rem)]" data-testid="join-screen">
   <form class="panel w-full max-w-sm p-6 animate-pop-in" on:submit|preventDefault={handleJoin} novalidate>
-    <span class="screen-badge hide-short" aria-hidden="true">
+    <span class="screen-badge hide-short mb-3" aria-hidden="true">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" /><path d="m10 17 5-5-5-5" /><path d="M15 12H3" /></svg>
     </span>
-    <h1 class="display-title mt-3">Join a <span class="pop">room</span></h1>
+    <h1 class="display-title">Join a <span class="pop">room</span></h1>
     <p class="hide-shorter mt-2 text-sm text-app-muted">The code is on the TV or the host's phone.</p>
 
     <label class="field-label mt-6" for="join-room-code">Room code</label>

@@ -9,7 +9,7 @@
   export let testId: string | undefined = undefined;
 </script>
 
-<div class="flex-1 flex items-center justify-center p-6" data-testid={testId}>
+<div class="relative z-10 fit-screen p-6" data-testid={testId}>
   <div
     class="panel w-full max-w-md p-6 text-center animate-rise-in"
     role={tone === "error" ? "alert" : "status"}

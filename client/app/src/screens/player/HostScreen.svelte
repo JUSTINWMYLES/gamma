@@ -142,10 +142,10 @@
 
 <div class="relative z-10 fit-screen gap-[clamp(0.75rem,3vh,1.75rem)] px-5 pb-4 pt-[calc(env(safe-area-inset-top)+3.75rem)]" data-testid="host-screen">
   <form class="panel w-full max-w-sm p-6 animate-pop-in" on:submit|preventDefault={handleHost} novalidate>
-    <span class="screen-badge hide-short" aria-hidden="true">
+    <span class="screen-badge hide-short mb-3" aria-hidden="true">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14" /></svg>
     </span>
-    <h1 class="display-title mt-3">Start a <span class="pop">party</span></h1>
+    <h1 class="display-title">Start a <span class="pop">party</span></h1>
     <p class="mt-2 text-sm text-app-muted">You'll host from this phone. Put the room on a TV and share the code.</p>
 
     <label class="field-label mt-5" for="host-name">Your name</label>

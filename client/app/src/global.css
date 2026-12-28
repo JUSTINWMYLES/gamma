@@ -1236,8 +1236,8 @@ body {
 }
 .fit-screen > :first-child { margin-top: auto; }
 .fit-screen > :last-child { margin-bottom: auto; }
-@media (max-height: 760px) { .hide-short { display: none !important; } }
+@media (max-height: 680px) { .hide-short { display: none !important; } }
 @media (max-height: 600px) {
   .hide-shorter { display: none !important; }
-  .fit-screen { gap: 0.5rem !important; padding-top: calc(env(safe-area-inset-top) + 3.25rem) !important; padding-bottom: 0.25rem !important; }
+  .fit-screen { gap: 0.625rem !important; padding-top: calc(env(safe-area-inset-top) + 3.25rem) !important; padding-bottom: 0.625rem !important; }
 }
