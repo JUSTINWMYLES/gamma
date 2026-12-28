@@ -27,7 +27,7 @@
   }
 </script>
 
-<div class="relative z-10 flex flex-1 flex-col items-center justify-center gap-8 px-6 py-16" data-testid="viewer-join-screen">
+<div class="relative z-10 fit-screen gap-[clamp(0.75rem,3vh,2rem)] px-6 pb-4 pt-6" data-testid="viewer-join-screen">
   <GammaTitle subtitle="Display" size="sm" />
 
   <form class="panel w-full max-w-md p-6 sm:p-8 animate-rise-in" on:submit|preventDefault={submit}>
@@ -60,7 +60,7 @@
       {#if busy}<span class="spinner !h-5 !w-5 !border-2"></span> Connecting…{:else}Join as Display{/if}
     </button>
 
-    <div class="mt-6 rounded-xl border border-app bg-app-surface-alt/60 p-4">
+    <div class="hide-short mt-6 rounded-xl border border-app bg-app-surface-alt/60 p-4">
       <p class="eyebrow">No code yet?</p>
       <ol class="mt-2 space-y-1.5 text-sm text-app-secondary">
         <li><span class="font-bold text-app-accent">1.</span> On a phone, open this site and choose <strong>Player</strong>.</li>

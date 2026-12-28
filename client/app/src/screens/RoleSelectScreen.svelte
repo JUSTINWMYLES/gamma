@@ -26,13 +26,13 @@
   const gameCount = GAME_REGISTRY.length;
 </script>
 
-<div class="relative z-10 flex min-h-[100dvh] flex-1 flex-col">
-  <div class="flex flex-1 flex-col items-center justify-center gap-7 pb-6 pt-[calc(env(safe-area-inset-top)+4.25rem)]">
+<div class="relative z-10 flex min-h-0 flex-1 flex-col">
+  <div class="fit-screen gap-[clamp(0.75rem,3vh,1.75rem)] pb-3 pt-[calc(env(safe-area-inset-top)+3.75rem)]">
     <div class="px-5 text-center animate-rise-in">
       <GammaTitle subtitle="Party games for everyone" size="lg" />
     </div>
 
-    <div class="w-full max-w-3xl animate-rise-in" style="animation-delay: 60ms">
+    <div class="hide-shorter w-full max-w-3xl animate-rise-in" style="animation-delay: 60ms">
       <GameMarquee />
       <p class="sr-only">{gameCount} party games.</p>
     </div>
@@ -84,7 +84,7 @@
         </button>
       </div>
 
-      <ol class="how-it-works" aria-label="How it works">
+      <ol class="how-it-works hide-short" aria-label="How it works">
         <li><span class="step-num">1</span>Open the TV</li>
         <li><span class="step-num">2</span>Phones join</li>
         <li><span class="step-num">3</span>Play!</li>
@@ -92,7 +92,7 @@
     </div>
   </div>
 
-  <footer class="flex items-center justify-center gap-1 px-6 pb-[calc(env(safe-area-inset-bottom)+1rem)] text-app-faint">
+  <footer class="flex shrink-0 items-center justify-center gap-1 px-6 pb-[calc(env(safe-area-inset-bottom)+1rem)] text-app-faint">
     <button type="button" class="btn btn-ghost btn-sm" on:click={() => dispatch("server")} aria-label="Server settings">
       <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4" aria-hidden="true"><path fill-rule="evenodd" d="M7.84 1.8A1 1 0 0 1 8.82 1h2.36a1 1 0 0 1 .98.8l.28 1.4c.5.2.96.47 1.38.79l1.36-.45a1 1 0 0 1 1.18.45l1.18 2.04a1 1 0 0 1-.2 1.25l-1.08.95a6.6 6.6 0 0 1 0 1.54l1.08.95a1 1 0 0 1 .2 1.25l-1.18 2.04a1 1 0 0 1-1.18.45l-1.36-.45c-.42.32-.88.58-1.38.79l-.28 1.4a1 1 0 0 1-.98.8H8.82a1 1 0 0 1-.98-.8l-.28-1.4a6.3 6.3 0 0 1-1.38-.79l-1.36.45a1 1 0 0 1-1.18-.45L2.46 13a1 1 0 0 1 .2-1.25l1.08-.95a6.6 6.6 0 0 1 0-1.54l-1.08-.95A1 1 0 0 1 2.46 7l1.18-2.04a1 1 0 0 1 1.18-.45l1.36.45c.42-.32.88-.58 1.38-.79l.28-1.4ZM10 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" clip-rule="evenodd"/></svg>
       Server

@@ -959,7 +959,9 @@
   // Viewer room mode: lock to viewport height to prevent TV scrolling.
   // Players in a room get a top strip so the fixed chrome buttons never sit
   // over phone HUDs (detection meter, timers, game controls).
-  $: appRootClass = inViewerRoom
+  // Everything before a room (role select, landing, join, host, status panels)
+  // is a fixed page too: no document scroll on the start screens.
+  $: appRootClass = inViewerRoom || !inRoom
     ? "h-[100dvh] overflow-hidden flex flex-col bg-app-base text-app-primary safe-area-x"
     : `min-h-[100dvh] flex flex-col bg-app-base text-app-primary safe-area-x ${
         role === "player" && inRoom ? "pt-[calc(env(safe-area-inset-top)+4rem)]" : ""

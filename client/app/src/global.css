@@ -1217,3 +1217,27 @@ body {
 .light .western-standoff-theme .from-amber-950\/80 { --tw-gradient-from: rgba(69,26,3,0.8) !important; }
 .light .western-standoff-theme .via-orange-950\/60 { --tw-gradient-stops: var(--tw-gradient-from), rgba(67,20,7,0.6) var(--tw-gradient-via-position), var(--tw-gradient-to) !important; }
 .light .western-standoff-theme .to-slate-950\/70 { --tw-gradient-to: rgba(2,6,23,0.7) !important; }
+
+/* ── Fixed start screens ───────────────────────────────────────────────────
+ * Pre-room screens never scroll the page. `.fit-screen` fills the app root,
+ * centres its content and only scrolls inside itself if a very small window
+ * cannot fit it (margin:auto keeps the top reachable, unlike justify-center).
+ * `.hide-short` / `.hide-shorter` drop decorative extras on short windows so
+ * the essentials fit without scrolling. */
+.fit-screen {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.fit-screen > :first-child { margin-top: auto; }
+.fit-screen > :last-child { margin-bottom: auto; }
+@media (max-height: 760px) { .hide-short { display: none !important; } }
+@media (max-height: 600px) {
+  .hide-shorter { display: none !important; }
+  .fit-screen { gap: 0.5rem !important; padding-top: calc(env(safe-area-inset-top) + 3.25rem) !important; padding-bottom: 0.25rem !important; }
+}

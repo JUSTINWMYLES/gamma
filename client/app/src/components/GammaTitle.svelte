@@ -63,6 +63,11 @@
   .wordmark-lg .wordmark { font-size: clamp(84px, 26vw, 128px); }
   .wordmark-md .wordmark { font-size: clamp(64px, 19vw, 84px); }
   .wordmark-sm .wordmark { font-size: 48px; }
+  @media (max-height: 700px) {
+    .wordmark-lg .wordmark { font-size: clamp(56px, min(26vw, 14vh), 128px); }
+    .wordmark-md .wordmark { font-size: clamp(48px, min(19vw, 11vh), 84px); }
+    .wordmark-sm .wordmark { font-size: 40px; }
+  }
 
   .wordmark .layer {
     display: block;

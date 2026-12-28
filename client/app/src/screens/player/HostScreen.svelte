@@ -140,9 +140,9 @@
   }
 </script>
 
-<div class="relative z-10 flex flex-1 flex-col items-center justify-center gap-7 px-5 pb-10 pt-[calc(env(safe-area-inset-top)+4.5rem)]" data-testid="host-screen">
+<div class="relative z-10 fit-screen gap-[clamp(0.75rem,3vh,1.75rem)] px-5 pb-4 pt-[calc(env(safe-area-inset-top)+3.75rem)]" data-testid="host-screen">
   <form class="panel w-full max-w-sm p-6 animate-pop-in" on:submit|preventDefault={handleHost} novalidate>
-    <span class="screen-badge" aria-hidden="true">
+    <span class="screen-badge hide-short" aria-hidden="true">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14" /></svg>
     </span>
     <h1 class="display-title mt-3">Start a <span class="pop">party</span></h1>
@@ -182,7 +182,7 @@
       {#if busy}<span class="spinner !h-5 !w-5 !border-2" aria-hidden="true"></span> Creating…{:else}Create room{/if}
     </button>
 
-    <ul class="mt-5 space-y-2.5 text-sm text-app-muted">
+    <ul class="hide-short mt-5 space-y-2.5 text-sm text-app-muted">
       <li class="flex items-center gap-2.5"><span class="perk"><Icon name="games" /></span> You pick the games and start each round.</li>
       <li class="flex items-center gap-2.5"><span class="perk"><Icon name="tv" /></span> A TV or laptop shows the game for everyone.</li>
     </ul>
