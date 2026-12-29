@@ -11,6 +11,7 @@
  * display-only and must never call `room.send`.
  */
 import type { ComponentType } from "svelte";
+import { tryReloadForChunkError } from "../../lib/chunkReload";
 
 export type ViewerGameComponent = ComponentType;
 type ViewerGameLoader = () => Promise<ViewerGameComponent>;
@@ -49,5 +50,7 @@ export function hasViewerGameComponent(gameId: string): boolean {
 
 /** Warm the chunk for the selected game while the lobby/instructions show. */
 export function prefetchViewerGame(gameId: string): void {
-  void REGISTRY[gameId]?.().catch(() => { /* retried on mount */ });
+  void REGISTRY[gameId]?.().catch(() => {
+    void tryReloadForChunkError({ mode: "stale-only" });
+  });
 }
