@@ -245,6 +245,8 @@ export async function runPlaythrough(driver: Driver, opts: RunOptions): Promise<
     }
     await host.locator("button:has-text('TV, laptop')").waitFor({ state: "visible", timeout: 15_000 });
     await host.locator("button:has-text('TV, laptop')").click();
+    await host.getByTestId("setup-colorblind-off").waitFor({ state: "visible", timeout: 15_000 });
+    await host.getByTestId("setup-colorblind-off").click();
     await host.getByTestId("phone-lobby").waitFor({ timeout: 25_000 });
     ctx.code = ((await host.getByTestId("lobby-room-code").textContent()) || "").trim();
     log("room", ctx.code);
@@ -347,6 +349,11 @@ export async function runPlaythrough(driver: Driver, opts: RunOptions): Promise<
     await card.locator(".card-name").click();
     await sleep(700);
     if (driver.afterSelect) await driver.afterSelect(host, ctx);
+    const modeDialog = host.getByTestId("mode-picker-dialog");
+    if (await modeDialog.isVisible({ timeout: 300 }).catch(() => false)) {
+      await modeDialog.locator('[data-testid^="mode-option-"]').first().click();
+      await sleep(300);
+    }
     await host.getByTestId("start-btn").click();
     startedAt = ctx.t();
     log("start", driver.game);

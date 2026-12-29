@@ -59,6 +59,18 @@ export function releaseMicStream(): void {
   }
 }
 
+/** Games that require or use the phone's microphone during play. */
+const MIC_GAME_IDS = new Set([
+  "registry-06-sound-replication",
+  "registry-17-fire-match-blow-shake",
+  "registry-26-audio-overlay",
+]);
+
+/** True when `gameId` uses the microphone during gameplay. */
+export function gameUsesMic(gameId: string | undefined | null): boolean {
+  return !!gameId && MIC_GAME_IDS.has(gameId);
+}
+
 // ── Microphone denial (this session) ────────────────────────────────────────
 
 // A player who answered "Block" to the mic prompt in a game must not be asked

@@ -25,3 +25,7 @@ export function activityChip(level: RoomState["activityLevel"]): SetupChip {
 export function displayChip(hasSecondaryDisplay: boolean): SetupChip {
   return hasSecondaryDisplay ? { icon: "tv", label: "Shared screen" } : { icon: "phone", label: "Phones only" };
 }
+
+export function colorBlindChip(enabled: boolean): SetupChip {
+  return enabled ? { icon: "eye", label: "Color-blind friendly" } : { icon: "eye", label: "All colors" };
+}

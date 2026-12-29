@@ -182,7 +182,8 @@
   function onStrikeDown(e: PointerEvent): void {
     if (!canInput("strike")) return;
     e.preventDefault();
-    mic?.unlock(); // a real gesture: wake the breath meter for the next stage
+    if (micStatus === "needs_tap" && micAllowed) void reopenMic(true);
+    else mic?.unlock(); // a real gesture: wake the breath meter for the next stage
     try { stripEl.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
     const width = stripEl?.clientWidth ?? 300;
     const counter = new StrokeCounter(Math.max(48, width * 0.22));
@@ -204,7 +205,8 @@
   function onStrikeUp(e: PointerEvent): void {
     const g = gestures.get(e.pointerId);
     if (!g) return;
-    mic?.unlock(); // iOS counts the touch's end as the gesture
+    if (micStatus === "needs_tap" && micAllowed) void reopenMic(true);
+    else mic?.unlock(); // iOS counts the touch's end as the gesture
     gestures.delete(e.pointerId);
     if (g.struck === 0) strike(false, stripPoint(e));
   }
@@ -244,6 +246,7 @@
   let thresholdLevel: number | null = null;
   let needsUnlock = false;
   let micDead = false;
+  let triedPlainAudio = false;
   let blowFallback = false;
   let micNote = "";
 
@@ -251,13 +254,13 @@
   $: micOff = !micAllowed || micStatus === "blocked" || micStatus === "unavailable" || micDead;
 
   /** Opens the breath meter; resolves true once it is listening. `fromGesture`: the player tapped for it. */
-  async function openMic(fromGesture = false): Promise<boolean> {
+  async function openMic(fromGesture = false, rawAudio = true): Promise<boolean> {
     if (micStatus === "ready") return true;
     if (micStatus === "opening") return false;
     if (!mic) mic = new CampfireMic();
     const m = mic;
     micStatus = "opening";
-    const result = await m.open({ fromGesture });
+    const result = await m.open({ fromGesture, rawAudio });
     if (mic !== m) return false; // closed or replaced while opening
     if (result === "ok") {
       micStatus = "ready";
@@ -318,6 +321,13 @@
     meterLevel = f.level;
     thresholdLevel = f.thresholdLevel;
     if (f.dead && !micDead) {
+      if (!triedPlainAudio) {
+        // Some mobile browsers yield silence when raw audio constraints are applied;
+        // automatically retry once with plain audio before telling the player the mic is dead.
+        triedPlainAudio = true;
+        void reopenMic(false, false);
+        return;
+      }
       micDead = true;
       blowFallback = true;
       reportSensor("mic", false);
@@ -346,19 +356,20 @@
     lastBlowAt = 0;
     blowCalStarted = false;
     calibrating = true;
+    triedPlainAudio = false;
     thresholdLevel = null;
     blowFallback = !micAllowed || micStatus === "blocked" || micStatus === "unavailable";
     if (micAllowed) void openMic();
   }
 
   /** A fresh breath meter (new stream and context). `fromGesture`: the player tapped for it. */
-  async function reopenMic(fromGesture: boolean): Promise<void> {
+  async function reopenMic(fromGesture: boolean, rawAudio = true): Promise<void> {
     closeMic(); // a retry starts from a fresh stream and context
     mic = new CampfireMic();
     if (fromGesture) mic.unlock();
     micStatus = "idle";
     micDead = false;
-    if (await openMic(fromGesture)) {
+    if (await openMic(fromGesture, rawAudio)) {
       if (fromGesture) {
         localMicGranted = true;
         sessionMicGranted = true;
@@ -560,7 +571,9 @@
     if (phase !== "active" || myFinished) return;
     if (myStage === "blow") {
       needsUnlock = micStatus === "ready" && !!mic && mic.state === "suspended";
-      if (!blowFallback && now - Math.max(blowStageStart, lastBlowAt) > NO_INPUT_MS) blowFallback = true;
+      if (!blowFallback && !calibrating && !needsUnlock && micStatus !== "opening" && now - Math.max(blowStageStart, lastBlowAt) > NO_INPUT_MS) {
+        blowFallback = true;
+      }
     } else if (myStage === "shake") {
       const stalled = motionListening && now - Math.max(shakeStageStart, lastMotionEventAt) > MOTION_STALL_MS;
       if (stalled !== motionStalled) motionStalled = stalled;
@@ -870,7 +883,7 @@
                 {:else if micOff}
                   {micNote || "Your mic isn't working."} Tap fast to blow instead.
                 {:else}
-                  Mic not working? Tap fast to blow — blowing is quicker.
+                  Having trouble blowing? Tap fast to blow instead — blowing is quicker.
                 {/if}
               </p>
               {#if micOff}
@@ -1070,7 +1083,7 @@
   .cf-chip-label { font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
   .cf-chip.current .cf-chip-label { color: #ffd98a; }
 
-  .cf-stage { position: relative; display: flex; align-items: center; justify-content: center; gap: 0.75rem; flex: none; }
+  .cf-stage { position: relative; width: 100%; max-width: 24rem; display: flex; align-items: center; justify-content: center; flex: none; }
   .cf-fire { position: relative; flex: none; }
 
   .cf-wind { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
@@ -1112,7 +1125,7 @@
   .cf-banner-word { font-family: var(--font-display); font-size: 2rem; line-height: 1; letter-spacing: 0.04em; color: var(--pop-lime); }
   .cf-banner-next { line-height: 0; animation: cf-next 520ms 180ms cubic-bezier(0.2, 0.9, 0.3, 1.3) both; }
 
-  .cf-meter { display: flex; flex-direction: column; align-items: center; gap: 0.35rem; }
+  .cf-meter { position: absolute; right: 0.5rem; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; align-items: center; gap: 0.35rem; }
   .cf-meter-track {
     position: relative;
     width: 0.9rem;

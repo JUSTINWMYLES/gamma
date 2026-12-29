@@ -24,10 +24,12 @@
   import HotDogBottle from "./HotDogBottle.svelte";
   import { HotDogScene } from "./hotDogScene";
   import {
+    BOTH_MIN_SHARE,
     FLOW_MAX_ML_S,
     GRADE_LABEL,
-    METER_LINE_FRAC,
     METER_MAX_RATIO,
+    METER_SCALE_ML,
+    ORDER_LABEL,
     READY_RATIO,
     SETTLE_MS,
     SIZE_LABEL,
@@ -39,7 +41,10 @@
     dogPoints,
     dogZone,
     flowRate,
+    meterLineFrac,
     onDog,
+    orderSatisfied,
+    wantedAndWrong,
     type Condiment,
     type DogGrade,
     type DogSpec,
@@ -84,8 +89,8 @@
   const LEAVE_MS = 420;
   /** The nozzle hangs this far above where the stream lands (px). */
   const NOZZLE_DY = 34;
-  /** On touch the stream lands just above the fingertip so you can see it. */
-  const TOUCH_LIFT_PX = 22;
+  /** Pour directly where the finger touches on touchscreens (no upward offset). */
+  const TOUCH_LIFT_PX = 0;
   const FILL_SEND_MS = 150;
   /**
    * Never report dogs closer together than this (the server refuses dogs
@@ -140,8 +145,12 @@
 
   /** Reactive mirrors for the DOM (meter, labels). */
   let fillView = 0;
-  let kView = 0;
-  let mView = 0;
+  let kMlView = 0;
+  let mMlView = 0;
+  let orderReadyView = false;
+  let wrongWarning = "";
+  let wrongWarnTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastWrongSoundAt = 0;
   let stateView: DogState = "entering";
   let everSqueezed = false;
 
@@ -185,11 +194,20 @@
   let floaters: Floater[] = [];
   let floaterSeq = 0;
 
-  const FALLBACK_DOG: DogSpec = { size: "classic", target: 48 };
+  const FALLBACK_DOG: DogSpec = { size: "classic", target: 44, order: "ketchup" };
   $: spec = dogs[dogIndex] ?? dogs[dogs.length - 1] ?? FALLBACK_DOG;
   $: scale = SIZE_SCALE[spec.size] ?? 1;
 
   const now = (): number => (typeof performance !== "undefined" ? performance.now() : Date.now());
+
+  function showWrongWarning(msg: string): void {
+    wrongWarning = msg;
+    if (wrongWarnTimer) clearTimeout(wrongWarnTimer);
+    wrongWarnTimer = setTimeout(() => {
+      wrongWarning = "";
+      wrongWarnTimer = null;
+    }, 1400);
+  }
 
   // ── Reset / lifecycle ─────────────────────────────────────────────────
   let lastResetKey = -1;
@@ -222,6 +240,11 @@
     dripBank = 0;
     strokes = [];
     inflight = [];
+    wrongWarning = "";
+    if (wrongWarnTimer) {
+      clearTimeout(wrongWarnTimer);
+      wrongWarnTimer = null;
+    }
     updateMeter(true);
   }
 
@@ -246,15 +269,22 @@
 
   // ── Meter + live fill ─────────────────────────────────────────────────
   function currentFill(): number {
-    return (amounts.ketchup + amounts.mustard) / Math.max(1, spec.target);
+    const { wanted } = wantedAndWrong(amounts.ketchup, amounts.mustard, spec.order);
+    return wanted / Math.max(1, spec.target);
+  }
+
+  function isOrderReady(): boolean {
+    return orderSatisfied(amounts.ketchup, amounts.mustard, spec, READY_RATIO);
   }
 
   function updateMeter(force = false): void {
     const f = currentFill();
-    if (force || Math.abs(f - fillView) > 0.003) {
+    const ready = isOrderReady();
+    if (force || Math.abs(f - fillView) > 0.003 || ready !== orderReadyView) {
       fillView = f;
-      kView = amounts.ketchup / Math.max(1, spec.target);
-      mView = amounts.mustard / Math.max(1, spec.target);
+      kMlView = spec.order === "mustard" ? 0 : amounts.ketchup;
+      mMlView = spec.order === "ketchup" ? 0 : amounts.mustard;
+      orderReadyView = ready;
     }
   }
 
@@ -365,12 +395,20 @@
     detachWindow();
     stopSquirt();
     if (bottleEl) bottleEl.style.opacity = "0";
-    if (!wasSqueezing && !(dogState === "ready" && currentFill() >= READY_RATIO)) return;
-    // Let go: once the stream in the air has landed, a dog at the line is served.
+    if (!wasSqueezing && !(dogState === "ready" && isOrderReady())) return;
+    // Let go: once the stream in the air has landed, a dog matching the order at the line is served.
     if (dogState === "ready") {
       settleUntil = now() + SETTLE_MS;
       setState("settling");
     }
+  }
+
+  /** Pick the condiment a keyboard squeeze should pour right now. */
+  function virtualKind(): Condiment {
+    if (spec.order === "ketchup") return "ketchup";
+    if (spec.order === "mustard") return "mustard";
+    const half = spec.target * 0.5;
+    return amounts.ketchup < half ? "ketchup" : "mustard";
   }
 
   // Keyboard play: hold Space / Enter with the counter focused.
@@ -379,10 +417,12 @@
     e.preventDefault();
     if (e.repeat || gesture || !active || dogState === "closed") return;
     unlockHotDogAudio();
+    const kind = virtualKind();
+    held = kind;
     const t = now();
     gesture = {
       id: -1,
-      kind: held,
+      kind,
       x: zone.cx,
       y: zone.cy,
       lift: 0,
@@ -447,6 +487,11 @@
     // Streaming.
     if (g) {
       if (g.virtual) {
+        const nextKind = virtualKind();
+        if (nextKind !== g.kind) {
+          g.kind = nextKind;
+          held = nextKind;
+        }
         const sweep = (t - stateAt) / 1000;
         g.x = zone.cx + Math.sin(sweep * 3.1) * zone.w * scale * 0.4;
         g.y = zone.cy + Math.sin(sweep * 7.3) * zone.h * 0.12;
@@ -501,7 +546,7 @@
       setState("ready");
       sendFill(true);
     } else if (dogState === "settling" && t >= settleUntil && inflight.length === 0) {
-      if (currentFill() < READY_RATIO) setState("ready");
+      if (!isOrderReady()) setState("ready");
       else if (t - lastServeAt >= MIN_DOG_GAP_MS) serve(t);
       // else: a very quick dog waits a moment on the counter before it goes.
     } else if (dogState === "leaving" && t - stateAt >= (reducedMotion ? 150 : LEAVE_MS)) {
@@ -522,8 +567,22 @@
       amounts[item.kind] += item.ml;
       addSauce(item.x - zone.cx, item.y - zone.cy, item.w, item.kind);
       squash = Math.min(1, squash + item.ml * 0.06);
+      const isWrong =
+        (spec.order === "ketchup" && item.kind === "mustard") ||
+        (spec.order === "mustard" && item.kind === "ketchup");
+      if (isWrong) {
+        const wantedName = spec.order === "ketchup" ? "Ketchup" : "Mustard";
+        showWrongWarning(`Customer wants ${wantedName}!`);
+        const t = now();
+        if (t - lastWrongSoundAt > 500) {
+          lastWrongSoundAt = t;
+          playSplat();
+          warningHaptic();
+        }
+        return;
+      }
       const after = currentFill();
-      if (!lineHit && after >= READY_RATIO) {
+      if (!lineHit && isOrderReady()) {
         lineHit = true;
         playLineDing();
         impactHaptic("medium");
@@ -585,7 +644,8 @@
   function serve(t: number): void {
     const target = spec.target;
     const report = capReport({ ketchup: amounts.ketchup, mustard: amounts.mustard, spill }, target);
-    const mess = dogMessPct(report.ketchup + report.mustard, report.spill, target);
+    const { wanted, wrong } = wantedAndWrong(report.ketchup, report.mustard, spec.order);
+    const mess = dogMessPct(wanted, report.spill + wrong, target);
     const points = dogPoints(mess);
     const grade = dogGrade(mess);
     lastServeAt = t;
@@ -608,7 +668,7 @@
     setState("leaving");
   }
 
-  /** The buzzer: a dog already at the line still counts; then the shop shuts. */
+  /** The buzzer: a dog already matching its order at the line still counts; then the shop shuts. */
   function closeShop(): void {
     const g = gesture;
     if (g) {
@@ -620,7 +680,7 @@
     }
     if (dogState === "ready" || dogState === "settling") {
       while (inflight.length > 0) land(inflight.shift()!);
-      if (currentFill() >= READY_RATIO) {
+      if (isOrderReady()) {
         serve(now());
         return; // leaving → closed
       }
@@ -803,6 +863,8 @@
     destroyed = true;
     if (frameId) cancelAnimationFrame(frameId);
     frameId = 0;
+    if (wrongWarnTimer) clearTimeout(wrongWarnTimer);
+    wrongWarnTimer = null;
     detachWindow();
     stopSquirt();
     resizeObserver?.disconnect();
@@ -811,10 +873,20 @@
     scene = null;
   });
 
-  $: meterFill = Math.min(1, fillView / METER_MAX_RATIO);
-  $: kFrac = Math.min(1, kView / METER_MAX_RATIO);
-  $: mFrac = Math.max(0, Math.min(1 - kFrac, mView / METER_MAX_RATIO));
-  $: atLine = fillView >= READY_RATIO;
+  $: lineFrac = meterLineFrac(spec.target);
+  $: kFrac = Math.min(1, kMlView / METER_SCALE_ML);
+  $: mFrac = Math.max(0, Math.min(1 - kFrac, mMlView / METER_SCALE_ML));
+  $: meterFill = Math.min(1, kFrac + mFrac);
+  $: minBothMl = spec.target * BOTH_MIN_SHARE * READY_RATIO;
+  $: ketchupMet = spec.order === "both" ? kMlView >= minBothMl : spec.order === "ketchup" && fillView >= READY_RATIO;
+  $: mustardMet = spec.order === "both" ? mMlView >= minBothMl : spec.order === "mustard" && fillView >= READY_RATIO;
+  $: atLine = orderReadyView;
+  $: missingCondiment =
+    spec.order === "both" && fillView >= READY_RATIO && !orderReadyView
+      ? kMlView < minBothMl
+        ? "Ketchup"
+        : "Mustard"
+      : "";
   $: overPct = Math.max(0, Math.round((fillView - 1) * 100));
   $: zoneW = zone.w * scale;
   $: zoneH = zone.h * scale;
@@ -822,7 +894,24 @@
 
 <div class="counter" class:reduced={reducedMotion} data-testid="hds-counter">
   <div class="dog-label" aria-live="polite">
-    <span class="chip size-chip" data-testid="hds-dog-label">Dog #{dogIndex + 1} &middot; {SIZE_LABEL[spec.size]}</span>
+    <span class="chip size-chip" data-testid="hds-dog-label">#{dogIndex + 1} &middot; {SIZE_LABEL[spec.size]}</span>
+    <span class="order-pill order-{spec.order}" data-testid="hds-order-label" aria-label="Order: {ORDER_LABEL[spec.order]}">
+      {#if spec.order === "ketchup"}
+        <span class="order-dot dot-k" aria-hidden="true"></span>
+        <span>Ketchup</span>
+      {:else if spec.order === "mustard"}
+        <span class="order-dot dot-m" aria-hidden="true"></span>
+        <span>Mustard</span>
+      {:else}
+        <span class="order-part" class:done={ketchupMet}>
+          <span class="order-dot dot-k" aria-hidden="true"></span>Ketchup{#if ketchupMet} ✓{/if}
+        </span>
+        <span class="order-plus" aria-hidden="true">+</span>
+        <span class="order-part" class:done={mustardMet}>
+          <span class="order-dot dot-m" aria-hidden="true"></span>Mustard{#if mustardMet} ✓{/if}
+        </span>
+      {/if}
+    </span>
   </div>
 
   <!-- svelte-ignore a11y-no-noninteractive-tabindex a11y-no-noninteractive-element-interactions -->
@@ -862,6 +951,7 @@
       data-dog-index={dogIndex}
       data-size={spec.size}
       data-target={spec.target}
+      data-order={spec.order}
       aria-hidden="true"
     ></div>
 
@@ -872,7 +962,11 @@
     {#if !everSqueezed && stateView === "ready"}
       <p class="hint" data-testid="hds-hint">Drag across the hot dog to squeeze</p>
     {/if}
-    {#if atLine && squeezingView}
+    {#if wrongWarning}
+      <p class="wrong-pill" data-testid="hds-wrong-order">{wrongWarning}</p>
+    {:else if missingCondiment}
+      <p class="wrong-pill" data-testid="hds-missing-condiment">Add {missingCondiment} too!</p>
+    {:else if atLine && squeezingView}
       <p class="letgo" data-testid="hds-letgo">{overPct > 15 ? `${overPct}% over — let go!` : "Let go to serve!"}</p>
     {/if}
     {#each floaters as f (f.id)}
@@ -890,6 +984,7 @@
     data-testid="hds-meter"
     data-fill={fillView.toFixed(2)}
     data-ready={atLine ? "true" : "false"}
+    data-line-frac={lineFrac.toFixed(3)}
     role="meter"
     aria-label="Condiment on the hot dog"
     aria-valuemin={0}
@@ -899,12 +994,12 @@
     <div class="meter-track">
       <div class="seg seg-k" style="transform: scaleX({kFrac})"></div>
       <div class="seg seg-m" style="left:{kFrac * 100}%; transform: scaleX({mFrac > 0 ? 1 : 0}); width:{mFrac * 100}%"></div>
-      <div class="over-zone" style="left:{METER_LINE_FRAC * 100}%"></div>
-      <div class="line" style="left:{METER_LINE_FRAC * 100}%" data-testid="hds-meter-line"></div>
+      <div class="over-zone" style="left:{lineFrac * 100}%"></div>
+      <div class="line" style="left:{lineFrac * 100}%" data-testid="hds-meter-line"></div>
     </div>
     <div class="meter-legend">
       <span>{Math.round(Math.min(fillView, 9.99) * 100)}%</span>
-      <span class="line-label" style="left:{METER_LINE_FRAC * 100}%">Fill line</span>
+      <span class="line-label" style="left:{lineFrac * 100}%">Fill line</span>
     </div>
     <span class="sr-only">{atLine ? "At the line — let go to serve" : `${Math.round(meterFill * 100)}% of the meter`}</span>
   </div>
@@ -912,19 +1007,28 @@
   <div class="tray" role="group" aria-label="Bottles">
     {#each ["ketchup", "mustard"] as k (k)}
       {@const kind = k === "ketchup" ? "ketchup" : "mustard"}
+      {@const wanted = spec.order === "both" || spec.order === kind}
       <button
         type="button"
         class="bottle-btn bottle-{kind}"
         class:held={held === kind}
+        class:wanted
+        class:unwanted={!wanted}
         aria-pressed={held === kind}
         on:pointerdown={(e) => onBottleDown(e, kind)}
         on:click={() => pick(kind)}
         on:contextmenu|preventDefault
         data-testid="hds-bottle-{kind}"
         data-selected={held === kind ? "true" : "false"}
+        data-wanted={wanted ? "true" : "false"}
       >
         <span class="bottle-art"><HotDogBottle {kind} /></span>
-        <span class="bottle-name">{kind === "ketchup" ? "Ketchup" : "Mustard"}</span>
+        <span class="bottle-text">
+          <span class="bottle-name">{kind === "ketchup" ? "Ketchup" : "Mustard"}</span>
+          {#if wanted}
+            <span class="bottle-tag">Order</span>
+          {/if}
+        </span>
       </button>
     {/each}
   </div>
@@ -943,8 +1047,58 @@
     -webkit-user-select: none;
     user-select: none;
   }
-  .dog-label { display: flex; justify-content: center; }
+  .dog-label {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
   .size-chip { font-weight: 800; }
+  .order-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.28rem 0.72rem;
+    border-radius: 999px;
+    font-size: 0.85rem;
+    font-weight: 900;
+    background: var(--bg-surface);
+    border: 2px solid var(--border-strong);
+    color: var(--text-primary);
+  }
+  .order-pill.order-ketchup {
+    border-color: var(--hds-ketchup);
+    background: color-mix(in srgb, var(--hds-ketchup) 14%, var(--bg-surface));
+  }
+  .order-pill.order-mustard {
+    border-color: #d4a800;
+    background: color-mix(in srgb, var(--hds-mustard) 16%, var(--bg-surface));
+  }
+  .order-pill.order-both {
+    border-color: var(--pop-amber);
+    background: linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--hds-ketchup) 14%, var(--bg-surface)),
+      color-mix(in srgb, var(--hds-mustard) 18%, var(--bg-surface))
+    );
+  }
+  .order-dot {
+    width: 0.65rem;
+    height: 0.65rem;
+    border-radius: 999px;
+    flex: none;
+    border: 1px solid rgba(0, 0, 0, 0.25);
+  }
+  .dot-k { background: var(--hds-ketchup); }
+  .dot-m { background: var(--hds-mustard); }
+  .order-part {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.28rem;
+  }
+  .order-part.done { opacity: 0.72; }
+  .order-plus { opacity: 0.6; font-weight: 800; }
 
   .stage {
     position: relative;
@@ -1004,7 +1158,7 @@
     filter: drop-shadow(0 6px 6px rgba(0, 0, 0, 0.28));
   }
 
-  .hint, .letgo {
+  .hint, .letgo, .wrong-pill {
     position: absolute;
     left: 50%;
     transform: translateX(-50%);
@@ -1031,6 +1185,13 @@
     color: #12300a;
     background: var(--pop-lime);
     animation: pop-in 300ms cubic-bezier(0.2, 0.9, 0.3, 1.3) both;
+  }
+  .wrong-pill {
+    top: 0.8rem;
+    color: #fff;
+    background: #c81d14;
+    box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.45);
+    animation: pop-in 240ms cubic-bezier(0.2, 0.9, 0.3, 1.3) both;
   }
   .floater {
     position: absolute;
@@ -1102,6 +1263,7 @@
     right: 0;
     background: repeating-linear-gradient(135deg, rgba(200, 29, 20, 0.16) 0 6px, transparent 6px 12px);
     pointer-events: none;
+    transition: left 220ms cubic-bezier(0.2, 0.9, 0.3, 1);
   }
   .line {
     position: absolute;
@@ -1112,6 +1274,7 @@
     border-radius: 2px;
     background: var(--text-primary);
     box-shadow: 0 0 0 2px var(--bg-surface);
+    transition: left 220ms cubic-bezier(0.2, 0.9, 0.3, 1);
   }
   .meter.ready .meter-track { box-shadow: 0 0 0 3px color-mix(in srgb, var(--pop-lime) 70%, transparent); }
   .meter.over .meter-track { animation: meter-shake 260ms linear infinite; }
@@ -1135,6 +1298,8 @@
     text-transform: uppercase;
     letter-spacing: 0.1em;
     color: var(--text-primary);
+    white-space: nowrap;
+    transition: left 220ms cubic-bezier(0.2, 0.9, 0.3, 1);
   }
 
   /* ── Bottle tray ── */
@@ -1154,7 +1319,22 @@
     font-size: 1rem;
     touch-action: none;
     -webkit-tap-highlight-color: transparent;
-    transition: transform 160ms cubic-bezier(0.2, 0.9, 0.3, 1.3), border-color 160ms ease, box-shadow 160ms ease;
+    transition: transform 160ms cubic-bezier(0.2, 0.9, 0.3, 1.3), border-color 160ms ease, box-shadow 160ms ease, opacity 160ms ease;
+  }
+  .bottle-btn.unwanted:not(.held) { opacity: 0.52; }
+  .bottle-text {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    line-height: 1.1;
+  }
+  .bottle-tag {
+    font-size: 0.64rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-muted);
+    margin-top: 0.15rem;
   }
   .bottle-art { width: 2.2rem; height: 3.7rem; flex: none; transition: transform 200ms cubic-bezier(0.2, 0.9, 0.3, 1.4); }
   .bottle-btn.held { transform: translateY(-4px); }
@@ -1174,6 +1354,7 @@
 
   @media (prefers-reduced-motion: reduce) {
     .hint, .meter.over .meter-track { animation: none; }
+    .over-zone, .line, .line-label { transition: none; }
     .floater { animation: float-fade 900ms ease forwards; }
     @keyframes float-fade {
       0% { opacity: 0; transform: translate(-50%, 0); }

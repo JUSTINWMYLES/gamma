@@ -41,7 +41,7 @@
   import { fetchClientConfig, type ClientConfigInfo } from "../../shared/colyseusClient";
   import { buildUpdatePrompt, type ClientUpdatePrompt } from "./lib/clientUpdate";
   import { MusicManager, type TrackId } from "./lib/musicManager";
-  import { vibrate, errorHaptic, successHaptic } from "./lib/haptics";
+  import { vibrate, errorHaptic, successHaptic, tapHaptic } from "./lib/haptics";
   import {
     pushBackHandler,
     onJoinLink,
@@ -49,8 +49,11 @@
     syncSystemBars,
     setPortraitLock,
     nativePlatform,
+    isNativeApp,
+    copyText,
   } from "./lib/native";
   import { setZoomLock } from "./lib/deviceLockdown";
+  import { releaseMicStream } from "./lib/permissions";
   import { inputOutbox } from "./lib/inputOutbox";
   import { prefetchPlayerGame } from "./games/player/registry";
   import { prefetchViewerGame } from "./games/viewer/registry";
@@ -816,6 +819,47 @@
     }
   }
 
+  // ── Browser back-swipe guard (web) ────────────────────────────────
+  // On Android/Chrome, an OS-level edge swipe fires `popstate` even when DOM
+  // touch events are bypassed. Keep a sentinel history entry while in a room
+  // so accidental edge swipes cannot eject a player mid-lobby or mid-game.
+  let historyGuardArmed = false;
+
+  function armHistoryGuard(): void {
+    if (isNativeApp || historyGuardArmed || typeof window === "undefined") return;
+    try {
+      history.pushState({ gammaGuard: true }, "");
+      historyGuardArmed = true;
+    } catch {
+      // Ignore restricted history contexts.
+    }
+  }
+
+  function handleBrowserPopState(): void {
+    if (isNativeApp) return;
+    if (inRoom || reconnecting) {
+      historyGuardArmed = false;
+      armHistoryGuard();
+      if (phase !== "lobby") {
+        showToast("Use the Leave button to exit the room.", "info", 2000);
+      }
+      return;
+    }
+    historyGuardArmed = false;
+    if (role !== null || showServerSettings || error || reconnectFailed || serverVersionError) {
+      handleAppBack();
+      if (role !== null) armHistoryGuard();
+    }
+  }
+
+  async function copyRoomCode(): Promise<void> {
+    const code = state?.roomCode;
+    if (!code) return;
+    tapHaptic();
+    const ok = await copyText(code);
+    showToast(ok ? `Room code ${code} copied` : `Room code: ${code}`, ok ? "success" : "info", 2200);
+  }
+
   const releaseBackHandler = pushBackHandler(handleAppBack);
   const releaseJoinLinks = onJoinLink(handleJoinLink);
   const releaseResume = onAppResume(handleAppResume);
@@ -828,6 +872,7 @@
     window.addEventListener("touchstart", handleMusicInteraction, { passive: true });
     // RES-09: back online is as good a moment to retry as back in the foreground.
     window.addEventListener("online", handleAppResume);
+    window.addEventListener("popstate", handleBrowserPopState);
 
     refreshSavedPlayerProfile();
 
@@ -870,6 +915,7 @@
     window.removeEventListener("keydown", handleMusicInteraction);
     window.removeEventListener("touchstart", handleMusicInteraction);
     window.removeEventListener("online", handleAppResume);
+    window.removeEventListener("popstate", handleBrowserPopState);
     clearTimeout(errorReturnTimer);
     music.cleanup();
     leavingVoluntarily = true;
@@ -909,6 +955,9 @@
   $: showHostEndToLobby = isPlayerHost && phase !== "lobby";
   $: inRoom = !!room && !!state && !error && !reconnecting && !reconnectFailed;
   $: inViewerRoom = role === "viewer" && viewerView === "room" && inRoom;
+  $: if (!isNativeApp && (inRoom || reconnecting || role !== null)) {
+    armHistoryGuard();
+  }
 
   $: if (viewerTrackOverride !== undefined && !gamesWithViewerMusicOverrides.has(state?.selectedGame ?? "")) {
     viewerTrackOverride = undefined;
@@ -987,6 +1036,13 @@
   // CLI-19: pinch-zoom is blocked only while a phone is actually playing.
   $: setZoomLock(role === "player" && inRoom && (phase === "countdown" || phase === "in_round"));
 
+  // CLI-13 + mic continuity: keep a cached mic stream alive across rounds of a
+  // mic game (so the browser never re-prompts mid-stage), and release it as
+  // soon as the player is back in the lobby, on game_over, or out of a room.
+  $: if (!inRoom || phase === "lobby" || phase === "game_over") {
+    releaseMicStream();
+  }
+
   // On a TV the floating chrome (room badge, theme, disconnect) sat on top of
   // the game — over the map corner, the timer and every game's top-left
   // title. Nobody is at a TV's controls mid-round, so the chrome fades out as
@@ -1058,7 +1114,18 @@
         <svg viewBox="0 0 20 20" fill="currentColor" class="h-5 w-5" aria-hidden="true"><path fill-rule="evenodd" d="M3 4.25A2.25 2.25 0 0 1 5.25 2h5.5A2.25 2.25 0 0 1 13 4.25v2a.75.75 0 0 1-1.5 0v-2a.75.75 0 0 0-.75-.75h-5.5a.75.75 0 0 0-.75.75v11.5c0 .414.336.75.75.75h5.5a.75.75 0 0 0 .75-.75v-2a.75.75 0 0 1 1.5 0v2A2.25 2.25 0 0 1 10.75 18h-5.5A2.25 2.25 0 0 1 3 15.75V4.25Z" clip-rule="evenodd"/><path fill-rule="evenodd" d="M6 10a.75.75 0 0 1 .75-.75h9.546l-1.048-.943a.75.75 0 1 1 1.004-1.114l2.5 2.25a.75.75 0 0 1 0 1.114l-2.5 2.25a.75.75 0 1 1-1.004-1.114l1.048-.943H6.75A.75.75 0 0 1 6 10Z" clip-rule="evenodd"/></svg>
       </button>
       {#if state?.roomCode}
-        <span class="chip chip-room" aria-label={`Room code ${state.roomCode}`}><span class="eyebrow !text-[10px]">Room</span><span class="wordmark text-lg tracking-[0.18em] text-app-primary" data-testid="player-room-code-chip">{state.roomCode}</span></span>
+        <button
+          type="button"
+          class="chip chip-room chip-room-btn"
+          aria-label={`Copy room code ${state.roomCode}`}
+          title="Tap to copy room code"
+          on:click={copyRoomCode}
+          data-testid="player-room-code-btn"
+        >
+          <span class="eyebrow !text-[10px]">Room</span>
+          <span class="wordmark text-lg tracking-[0.18em] text-app-primary" data-testid="player-room-code-chip">{state.roomCode}</span>
+          <svg viewBox="0 0 20 20" fill="currentColor" class="h-3.5 w-3.5 text-app-muted" aria-hidden="true"><path d="M7 3.5A1.5 1.5 0 0 1 8.5 2h3.879a1.5 1.5 0 0 1 1.06.44l3.122 3.12A1.5 1.5 0 0 1 17 6.622V12.5a1.5 1.5 0 0 1-1.5 1.5h-1v-3.379a3 3 0 0 0-.879-2.121L10.5 5.379A3 3 0 0 0 8.379 4.5H7v-1Z"/><path d="M4.5 6A1.5 1.5 0 0 0 3 7.5v9A1.5 1.5 0 0 0 4.5 18h7a1.5 1.5 0 0 0 1.5-1.5v-5.879a1.5 1.5 0 0 0-.44-1.06L9.44 6.439A1.5 1.5 0 0 0 8.378 6H4.5Z"/></svg>
+        </button>
       {/if}
     {:else if inViewerRoom && state}
       <div class="room-badge panel" data-testid="viewer-room-badge">
@@ -1335,6 +1402,19 @@
     background-color: var(--bg-overlay);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
+  }
+  .chip-room-btn {
+    cursor: pointer;
+    transition: transform 120ms ease, border-color 140ms ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .chip-room-btn:active {
+    transform: scale(0.96);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .chip-room-btn:hover {
+      border-color: var(--border-accent);
+    }
   }
 
   .room-badge {

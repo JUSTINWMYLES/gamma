@@ -268,6 +268,7 @@ describe("hand-off snapshots", () => {
     locationMode: "same",
     activityLevel: "some",
     hasSecondaryDisplay: true,
+    colorBlindFilter: false,
     setupStep: 3,
     players: [
       { name: "Avery", score: 12, isReady: true, isEliminated: false, teamName: "", iconEmoji: "", iconText: "", iconBgColor: "#ec4899", iconDesign: "", micPermission: "granted", motionPermission: "unknown", reclaimKey: "abcdefghijklmnop1234", isHost: true },

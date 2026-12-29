@@ -129,6 +129,9 @@ export class RoomState extends Schema {
    */
   @type("boolean") hasSecondaryDisplay: boolean = false;
 
-  /** Step in the lobby setup flow (0 = not started, 1 = location, 2 = activity, 3 = display, 4 = done). */
+  /** When true, hide/omit color-dependent games (e.g. Paint Match) that challenge color-blind players. */
+  @type("boolean") colorBlindFilter: boolean = false;
+
+  /** Step in the lobby setup flow (0 = not started, 1 = location, 2 = activity, 3 = display, 4 = color-blind filter, 5 = done). */
   @type("number") setupStep: number = 0;
 }

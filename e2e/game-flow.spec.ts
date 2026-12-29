@@ -126,11 +126,10 @@ test.describe("Registry-14 full game flow", () => {
     await joinAsViewer(tvPage, code);
     await joinAsPlayer(phone1, code, "Alice");
 
-    // Select game, set short time limit (10s), start
+    // Select game, set 1 round, start (round time is fixed at the game's default)
     await hostSelectGame(hostPage, "Don't Get Caught");
 
-    // Wait for the server to set the default rounds, then 1 round of 10 s.
-    await hostConfigureGame(hostPage, { expectDefaultRounds: 3, rounds: 1, timeSecs: 10 });
+    await hostConfigureGame(hostPage, { expectDefaultRounds: 3, rounds: 1 });
     await hostStartGame(hostPage);
 
     await confirmInstructions(hostPage, [phone1]);
@@ -151,6 +150,9 @@ test.describe("Registry-14 full game flow", () => {
   });
 
   test("T06 — Game ends and scoreboard appears", async () => {
+    // Round time is fixed at the game's 60s default, plus countdown & transitions.
+    test.setTimeout(150_000);
+
     await startAsHost(hostPage);
     const code = await getHostRoomCode(hostPage);
     await joinAsViewer(tvPage, code);
@@ -158,15 +160,15 @@ test.describe("Registry-14 full game flow", () => {
 
     await hostSelectGame(hostPage, "Don't Get Caught");
 
-    // Wait for the server to set the default rounds, then 1 round of 10 s.
-    await hostConfigureGame(hostPage, { expectDefaultRounds: 3, rounds: 1, timeSecs: 10 });
+    // Wait for the server to set the default rounds, then play 1 full round.
+    await hostConfigureGame(hostPage, { expectDefaultRounds: 3, rounds: 1 });
     await hostStartGame(hostPage);
 
     await confirmInstructions(hostPage, [phone1]);
 
-    // Wait for scoreboard (10s round + transition phases; ~23s observed serial, so keep generous headroom)
+    // Wait for scoreboard (60s fixed round + transition phases)
     try {
-      await expect(tvPage.locator('[data-testid="scoreboard-screen"]')).toBeVisible({ timeout: 45_000 });
+      await expect(tvPage.locator('[data-testid="scoreboard-screen"]')).toBeVisible({ timeout: 110_000 });
     } catch (e) {
       console.log("TV PAGE HTML:", await tvPage.content());
       throw e;
@@ -183,7 +185,7 @@ test.describe("Registry-14 full game flow", () => {
     await joinAsPlayer(phone1, code, "Alice");
 
     await hostSelectGame(hostPage, "Don't Get Caught");
-    await hostConfigureGame(hostPage, { expectDefaultRounds: 3, timeSecs: 30 });
+    await hostConfigureGame(hostPage, { expectDefaultRounds: 3 });
     await hostStartGame(hostPage);
 
     // Confirm instructions (state-based wait, not a best-effort click — Q5)

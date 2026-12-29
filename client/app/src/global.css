@@ -213,7 +213,7 @@ html, body, #app {
 /* pinch-to-zoom and double-tap-to-zoom across the entire app.               */
 html {
   touch-action: manipulation;
-  overscroll-behavior-y: none;
+  overscroll-behavior: none;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
@@ -226,7 +226,7 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   -webkit-tap-highlight-color: transparent;
-  overscroll-behavior-y: none;
+  overscroll-behavior: none;
 }
 
 ::selection { background: var(--accent-glow-strong); color: var(--text-primary); }

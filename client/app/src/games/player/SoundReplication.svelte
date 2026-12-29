@@ -712,6 +712,8 @@
     recordingSubmitted = false;
     retriesUsed = 0;
     impactHaptic("light");
+    // Pre-warm the mic before the countdown finishes so recording never stalls or prompts mid-take.
+    if (micGranted && !mediaStream) void requestMic();
   }
 
   function onCountdown(data: { durationMs?: number }) {
@@ -719,6 +721,7 @@
     stopTargetLocally();
     subPhase = "countdown";
     startCountdown(data?.durationMs ?? 3000, true);
+    if (micGranted && !mediaStream) void requestMic();
   }
 
   function onRecordingCountdown(data: { playerId: string; durationMs?: number }) {
@@ -936,10 +939,12 @@
       case "prepare":
         othersStage = "prepare";
         subPhase = isMe ? "preparing" : "watching_others";
+        if (isMe && micGranted && !mediaStream) void requestMic();
         break;
       case "countdown":
         othersStage = "countdown";
         subPhase = isMe ? "countdown" : "watching_others";
+        if (isMe && micGranted && !mediaStream) void requestMic();
         break;
       case "recording":
         othersStage = data.submitted ? "submitted" : data.reviewing ? "reviewing" : "recording";

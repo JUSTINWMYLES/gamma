@@ -199,13 +199,26 @@ async function micPermissionState(): Promise<string> {
   }
 }
 
+const TRANSIENT_MIC_ERRORS = new Set(["NotReadableError", "AbortError"]);
+
 async function requestStream(constraints: MediaTrackConstraints | boolean): Promise<MediaStream> {
+  const attempt = async (): Promise<MediaStream> => {
+    try {
+      return await navigator.mediaDevices.getUserMedia({ audio: constraints });
+    } catch (err) {
+      // Some browsers reject the constraint set itself: try plain audio.
+      if (constraints === true || PERMISSION_ERRORS.has(errorName(err))) throw err;
+      return navigator.mediaDevices.getUserMedia({ audio: true });
+    }
+  };
   try {
-    return await navigator.mediaDevices.getUserMedia({ audio: constraints });
+    return await attempt();
   } catch (err) {
-    // Some browsers reject the constraint set itself: try plain audio.
-    if (constraints === true || PERMISSION_ERRORS.has(errorName(err))) throw err;
-    return navigator.mediaDevices.getUserMedia({ audio: true });
+    // On mobile browsers a recently released audio track can briefly hold the
+    // hardware device (NotReadableError / AbortError); wait briefly and retry once.
+    if (!TRANSIENT_MIC_ERRORS.has(errorName(err))) throw err;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    return attempt();
   }
 }
 
@@ -233,12 +246,18 @@ export async function ensureMicStream(opts: EnsureMicOptions = {}): Promise<MicS
     if (typeof navigator.mediaDevices?.getUserMedia !== "function") return micResult("unsupported");
 
     if (!fromGesture) {
-      if (isMicPermissionDenied()) return micResult("denied");
-      if (pageHidden()) return micResult("needs-gesture");
-      if ((await micPermissionState()) === "denied") {
+      const permState = await micPermissionState();
+      if (permState === "denied") {
         markMicPermissionDenied();
         return micResult("denied");
       }
+      if (permState === "granted") {
+        // The user already granted mic access in the browser — forget any stale denial flag.
+        clearMicPermissionDenied();
+      } else if (isMicPermissionDenied()) {
+        return micResult("denied");
+      }
+      if (pageHidden()) return micResult("needs-gesture");
     }
 
     let stream: MediaStream;

@@ -489,11 +489,26 @@
   });
 </script>
 
-<canvas
-  bind:this={canvas}
-  width={Math.round(cssW * dpr)}
-  height={Math.round(cssH * dpr)}
-  class="block mx-auto pointer-events-none"
-  aria-hidden="true"
-  style="margin: -{pad}px {bleed ? `-${pad}px` : 'auto'}; width: {cssW}px; height: {cssH}px;"
-></canvas>
+<div
+  class="cf-canvas-wrap"
+  style="width: {width}px; height: {height}px;"
+  data-bleed={bleed ? "true" : "false"}
+>
+  <canvas
+    bind:this={canvas}
+    width={Math.round(cssW * dpr)}
+    height={Math.round(cssH * dpr)}
+    class="block pointer-events-none"
+    aria-hidden="true"
+    style="position: absolute; left: -{pad}px; top: -{pad}px; width: {cssW}px; height: {cssH}px;"
+  ></canvas>
+</div>
+
+<style>
+  .cf-canvas-wrap {
+    position: relative;
+    flex: none;
+    margin: 0 auto;
+    pointer-events: none;
+  }
+</style>

@@ -14,40 +14,85 @@ import { seededRng } from "../../utils/rng";
 // ── Dogs ──────────────────────────────────────────────────────────────────────
 
 export type DogSize = "mini" | "classic" | "footlong";
+export type DogOrder = "ketchup" | "mustard" | "both";
 
 /** One hot dog in a heat's queue. `target` is the fill line in ml. */
 export interface DogSpec {
   size: DogSize;
   target: number;
+  /** Which condiment(s) this customer ordered. */
+  order: DogOrder;
 }
 
-/** Base fill line (ml) per size; each dog varies by up to ±TARGET_JITTER_ML. */
-export const DOG_SIZES: Record<DogSize, { target: number }> = {
-  mini: { target: 36 },
-  classic: { target: 48 },
-  footlong: { target: 62 },
+/** Fixed physical meter capacity (ml) so each customer's fill line visibly shifts. */
+export const METER_SCALE_ML = 90;
+/** Minimum and maximum fill-line targets (ml) across all dog sizes. */
+export const MIN_TARGET_ML = 24;
+export const MAX_TARGET_ML = 68;
+/** For a "both" order, each condiment must supply at least this share of the line. */
+export const BOTH_MIN_SHARE = 0.25;
+
+/** Fill-line target range (ml) per size; each customer asks for a different amount. */
+export const DOG_SIZES: Record<DogSize, { target: number; min: number; max: number }> = {
+  mini: { target: 32, min: 24, max: 42 },
+  classic: { target: 44, min: 28, max: 58 },
+  footlong: { target: 56, min: 42, max: 68 },
 };
 
-export const TARGET_JITTER_ML = 4;
+export const TARGET_JITTER_ML = 14;
 
 /** Dogs queued per heat: far more than anyone serves in 45 s. */
 export const DOGS_PER_HEAT = 60;
 
 /**
  * A heat's dog queue. Every entrant of the heat gets the SAME queue (it is
- * seeded per heat), so a heat is a fair race: same sizes, same fill lines,
- * same order. The first dog is always a classic.
+ * seeded per heat), so a duel or heat is a fair race: same sizes, same
+ * customer orders (ketchup / mustard / both), same fill lines, same sequence.
+ * The first dog is always a classic.
  */
 export function buildDogQueue(seed: number, count: number = DOGS_PER_HEAT): DogSpec[] {
   const rng = seededRng(seed);
   const out: DogSpec[] = [];
+  let prevTarget = -1;
   for (let i = 0; i < count; i++) {
-    const roll = rng();
-    const size: DogSize = i === 0 ? "classic" : roll < 0.3 ? "mini" : roll < 0.8 ? "classic" : "footlong";
-    const jitter = Math.floor(rng() * (TARGET_JITTER_ML * 2 + 1)) - TARGET_JITTER_ML;
-    out.push({ size, target: DOG_SIZES[size].target + (i === 0 ? 0 : jitter) });
+    const sizeRoll = rng();
+    const size: DogSize = i === 0 ? "classic" : sizeRoll < 0.3 ? "mini" : sizeRoll < 0.78 ? "classic" : "footlong";
+    const range = DOG_SIZES[size];
+    let target = range.min + Math.floor(rng() * (range.max - range.min + 1));
+    // Ensure consecutive customers visibly ask for different amounts.
+    if (prevTarget >= 0 && Math.abs(target - prevTarget) < 6) {
+      const shifted = target + 10 <= range.max ? target + 10 : target - 10 >= range.min ? target - 10 : target;
+      target = Math.min(MAX_TARGET_ML, Math.max(MIN_TARGET_ML, shifted));
+    }
+    prevTarget = target;
+    const orderRoll = rng();
+    const order: DogOrder = orderRoll < 1 / 3 ? "ketchup" : orderRoll < 2 / 3 ? "mustard" : "both";
+    out.push({ size, target, order });
   }
   return out;
+}
+
+/** Split poured condiments into ordered (wanted) and unrequested (wrong) amounts. */
+export function wantedAndWrong(ketchup: number, mustard: number, order: DogOrder): { wanted: number; wrong: number } {
+  if (order === "ketchup") return { wanted: ketchup, wrong: mustard };
+  if (order === "mustard") return { wanted: mustard, wrong: ketchup };
+  return { wanted: ketchup + mustard, wrong: 0 };
+}
+
+/** Whether a dog's poured amounts satisfy both the fill line and condiment order. */
+export function orderSatisfied(
+  ketchup: number,
+  mustard: number,
+  spec: Pick<DogSpec, "target" | "order">,
+  ratio: number = MIN_FILL_RATIO,
+): boolean {
+  const { wanted } = wantedAndWrong(ketchup, mustard, spec.order);
+  if (wanted < spec.target * ratio) return false;
+  if (spec.order === "both") {
+    const minEach = spec.target * BOTH_MIN_SHARE * ratio;
+    if (ketchup < minEach || mustard < minEach) return false;
+  }
+  return true;
 }
 
 // ── Heat length ───────────────────────────────────────────────────────────────
@@ -80,7 +125,8 @@ function round1(n: number): number {
 
 /**
  * How messy a dog is, in % of its fill line: everything on the dog past the
- * line, plus everything that missed the dog and splatted on the counter.
+ * line, plus everything that missed the dog and splatted on the counter (and
+ * any wrong condiment poured on the dog).
  */
 export function dogMessPct(onDogMl: number, spillMl: number, targetMl: number): number {
   if (!(targetMl > 0)) return 0;
@@ -134,7 +180,7 @@ export interface DogReport {
 
 export type DogVerdict =
   | { ok: true; onDog: number; mess: number; points: number; grade: DogGrade }
-  | { ok: false; reason: "bad_amount" | "under_line" | "too_much" | "too_fast" | "implausible_flow" };
+  | { ok: false; reason: "bad_amount" | "under_line" | "wrong_order" | "too_much" | "too_fast" | "implausible_flow" };
 
 function isAmount(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v) && v >= 0;
@@ -159,11 +205,16 @@ export function judgeDog(report: DogReport, spec: DogSpec, elapsedMs: number): D
   const onDog = ketchup + mustard;
   const cap = spec.target * MAX_ML_PER_DOG_RATIO;
   if (ketchup > cap || mustard > cap || spill > cap || onDog > cap) return { ok: false, reason: "too_much" };
-  if (onDog < spec.target * MIN_FILL_RATIO) return { ok: false, reason: "under_line" };
+  const { wanted, wrong } = wantedAndWrong(ketchup, mustard, spec.order);
+  if (wanted < spec.target * MIN_FILL_RATIO) return { ok: false, reason: "under_line" };
+  if (spec.order === "both") {
+    const minEach = spec.target * BOTH_MIN_SHARE * MIN_FILL_RATIO;
+    if (ketchup < minEach || mustard < minEach) return { ok: false, reason: "wrong_order" };
+  }
   if (!(elapsedMs >= MIN_DOG_MS)) return { ok: false, reason: "too_fast" };
   const budget = MAX_FLOW_ML_PER_S * (elapsedMs / 1000) + FLOW_SLACK_ML;
   if (onDog + spill > budget) return { ok: false, reason: "implausible_flow" };
-  const mess = dogMessPct(onDog, spill, spec.target);
+  const mess = dogMessPct(wanted, spill + wrong, spec.target);
   return { ok: true, onDog: round1(onDog), mess, points: dogPoints(mess), grade: dogGrade(mess) };
 }
 

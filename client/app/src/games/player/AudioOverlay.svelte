@@ -39,7 +39,7 @@
   import type { Room } from "colyseus.js";
   import type { PlayerState, RoomState } from "../../../../shared/types";
   import { requestRoundState } from "../roundStateSync";
-  import { getCachedMicStream, releaseMicStream } from "../../lib/permissions";
+  import { getCachedMicStream } from "../../lib/permissions";
   import {
     ensureMicStream,
     watchMediaResume,
@@ -427,7 +427,7 @@
     if (await warmMic(true)) meter?.resume();
   }
 
-  /** Close the mic (CLI-13: no lingering mic indicator after your turn). */
+  /** Close local mic meter between turns; App.svelte releases the shared cached stream on game exit. */
   function releaseMic() {
     if (isRecording) return;
     media?.unwatchContext(meter?.context);
@@ -435,8 +435,9 @@
     meter = null;
     if (mediaStream) {
       media?.unwatchStream(mediaStream);
-      if (getCachedMicStream() === mediaStream) releaseMicStream();
-      else mediaStream.getTracks().forEach((track) => track.stop());
+      if (getCachedMicStream() !== mediaStream) {
+        mediaStream.getTracks().forEach((track) => track.stop());
+      }
       mediaStream = null;
     }
     micState = "idle";

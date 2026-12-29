@@ -29,6 +29,9 @@ async function completeSetupWizard(page: Page) {
   // Step 3: display
   await page.locator("button:has-text('TV, laptop')").waitFor({ state: "visible", timeout: 10000 });
   await page.locator("button:has-text('TV, laptop')").click();
+  // Step 4: color-blind filter
+  await page.locator('[data-testid="setup-colorblind-off"]').waitFor({ state: "visible", timeout: 10000 });
+  await page.locator('[data-testid="setup-colorblind-off"]').click();
 }
 
 /**
@@ -106,8 +109,15 @@ export async function joinAsPlayer(page: Page, roomCode: string, name: string): 
 /**
  * Host picks a game card by its display label (e.g. "Don't Get Caught").
  */
-export async function hostSelectGame(hostPage: Page, gameLabel: string): Promise<void> {
+export async function hostSelectGame(hostPage: Page, gameLabel: string, gameMode?: string): Promise<void> {
   await hostPage.locator(".card-name", { hasText: gameLabel }).click();
+  const modeDialog = hostPage.getByTestId("mode-picker-dialog");
+  if (await modeDialog.isVisible({ timeout: 500 }).catch(() => false)) {
+    const modeBtn = gameMode
+      ? hostPage.getByTestId(`mode-option-${gameMode}`)
+      : modeDialog.locator('[data-testid^="mode-option-"]').first();
+    await modeBtn.click();
+  }
 }
 
 /**
@@ -115,9 +125,7 @@ export async function hostSelectGame(hostPage: Page, gameLabel: string): Promise
  */
 /**
  * Wait for the selected game's default round count, then step the lobby's
- * Rounds / Time-limit steppers to the requested values (the 2026 lobby uses
- * −/+ steppers instead of number inputs). Each click round-trips through the
- * server, so wait for the displayed value to change before clicking again.
+ * Rounds stepper to the requested value (other game settings are fixed).
  */
 export async function hostConfigureGame(
   hostPage: Page,
@@ -131,7 +139,10 @@ export async function hostConfigureGame(
     await stepTo(hostPage, roundsValue, opts.rounds, "Fewer rounds", "More rounds", 1);
   }
   if (opts.timeSecs !== undefined) {
-    await stepTo(hostPage, hostPage.getByTestId("config-time"), opts.timeSecs, "Less time", "More time", 10);
+    const timeEl = hostPage.getByTestId("config-time");
+    if (await timeEl.isVisible({ timeout: 300 }).catch(() => false)) {
+      await stepTo(hostPage, timeEl, opts.timeSecs, "Less time", "More time", 10);
+    }
   }
 }
 

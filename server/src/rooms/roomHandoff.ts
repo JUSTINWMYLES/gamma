@@ -105,6 +105,7 @@ export interface RoomSnapshot {
   locationMode: "same" | "remote" | "";
   activityLevel: "none" | "some" | "full" | "";
   hasSecondaryDisplay: boolean;
+  colorBlindFilter?: boolean;
   setupStep: number;
   players: PlayerSnapshot[];
   /**
@@ -264,6 +265,7 @@ export function parseRoomSnapshot(raw: unknown): RoomSnapshot | null {
     locationMode: oneOf(s.locationMode, ["same", "remote", ""] as const, ""),
     activityLevel: oneOf(s.activityLevel, ["none", "some", "full", ""] as const, ""),
     hasSecondaryDisplay: bool(s.hasSecondaryDisplay),
+    colorBlindFilter: bool(s.colorBlindFilter),
     setupStep: Math.max(0, Math.round(num(s.setupStep))),
     players,
     parked,

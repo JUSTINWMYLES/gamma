@@ -1468,7 +1468,8 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
         this.state.gameQueue = new ArraySchema<string>();
         this.state.queueIndex = 0;
       }
-      await this._applyGameSelection(gameId);
+      const requestedMode = typeof data.gameMode === "string" ? data.gameMode : undefined;
+      await this._applyGameSelection(gameId, requestedMode);
     });
 
     /** Host adjusts game config (round count, time limit, match mode). */
@@ -1515,7 +1516,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
       }
     });
 
-    /** Host updates lobby setup criteria (location, activity, display). */
+    /** Host updates lobby setup criteria (location, activity, display, color-blind filter). */
     this._on("update_setup", (client, data) => {
       if (!this._isHost(client)) return;
       if (!this._requirePhase(client, ["lobby"])) return;
@@ -1528,9 +1529,12 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
       if (data.hasSecondaryDisplay !== undefined) {
         this.state.hasSecondaryDisplay = !!data.hasSecondaryDisplay;
       }
+      if (data.colorBlindFilter !== undefined) {
+        this.state.colorBlindFilter = !!data.colorBlindFilter;
+      }
       if (data.setupStep !== undefined) {
         // S62: finite-integer guard before clamping.
-        const n = clampInt(data.setupStep, 0, 4);
+        const n = clampInt(data.setupStep, 0, 5);
         if (n !== null) this.state.setupStep = n;
       }
     });
@@ -1666,15 +1670,18 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
    * unless the game supports brackets, a valid game mode, and a cleared
    * `resolvedGameMode`. Used by select_game, set_queue and queue advance.
    */
-  private async _applyGameSelection(gameId: string): Promise<void> {
+  private async _applyGameSelection(gameId: string, requestedGameMode?: string): Promise<void> {
     this.state.selectedGame = gameId;
     this.state.resolvedGameMode = "";
     this._selectedGameClass = null;
 
     const allowed = this._allowedGameModesFor(gameId);
-    if (!allowed.has(this.state.gameConfig.gameMode)) {
+    if (requestedGameMode && allowed.has(requestedGameMode)) {
+      this.state.gameConfig.gameMode = requestedGameMode;
+    } else if (!allowed.has(this.state.gameConfig.gameMode)) {
       this.state.gameConfig.gameMode = getDefaultGameMode(gameId);
     }
+    this.state.gameConfig.practiceRoundEnabled = false;
 
     const edits = { rounds: false, time: false };
     this._configEditsDuringLoad = edits;
@@ -2019,6 +2026,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
       locationMode: st.locationMode,
       activityLevel: st.activityLevel,
       hasSecondaryDisplay: st.hasSecondaryDisplay,
+      colorBlindFilter: st.colorBlindFilter,
       setupStep: st.setupStep,
       players: Array.from(st.players.values()).map((p) => ({
         name: p.name,
@@ -2097,6 +2105,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     st.locationMode = snapshot.locationMode;
     st.activityLevel = snapshot.activityLevel;
     st.hasSecondaryDisplay = snapshot.hasSecondaryDisplay;
+    st.colorBlindFilter = !!snapshot.colorBlindFilter;
     st.setupStep = snapshot.setupStep;
     for (const name of snapshot.bannedNames) this._bannedNames.add(name);
     for (const key of snapshot.bannedKeys) this._bannedKeys.add(key);
