@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.0](https://github.com/JUSTINWMYLES/gamma/compare/v1.2.0...v1.3.0) (2026-12-29)
+
+
+### Features
+
+* polish UI, lobby setup, Hot Dog Shop orders, mic handling, and edge-swipe guard ([8f4fdf0](https://github.com/JUSTINWMYLES/gamma/commit/8f4fdf097a8dea0c11cbb685b6c7887664926728))
+
 ## [1.2.0](https://github.com/JUSTINWMYLES/gamma/compare/v1.1.2...v1.2.0) (2026-12-29)
 
 
