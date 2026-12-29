@@ -11,6 +11,7 @@
   import type { RoomState } from "../../../../shared/types";
   import { getRoundProgressLabel } from "../../../../shared/types";
   import { getViewerGameLoader, type ViewerGameComponent } from "../../games/viewer/registry";
+  import { tryReloadForChunkError } from "../../lib/chunkReload";
   import BracketTV from "../../games/viewer/BracketTV.svelte";
 
   export let room: Room;
@@ -24,10 +25,12 @@
   let ActiveTV: ViewerGameComponent | null = null;
   let loadedGameId = "";
   let loadFailed = false;
+  let loadGeneration = 0;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   $: void loadTvComponent(selectedGameId);
 
   async function loadTvComponent(gameId: string) {
+    const gen = ++loadGeneration;
     if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
     const loader = getViewerGameLoader(gameId);
     if (!loader) {
@@ -40,12 +43,16 @@
     loadFailed = false;
     try {
       const component = await loader();
-      if (gameId === selectedGameId) {
+      if (gen === loadGeneration && gameId === selectedGameId) {
         ActiveTV = component;
         loadedGameId = gameId;
       }
-    } catch {
-      if (gameId !== selectedGameId) return;
+    } catch (err) {
+      console.error("[ViewerGameScreen] failed to load game chunk", gameId, err);
+      if (gen !== loadGeneration || gameId !== selectedGameId) return;
+      const reloaded = await tryReloadForChunkError({ mode: "auto" });
+      if (reloaded) return;
+      if (gen !== loadGeneration || gameId !== selectedGameId) return;
       // A TV has no one at the controls: retry on its own.
       ActiveTV = null;
       loadFailed = true;

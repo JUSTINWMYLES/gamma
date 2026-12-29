@@ -9,6 +9,7 @@
   import type { Room } from "colyseus.js";
   import type { RoomState, PlayerState } from "../../../../shared/types";
   import { getPlayerGameLoader, hasPlayerGameComponent, type GameComponent } from "../../games/player/registry";
+  import { tryReloadForChunkError } from "../../lib/chunkReload";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
 
   export let room: Room;
@@ -28,11 +29,13 @@
   let ActiveComponent: GameComponent | null = null;
   let loadedGameId = "";
   let loadFailed = false;
+  let loadGeneration = 0;
   $: void loadGameComponent(selectedGameId);
 
   /** Dynamically load the active game's component; guard against the game
    * changing while an older import is still in flight. */
-  async function loadGameComponent(gameId: string) {
+  async function loadGameComponent(gameId: string, manualRetry = false) {
+    const gen = ++loadGeneration;
     const loader = getPlayerGameLoader(gameId);
     if (!loader) {
       ActiveComponent = null;
@@ -40,18 +43,31 @@
       loadFailed = false;
       return;
     }
-    if (gameId === loadedGameId && ActiveComponent) return;
+    if (!manualRetry && gameId === loadedGameId && ActiveComponent) return;
     loadFailed = false;
+    const startedAt = Date.now();
     try {
       const component = await loader();
-      if (gameId === selectedGameId) {
+      if (gen === loadGeneration && gameId === selectedGameId) {
         ActiveComponent = component;
         loadedGameId = gameId;
       }
-    } catch {
-      // CLI-08: a failed chunk (flaky network, stale deploy) shows a retry
-      // panel instead of silently falling through to the no-component card.
-      if (gameId === selectedGameId) {
+    } catch (err) {
+      console.error("[GameScreen] failed to load game chunk", gameId, err);
+      if (gen !== loadGeneration || gameId !== selectedGameId) return;
+      // Stale deploy (404 on old chunk hash) or Safari/WebKit cached failed
+      // module-map entry: retrying the same import() cannot recover, so reload
+      // once when the server is reachable. App.svelte's sessionStorage state
+      // automatically rejoins the room and live round.
+      const reloaded = await tryReloadForChunkError({ mode: manualRetry ? "manual" : "auto" });
+      if (reloaded) return;
+      // On a manual retry while still offline, keep the spinner visible briefly
+      // so the tap gives clear feedback instead of looking unresponsive.
+      if (manualRetry) {
+        const remaining = 250 - (Date.now() - startedAt);
+        if (remaining > 0) await new Promise((r) => setTimeout(r, remaining));
+      }
+      if (gen === loadGeneration && gameId === selectedGameId) {
         ActiveComponent = null;
         loadFailed = true;
       }
@@ -60,7 +76,7 @@
 
   function retryLoad() {
     loadedGameId = "";
-    void loadGameComponent(selectedGameId);
+    void loadGameComponent(selectedGameId, true);
   }
 </script>
 

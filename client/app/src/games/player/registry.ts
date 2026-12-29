@@ -13,6 +13,7 @@
  * on the viewer side are lazy-loaded individually).
  */
 import type { ComponentType } from "svelte";
+import { tryReloadForChunkError } from "../../lib/chunkReload";
 
 /**
  * Every player game component is mounted with `room`, `state`, `me` (and
@@ -61,5 +62,7 @@ export function hasPlayerGameComponent(gameId: string): boolean {
  * phone doesn't sit on a loading screen when the round starts.
  */
 export function prefetchPlayerGame(gameId: string): void {
-  void REGISTRY[gameId]?.().catch(() => { /* retried on mount */ });
+  void REGISTRY[gameId]?.().catch(() => {
+    void tryReloadForChunkError({ mode: "stale-only" });
+  });
 }
