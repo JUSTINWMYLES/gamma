@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.2](https://github.com/JUSTINWMYLES/gamma/compare/v1.1.1...v1.1.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **client:** recover from stale-deploy and cached game chunk load failures ([d23a1ba](https://github.com/JUSTINWMYLES/gamma/commit/d23a1ba80e5e14b6a446b10a56cca6c85bbb26ed))
+
 ## [1.1.1](https://github.com/JUSTINWMYLES/gamma/compare/v1.1.0...v1.1.1) (2026-12-28)
 
 
