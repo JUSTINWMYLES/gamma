@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.2.0](https://github.com/JUSTINWMYLES/gamma/compare/v1.1.2...v1.2.0) (2026-12-29)
+
+
+### Features
+
+* **games:** add Dream Pitch (registry-47-dream-pitch) ([bf115a8](https://github.com/JUSTINWMYLES/gamma/commit/bf115a86a84f3e4783299da1991feeed60396f9a))
+
+
+### Bug Fixes
+
+* **client:** remove unused stepInfo variable in DreamPitchTV ([96fd509](https://github.com/JUSTINWMYLES/gamma/commit/96fd509712080f59c8da446941f830801ca2ec6e))
+
 ## [1.1.2](https://github.com/JUSTINWMYLES/gamma/compare/v1.1.1...v1.1.2) (2026-12-29)
 
 
