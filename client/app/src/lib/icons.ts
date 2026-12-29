@@ -490,6 +490,19 @@ const ICONS = defineIcons({
     colors: [K.coral, "#2dd4bf"],
     tile: K.teal,
   },
+  "mark-dream-pitch": {
+    // A presentation pitch board with three slide badges (map, play, outfit star) on an easel.
+    parts: [
+      P("M6 20.5L9 15.5M18 20.5L15 15.5M12 15.5V21", "dk"),
+      R(3.5, 4.5, 17, 11.5, 2.2, "f"),
+      R(5.5, 6.8, 3.8, 6.6, 0.9, "g"),
+      R(10.1, 6.8, 3.8, 6.6, 0.9, "h"),
+      R(14.7, 6.8, 3.8, 6.6, 0.9, "w"),
+      C(12, 3.2, 1.4, "h"),
+    ],
+    colors: [K.coral, K.teal, K.sun],
+    tile: K.coral,
+  },
 });
 
 export type IconName = keyof typeof ICONS;

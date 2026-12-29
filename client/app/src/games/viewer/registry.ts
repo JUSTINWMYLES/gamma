@@ -38,6 +38,7 @@ const REGISTRY: Record<string, ViewerGameLoader> = {
   "registry-45-news-broadcast":        () => import("./NewsBroadcastTV.svelte").then((m) => m.default),
   "registry-35-bird-flight":           () => import("./BirdFlightTV.svelte").then((m) => m.default),
   "registry-46-street-match":          () => import("./StreetMatchTV.svelte").then((m) => m.default),
+  "registry-47-dream-pitch":           () => import("./DreamPitchTV.svelte").then((m) => m.default),
 };
 
 export function getViewerGameLoader(gameId: string): ViewerGameLoader | null {

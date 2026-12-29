@@ -547,6 +547,21 @@ export const GAME_REGISTRY: GameMeta[] = [
     maxRounds: 3,
     musicTrack: "thinking",
   },
+  {
+    id: "registry-47-dream-pitch",
+    label: "Dream Pitch",
+    description: "One player picks the event category, everyone builds a Location + Activity GIF + Outfit drawing, then stand up and pitch it live!",
+    detailDescription: "Each round, one player defines the event category — like Ideal First Date, Best Vacation Ever, or anything they invent. Everyone builds one complete 3-part pitch on their phone: pick a Location using the world map and street view, choose an Activity GIF (or built-in studio clip), and hand-draw the Outfit. Then players take turns standing up and pitching each part live on the TV using their phone as a slide clicker while the crowd sends reactions. Once everyone has presented, the room votes for the best pitch!",
+    activityLevel: "none",
+    requiresSameRoom: false,
+    requiresTV: true,
+    minPlayers: 3,
+    maxPlayers: 10,
+    tags: ["creative", "map", "party", "voting"],
+    estimatedMinutes: 10,
+    maxRounds: 5,
+    musicTrack: "hyperfun",
+  },
 ];
 
 /**
