@@ -17,6 +17,14 @@
   import Icon from "../../components/Icon.svelte";
   import StandingsList from "../../components/StandingsList.svelte";
   import { impactHaptic, successHaptic, errorHaptic, tapHaptic } from "../../lib/haptics";
+  import {
+    installStreetMatchAudioUnlock,
+    playConfirmTock,
+    playShutterSnap,
+    setStreetMatchSoundEnabled,
+    streetMatchSoundEnabled,
+    unlockStreetMatchAudio,
+  } from "../shared/streetMatchFx";
   import { isString, openDrafts, roundKey } from "../../lib/drafts";
   import { requestRoundState } from "../roundStateSync";
   import StreetMatchMap from "../shared/StreetMatchMap.svelte";
@@ -353,9 +361,17 @@
     room.send("game_input", { action: "submit_spot", spot: selectedSpot });
   }
 
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setStreetMatchSoundEnabled(soundOn);
+  }
+
   // ── Stage 4 actions (Guessing) ─────────────────────────────────────────────
   function submitGuess(promptId: string): void {
     if (isPicker || myGuessPromptId || !currentSpotId) return;
+    unlockStreetMatchAudio();
     impactHaptic();
     guessError = "";
     room.send("game_input", { action: "submit_guess", spotId: currentSpotId, promptId });
@@ -365,6 +381,8 @@
   const unsubs: Array<() => void> = [];
 
   onMount(() => {
+    soundOn = streetMatchSoundEnabled();
+    removeAudioUnlock = installStreetMatchAudioUnlock();
     const savedDraft = drafts.load("prompt", isString);
     if (savedDraft) promptText = savedDraft;
 
@@ -399,6 +417,7 @@
         promptError = "";
         drafts.clear("prompt");
         successHaptic();
+        playConfirmTock();
       }),
     );
 
@@ -452,6 +471,7 @@
         if (msg.spot) selectedSpot = msg.spot;
         spotError = "";
         successHaptic();
+        playShutterSnap();
       }),
     );
 
@@ -505,6 +525,7 @@
         if (typeof msg.promptId === "string") myGuessPromptId = msg.promptId;
         guessError = "";
         successHaptic();
+        playConfirmTock();
       }),
     );
 
@@ -552,6 +573,8 @@
     searchAbort?.abort();
     lookupAbort?.abort();
     reverseAbort?.abort();
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
     drafts.close();
   });
 
@@ -575,14 +598,26 @@
         {isPractice ? "Practice" : `Round ${roundNum}/${totalRounds}`}
       </span>
     </div>
-    {#if stage !== "waiting" && stage !== "skipped"}
-      <span
-        class="chip text-xs font-extrabold tabular-nums"
-        class:text-amber-400={remainingSecs <= 10}
+    <div class="flex items-center gap-1.5">
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm px-1.5"
+        aria-pressed={soundOn}
+        aria-label={soundOn ? "Sound on (tap to mute)" : "Sound off (tap to unmute)"}
+        on:click={toggleSound}
+        data-testid="sm-sound"
       >
-        {formatTimer(remainingSecs)}
-      </span>
-    {/if}
+        <Icon name={soundOn ? "speaker" : "speaker-off"} size="1.05em" />
+      </button>
+      {#if stage !== "waiting" && stage !== "skipped"}
+        <span
+          class="chip text-xs font-extrabold tabular-nums"
+          class:text-amber-400={remainingSecs <= 10}
+        >
+          {formatTimer(remainingSecs)}
+        </span>
+      {/if}
+    </div>
   </div>
 
   <!-- ── STAGE: WAITING ───────────────────────────────────────────────────── -->

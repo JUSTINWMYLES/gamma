@@ -27,6 +27,16 @@
   import PlayerIcon from "../../components/PlayerIcon.svelte";
   import Icon from "../../components/Icon.svelte";
   import IconTile from "../../components/IconTile.svelte";
+  import TvSoundToggle from "../shared/TvSoundToggle.svelte";
+  import {
+    installOddOneOutAudioUnlock,
+    oddOneOutSoundEnabled,
+    playUnmaskReveal,
+    playVotingFinal,
+    playWindowPause,
+    playWindowStart,
+    setOddOneOutSoundEnabled,
+  } from "../shared/oddOneOutFx";
   import {
     accusationArc,
     accusationCounts,
@@ -125,26 +135,39 @@
     totalVoters = data.voterCount;
   }
 
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setOddOneOutSoundEnabled(soundOn);
+  }
+
   function onWindowStart(data: { windowNumber: number; durationMs: number; totalMs?: number; serverTimestamp: number; votingOpen?: boolean }) {
+    const fresh = subPhase !== "observing" || data.windowNumber !== currentWindow;
     subPhase = "observing";
     currentWindow = data.windowNumber;
     if (typeof data.votingOpen === "boolean") votingOpen = votingOpen || data.votingOpen;
     startPhaseTimer(data.serverTimestamp, data.durationMs, data.totalMs);
+    if (fresh) playWindowStart();
   }
 
   function onWindowPause(data: { nextWindowIn: number; totalMs?: number; serverTimestamp: number; windowNumber?: number }) {
-    if (subPhase !== "paused") replayStartedAt = Date.now();
+    const fresh = subPhase !== "paused";
+    if (fresh) replayStartedAt = Date.now();
     subPhase = "paused";
     if (typeof data.windowNumber === "number" && data.windowNumber > 0) currentWindow = data.windowNumber;
     startPhaseTimer(data.serverTimestamp, data.nextWindowIn, data.totalMs);
+    if (fresh) playWindowPause();
   }
 
   function onVotingFinal(data: { durationMs: number; totalMs?: number; serverTimestamp: number; playerIds: VoteTarget[] }) {
-    if (subPhase !== "voting_final") replayStartedAt = Date.now();
+    const fresh = subPhase !== "voting_final";
+    if (fresh) replayStartedAt = Date.now();
     subPhase = "voting_final";
     votingOpen = true;
     roundPlayers = data.playerIds;
     startPhaseTimer(data.serverTimestamp, data.durationMs, data.totalMs);
+    if (fresh) playVotingFinal();
   }
 
   function onVoteCountUpdate(data: { votesIn: number; totalVoters: number }) {
@@ -166,7 +189,10 @@
     clearRevealTimers();
     revealStage = 0;
     revealTimers = [
-      setTimeout(() => (revealStage = 1), 1400),
+      setTimeout(() => {
+        revealStage = 1;
+        playUnmaskReveal();
+      }, 1400),
       setTimeout(() => (revealStage = 2), 2600),
     ];
   }
@@ -179,6 +205,8 @@
   // ── Lifecycle ─────────────────────────────────────────────────────
 
   onMount(() => {
+    soundOn = oddOneOutSoundEnabled();
+    removeAudioUnlock = installOddOneOutAudioUnlock();
     ticker = setInterval(() => {
       now = Date.now();
     }, 100);
@@ -200,6 +228,8 @@
     if (ticker) clearInterval(ticker);
     ticker = null;
     clearRevealTimers();
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
@@ -540,10 +570,12 @@
       </div>
     </div>
   {/if}
+  <TvSoundToggle {soundOn} testid="ooo-tv-sound" on:click={toggleSound} />
 </div>
 
 <style>
   .ooo-tv {
+    position: relative;
     --game-accent: #ff6bb0;
     --game-accent-strong: #be2f84;
     --ooo-good: #4ade80;

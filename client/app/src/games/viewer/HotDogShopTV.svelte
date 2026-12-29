@@ -30,6 +30,15 @@
   import Confetti from "../../components/Confetti.svelte";
   import TapSpeedBracketTree from "../shared/TapSpeedBracketTree.svelte";
   import HotDogSvg from "../shared/HotDogSvg.svelte";
+  import TvSoundToggle from "../shared/TvSoundToggle.svelte";
+  import {
+    hotDogSoundEnabled,
+    installHotDogAudioUnlock,
+    playCountBeep,
+    playSplat,
+    playWinChime,
+    setHotDogSoundEnabled,
+  } from "../shared/hotDogShopFx";
   import {
     METER_LINE_FRAC,
     SIZE_LABEL,
@@ -151,22 +160,33 @@
     clearCountdown();
   }
 
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setHotDogSoundEnabled(soundOn);
+  }
+
   function onCountdown(data: { seconds: number }): void {
     wavePhase = "countdown";
     countdownValue = data.seconds;
+    if (countdownValue > 0) playCountBeep(false);
     clearCountdown();
     countdownInterval = setInterval(() => {
       countdownValue--;
-      if (countdownValue <= 0) clearCountdown();
+      if (countdownValue > 0) playCountBeep(false);
+      else clearCountdown();
     }, 1000);
   }
 
   function onTimerStart(data: HdsTimerStartPayload): void {
     if (wavePhase === "result") return;
+    const fresh = wavePhase !== "live";
     wavePhase = "live";
     clearCountdown();
     countdownValue = 0;
     startTimer(data.durationMs, localEndsAt(data.remainingMs, data.endsAt));
+    if (fresh) playCountBeep(true);
   }
 
   function onLive(data: HdsLivePayload): void {
@@ -175,6 +195,7 @@
 
   function onSplat(dog: HdsSloppyDog): void {
     laneSplat = { ...laneSplat, [dog.playerId]: ++splatSeq };
+    playSplat();
     const note: SplatNote = { key: splatSeq, dog };
     splatFeed = [...splatFeed.slice(-2), note];
     const t = setTimeout(() => {
@@ -185,6 +206,7 @@
   }
 
   function onHeatResult(data: HdsHeatResultPayload): void {
+    const wasResult = wavePhase === "result";
     results = { ...results, [data.matchId]: data };
     live = liveFromResult(live, data);
     if (data.isFinal && !data.practice) finalResult = data;
@@ -193,12 +215,17 @@
       clearTimer();
       clearCountdown();
       timeRemaining = 0;
+      if (!wasResult) playWinChime();
     }
   }
 
   function onSloppiest(data: HdsSloppiestPayload): void {
+    const fresh = phase !== "sloppiest";
     sloppiest = data;
-    if (data.dog) phase = "sloppiest";
+    if (data.dog) {
+      phase = "sloppiest";
+      if (fresh) playSplat();
+    }
   }
 
   function onBracketAdvance(data: { newRound: number }): void {
@@ -209,10 +236,12 @@
   }
 
   function onTournamentComplete(data: HdsChampionPayload): void {
+    const fresh = phase !== "champion";
     phase = "champion";
     champion = data;
     clearTimer();
     clearCountdown();
+    if (fresh) playWinChime();
   }
 
   function onRoundSkipped(data: { reason: string }): void {
@@ -223,6 +252,8 @@
   // ── Lifecycle ─────────────────────────────────────────────────────────
 
   onMount(() => {
+    soundOn = hotDogSoundEnabled();
+    removeAudioUnlock = installHotDogAudioUnlock();
     reducedMotion = typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     unsubs = [
       room.onMessage("hds_bracket_init", onBracketInit),
@@ -242,6 +273,8 @@
   onDestroy(() => {
     clearTimer();
     clearCountdown();
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
     for (const t of splatTimers) clearTimeout(t);
     splatTimers.clear();
     for (const unsub of unsubs) unsub();
@@ -532,6 +565,7 @@
       </div>
     </div>
   {/if}
+  <TvSoundToggle {soundOn} testid="hds-tv-sound" on:click={toggleSound} />
 </div>
 
 <style>

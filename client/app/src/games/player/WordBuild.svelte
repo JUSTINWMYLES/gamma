@@ -24,6 +24,15 @@
   import WordBuildWord from "../shared/WordBuildWord.svelte";
   import { errorHaptic, impactHaptic, successHaptic } from "../../lib/haptics";
   import {
+    installWordBuildAudioUnlock,
+    playLockStamp,
+    playTileClack,
+    playVerdict,
+    setWordBuildSoundEnabled,
+    unlockWordBuildAudio,
+    wordBuildSoundEnabled,
+  } from "../shared/wordBuildFx";
+  import {
     alsoCountsLine,
     claimLine,
     formatSecs,
@@ -113,16 +122,26 @@
   let roundSkipped = false;
   let skipReason = "";
 
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setWordBuildSoundEnabled(soundOn);
+  }
+
   // ── Actions ─────────────────────────────────────────────────────
   function handleDone() {
     if (!myTeamId || doneSent || doneByTeam[myTeamId]) return;
     doneSent = true;
+    unlockWordBuildAudio();
     impactHaptic("heavy");
     room.send("game_input", { action: "wb_done" });
   }
 
   function judge(teamId: string, correct: boolean) {
     if (sentVerdicts[teamId] !== undefined) return;
+    unlockWordBuildAudio();
+    playVerdict(correct);
     sentVerdicts = { ...sentVerdicts, [teamId]: correct };
     room.send("game_input", { action: "wb_confirm", correct, teamId });
   }
@@ -177,6 +196,7 @@
       resetRound(data.serverTimestamp);
       subPhase = "playing";
       showTeamNote(data.teamNote, data.myTeamId);
+      playTileClack();
     } else if (subPhase === "waiting" || subPhase === "spectating") {
       subPhase = "playing";
     }
@@ -220,9 +240,11 @@
     if (!fresh || subPhase !== "playing") return;
     if (data.teamId === myTeamId) {
       successHaptic();
+      playLockStamp(true);
     } else if (myTeamId && !doneByTeam[myTeamId]) {
       shakeKey += 1;
       impactHaptic("medium");
+      playLockStamp(false);
     }
   }
 
@@ -268,6 +290,8 @@
 
   // ── Lifecycle ───────────────────────────────────────────────────
   onMount(() => {
+    soundOn = wordBuildSoundEnabled();
+    removeAudioUnlock = installWordBuildAudioUnlock();
     unsubs = [
       room.onMessage("wb_round_setup", onRoundSetup),
       room.onMessage("wb_round_go", onRoundGo),
@@ -289,6 +313,8 @@
     if (ticker) clearInterval(ticker);
     if (noticeTimer) clearTimeout(noticeTimer);
     if (teamNoteTimer) clearTimeout(teamNoteTimer);
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
@@ -360,9 +386,21 @@
     <div class="wb-strip">
       <span class="wb-team-chip" data-testid="wb-team-label"><span class="wb-dot"></span>{teamLabel(myTeamId)}</span>
       <span class="wb-pieces" data-testid="wb-pieces">{piecesLabel(teamSize)}</span>
-      {#key shakeKey}
-        <span class="wb-timer" class:urgent class:animate-shake={shakeKey > 0} data-testid="wb-timer" aria-label="{timerSecs} seconds left">{timerSecs}</span>
-      {/key}
+      <div class="flex items-center gap-1.5">
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm px-1.5"
+          aria-pressed={soundOn}
+          aria-label={soundOn ? "Sound on (tap to mute)" : "Sound off (tap to unmute)"}
+          on:click={toggleSound}
+          data-testid="wb-sound"
+        >
+          <Icon name={soundOn ? "speaker" : "speaker-off"} size="1.05em" />
+        </button>
+        {#key shakeKey}
+          <span class="wb-timer" class:urgent class:animate-shake={shakeKey > 0} data-testid="wb-timer" aria-label="{timerSecs} seconds left">{timerSecs}</span>
+        {/key}
+      </div>
     </div>
 
     {#if otherDone && !myDone}

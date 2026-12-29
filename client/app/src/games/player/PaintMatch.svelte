@@ -36,6 +36,15 @@
   import PlayerIcon from "../../components/PlayerIcon.svelte";
   import Confetti from "../../components/Confetti.svelte";
   import { impactHaptic, selectionHaptic, successHaptic, vibrate, warningHaptic } from "../../lib/haptics";
+  import {
+    installPaintAudioUnlock,
+    paintSoundEnabled,
+    playPaintClear,
+    playPaintLock,
+    playPaintPlop,
+    setPaintSoundEnabled,
+    unlockPaintAudio,
+  } from "../shared/paintMatchFx";
   import { isNativeApp } from "../../lib/native";
   import { isRecord, openDrafts, roundKey } from "../../lib/drafts";
   import { BUCKETS, EMPTY_MIX, isEmptyMix, matchPercent, mixToRGB, rgbCss } from "../shared/paintMix";
@@ -171,19 +180,32 @@
     dropTimers.add(t);
   }
 
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setPaintSoundEnabled(soundOn);
+  }
+
   function onSlide(key: BucketKey, index: number, raw: number) {
     if (submitted || showResults || !Number.isFinite(raw)) return;
     const next = Math.max(0, Math.min(100, Math.round(raw))) / 100;
     const prev = mix[key];
     if (next === prev) return;
     mix = { ...mix, [key]: next };
+    unlockPaintAudio();
     if (Math.floor(prev * 10) !== Math.floor(next * 10)) notchTick();
-    if (next > prev) dropPaint(key, index);
+    if (next > prev) {
+      dropPaint(key, index);
+      playPaintPlop(index);
+    }
     squash();
   }
 
   function clearMix() {
     if (submitted || mixIsEmpty) return;
+    unlockPaintAudio();
+    playPaintClear();
     mix = { ...EMPTY_MIX };
     impactHaptic("light");
     squash();
@@ -191,6 +213,8 @@
 
   function handleSubmit() {
     if (submitted || !targetRGB) return;
+    unlockPaintAudio();
+    playPaintLock();
     submitted = true;
     submittedRGB = previewRGB;
     room.send("game_input", { action: "mix_submit", mix: { ...mix } });
@@ -219,6 +243,8 @@
   }
 
   onMount(() => {
+    soundOn = paintSoundEnabled();
+    removeAudioUnlock = installPaintAudioUnlock();
     reducedMotion =
       typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
@@ -313,6 +339,8 @@
     if (updateInterval) clearInterval(updateInterval);
     for (const t of dropTimers) clearTimeout(t);
     dropTimers.clear();
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
     // C9: deregister every room.onMessage handler so stale closures don't run
     // against destroyed state across playlist games / phase remounts.
     for (const unsub of unsubs) unsub();
@@ -324,8 +352,18 @@
   <!-- Top bar: round, lock-in count, timer -->
   <div class="px-4 py-2 min-h-[3rem] bg-app-surface flex items-center justify-between gap-3">
     <span class="text-xs text-app-muted uppercase tracking-wider">{getRoundProgressLabel(state)}</span>
-    {#if !showResults && targetRGB}
-      <div class="flex items-center gap-3">
+    <div class="flex items-center gap-2">
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm px-1.5"
+        aria-pressed={soundOn}
+        aria-label={soundOn ? "Sound on (tap to mute)" : "Sound off (tap to unmute)"}
+        on:click={toggleSound}
+        data-testid="pm-sound"
+      >
+        <Icon name={soundOn ? "speaker" : "speaker-off"} size="1.1em" />
+      </button>
+      {#if !showResults && targetRGB}
         <span class="text-xs text-app-muted" data-testid="pm-submit-count">{submitCount}/{totalPlayers} locked in</span>
         {#if submitted}
           <span class="chip chip-success" data-testid="pm-locked-chip"><Icon name="check" size="1rem" /> Locked in</span>
@@ -335,8 +373,8 @@
             data-testid="timer"
           >{Math.ceil(timeLeft)}</span>
         {/if}
-      </div>
-    {/if}
+      {/if}
+    </div>
   </div>
 
   {#if showResults}

@@ -23,6 +23,17 @@
   import PlayerIcon from "../../components/PlayerIcon.svelte";
   import Confetti from "../../components/Confetti.svelte";
   import WordBuildWord from "../shared/WordBuildWord.svelte";
+  import TvSoundToggle from "../shared/TvSoundToggle.svelte";
+  import {
+    installWordBuildAudioUnlock,
+    playLockStamp,
+    playTileClack,
+    playVerdict,
+    playWordFanfare,
+    playWordReveal,
+    setWordBuildSoundEnabled,
+    wordBuildSoundEnabled,
+  } from "../shared/wordBuildFx";
   import {
     alsoCountsLine,
     claimLine,
@@ -103,9 +114,17 @@
     return undefined;
   }
 
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setWordBuildSoundEnabled(soundOn);
+  }
+
   // ── Message handlers ────────────────────────────────────────────
   function onRoundGo(data: WbGoMsg) {
-    if (data.serverTimestamp !== roundKey) {
+    const freshRound = data.serverTimestamp !== roundKey;
+    if (freshRound) {
       roundKey = data.serverTimestamp;
       doneByTeam = {};
       claims = [];
@@ -128,6 +147,7 @@
     // Set the time left at once (no flash of an empty bar or a red "0").
     buildLeftMs = remainingMsAtArrival(now, data);
     buildDeadline = now + buildLeftMs;
+    if (freshRound) playTileClack();
   }
 
   function onTeamsUpdate(data: WbTeamsUpdateMsg) {
@@ -140,10 +160,13 @@
   }
 
   function onTeamDone(data: WbTeamDoneMsg) {
+    const fresh = !doneByTeam[data.teamId];
     doneByTeam = { ...doneByTeam, [data.teamId]: data };
+    if (fresh) playLockStamp(true);
   }
 
   function onRoundReveal(data: WbRevealMsg) {
+    const fresh = subPhase !== "reveal" && subPhase !== "result";
     correctWord = data.correctWord;
     validWords = data.validWords ?? [];
     validWordsByTeam = data.validWordsByTeam ?? {};
@@ -152,6 +175,7 @@
     if (subPhase !== "result") {
       subPhase = "reveal";
       revealAt = Date.now();
+      if (fresh) playWordReveal();
     }
   }
 
@@ -163,10 +187,15 @@
   }
 
   function onVerdict(data: WbClaim) {
+    const prev = claims.find((c) => c.teamId === data.teamId);
     claims = mergeClaim(claims, data);
+    if (typeof data.verdict === "boolean" && data.verdict !== prev?.verdict) {
+      playVerdict(data.verdict);
+    }
   }
 
   function onRoundResult(data: WbResultMsg) {
+    const fresh = !result;
     // Flip the word in on the result screen unless the reveal already showed
     // it (when nobody locks in, the result follows the reveal at once).
     wordShown = (subPhase === "reveal" && Date.now() - revealAt > 1500) || (subPhase === "result" && wordShown);
@@ -177,6 +206,7 @@
     practice = !!data.practice || practice;
     judgeDeadline = 0;
     subPhase = "result";
+    if (fresh && data.winnerTeamId) playWordFanfare();
   }
 
   function onRoundSkipped(data: { reason: string }) {
@@ -186,6 +216,8 @@
 
   // ── Lifecycle ───────────────────────────────────────────────────
   onMount(() => {
+    soundOn = wordBuildSoundEnabled();
+    removeAudioUnlock = installWordBuildAudioUnlock();
     // GX-02: displays are read-only. A TV that (re)joins mid-round gets the
     // round replayed by the server's state push, so it only listens.
     unsubs = [
@@ -204,6 +236,8 @@
   onDestroy(() => {
     if (ticker) clearInterval(ticker);
     if (dropTimer) clearTimeout(dropTimer);
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
@@ -400,10 +434,12 @@
     </div>
     {#if result.winnerTeamId && !practice}<Confetti count={80} />{/if}
   {/if}
+  <TvSoundToggle {soundOn} testid="wb-tv-sound" on:click={toggleSound} />
 </div>
 
 <style>
   .wbtv {
+    position: relative;
     --team-a: var(--pop-teal);
     --team-b: var(--pop-orange);
     --team-a-text: #3cf2dc;

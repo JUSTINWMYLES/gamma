@@ -48,7 +48,7 @@ License CC0: https://creativecommons.org/publicdomain/zero/1.0/
 - "Vivacity" — Kevin MacLeod (incompetech.com)
   - License: CC BY 4.0
   - License URL: https://creativecommons.org/licenses/by/4.0/
-  - Used in: TV viewer during `registry-17-fire-match-blow-shake` active round gameplay
+  - Used in: TV viewer during `registry-17-fire-match-blow-shake` and `registry-27-word-build` active round gameplay
   - Changes: none
 
 - "Le Grand Chase" — Kevin MacLeod (incompetech.com)

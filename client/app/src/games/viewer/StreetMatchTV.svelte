@@ -21,6 +21,16 @@
   import Icon from "../../components/Icon.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
   import Confetti from "../../components/Confetti.svelte";
+  import TvSoundToggle from "../shared/TvSoundToggle.svelte";
+  import {
+    installStreetMatchAudioUnlock,
+    playGlobeFlyWhoosh,
+    playGuessPop,
+    playSpotReveal,
+    playStreetFanfare,
+    setStreetMatchSoundEnabled,
+    streetMatchSoundEnabled,
+  } from "../shared/streetMatchFx";
   import StreetMatchMap from "../shared/StreetMatchMap.svelte";
   import StreetMatchViewer from "../shared/StreetMatchViewer.svelte";
   import type {
@@ -96,7 +106,16 @@
 
   const unsubs: Array<() => void> = [];
 
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setStreetMatchSoundEnabled(soundOn);
+  }
+
   onMount(() => {
+    soundOn = streetMatchSoundEnabled();
+    removeAudioUnlock = installStreetMatchAudioUnlock();
     unsubs.push(
       room.onMessage("sm_prompt_start", (msg: Record<string, unknown>) => {
         stage = "prompt";
@@ -139,10 +158,12 @@
 
     unsubs.push(
       room.onMessage("sm_spot_fly_in", (msg: Record<string, unknown>) => {
+        const nextSpotId = String(msg.spotId ?? "");
+        const fresh = stage !== "fly_in" || nextSpotId !== spotId;
         stage = "fly_in";
         spotIndex = Number(msg.spotIndex ?? 0);
         spotCount = Number(msg.spotCount ?? 0);
-        spotId = String(msg.spotId ?? "");
+        spotId = nextSpotId;
         activeSpot = (msg.spot as StreetSpot) ?? null;
         if (typeof msg.mapillaryToken === "string" && msg.mapillaryToken) mapillaryToken = msg.mapillaryToken;
         if (Array.isArray(msg.stockLocations)) stockLocations = msg.stockLocations as StockLocationItem[];
@@ -151,6 +172,7 @@
         flyDurationMs = Math.max(1200, dur - elapsed - 350);
         flyTargetKey = `${spotId}-${Date.now()}`;
         startClock(dur, elapsed);
+        if (fresh) playGlobeFlyWhoosh();
       }),
     );
 
@@ -172,29 +194,36 @@
 
     unsubs.push(
       room.onMessage("sm_guess_progress", (msg: { guessed?: number; totalGuessers?: number }) => {
-        doneCount = Number(msg.guessed ?? doneCount);
+        const nextDone = Number(msg.guessed ?? doneCount);
+        if (stage === "guess" && nextDone > doneCount) playGuessPop();
+        doneCount = nextDone;
         totalCount = Number(msg.totalGuessers ?? totalCount);
       }),
     );
 
     unsubs.push(
       room.onMessage("sm_reveal_spot", (msg: Record<string, unknown>) => {
+        const nextIdx = Number(msg.revealIndex ?? 0);
+        const fresh = stage !== "reveal" || nextIdx !== revealIndex;
         stage = "reveal";
-        revealIndex = Number(msg.revealIndex ?? 0);
+        revealIndex = nextIdx;
         revealCount = Number(msg.revealCount ?? 0);
         activeReveal = (msg.reveal as SpotRevealDetail) ?? null;
         if (typeof msg.mapillaryToken === "string" && msg.mapillaryToken) mapillaryToken = msg.mapillaryToken;
         if (Array.isArray(msg.stockLocations)) stockLocations = msg.stockLocations as StockLocationItem[];
         startClock(Number(msg.durationMs ?? 6500), Number(msg.elapsedMs ?? 0));
+        if (fresh) playSpotReveal((activeReveal?.correctGuessers?.length ?? 0) > 0);
       }),
     );
 
     unsubs.push(
       room.onMessage("sm_round_result", (msg: Record<string, unknown>) => {
+        const fresh = stage !== "summary";
         stage = "summary";
         allReveals = Array.isArray(msg.reveals) ? (msg.reveals as SpotRevealDetail[]) : [];
         standings = Array.isArray(msg.standings) ? (msg.standings as StandingsEntry[]) : [];
         startClock(Number(msg.durationMs ?? 6000), Number(msg.elapsedMs ?? 0));
+        if (fresh) playStreetFanfare();
       }),
     );
 
@@ -209,6 +238,8 @@
   onDestroy(() => {
     for (const u of unsubs) u();
     if (clockHandle) clearInterval(clockHandle);
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
   });
 
   $: playersList = state?.players ? [...state.players.values()].filter((p) => !p.sittingOut) : [];
@@ -216,7 +247,7 @@
 </script>
 
 <div
-  class="theme-dark w-full h-full flex flex-col bg-[#08121e] text-white overflow-hidden select-none p-[2.2vh] gap-[1.8vh]"
+  class="theme-dark relative w-full h-full flex flex-col bg-[#08121e] text-white overflow-hidden select-none p-[2.2vh] gap-[1.8vh]"
   style="--game-accent: #14b8a6; --game-accent-strong: #0d9488;"
   data-testid="street-match-tv"
 >
@@ -573,4 +604,5 @@
       <p class="text-white/75 text-lg">{skippedReason}</p>
     </div>
   {/if}
+  <TvSoundToggle {soundOn} testid="sm-tv-sound" on:click={toggleSound} />
 </div>

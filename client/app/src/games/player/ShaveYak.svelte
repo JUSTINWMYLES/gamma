@@ -46,9 +46,28 @@
   import { errorHaptic, impactHaptic, successHaptic } from "../../lib/haptics";
   import { markMotionPermissionGranted } from "../../lib/permissions";
   import { watchMediaResume, type MediaResumeWatcher } from "../../lib/mediaResume";
+  import {
+    installYakAudioUnlock,
+    playYakRankUp,
+    playYakSlip,
+    playYakSteady,
+    setClipperSpeed,
+    setYakSoundEnabled,
+    startClipper,
+    stopClipper,
+    unlockYakAudio,
+    yakSoundEnabled,
+  } from "../shared/shaveYakFx";
 
   export let room: Room;
   export let state: RoomState;
+
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setYakSoundEnabled(soundOn);
+  }
 
   /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
    * every room.onMessage handler (the player side leaked both). */
@@ -749,6 +768,7 @@
     sendAnchor = null;
     pathPoints = [];
     needsRestart = false;
+    stopClipper();
   }
 
   function rememberPointer(e: PointerEvent) {
@@ -795,6 +815,8 @@
       lastFurClient = { x: e.clientX, y: e.clientY };
       rememberPointer(e);
       impactHaptic("light");
+      unlockYakAudio();
+      startClipper();
     } else {
       controls.enabled = true;
       gesture = "orbit";
@@ -865,6 +887,7 @@
       // Over a horn/snout/leg: stop shaving until the finger is back on fur.
       flushStroke();
       needsRestart = true;
+      setClipperSpeed(0.08);
       return;
     }
     lastFurClient = { x: e.clientX, y: e.clientY };
@@ -883,6 +906,7 @@
     const dx = currentPt.x - lastPt.x;
     const dy = currentPt.y - lastPt.y;
     if (dx * dx + dy * dy < MIN_SWIPE_SEGMENT_SQ) return;
+    setClipperSpeed(Math.min(1, Math.hypot(dx, dy) / 22));
 
     pendingSwipe = {
       u: hit.uv.x,
@@ -941,6 +965,7 @@
     gesture = "locked"; // P6: no camera swing under the finger after a slip
     missFlash++;
     errorHaptic();
+    playYakSlip();
   }
 
   // ── Server messages ───────────────────────────────────────────────────
@@ -1065,6 +1090,7 @@
         steadyPopVisible = false;
       }, 1100);
       successHaptic();
+      playYakSteady();
     }
   }
 
@@ -1112,6 +1138,7 @@
     if (live && RANK_ORDER.indexOf(rank) < RANK_ORDER.indexOf(prevRank)) {
       rankPop++;
       successHaptic();
+      playYakRankUp(rank);
     }
   }
 
@@ -1408,6 +1435,8 @@
   }
 
   onMount(() => {
+    soundOn = yakSoundEnabled();
+    removeAudioUnlock = installYakAudioUnlock();
     // M21 (theme #1): a refresh mid-round lost the player's shave progress;
     // ask the server to re-send the current shavedPercent/score/combo.
     requestRoundState(room);
@@ -1533,6 +1562,9 @@
   });
 
   onDestroy(() => {
+    stopClipper();
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
     cancelAnimationFrame(animFrameId);
     clearInterval(timerInterval);
     media?.stop();
@@ -1665,19 +1697,31 @@
       <span class="text-sm font-mono font-bold text-app-secondary" data-testid="yak-score">
         <Icon name="star" size={14} /> {score} pts
       </span>
-      {#key comboKey}
-        <span
-          class="combo-pill combo-{comboTier}"
-          class:animate-pop-in={comboAnim === "pop" && combo > 0}
-          class:animate-shake={comboAnim === "shake"}
-          data-testid="combo-badge"
-          data-combo={combo}
-          aria-label="Combo multiplier {multiplierText(multiplier)}"
+      <div class="flex items-center gap-2">
+        {#key comboKey}
+          <span
+            class="combo-pill combo-{comboTier}"
+            class:animate-pop-in={comboAnim === "pop" && combo > 0}
+            class:animate-shake={comboAnim === "shake"}
+            data-testid="combo-badge"
+            data-combo={combo}
+            aria-label="Combo multiplier {multiplierText(multiplier)}"
+          >
+            <Icon name="flame" mono size={14} />
+            {multiplierText(multiplier)}{#if comboMaxed}<span class="ml-1">MAX</span>{/if}
+          </span>
+        {/key}
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm px-1.5 py-0.5"
+          aria-pressed={soundOn}
+          aria-label={soundOn ? "Sound on (tap to mute)" : "Sound off (tap to unmute)"}
+          on:click={toggleSound}
+          data-testid="yak-sound"
         >
-          <Icon name="flame" mono size={14} />
-          {multiplierText(multiplier)}{#if comboMaxed}<span class="ml-1">MAX</span>{/if}
-        </span>
-      {/key}
+          <Icon name={soundOn ? "speaker" : "speaker-off"} size={15} />
+        </button>
+      </div>
     </div>
   </div>
 

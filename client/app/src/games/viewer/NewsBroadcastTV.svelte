@@ -26,6 +26,14 @@
   import Icon from "../../components/Icon.svelte";
   import IconTile from "../../components/IconTile.svelte";
   import Confetti from "../../components/Confetti.svelte";
+  import TvSoundToggle from "../shared/TvSoundToggle.svelte";
+  import {
+    installNewsAudioUnlock,
+    newsSoundEnabled,
+    playBreakingNewsSting,
+    playBroadcastFanfare,
+    setNewsSoundEnabled,
+  } from "../shared/newsBroadcastFx";
   import type { IconName } from "../../lib/icons";
   import NewsBroadcastMedia from "../shared/NewsBroadcastMedia.svelte";
   import {
@@ -472,6 +480,13 @@
     startStageTimer(data);
   }
 
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setNewsSoundEnabled(soundOn);
+  }
+
   function onPresentationPrepare(data: PresentationPreparePayload) {
     stopPresentationAudio();
     stopSegmentLoop();
@@ -479,6 +494,7 @@
     subPhase = "presentation";
     prepareState = data;
     currentPresentation = null;
+    playBreakingNewsSting();
     // The server may hold the sting while the next read-out finishes
     // rendering; past the sting's own length it says "Stand by".
     standByTimer = setTimeout(() => {
@@ -548,11 +564,13 @@
     totalVotes: number;
     participationPoints: number;
   }) {
+    const fresh = subPhase !== "results";
     stopPresentationAudio();
     stopSegmentLoop();
     subPhase = "results";
     results = data;
     clearTimer();
+    if (fresh) playBroadcastFanfare();
   }
 
   function onRoundSkipped(data: { reason: string }) {
@@ -564,6 +582,8 @@
   }
 
   onMount(() => {
+    soundOn = newsSoundEnabled();
+    removeAudioUnlock = installNewsAudioUnlock();
     // §8.3: resolve the HTTP base URL for TTS audio playback (async now).
     void getServerHttpBaseUrl().then((url) => {
       SERVER_HTTP_BASE_URL = url;
@@ -607,6 +627,8 @@
     stopSegmentLoop();
     clearStandBy();
     clearTimer();
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
@@ -1002,6 +1024,7 @@
       </div>
     </div>
   {/if}
+  <TvSoundToggle {soundOn} testid="nb-tv-sound" on:click={toggleSound} />
 </div>
 
 <style>

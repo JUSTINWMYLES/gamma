@@ -514,7 +514,7 @@ export const GAME_REGISTRY: GameMeta[] = [
     minRounds: 1,
     defaultRounds: 3,
     maxRounds: 10,
-    musicTrack: "",
+    musicTrack: "vivacity",
   },
   {
     id: "registry-28-wanted-ad",

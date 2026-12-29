@@ -30,6 +30,13 @@
   import IconTile from "../../components/IconTile.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
   import Confetti from "../../components/Confetti.svelte";
+  import TvSoundToggle from "../shared/TvSoundToggle.svelte";
+  import {
+    installSoundRepFxAudioUnlock,
+    playLeaderboardFanfare,
+    setSoundRepFxEnabled,
+    soundRepFxEnabled,
+  } from "../shared/soundReplicationFx";
   import SoundWave from "../shared/SoundReplicationWave.svelte";
   import SoundCompare from "../shared/SoundReplicationCompare.svelte";
   import {
@@ -481,11 +488,20 @@
     subPhase = "scoring";
   }
 
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setSoundRepFxEnabled(soundOn);
+  }
+
   function onLeaderboard(data: { round: number; results: LeaderRow[] }) {
+    const fresh = subPhase !== "leaderboard";
     stopRevealMedia();
     dropPendingAudio();
     subPhase = "leaderboard";
     leaderboard = data.results ?? [];
+    if (fresh && leaderboard.length > 0) playLeaderboardFanfare();
   }
 
   function onRoundSkipped(data: { reason: string }) {
@@ -592,6 +608,8 @@
   // ── Lifecycle ────────────────────────────────────────────────────
 
   onMount(() => {
+    soundOn = soundRepFxEnabled();
+    removeAudioUnlock = installSoundRepFxAudioUnlock();
     unsubs = [
       room.onMessage("sound_target_play", onTargetPlay),
       room.onMessage("sound_turn_start", onTurnStart),
@@ -618,6 +636,8 @@
     stopTarget();
     stopRevealMedia();
     dropPendingAudio();
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
@@ -848,10 +868,11 @@
       {/if}
     </div>
   {/if}
+  <TvSoundToggle {soundOn} testid="sr-tv-sound" on:click={toggleSound} />
 </div>
 
 <style>
-  .sr-tv { overflow: hidden; }
+  .sr-tv { position: relative; overflow: hidden; }
   .tv-eyebrow { font-size: clamp(0.8rem, 2vh, 1.2rem); }
   .tv-chip { font-size: clamp(0.85rem, 2.1vh, 1.3rem); padding: 0.6vh 1.1vw; }
   .tv-title { font-size: clamp(2.5rem, 9vh, 6rem); line-height: 1; }
