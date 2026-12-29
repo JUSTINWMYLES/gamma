@@ -225,7 +225,7 @@ export const BLOW = {
   /** Frames in a row above the threshold before it counts (no clicks/bumps). */
   CONSEC: 2,
   /** Digital silence this long means the mic pipeline is dead. */
-  DEAD_MS: 1500,
+  DEAD_MS: 4000,
   /** Ambient frames kept from before the stage (to calibrate against). */
   AMBIENT_FRAMES: 60,
 } as const;
@@ -279,6 +279,7 @@ export class BlowDetector {
     this.floorDb = Number.NaN;
     this.thresholdDb = Number.NaN;
     this.above = 0;
+    this.silentSince = -1;
   }
 
   get calibrated(): boolean {

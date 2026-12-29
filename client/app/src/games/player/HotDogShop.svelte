@@ -672,9 +672,9 @@
           <span class="chip">{wave.practice ? "Just for fun — nobody goes out" : advanceRule(myHeat.advancerCount)}</span>
           <p class="text-app-muted text-sm">vs {opponentNames(myHeat.playerIds, myHeat.playerNames)} &middot; {wave.heatSecs}s</p>
           <div class="how panel">
+            <p><b>Check each customer's order</b> &mdash; Ketchup, Mustard, or Both.</p>
             <p><b>Drag across the dog</b> to squeeze. Faster drag, bigger squirt.</p>
-            <p><b>Fill to the line, then let go</b> &mdash; the next dog slides in.</p>
-            <p>Going over the line still counts, but costs points.</p>
+            <p><b>Fill to their moving line, then let go</b> to serve. Wrong sauce or overflow costs points.</p>
           </div>
         {/if}
       </div>

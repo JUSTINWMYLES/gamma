@@ -12,8 +12,8 @@
         "icon": "mark-hot-dog-shop"
       },
       {
-        "heading": "Squeeze!",
-        "body": "Tap the ketchup or mustard, then drag your finger across the hot dog. The sauce lands where your finger is, and the faster you drag, the harder the bottle squirts.",
+        "heading": "Match The Order!",
+        "body": "Each customer asks for Ketchup, Mustard, or Both. Tap the right bottle and drag across the hot dog — the faster you drag, the harder it squirts.",
         "bgClass": "bg-gradient-to-br from-red-900 via-red-800 to-orange-900",
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
@@ -21,8 +21,8 @@
         "icon": "swipe"
       },
       {
-        "heading": "Fill To The Line",
-        "body": "Watch the meter. Once it reaches the line, let go: the dog slides off and a new one slides in. You can go over the line, but sloppy dogs and sauce on the counter cost you points.",
+        "heading": "Fill To Their Line",
+        "body": "Every customer wants a different amount, so watch where the fill line moves! Reach the line and let go to serve. Wrong sauce, spills, and overflow cost points.",
         "bgClass": "bg-gradient-to-br from-yellow-900 via-amber-900 to-orange-900",
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",

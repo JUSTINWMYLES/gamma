@@ -114,9 +114,9 @@ describe("BlowDetector", () => {
   it("flags a dead mic after a stretch of digital silence", () => {
     const det = new BlowDetector();
     det.startStage(0);
-    expect(run(det, -Infinity, 0, 1_000).dead).toBe(false);
-    expect(run(det, -Infinity, 1_050, 600).dead).toBe(true);
-    expect(det.feed(-70, 2_000).dead).toBe(false);
+    expect(run(det, -Infinity, 0, BLOW.DEAD_MS - 500).dead).toBe(false);
+    expect(run(det, -Infinity, BLOW.DEAD_MS - 450, 600).dead).toBe(true);
+    expect(det.feed(-70, BLOW.DEAD_MS + 500).dead).toBe(false);
     expect(BLOW.DEAD_MS).toBeLessThan(5_000);
   });
 

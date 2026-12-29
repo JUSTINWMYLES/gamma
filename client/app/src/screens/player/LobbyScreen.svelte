@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Room } from "colyseus.js";
-  import type { RoomState, PlayerState, DevicePermissionState } from "../../../../shared/types";
+  import type { RoomState, PlayerState, DevicePermissionState, GameMeta } from "../../../../shared/types";
   import { GAME_REGISTRY, getGameUnavailableReason } from "../../../../shared/types";
   import { onDestroy, onMount } from "svelte";
   import GameCardGrid from "../../components/GameCardGrid.svelte";
@@ -10,18 +10,27 @@
   import PlayerIcon from "../../components/PlayerIcon.svelte";
   import Icon from "../../components/Icon.svelte";
   import IconTile from "../../components/IconTile.svelte";
-  import { activityChip, displayChip, locationChip } from "../../lib/roomSetupChips";
+  import { activityChip, colorBlindChip, displayChip, locationChip } from "../../lib/roomSetupChips";
   import Modal from "../../components/Modal.svelte";
-  import { markMotionPermissionGranted, isMotionPermissionGrantedThisSession } from "../../lib/permissions";
+  import {
+    clearMicPermissionDenied,
+    gameUsesMic,
+    markMotionPermissionGranted,
+    isMotionPermissionGrantedThisSession,
+  } from "../../lib/permissions";
+  import { ensureMicStream } from "../../lib/mediaResume";
   import { buildJoinUrl } from "../../lib/joinUrl";
-  import { shareInvite } from "../../lib/native";
+  import { copyText, shareInvite } from "../../lib/native";
+  import { tapHaptic } from "../../lib/haptics";
   import { showToast } from "../../stores/toast";
 
   export let room: Room;
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
-  // ── Invite ───────────────────────────────────────────────────────────────
+  let lobbyEl: HTMLDivElement | undefined;
+
+  // ── Invite & copy room code ──────────────────────────────────────────────
   let sharing = false;
   async function invite() {
     if (sharing) return;
@@ -36,6 +45,14 @@
     sharing = false;
     if (result === "copied") showToast(url ? "Invite link copied" : `Room code ${code} copied`, "success", 2500);
     else if (result === "failed") showToast(`Share the room code: ${code}`, "info");
+  }
+
+  async function copyRoomCode() {
+    const code = state.roomCode;
+    if (!code) return;
+    tapHaptic();
+    const ok = await copyText(code);
+    showToast(ok ? `Room code ${code} copied` : `Room code: ${code}`, ok ? "success" : "info", 2200);
   }
 
   // ── Player customization panel ───────────────────────────────────────────
@@ -135,12 +152,13 @@
     // ── Microphone ──
     // CLI-13: this only obtains the *permission*. The stream is stopped
     // straight away so the mic indicator isn't lit for the whole session —
-    // games open their own stream while they actually record (the browser
-    // remembers the grant, so there is no second prompt).
+    // mic games warm and cache a stream on the Ready/Start/Instructions tap
+    // so there is never a prompt or error mid-stage.
     try {
       if (navigator.mediaDevices?.getUserMedia) {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         stream.getTracks().forEach((track) => track.stop());
+        clearMicPermissionDenied();
         result.mic = "granted";
       }
     } catch {
@@ -162,14 +180,23 @@
    * resets grants per page session; the user may have revoked it). Ask the
    * Permissions API where available before telling the server it's granted.
    */
-  async function verifyStoredMicGrant(saved: PermissionResult): Promise<PermissionResult> {
-    if (saved.mic !== "granted") return saved;
+  async function verifyStoredMicGrant(saved: PermissionResult): Promise<{ result: PermissionResult; needsReconsent: boolean }> {
+    if (saved.mic !== "granted") return { result: saved, needsReconsent: false };
     try {
       // "microphone" isn't in every lib.dom PermissionName union yet.
       const status = await navigator.permissions?.query({ name: "microphone" } as unknown as PermissionDescriptor);
-      if (status && status.state !== "granted") return { ...saved, mic: "skipped" };
+      if (status) {
+        if (status.state === "granted") {
+          clearMicPermissionDenied();
+          return { result: saved, needsReconsent: false };
+        }
+        return {
+          result: { ...saved, mic: status.state === "denied" ? "denied" : "skipped" },
+          needsReconsent: status.state === "prompt",
+        };
+      }
     } catch { /* Permissions API unsupported for microphone — trust the stored answer */ }
-    return saved;
+    return { result: saved, needsReconsent: false };
   }
 
   function skipConsent() {
@@ -204,10 +231,10 @@
         : "Not enabled";
   }
 
-  // ── Game detail overlay ─────────────────────────────────────────────────
+  // ── Game detail overlay & mode picker ───────────────────────────────────
   let detailGameId: string | null = null;
   $: detailGame = detailGameId ? GAME_REGISTRY.find((g) => g.id === detailGameId) ?? null : null;
-
+  let modePickerGame: GameMeta | null = null;
 
   function openDetail(gameId: string) {
     detailGameId = gameId;
@@ -225,7 +252,7 @@
 
   $: isHost = me?.id === state.hostSessionId;
   $: setupStep = state.setupStep ?? 0;
-  $: setupDone = setupStep >= 4;
+  $: setupDone = setupStep >= 5;
   $: selectedGameMeta = setupDone
     ? GAME_REGISTRY.find((g) => g.id === state.selectedGame)
     : null;
@@ -238,11 +265,9 @@
   $: canStart = !!state.selectedGame && !selectedGameUnavailable && state.players.size >= 1 && allPlayersReady;
   $: hasQueue = (state.gameQueue?.length ?? 0) > 0;
   $: availableGames = GAME_REGISTRY.filter((g) => !getGameUnavailableReason(g, state));
-  $: isLowballFunnyMessages =
-    state.selectedGame === "registry-25-lowball-marketplace" &&
-    state.gameConfig.gameMode === "funny_messages";
-  $: isOddOneOut = state.selectedGame === "registry-20-odd-one-out";
-  $: isGridTapColors = state.selectedGame === "registry-10-grid-tap-colors";
+  $: selectedModeMeta = selectedGameMeta?.modes?.find((m) => m.id === state.gameConfig.gameMode)
+    ?? selectedGameMeta?.modes?.[0]
+    ?? null;
   // Escape Maze P8: mirrors EscapeMazeGame.onLoad: teams need 4/8/12/16
   // connected players, every one with motion granted; otherwise it plays solo.
   $: mazeTeamIssue = (() => {
@@ -261,11 +286,19 @@
     1: "Host is choosing location…",
     2: "Host is choosing activity level…",
     3: "Host is choosing display setup…",
+    4: "Host is choosing color-blind filter…",
   };
 
   // ── Actions ───────────────────────────────────────────────────────────────
 
+  function warmMicForSelectedGame() {
+    if (gameUsesMic(state.selectedGame) && me?.micPermission === "granted") {
+      void ensureMicStream({ cache: true, fromGesture: true });
+    }
+  }
+
   function ready() {
+    warmMicForSelectedGame();
     room.send("player_ready", {});
   }
 
@@ -290,6 +323,10 @@
     sendSetup({ hasSecondaryDisplay: has, setupStep: 4 });
   }
 
+  function selectColorBlind(enabled: boolean) {
+    sendSetup({ colorBlindFilter: enabled, setupStep: 5 });
+  }
+
   function chooseSetupOption(choiceId: string, apply: () => void) {
     if (setupChoiceTimer) {
       clearTimeout(setupChoiceTimer);
@@ -309,18 +346,36 @@
   }
 
   function resetSetup() {
-    sendSetup({ locationMode: "", activityLevel: "", hasSecondaryDisplay: false, setupStep: 1 });
+    sendSetup({
+      locationMode: "",
+      activityLevel: "",
+      hasSecondaryDisplay: false,
+      colorBlindFilter: false,
+      setupStep: 1,
+    });
   }
 
-  function selectGame(id: string) {
+  function applyGameSelection(id: string, gameMode?: string) {
     // If selecting a single game, clear any existing queue
     if (selectionMode === "single") {
       room.send("clear_queue", {});
     }
-    room.send("select_game", { gameId: id });
+    room.send("select_game", gameMode ? { gameId: id, gameMode } : { gameId: id });
+    modePickerGame = null;
+    lobbyEl?.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function selectGame(id: string) {
+    const meta = GAME_REGISTRY.find((g) => g.id === id);
+    if (meta?.modes && meta.modes.length > 1) {
+      modePickerGame = meta;
+      return;
+    }
+    applyGameSelection(id);
   }
 
   function start() {
+    warmMicForSelectedGame();
     room.send("start_game", {});
   }
 
@@ -337,31 +392,15 @@
 
   // CLI-25: steppers send relative changes; the server clamps to the selected
   // game's real bounds and the displayed value always comes from state.
+  // Only the round count is host-adjustable; every other game setting is fixed.
   const ROUNDS_UI_MAX = 10;
-  const TIME_STEP_SECS = 10;
-  const TIME_MIN_SECS = 10;
-  const TIME_MAX_SECS = 300;
-  // Lowball: Funny Messages plays 1–3 rounds; classic's time limit is its
-  // bidding time, clamped to 10–60 s by the game (LowballMarketplaceGame).
-  $: isLowball = state.selectedGame === "registry-25-lowball-marketplace";
-  $: roundsUiMax = isLowballFunnyMessages
-    ? 3
-    : GAME_REGISTRY.find((g) => g.id === state.selectedGame)?.maxRounds ?? ROUNDS_UI_MAX;
-  // Audio Overlay's time is the recording turn, clamped to 20–90 s by the game.
-  $: isAudioOverlay = state.selectedGame === "registry-26-audio-overlay";
-  // Hot Dog Shop's time is the heat length, clamped to 30–45 s by the game.
-  $: isHotDogShop = state.selectedGame === "registry-41-hot-dog-shop";
-  // Bird Flight's time is the flight length, clamped to 30–90 s by the game.
-  $: isBirdFlight = state.selectedGame === "registry-35-bird-flight";
-  $: timeUiMin = isAudioOverlay ? 20 : isHotDogShop || isBirdFlight ? 30 : TIME_MIN_SECS;
-  $: timeUiMax = isLowball ? 60 : isAudioOverlay || isBirdFlight ? 90 : isHotDogShop ? 45 : TIME_MAX_SECS;
+  $: roundsUiMin = selectedModeMeta?.minRounds ?? selectedGameMeta?.minRounds ?? 1;
+  $: roundsUiMax = selectedModeMeta?.maxRounds ?? selectedGameMeta?.maxRounds ?? ROUNDS_UI_MAX;
+  $: recommendedRounds = selectedModeMeta?.defaultRounds ?? selectedGameMeta?.defaultRounds ?? roundsUiMin;
+  $: canAdjustRounds = roundsUiMax > roundsUiMin;
   function stepRounds(delta: number) {
-    const next = Math.max(1, Math.min(roundsUiMax, state.gameConfig.roundCount + delta));
+    const next = Math.max(roundsUiMin, Math.min(roundsUiMax, state.gameConfig.roundCount + delta));
     if (next !== state.gameConfig.roundCount) updateConfig({ roundCount: next });
-  }
-  function stepTime(delta: number) {
-    const next = Math.max(timeUiMin, Math.min(timeUiMax, state.gameConfig.timeLimitSecs + delta));
-    if (next !== state.gameConfig.timeLimitSecs) updateConfig({ timeLimitSecs: next });
   }
 
   /**
@@ -420,9 +459,10 @@
         if (motionNeedsRerequest) {
           showConsent = true;
         } else {
-          void verifyStoredMicGrant(parsed).then((verified) => {
+          void verifyStoredMicGrant(parsed).then(({ result: verified, needsReconsent }) => {
             permResult = verified;
             syncPermissionsToServer(verified);
+            if (needsReconsent) showConsent = true;
           });
         }
       }
@@ -439,7 +479,7 @@
   });
 </script>
 
-<div class="lobby relative z-10 flex flex-1 flex-col items-center gap-5 overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] pt-4 touch-manipulation" data-testid="phone-lobby">
+<div bind:this={lobbyEl} class="lobby relative z-10 flex flex-1 flex-col items-center gap-5 overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom)+1.5rem)] pt-4 touch-manipulation" data-testid="phone-lobby">
 
   <!-- ── Device permission consent (CLI-11 accessible dialog) ───────── -->
   {#if showConsent}
@@ -483,6 +523,40 @@
     </Modal>
   {/if}
 
+  <!-- ── Multi-mode picker popup ────────────────────────────────────── -->
+  {#if modePickerGame && modePickerGame.modes}
+    <Modal
+      title={`Choose ${modePickerGame.label} mode`}
+      description="This game has multiple ways to play. Pick a mode to continue."
+      testId="mode-picker-dialog"
+      on:close={() => (modePickerGame = null)}
+    >
+      <div class="space-y-3">
+        {#each modePickerGame.modes as mode (mode.id)}
+          {@const activeMode = state.selectedGame === modePickerGame.id && state.gameConfig.gameMode === mode.id}
+          <button
+            type="button"
+            class="setup-option mode-option"
+            class:is-pending={activeMode}
+            data-testid={`mode-option-${mode.id}`}
+            on:click={() => modePickerGame && applyGameSelection(modePickerGame.id, mode.id)}
+          >
+            <span class="text-left">
+              <span class="setup-title">{mode.label}</span>
+              <span class="setup-desc">{mode.description}</span>
+              {#if modePickerGame.id === "registry-04-escape-maze" && mode.id === "team" && mazeTeamIssue}
+                <span class="mt-1 block text-xs text-app-faint">{mazeTeamIssue} Until then it plays solo.</span>
+              {/if}
+            </span>
+          </button>
+        {/each}
+      </div>
+      <svelte:fragment slot="actions">
+        <button type="button" class="btn btn-ghost" on:click={() => (modePickerGame = null)}>Cancel</button>
+      </svelte:fragment>
+    </Modal>
+  {/if}
+
   <!-- ── Game detail overlay ─────────────────────────────────────────── -->
   {#if detailGame}
     {@const dTheme = getGameCardTheme(detailGame.id)}
@@ -496,16 +570,23 @@
       isSelected={state.selectedGame === detailGame.id}
       unavailableReason={dUnavailable}
       on:back={closeDetail}
-      on:select={(e) => { selectGame(e.detail.gameId); closeDetail(); }}
+      on:select={(e) => { closeDetail(); selectGame(e.detail.gameId); }}
     />
   {/if}
 
   <!-- ── Room code ───────────────────────────────────────────────────── -->
   <header class="code-ticket animate-pop-in">
-    <div class="min-w-0">
-      <p class="eyebrow">Room code</p>
-      <p class="wordmark room-code" data-testid="lobby-room-code">{state.roomCode}</p>
-    </div>
+    <button
+      type="button"
+      class="code-copy-btn min-w-0 flex-1 text-left"
+      on:click={copyRoomCode}
+      aria-label={`Copy room code ${state.roomCode}`}
+      title="Tap to copy room code"
+      data-testid="lobby-room-code-btn"
+    >
+      <span class="eyebrow block">Room code · tap to copy</span>
+      <span class="wordmark room-code block" data-testid="lobby-room-code">{state.roomCode}</span>
+    </button>
     <button type="button" class="btn btn-secondary btn-sm invite-btn" on:click={invite} disabled={sharing} data-testid="invite-btn">
       <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4" aria-hidden="true"><path d="M13 4.5a2.5 2.5 0 1 1 .7 1.74L7.94 9.12a2.52 2.52 0 0 1 0 1.76l5.76 2.88a2.5 2.5 0 1 1-.67 1.34l-5.76-2.88a2.5 2.5 0 1 1 0-4.44l5.76-2.88A2.5 2.5 0 0 1 13 4.5Z"/></svg>
       Invite
@@ -517,11 +598,11 @@
     {#if isHost}
       <section class="w-full max-w-sm" aria-labelledby="setup-heading">
         <div class="mb-4 flex items-center justify-center gap-1.5" aria-hidden="true">
-          {#each [1, 2, 3] as step}
+          {#each [1, 2, 3, 4] as step}
             <span class="h-1.5 rounded-full transition-all {step === setupStep ? 'w-8 bg-[var(--accent)]' : step < setupStep ? 'w-4 bg-[var(--accent)] opacity-60' : 'w-4 bg-app-surface-dim'}"></span>
           {/each}
         </div>
-        <p class="eyebrow text-center">Step {setupStep} of 3</p>
+        <p class="eyebrow text-center">Step {setupStep} of 4</p>
         {#if setupStep === 1}
           <h2 id="setup-heading" class="setup-heading">Are you all in the same room?</h2>
           <div class="space-y-3">
@@ -585,6 +666,25 @@
               </span>
             </button>
           </div>
+
+        {:else if setupStep === 4}
+          <h2 id="setup-heading" class="setup-heading">Color-blind friendly filter?</h2>
+          <div class="space-y-3">
+            <button type="button" data-testid="setup-colorblind-off" class={`setup-option ${setupOptionClass("colorblind-off")}`} on:click={() => chooseSetupOption("colorblind-off", () => selectColorBlind(false))}>
+              <IconTile name="dice" />
+              <span class="text-left">
+                <span class="setup-title">All games</span>
+                <span class="setup-desc">Include every game, including color-matching games</span>
+              </span>
+            </button>
+            <button type="button" data-testid="setup-colorblind-on" class={`setup-option ${setupOptionClass("colorblind-on")}`} on:click={() => chooseSetupOption("colorblind-on", () => selectColorBlind(true))}>
+              <IconTile name="eye" />
+              <span class="text-left">
+                <span class="setup-title">Color-blind friendly</span>
+                <span class="setup-desc">Omit color-based games like Paint Match & Grid Tap Colors</span>
+              </span>
+            </button>
+          </div>
         {/if}
       </section>
     {:else}
@@ -607,6 +707,10 @@
         {#each [locationChip(state.locationMode), activityChip(state.activityLevel), displayChip(state.hasSecondaryDisplay)] as chip (chip.icon)}
           <span class="chip"><Icon name={chip.icon} class="chip-icon" />{chip.label}</span>
         {/each}
+        {#if state.colorBlindFilter}
+          {@const cbChip = colorBlindChip(true)}
+          <span class="chip chip-accent" data-testid="chip-colorblind"><Icon name={cbChip.icon} class="chip-icon" />{cbChip.label}</span>
+        {/if}
         {#if isHost}
           <button type="button" class="btn btn-ghost btn-sm !min-h-[2.25rem] !px-3" on:click={resetSetup}>Change</button>
         {/if}
@@ -680,18 +784,51 @@
       {/if}
     </section>
 
-    <!-- Host: start (only once a game is picked — UI-13). Others: ready. -->
+    <!-- Host: selected game options (near top, rounds-only) + start button. Others: ready. -->
     {#if isHost}
-      {#if state.selectedGame}
-        <div class="w-full max-w-sm">
+      {#if state.selectedGame && selectedGameMeta}
+        <section class="panel w-full max-w-sm space-y-3 p-4" style="border-color: var(--border-accent)" aria-label="Selected game settings" data-testid="selected-game-panel">
+          <div class="flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <p class="eyebrow">Selected game</p>
+              <p class="truncate text-lg font-extrabold text-app-primary">{selectedGameMeta.label}</p>
+            </div>
+            {#if selectedModeMeta && selectedGameMeta.modes && selectedGameMeta.modes.length > 1}
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm shrink-0"
+                data-testid="change-mode-btn"
+                on:click={() => (modePickerGame = selectedGameMeta ?? null)}
+              >{selectedModeMeta.label}</button>
+            {/if}
+          </div>
+
+          {#if state.selectedGame === "registry-04-escape-maze" && state.gameConfig.gameMode === "team" && mazeTeamIssue}
+            <p class="text-xs text-app-muted" data-testid="maze-team-hint">{mazeTeamIssue} Until then it plays solo.</p>
+          {/if}
+
+          {#if canAdjustRounds}
+            <div class="config-row border-t border-app pt-2">
+              <span class="text-left" id="cfg-rounds">
+                <span class="block text-sm font-semibold text-app-secondary">Rounds</span>
+                <span class="block text-xs text-app-faint">Recommended: {recommendedRounds}</span>
+              </span>
+              <span class="stepper" role="group" aria-labelledby="cfg-rounds">
+                <button type="button" class="icon-btn icon-btn-sm" aria-label="Fewer rounds" on:click={() => stepRounds(-1)} disabled={state.gameConfig.roundCount <= roundsUiMin}>−</button>
+                <output class="stepper-value" aria-live="polite" data-testid="config-rounds">{state.gameConfig.roundCount}</output>
+                <button type="button" class="icon-btn icon-btn-sm" aria-label="More rounds" on:click={() => stepRounds(1)} disabled={state.gameConfig.roundCount >= roundsUiMax}>+</button>
+              </span>
+            </div>
+          {/if}
+
           <button
             type="button"
             class="btn btn-lg btn-block {canStart ? 'btn-primary' : 'btn-secondary'}"
             disabled={!canStart}
             on:click={start}
             data-testid="start-btn"
-          >{canStart ? `Start ${selectedGameMeta?.label ?? "game"}` : selectedGameUnavailable ? selectedGameUnavailable : !allPlayersReady ? "Waiting for players to ready up…" : "Start game"}</button>
-        </div>
+          >{canStart ? `Start ${selectedGameMeta.label}` : selectedGameUnavailable ? selectedGameUnavailable : !allPlayersReady ? "Waiting for players to ready up…" : "Start game"}</button>
+        </section>
       {/if}
     {:else}
       <div class="w-full max-w-sm">
@@ -754,84 +891,6 @@
           <GameCardGrid {state} on:select={(e) => selectGame(e.detail.gameId)} on:detail={(e) => openDetail(e.detail.gameId)} />
         </div>
       {/if}
-
-      <!-- Config (single + playlist modes, once a game is selected) -->
-      {#if state.selectedGame}
-        <section class="panel w-full max-w-sm divide-y divide-app px-4 py-1" aria-label="Game settings">
-          <div class="config-row">
-            <span class="text-sm font-semibold text-app-secondary" id="cfg-rounds">Rounds</span>
-            <span class="stepper" role="group" aria-labelledby="cfg-rounds">
-              <button type="button" class="icon-btn icon-btn-sm" aria-label="Fewer rounds" on:click={() => stepRounds(-1)} disabled={state.gameConfig.roundCount <= 1}>−</button>
-              <output class="stepper-value" aria-live="polite" data-testid="config-rounds">{state.gameConfig.roundCount}</output>
-              <button type="button" class="icon-btn icon-btn-sm" aria-label="More rounds" on:click={() => stepRounds(1)} disabled={state.gameConfig.roundCount >= roundsUiMax}>+</button>
-            </span>
-          </div>
-          {#if isLowballFunnyMessages}
-            <div class="config-row">
-              <span class="text-sm font-semibold text-app-secondary">Message time</span>
-              <span class="text-sm font-bold text-app-primary">90 s (20 s once most are in)</span>
-            </div>
-          {:else if isOddOneOut}
-            <div class="config-row">
-              <span class="text-sm font-semibold text-app-secondary">Timing</span>
-              <span class="text-sm font-bold text-app-primary">3 × 10 s windows</span>
-            </div>
-          {:else if isGridTapColors}
-            <div class="config-row">
-              <span class="text-sm font-semibold text-app-secondary">Run length</span>
-              <span class="text-sm font-bold text-app-primary" data-testid="config-grid-taps">10 taps per run</span>
-            </div>
-          {:else}
-            <div class="config-row">
-              <span class="text-sm font-semibold text-app-secondary" id="cfg-time">{state.selectedGame === "registry-26-audio-overlay" ? "Recording turn" : state.selectedGame === "registry-41-hot-dog-shop" ? "Heat length" : state.selectedGame === "registry-11-tier-ranking" ? "Ranking time" : state.selectedGame === "registry-27-word-build" ? "Build time" : state.selectedGame === "registry-28-wanted-ad" ? "Poster time" : isLowball ? "Bidding time" : isBirdFlight ? "Flight time" : "Time limit"}</span>
-              <span class="stepper" role="group" aria-labelledby="cfg-time">
-                <button type="button" class="icon-btn icon-btn-sm" aria-label="Less time" on:click={() => stepTime(-TIME_STEP_SECS)} disabled={state.gameConfig.timeLimitSecs <= timeUiMin}>−</button>
-                <output class="stepper-value" aria-live="polite" data-testid="config-time">{state.gameConfig.timeLimitSecs}s</output>
-                <button type="button" class="icon-btn icon-btn-sm" aria-label="More time" on:click={() => stepTime(TIME_STEP_SECS)} disabled={state.gameConfig.timeLimitSecs >= timeUiMax}>+</button>
-              </span>
-            </div>
-          {/if}
-          <label class="config-row cursor-pointer">
-            <span class="text-sm font-semibold text-app-secondary">Practice round</span>
-            <input
-              type="checkbox"
-              role="switch"
-              class="switch"
-              checked={state.gameConfig.practiceRoundEnabled}
-              on:change={(e) => updateConfig({ practiceRoundEnabled: e.currentTarget.checked })}
-            />
-          </label>
-
-          {#if state.selectedGame === "registry-25-lowball-marketplace"}
-            <label class="config-row">
-              <span class="text-sm font-semibold text-app-secondary">Mode</span>
-              <select class="field config-select" value={state.gameConfig.gameMode === "funny_messages" ? "funny_messages" : "classic"} on:change={(e) => updateConfig({ gameMode: e.currentTarget.value })}>
-                <option value="classic">Classic bidding</option>
-                <option value="funny_messages">Funny messages</option>
-              </select>
-            </label>
-          {:else if state.selectedGame === "registry-26-audio-overlay"}
-            <label class="config-row">
-              <span class="text-sm font-semibold text-app-secondary">Mode</span>
-              <select class="field config-select" value={state.gameConfig.gameMode === "record_own" ? "record_own" : "randomized"} on:change={(e) => updateConfig({ gameMode: e.currentTarget.value })}>
-                <option value="randomized">Random GIF swap</option>
-                <option value="record_own">Record own GIF</option>
-              </select>
-            </label>
-          {:else if state.selectedGame === "registry-04-escape-maze"}
-            <label class="config-row">
-              <span class="text-sm font-semibold text-app-secondary">Mode</span>
-              <select class="field config-select" value={state.gameConfig.gameMode === "team" ? "team" : "individual"} on:change={(e) => updateConfig({ gameMode: e.currentTarget.value })}>
-                <option value="individual">Individual</option>
-                <option value="team">Teams of 4</option>
-              </select>
-            </label>
-            {#if state.gameConfig.gameMode === "team" && mazeTeamIssue}
-              <p class="-mt-1 pb-2 text-xs text-app-muted" data-testid="maze-team-hint">{mazeTeamIssue} Until then it plays solo.</p>
-            {/if}
-          {/if}
-        </section>
-      {/if}
     {:else}
       <!-- Non-host view -->
       {#if hasQueue}
@@ -882,6 +941,19 @@
       radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 60%),
       var(--bg-surface);
     border: 1px dashed color-mix(in srgb, var(--accent) 45%, var(--border-default));
+  }
+  .code-copy-btn {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+    border-radius: var(--radius-sm);
+    transition: transform 120ms ease, opacity 120ms ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .code-copy-btn:active {
+    transform: scale(0.97);
+    opacity: 0.85;
   }
   .room-code {
     font-size: 3rem;
@@ -950,43 +1022,19 @@
   .segmented button.active { background: var(--accent-strong); color: #fff; }
   .segmented button:focus-visible { outline: none; box-shadow: var(--ring-focus); }
 
+  .mode-option {
+    min-height: 76px;
+    padding: 0.9rem 1.05rem;
+  }
+
   .config-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
-    min-height: 3.5rem;
+    min-height: 3.25rem;
   }
   .stepper { display: inline-flex; align-items: center; gap: 0.5rem; }
   .stepper-value { min-width: 3rem; text-align: center; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--text-primary); }
   .stepper :global(.icon-btn) { font-size: 1.25rem; font-weight: 700; }
-  .config-select { width: auto; min-height: 2.75rem; padding: 0 2rem 0 0.75rem; font-size: 0.875rem; }
-
-  .switch {
-    appearance: none;
-    -webkit-appearance: none;
-    position: relative;
-    width: 3rem;
-    height: 1.75rem;
-    border-radius: 999px;
-    background: var(--bg-surface-dim);
-    border: 1px solid var(--border-strong);
-    cursor: pointer;
-    transition: background-color 150ms ease;
-  }
-  .switch::after {
-    content: "";
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 1.35rem;
-    height: 1.35rem;
-    border-radius: 999px;
-    background: #fff;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-    transition: transform 150ms ease;
-  }
-  .switch:checked { background: var(--accent-strong); border-color: var(--accent-strong); }
-  .switch:checked::after { transform: translateX(1.25rem); }
-  .switch:focus-visible { outline: none; box-shadow: var(--ring-focus); }
 </style>

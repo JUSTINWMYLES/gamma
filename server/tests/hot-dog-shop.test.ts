@@ -133,17 +133,20 @@ function currentDog(game: any, id: string) {
   return { lh, pl, spec: lh.dogs[pl.served], dogIndex: pl.served };
 }
 
-/** Serve `id`'s current dog with `overPct` % past the line (ketchup only). */
+/** Serve `id`'s current dog matching its customer order with `overPct` % past the line. */
 function serve(game: any, id: string, overPct = 0, extra: Record<string, unknown> = {}) {
   const { lh, spec, dogIndex } = currentDog(game, id);
+  const total = spec.target * (1 + overPct / 100);
+  const ketchup = spec.order === "mustard" ? 0 : spec.order === "both" ? total * 0.5 : total;
+  const mustard = spec.order === "ketchup" ? 0 : spec.order === "both" ? total * 0.5 : total;
   game.handleInput(
     { sessionId: id },
     {
       action: "dog_done",
       matchId: lh.matchId,
       dogIndex,
-      ketchup: spec.target * (1 + overPct / 100),
-      mustard: 0,
+      ketchup,
+      mustard,
       spill: 0,
       ms: 2000,
       ...extra,
@@ -178,19 +181,23 @@ describe("Hot Dog Shop plugin contract", () => {
 });
 
 describe("Hot Dog Shop rules", () => {
-  it("builds a seeded dog queue: same seed, same dogs; first dog is a classic 48 ml", () => {
+  it("builds a seeded dog queue: same seed, same dogs/orders/targets; varied targets and orders", () => {
     const a = buildDogQueue(stringSeed("DOGS#1:left-w0-s0:dogs"));
     const b = buildDogQueue(stringSeed("DOGS#1:left-w0-s0:dogs"));
     const c = buildDogQueue(stringSeed("DOGS#1:left-w0-s1:dogs"));
     expect(a).toEqual(b);
     expect(a).not.toEqual(c);
     expect(a).toHaveLength(DOGS_PER_HEAT);
-    expect(a[0]).toEqual({ size: "classic", target: 48 });
+    expect(a[0].size).toBe("classic");
     const sizes = new Set(a.map((d) => d.size));
     expect(sizes).toEqual(new Set(["mini", "classic", "footlong"]));
+    const orders = new Set(a.map((d) => d.order));
+    expect(orders).toEqual(new Set(["ketchup", "mustard", "both"]));
+    const targets = new Set(a.map((d) => d.target));
+    expect(targets.size).toBeGreaterThan(10);
     for (const d of a) {
-      const base = d.size === "mini" ? 36 : d.size === "classic" ? 48 : 62;
-      expect(Math.abs(d.target - base)).toBeLessThanOrEqual(4);
+      expect(d.target).toBeGreaterThanOrEqual(24);
+      expect(d.target).toBeLessThanOrEqual(68);
     }
   });
 
@@ -224,16 +231,27 @@ describe("Hot Dog Shop rules", () => {
     expect(neatnessPct(180)).toBe(0);
   });
 
-  it("judges a dog report: line reached, time per dog, flow budget, sane amounts", () => {
-    const spec = { size: "classic" as const, target: 48 };
-    const ok = judgeDog({ ketchup: 30, mustard: 20, spill: 0 }, spec, 2_000);
+  it("judges a dog report: customer order, line reached, time per dog, flow budget, sane amounts", () => {
+    const bothSpec = { size: "classic" as const, target: 48, order: "both" as const };
+    const ketchupSpec = { size: "classic" as const, target: 48, order: "ketchup" as const };
+    const mustardSpec = { size: "classic" as const, target: 48, order: "mustard" as const };
+
+    const ok = judgeDog({ ketchup: 30, mustard: 20, spill: 0 }, bothSpec, 2_000);
     expect(ok).toMatchObject({ ok: true, onDog: 50, grade: "perfect", points: 150 });
-    expect(judgeDog({ ketchup: 30, mustard: 10, spill: 0 }, spec, 2_000)).toEqual({ ok: false, reason: "under_line" });
-    expect(judgeDog({ ketchup: 48, mustard: 0, spill: 0 }, spec, MIN_DOG_MS - 1)).toEqual({ ok: false, reason: "too_fast" });
+    // "both" requires at least 25% of each condiment.
+    expect(judgeDog({ ketchup: 48, mustard: 0, spill: 0 }, bothSpec, 2_000)).toEqual({ ok: false, reason: "wrong_order" });
+    // Single-condiment order ignores wrong condiment toward the line and counts it as mess.
+    expect(judgeDog({ ketchup: 0, mustard: 48, spill: 0 }, ketchupSpec, 2_000)).toEqual({ ok: false, reason: "under_line" });
+    const withWrongSauce = judgeDog({ ketchup: 48, mustard: 12, spill: 0 }, ketchupSpec, 2_000);
+    expect(withWrongSauce).toMatchObject({ ok: true, mess: 25, points: 100 });
+    expect(judgeDog({ ketchup: 0, mustard: 48, spill: 0 }, mustardSpec, 2_000)).toMatchObject({ ok: true, grade: "perfect", points: 150 });
+
+    expect(judgeDog({ ketchup: 30, mustard: 10, spill: 0 }, bothSpec, 2_000)).toEqual({ ok: false, reason: "under_line" });
+    expect(judgeDog({ ketchup: 48, mustard: 0, spill: 0 }, ketchupSpec, MIN_DOG_MS - 1)).toEqual({ ok: false, reason: "too_fast" });
     // 1 s at ≤ 75 ml/s (+20 ml slack) can't pour 150 ml.
-    expect(judgeDog({ ketchup: 150, mustard: 0, spill: 0 }, spec, 1_000)).toEqual({ ok: false, reason: "implausible_flow" });
-    expect(judgeDog({ ketchup: 500, mustard: 0, spill: 0 }, spec, 60_000)).toEqual({ ok: false, reason: "too_much" });
-    expect(judgeDog({ ketchup: -1, mustard: 50, spill: 0 }, spec, 2_000)).toEqual({ ok: false, reason: "bad_amount" });
+    expect(judgeDog({ ketchup: 150, mustard: 0, spill: 0 }, ketchupSpec, 1_000)).toEqual({ ok: false, reason: "implausible_flow" });
+    expect(judgeDog({ ketchup: 500, mustard: 0, spill: 0 }, ketchupSpec, 60_000)).toEqual({ ok: false, reason: "too_much" });
+    expect(judgeDog({ ketchup: -1, mustard: 50, spill: 0 }, ketchupSpec, 2_000)).toEqual({ ok: false, reason: "bad_amount" });
     expect(readDogReport({ ketchup: 10, mustard: "x" })).toBeNull();
     expect(readDogReport({ ketchup: 10, mustard: Number.POSITIVE_INFINITY })).toBeNull();
     expect(readDogReport({ ketchup: 10, mustard: 2 })).toEqual({ ketchup: 10, mustard: 2, spill: 0 });

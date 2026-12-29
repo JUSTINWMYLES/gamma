@@ -17,8 +17,11 @@ import {
   liveFromResult,
   localEndsAt,
   meterFrac,
+  meterLineFrac,
   mergeLive,
   onDog,
+  orderSatisfied,
+  wantedAndWrong,
   waveTitle,
 } from "./hotDogShop";
 import type { HdsHeatResultPayload, HdsWaveStartPayload } from "./hotDogShop";
@@ -116,5 +119,17 @@ describe("hot dog shop helpers", () => {
   it("counts down from the server's remaining time, not its clock", () => {
     expect(localEndsAt(5000, 1, 1000)).toBe(6000);
     expect(localEndsAt(undefined, 9000, 1000)).toBe(9000);
+  });
+
+  it("shifts the fill line per customer target and checks condiment orders", () => {
+    expect(meterLineFrac(24)).toBeLessThan(meterLineFrac(48));
+    expect(meterLineFrac(48)).toBeLessThan(meterLineFrac(68));
+    expect(wantedAndWrong(30, 10, "ketchup")).toEqual({ wanted: 30, wrong: 10 });
+    expect(wantedAndWrong(30, 10, "mustard")).toEqual({ wanted: 10, wrong: 30 });
+    expect(wantedAndWrong(30, 10, "both")).toEqual({ wanted: 40, wrong: 0 });
+    expect(orderSatisfied(48, 0, { target: 48, order: "ketchup" })).toBe(true);
+    expect(orderSatisfied(0, 48, { target: 48, order: "ketchup" })).toBe(false);
+    expect(orderSatisfied(48, 0, { target: 48, order: "both" })).toBe(false);
+    expect(orderSatisfied(24, 24, { target: 48, order: "both" })).toBe(true);
   });
 });

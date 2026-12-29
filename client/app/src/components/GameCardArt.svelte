@@ -128,12 +128,16 @@
           <circle cx="-3" cy="-3" r="3.2" fill="#fff" opacity="0.45"/>
           <g transform="translate(1 1) rotate(-16)">
             <g class="ts-finger" style="animation-delay: {p.d}s">
-              <rect x="-6.5" y="11" width="19" height="17" rx="6.5" fill="#ffd2b0" stroke="#6b2d10" stroke-width="1.2"/>
-              <path d="M4 16 H12 M4 21 H12" stroke="#6b2d10" stroke-width="1" opacity="0.55"/>
-              <rect x="-10" y="15" width="7.5" height="11" rx="3.75" fill="#ffd2b0" stroke="#6b2d10" stroke-width="1.2"/>
-              <rect x="-4" y="-1" width="8" height="19" rx="4" fill="#ffd2b0" stroke="#6b2d10" stroke-width="1.2"/>
-              <rect x="-2.6" y="0.4" width="5.2" height="5" rx="2.2" fill="#fff" opacity="0.65"/>
-              <rect x="-5.5" y="27" width="17" height="6" rx="2" fill={p.c}/>
+              <path
+                d="M-3.4 13 V3.2 C-3.4 1.1 -1.9 -0.5 0 -0.5 C1.9 -0.5 3.4 1.1 3.4 3.2 V11.2 C4.6 10.6 6.2 10.9 7 12.1 C8.3 11.7 9.9 12.4 10.4 13.9 C11.5 14.3 12 15.6 11.8 17.2 L10.7 23.2 C10.2 25.4 8.5 27 6.2 27 H-3.2 C-5.4 27 -7.1 25.5 -7.7 23.5 L-9.4 18.2 C-9.9 16.5 -9 14.6 -7.3 14.2 C-5.8 13.8 -4.4 14.5 -3.4 15.8 Z"
+                fill="#ffd6b8"
+                stroke="#6b2d10"
+                stroke-width="1.35"
+                stroke-linejoin="round"
+              />
+              <rect x="-2.1" y="0.9" width="4.2" height="4.4" rx="2" fill="#fff" opacity="0.65"/>
+              <path d="M3.6 12.2 V16.4 M7.1 13.2 V16.8" stroke="#6b2d10" stroke-width="1" stroke-linecap="round" opacity="0.32"/>
+              <rect x="-5.2" y="26.5" width="14.4" height="5.8" rx="2.4" fill={p.c} stroke="#1a0904" stroke-width="1.2"/>
             </g>
           </g>
         </g>
@@ -702,16 +706,21 @@
       <rect x="-48" y="-26" width="6" height="40" rx="2" fill={accent} class="ms-frame"/>
       <rect x="42" y="-12" width="5" height="26" rx="2" fill={accent} class="ms-frame"/>
       <rect x="-44" y="-2" width="88" height="12" rx="3" fill="#f0fbf9" stroke="#0b4f4a" stroke-width="1"/>
-      <ellipse cx="-30" cy="-6" rx="11" ry="5" fill="#fff"/>
-      <path d="M-22 -2 C-16 -16 34 -16 40 -2 Z" fill="#99f6e4" stroke="#0b4f4a" stroke-width="1.2" stroke-linejoin="round"/>
+      <ellipse cx="-30" cy="-6.5" rx="12" ry="5.5" fill="#fff" stroke="#94a3b8" stroke-width="1"/>
+      <path d="M-21 -2 C-15 -16 34 -16 40 -2 Z" fill="#99f6e4" stroke="#0b4f4a" stroke-width="1.2" stroke-linejoin="round"/>
       <path d="M-10 -10 L-6 -2 M4 -12 L8 -2 M18 -12 L22 -2" stroke="#0b5c52" stroke-width="1.4" opacity="0.5"/>
-      <g transform="translate(-30 -13)">
-        <circle r="8" fill="#ffd3b4" stroke="#7a3b1c" stroke-width="1"/>
-        <path d="M-8 -2 H8" stroke="#fff" stroke-width="3.2"/>
-        <path d="M-1.8 -4 V0 M-3.8 -2 H0.2" stroke="#ef4444" stroke-width="1.2"/>
-        <g transform="translate(-3 2.6)"><path class="ms-dizzy" d="M-1.6 0 A1.6 1.6 0 1 1 1.6 0" stroke="#3b1d0e" stroke-width="1" fill="none"/></g>
-        <g transform="translate(3 2.6)"><path class="ms-dizzy" d="M-1.6 0 A1.6 1.6 0 1 1 1.6 0" stroke="#3b1d0e" stroke-width="1" fill="none"/></g>
-        <path d="M-2 6 Q0 4.6 2 6" stroke="#3b1d0e" stroke-width="1" fill="none" stroke-linecap="round"/>
+      <g transform="translate(-29 -15.5)">
+        <circle r="9.2" fill="#ffd3b4" stroke="#7a3b1c" stroke-width="1.15"/>
+        <path d="M-8.8 -2.6 C-8.2 -8.4 -3.6 -10.4 1.6 -9.6 C5.2 -9 7.8 -6.6 8.8 -3.2 C6.4 -5.8 3.2 -6.6 -0.8 -6.2 C-4.2 -5.9 -6.8 -4.6 -8.8 -2.6 Z" fill="#5c341d"/>
+        <g transform="translate(3 -3.5) rotate(16)">
+          <rect x="-3.4" y="-1.7" width="6.8" height="3.4" rx="1.4" fill="#fff" stroke="#cbd5e1" stroke-width="0.7"/>
+          <path d="M0 -1.1 V1.1 M-1.1 0 H1.1" stroke="#ef4444" stroke-width="0.95" stroke-linecap="round"/>
+        </g>
+        <circle cx="-5" cy="3.2" r="1.4" fill="#f87171" opacity="0.35"/>
+        <circle cx="5" cy="3.2" r="1.4" fill="#f87171" opacity="0.35"/>
+        <g transform="translate(-3.3 1.4)"><path class="ms-dizzy" d="M-1.5 0 A1.5 1.5 0 1 1 1.5 0" stroke="#3b1d0e" stroke-width="1.05" fill="none" stroke-linecap="round"/></g>
+        <g transform="translate(3.3 1.4)"><path class="ms-dizzy" d="M-1.5 0 A1.5 1.5 0 1 1 1.5 0" stroke="#3b1d0e" stroke-width="1.05" fill="none" stroke-linecap="round"/></g>
+        <path d="M-2.2 5.4 Q0 3.8 2.2 5.4" stroke="#3b1d0e" stroke-width="1.05" fill="none" stroke-linecap="round"/>
       </g>
     </g>
     <g transform="translate(172 74) rotate(6)">

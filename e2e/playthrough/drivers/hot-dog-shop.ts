@@ -94,11 +94,18 @@ export const hotDogShop: Driver = {
     m.k += 1;
     m.t = Date.now();
     if (i === 1) {
-      await p.click(`[data-testid="hds-bottle-${m.k % 2 ? "ketchup" : "mustard"}"]`, { timeout: 500 }).catch(() => {});
-      m.b = await dog.boundingBox();
-      if (!m.b) return;
-      await p.mouse.move(m.b.x + m.b.width * 0.15, m.b.y + m.b.height / 2);
-      await p.mouse.down();
+      const order = (await dog.getAttribute("data-order").catch(() => "ketchup")) || "ketchup";
+      if (order === "both") {
+        // Use Space for "both" orders so the virtual squeeze handles both condiments cleanly.
+        await p.focus('[data-testid="hds-stage"]').catch(() => {});
+        await p.keyboard.down("Space");
+      } else {
+        await p.click(`[data-testid="hds-bottle-${order}"]`, { timeout: 500 }).catch(() => {});
+        m.b = await dog.boundingBox();
+        if (!m.b) return;
+        await p.mouse.move(m.b.x + m.b.width * 0.15, m.b.y + m.b.height / 2);
+        await p.mouse.down();
+      }
     } else {
       await p.focus('[data-testid="hds-stage"]').catch(() => {});
       await p.keyboard.down("Space");
@@ -139,12 +146,14 @@ export const hotDogShop: Driver = {
     const gap = 1300 + i * 700;
     if (c.t() - c.mem["bt" + i] < gap) return;
     const s: number = c.mem["srv" + i];
-    const dogs: { target: number }[] = go.dogs || [];
+    const dogs: { target: number; order?: "ketchup" | "mustard" | "both" }[] = go.dogs || [];
     if (s >= dogs.length || c.mem["sent" + i] === `${go.matchId}:${s}`) return;
     c.mem["bt" + i] = c.t();
     c.mem["sent" + i] = `${go.matchId}:${s}`;
-    const target = dogs[s].target;
-    const sloppy = i === 1 && s % 4 === 3;
-    r.send("game_input", { action: "dog_done", matchId: go.matchId, dogIndex: s, ketchup: sloppy ? target * 1.8 : target, mustard: 0, spill: 0, ms: gap });
+    const spec = dogs[s];
+    const total = i === 1 && s % 4 === 3 ? spec.target * 1.8 : spec.target;
+    const ketchup = spec.order === "mustard" ? 0 : spec.order === "both" ? total * 0.5 : total;
+    const mustard = spec.order === "ketchup" ? 0 : spec.order === "both" ? total * 0.5 : total;
+    r.send("game_input", { action: "dog_done", matchId: go.matchId, dogIndex: s, ketchup, mustard, spill: 0, ms: gap });
   },
 };

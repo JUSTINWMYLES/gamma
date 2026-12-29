@@ -37,10 +37,16 @@ export function setZoomLock(locked: boolean): void {
   zoomLocked = locked;
 }
 let lastSingleTouchY: number | null = null;
+let touchStartX: number | null = null;
+let touchStartY: number | null = null;
+let startedEdge: "left" | "right" | null = null;
 let wakeLockSentinel: ScreenWakeLockSentinelLike | null = null;
 let wakeLockRequestInFlight: Promise<void> | null = null;
 /** True while the native keep-awake plugin is holding the screen on. */
 let nativeWakeLockHeld = false;
+
+/** Width of the screen-edge zone (px) guarded against browser back/forward swipes. */
+export const EDGE_SWIPE_GUARD_PX = 32;
 
 /**
  * Minimum acceleration magnitude (m/s²) that triggers shake-to-undo
@@ -62,13 +68,32 @@ type NavigatorWakeLockLike = Navigator & {
 // ── Zoom prevention ──────────────────────────────────────────────────────────
 
 /**
- * Track the starting Y position for single-touch gestures so pull-to-refresh
- * can be suppressed when the page is already at its top edge.
+ * Track the starting position for single-touch gestures so pull-to-refresh
+ * and edge-swipe browser navigation can be suppressed.
  */
 function onTouchStart(e: TouchEvent): void {
-  lastSingleTouchY = e.touches.length === 1
-    ? (e.touches[0]?.clientY ?? null)
-    : null;
+  if (e.touches.length !== 1) {
+    lastSingleTouchY = null;
+    touchStartX = null;
+    touchStartY = null;
+    startedEdge = null;
+    return;
+  }
+  const touch = e.touches[0];
+  const x = typeof touch?.clientX === "number" ? touch.clientX : null;
+  const y = typeof touch?.clientY === "number" ? touch.clientY : null;
+  lastSingleTouchY = y;
+  touchStartX = x;
+  touchStartY = y;
+  if (x === null) {
+    startedEdge = null;
+  } else if (x <= EDGE_SWIPE_GUARD_PX) {
+    startedEdge = "left";
+  } else if (window.innerWidth > 0 && x >= window.innerWidth - EDGE_SWIPE_GUARD_PX) {
+    startedEdge = "right";
+  } else {
+    startedEdge = null;
+  }
 }
 
 function allowsPinchTarget(target: EventTarget | null): boolean {
@@ -76,8 +101,8 @@ function allowsPinchTarget(target: EventTarget | null): boolean {
 }
 
 /**
- * Prevent multi-touch gestures (pinch-to-zoom) and downward top-edge pulls
- * that would otherwise trigger browser pull-to-refresh.
+ * Prevent multi-touch gestures (pinch-to-zoom), edge-swipe browser
+ * back/forward gestures, and downward top-edge pulls (pull-to-refresh).
  */
 function onTouchMovePreventZoom(e: TouchEvent): void {
   if (e.touches.length > 1) {
@@ -89,17 +114,45 @@ function onTouchMovePreventZoom(e: TouchEvent): void {
     return;
   }
 
-  const currentTouchY = e.touches[0]?.clientY;
+  const touch = e.touches[0];
+  const currentTouchX = touch?.clientX;
+  const currentTouchY = touch?.clientY;
   if (typeof currentTouchY !== "number") {
     return;
+  }
+
+  if (
+    startedEdge !== null &&
+    touchStartX !== null &&
+    touchStartY !== null &&
+    typeof currentTouchX === "number" &&
+    !allowsPinchTarget(e.target) &&
+    !findHorizontallyScrollableAncestor(e.target)
+  ) {
+    const dx = currentTouchX - touchStartX;
+    const dy = currentTouchY - touchStartY;
+    const swipingInward =
+      (startedEdge === "left" && dx > 4) ||
+      (startedEdge === "right" && dx < -4);
+    if (swipingInward && Math.abs(dx) >= Math.abs(dy)) {
+      e.preventDefault();
+      return;
+    }
   }
 
   const previousTouchY = lastSingleTouchY;
   lastSingleTouchY = currentTouchY;
 
+  const isHorizontalDrag =
+    touchStartX !== null &&
+    touchStartY !== null &&
+    typeof currentTouchX === "number" &&
+    Math.abs(currentTouchX - touchStartX) > Math.abs(currentTouchY - touchStartY);
+
   if (
     previousTouchY !== null &&
     currentTouchY > previousTouchY &&
+    !isHorizontalDrag &&
     !allowsPinchTarget(e.target) &&
     shouldPreventPullToRefresh(e.target)
   ) {
@@ -109,6 +162,9 @@ function onTouchMovePreventZoom(e: TouchEvent): void {
 
 function onTouchEnd(): void {
   lastSingleTouchY = null;
+  touchStartX = null;
+  touchStartY = null;
+  startedEdge = null;
 }
 
 function shouldPreventPullToRefresh(target: EventTarget | null): boolean {
@@ -137,6 +193,24 @@ function findScrollableAncestor(target: EventTarget | null): HTMLElement | null 
 function isVerticallyScrollable(element: HTMLElement): boolean {
   const { overflowY } = window.getComputedStyle(element);
   return ["auto", "scroll", "overlay"].includes(overflowY) && element.scrollHeight > element.clientHeight;
+}
+
+function findHorizontallyScrollableAncestor(target: EventTarget | null): HTMLElement | null {
+  let current = target instanceof Element ? target : null;
+
+  while (current) {
+    if (current instanceof HTMLElement && isHorizontallyScrollable(current)) {
+      return current;
+    }
+    current = current.parentElement;
+  }
+
+  return null;
+}
+
+function isHorizontallyScrollable(element: HTMLElement): boolean {
+  const { overflowX } = window.getComputedStyle(element);
+  return ["auto", "scroll", "overlay"].includes(overflowX) && element.scrollWidth > element.clientWidth;
 }
 
 /**
@@ -309,6 +383,9 @@ export function installDeviceLockdown(): void {
   if (installed) return;
   installed = true;
   lastSingleTouchY = null;
+  touchStartX = null;
+  touchStartY = null;
+  startedEdge = null;
 
   // Zoom prevention
   document.addEventListener("touchstart", onTouchStart, {
@@ -344,6 +421,9 @@ export function teardownDeviceLockdown(): void {
   if (!installed) return;
   installed = false;
   lastSingleTouchY = null;
+  touchStartX = null;
+  touchStartY = null;
+  startedEdge = null;
 
   document.removeEventListener("touchstart", onTouchStart);
   document.removeEventListener("touchmove", onTouchMovePreventZoom);

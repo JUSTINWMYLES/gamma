@@ -242,4 +242,46 @@ describe("deviceLockdown", () => {
     const { prevented } = fireDeviceMotion(20);
     expect(prevented).toBe(false);
   });
+
+  // ── Edge-swipe browser navigation prevention ─────────────────────
+
+  it("should prevent left-edge horizontal swipe right (browser Back gesture)", () => {
+    installDeviceLockdown();
+    const startEvt = new TouchEvent("touchstart", {
+      bubbles: true,
+      cancelable: true,
+      touches: [{ identifier: 0, clientX: 8, clientY: 200, target: document.body } as unknown as Touch],
+    });
+    document.body.dispatchEvent(startEvt);
+
+    const moveEvt = new TouchEvent("touchmove", {
+      bubbles: true,
+      cancelable: true,
+      touches: [{ identifier: 0, clientX: 40, clientY: 205, target: document.body } as unknown as Touch],
+    });
+    document.body.dispatchEvent(moveEvt);
+
+    expect(moveEvt.defaultPrevented).toBe(true);
+    fireTouchEnd();
+  });
+
+  it("should NOT prevent horizontal drag starting away from the screen edges", () => {
+    installDeviceLockdown();
+    const startEvt = new TouchEvent("touchstart", {
+      bubbles: true,
+      cancelable: true,
+      touches: [{ identifier: 0, clientX: 150, clientY: 200, target: document.body } as unknown as Touch],
+    });
+    document.body.dispatchEvent(startEvt);
+
+    const moveEvt = new TouchEvent("touchmove", {
+      bubbles: true,
+      cancelable: true,
+      touches: [{ identifier: 0, clientX: 210, clientY: 202, target: document.body } as unknown as Touch],
+    });
+    document.body.dispatchEvent(moveEvt);
+
+    expect(moveEvt.defaultPrevented).toBe(false);
+    fireTouchEnd();
+  });
 });

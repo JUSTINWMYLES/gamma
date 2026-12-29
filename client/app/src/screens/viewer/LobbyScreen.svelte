@@ -18,7 +18,7 @@
   import PlayerIcon from "../../components/PlayerIcon.svelte";
   import Icon from "../../components/Icon.svelte";
   import IconTile from "../../components/IconTile.svelte";
-  import { activityChip, locationChip } from "../../lib/roomSetupChips";
+  import { activityChip, colorBlindChip, locationChip } from "../../lib/roomSetupChips";
   import JoinQrCode from "../../components/JoinQrCode.svelte";
   import { buildJoinUrl, displayUrl, getPublicAppUrl } from "../../lib/joinUrl";
   import { getGameCardTheme } from "../../lib/gameCardThemes";
@@ -26,7 +26,7 @@
   export let state: RoomState;
 
   $: setupStep = state.setupStep ?? 0;
-  $: setupDone = setupStep >= 4;
+  $: setupDone = setupStep >= 5;
   $: selectedGameMeta = GAME_REGISTRY.find((g) => g.id === state.selectedGame);
   $: selectedTheme = selectedGameMeta ? getGameCardTheme(selectedGameMeta.id) : null;
   $: players = [...state.players.values()];
@@ -61,6 +61,7 @@
     1: "Choosing where everyone is playing…",
     2: "Choosing how active the games are…",
     3: "Choosing the display setup…",
+    4: "Choosing color-blind filter…",
   };
 </script>
 
@@ -111,6 +112,10 @@
             {#each [locationChip(state.locationMode), activityChip(state.activityLevel)] as chip (chip.icon)}
               <span class="chip"><Icon name={chip.icon} class="chip-icon" />{chip.label}</span>
             {/each}
+            {#if state.colorBlindFilter}
+              {@const cbChip = colorBlindChip(true)}
+              <span class="chip"><Icon name={cbChip.icon} class="chip-icon" />{cbChip.label}</span>
+            {/if}
             <span class="chip"><Icon name="mic" class="chip-icon" />Mic {micReadyCount}/{connectedPlayers.length}</span>
             <span class="chip"><Icon name="motion" class="chip-icon" />Motion {motionReadyCount}/{connectedPlayers.length}</span>
           </span>

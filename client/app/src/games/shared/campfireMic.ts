@@ -87,24 +87,32 @@ export class CampfireMic {
   /**
    * Open the mic (or reuse a cached stream) and build the meter graph.
    * `fromGesture`: the player tapped to turn the mic on (may prompt again).
+   * `rawAudio`: disable voice processing (default true); set false as a fallback
+   * if raw constraints yield a muted/silent stream on a device.
    */
-  async open(opts: { fromGesture?: boolean } = {}): Promise<MicOpenResult> {
+  async open(opts: { fromGesture?: boolean; rawAudio?: boolean } = {}): Promise<MicOpenResult> {
     if (this.closed) return "error";
     if (this.analyser) return "ok";
     if (typeof window === "undefined" || !window.isSecureContext) return "insecure";
 
-    const got = await ensureMicStream({ constraints: RAW_AUDIO, fromGesture: opts.fromGesture });
+    const useRaw = opts.rawAudio !== false;
+    const got = await ensureMicStream({
+      constraints: useRaw ? RAW_AUDIO : true,
+      fromGesture: opts.fromGesture,
+      cache: true,
+    });
     if (got.status !== "ok" || !got.stream) return got.status === "ok" ? "error" : got.status;
     const stream = got.stream;
-    const owns = got.source === "new";
-    if (!owns) {
+    // Cached stream is owned by permissions.ts and released when leaving the game,
+    // so subsequent rounds reuse it without triggering another browser prompt.
+    const owns = false;
+    if (useRaw && got.source !== "new") {
       for (const track of stream.getAudioTracks()) {
         void track.applyConstraints(RAW_AUDIO).catch(() => {});
       }
     }
 
     if (this.closed) {
-      if (owns) stream.getTracks().forEach((t) => t.stop());
       return "error";
     }
     this.stream = stream;

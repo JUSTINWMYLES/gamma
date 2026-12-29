@@ -44,8 +44,12 @@
     state.locationMode,
     state.activityLevel,
     state.hasSecondaryDisplay,
+    state.colorBlindFilter,
     [...state.players.values()].map((p) => `${p.isConnected}${p.micPermission}${p.motionPermission}`).join(","),
   ].join("|");
+  $: visibleGames = state.colorBlindFilter
+    ? GAME_REGISTRY.filter((g) => !g.requiresColorVision)
+    : GAME_REGISTRY;
   let unavailableById: Record<string, string | null> = {};
   $: availabilityKey, (unavailableById = Object.fromEntries(
     GAME_REGISTRY.map((g) => [g.id, getGameUnavailableReason(g, state)]),
@@ -53,7 +57,7 @@
 </script>
 
 <div class="card-grid" role="list">
-  {#each GAME_REGISTRY as game (game.id)}
+  {#each visibleGames as game (game.id)}
     {@const theme = getGameCardTheme(game.id)}
     {@const unavailable = unavailableById[game.id] ?? null}
     {@const selected = state.selectedGame === game.id}
@@ -82,10 +86,12 @@
         </span>
         <span class="card-footer">
           <span class="card-name">{game.label}</span>
-          <span class="card-desc">{game.description}</span>
+          <span class="card-desc">{game.cardDescription}</span>
           <span class="card-meta">
             <span>{game.minPlayers}–{game.maxPlayers} players</span>
-            {#if game.tags.length > 0}
+            {#if game.modes && game.modes.length > 1}
+              <span class="card-tag card-tag-modes">{game.modes.length} modes</span>
+            {:else if game.tags.length > 0}
               <span class="card-tag">{game.tags[0]}</span>
             {/if}
           </span>
@@ -238,11 +244,6 @@
   }
 
   .card-desc {
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
     font-size: 0.75rem;
     line-height: 1.4;
     color: var(--meta-color);
@@ -265,6 +266,11 @@
     border-radius: 99px;
     border: 1px solid currentColor;
     white-space: nowrap;
+  }
+  .card-tag-modes {
+    border-color: var(--name-color);
+    color: var(--name-color);
+    font-weight: 700;
   }
 
   /* ── Light mode ─────────────────────────────────────────────── */

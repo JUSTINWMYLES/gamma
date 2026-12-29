@@ -14,11 +14,14 @@
 export type DogSize = "mini" | "classic" | "footlong";
 export type DogGrade = "perfect" | "neat" | "messy" | "sloppy";
 export type Condiment = "ketchup" | "mustard";
+export type DogOrder = "ketchup" | "mustard" | "both";
 
 export interface DogSpec {
   size: DogSize;
   /** Fill line in ml. */
   target: number;
+  /** Which condiment(s) this customer ordered. */
+  order: DogOrder;
 }
 
 export interface HdsHeatInfo {
@@ -162,10 +165,37 @@ export const MAX_HEAT_SECS = 45;
 export const DEFAULT_HEAT_SECS = 40;
 /** The dog must reach the line (2% slack, as on the server). */
 export const MIN_FILL_RATIO = 0.98;
+/** For a "both" order, each condiment must supply at least this share of the line. */
+export const BOTH_MIN_SHARE = 0.25;
+/** Fixed physical meter capacity (ml) so each customer's fill line visibly shifts. */
+export const METER_SCALE_ML = 90;
 
 export function heatLengthSecs(timeLimitSecs: unknown): number {
   const n = typeof timeLimitSecs === "number" && Number.isFinite(timeLimitSecs) ? Math.round(timeLimitSecs) : DEFAULT_HEAT_SECS;
   return Math.min(MAX_HEAT_SECS, Math.max(MIN_HEAT_SECS, n));
+}
+
+/** Split poured condiments into ordered (wanted) and unrequested (wrong) amounts. */
+export function wantedAndWrong(ketchup: number, mustard: number, order: DogOrder): { wanted: number; wrong: number } {
+  if (order === "ketchup") return { wanted: ketchup, wrong: mustard };
+  if (order === "mustard") return { wanted: mustard, wrong: ketchup };
+  return { wanted: ketchup + mustard, wrong: 0 };
+}
+
+/** Whether a dog's poured amounts satisfy both the fill line and condiment order. */
+export function orderSatisfied(
+  ketchup: number,
+  mustard: number,
+  spec: Pick<DogSpec, "target" | "order">,
+  ratio: number = MIN_FILL_RATIO,
+): boolean {
+  const { wanted } = wantedAndWrong(ketchup, mustard, spec.order);
+  if (wanted < spec.target * ratio) return false;
+  if (spec.order === "both") {
+    const minEach = spec.target * BOTH_MIN_SHARE * ratio;
+    if (ketchup < minEach || mustard < minEach) return false;
+  }
+  return true;
 }
 
 function round1(n: number): number {
@@ -238,6 +268,12 @@ export const SIZE_LABEL: Record<DogSize, string> = {
   footlong: "Footlong",
 };
 
+export const ORDER_LABEL: Record<DogOrder, string> = {
+  ketchup: "Ketchup only",
+  mustard: "Mustard only",
+  both: "Ketchup + Mustard",
+};
+
 /** Length of each dog size relative to a classic (drawing and hit zone). */
 export const SIZE_SCALE: Record<DogSize, number> = {
   mini: 0.84,
@@ -278,8 +314,14 @@ export function meterFrac(fill: number): number {
   return Math.max(0, Math.min(1, fill / METER_MAX_RATIO));
 }
 
-/** Where the fill line sits on the meter (0–1). */
+/** Where the fill line sits on the meter (0–1) for compact rival/TV bars. */
 export const METER_LINE_FRAC = 1 / METER_MAX_RATIO;
+
+/** Where a customer's fill line sits on the phone's fixed-scale meter (0–1). */
+export function meterLineFrac(targetMl: number): number {
+  if (!(targetMl > 0)) return METER_LINE_FRAC;
+  return Math.max(0.18, Math.min(0.84, targetMl / METER_SCALE_ML));
+}
 
 // ── Stage layout + hit test ──────────────────────────────────────────────────
 
@@ -448,6 +490,7 @@ export function secondsLeft(endsAt: number, now: number = Date.now()): number {
 export function rejectReasonText(reason: string): string {
   switch (reason) {
     case "under_line": return "That one wasn't up to the line";
+    case "wrong_order": return "That didn't match the customer's order";
     case "too_fast": return "Too quick — the server didn't believe it";
     case "implausible_flow":
     case "too_much": return "That squeeze didn't add up";

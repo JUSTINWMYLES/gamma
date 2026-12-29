@@ -3,6 +3,8 @@
   import type { RoomState, PlayerState } from "../../../../shared/types";
   import { getInstructionSlides } from "../../../../shared/instructionSlides";
   import InstructionSlideshow from "../../components/InstructionSlideshow.svelte";
+  import { gameUsesMic } from "../../lib/permissions";
+  import { ensureMicStream } from "../../lib/mediaResume";
 
   export let room: Room;
   export let state: RoomState;
@@ -18,7 +20,14 @@
     state.gameConfig.gameMode === "team" &&
     state.resolvedGameMode === "individual";
 
-  function confirm() { room.send("player_ready", {}); }
+  function confirm() {
+    // Acquire and cache the mic stream inside this real user gesture so games
+    // that need the mic never have to prompt or fail mid-stage.
+    if (gameUsesMic(state.selectedGame) && me?.micPermission === "granted") {
+      void ensureMicStream({ cache: true, fromGesture: true });
+    }
+    room.send("player_ready", {});
+  }
 </script>
 
 <div data-testid="phone-instructions" class="relative flex-1 min-h-0 flex flex-col">

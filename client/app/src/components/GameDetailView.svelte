@@ -99,6 +99,21 @@
       <!-- Short description -->
       <p class="detail-desc">{game.description}</p>
 
+      <!-- Game modes (when multiple modes are available) -->
+      {#if game.modes && game.modes.length > 1}
+        <div class="detail-modes">
+          <p class="modes-heading">Game Modes</p>
+          <ul class="modes-list">
+            {#each game.modes as mode (mode.id)}
+              <li class="mode-item">
+                <span class="mode-name" style="color: {accent}">{mode.label}</span>
+                <span class="mode-desc">{mode.description}</span>
+              </li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
+
       <!-- Long description -->
       <p class="detail-long-desc">{game.detailDescription}</p>
 
@@ -309,10 +324,51 @@
     margin: 0;
   }
 
+  .detail-modes {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .modes-heading {
+    margin: 0;
+    font-size: 0.68rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: rgba(255, 255, 255, 0.55);
+  }
+  .modes-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .mode-item {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .mode-name {
+    font-size: 0.82rem;
+    font-weight: 800;
+  }
+  .mode-desc {
+    font-size: 0.76rem;
+    line-height: 1.4;
+    color: rgba(255, 255, 255, 0.6);
+  }
+
   .detail-long-desc {
     font-size: 0.8rem;
     line-height: 1.6;
     color: rgba(255, 255, 255, 0.45);
+    white-space: pre-line;
     margin: 0;
   }
 
@@ -418,6 +474,20 @@
 
   :global(.light) .detail-long-desc {
     color: rgba(0, 0, 0, 0.45);
+  }
+
+  :global(.light) .detail-modes {
+    background: rgba(0, 0, 0, 0.025);
+    border-color: rgba(0, 0, 0, 0.08);
+  }
+  :global(.light) .modes-heading {
+    color: rgba(0, 0, 0, 0.5);
+  }
+  :global(.light) .mode-name {
+    color: var(--text-primary) !important;
+  }
+  :global(.light) .mode-desc {
+    color: rgba(0, 0, 0, 0.6);
   }
 
   :global(.light) .detail-media-placeholder {
