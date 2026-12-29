@@ -20,6 +20,14 @@
   export let disabled = false;
   /** Canvas size classes (games may want it bigger than the profile editor's). */
   export let canvasClass = "w-40 h-40 sm:w-56 sm:h-56";
+  /** Canvas corner shape — "circle" for avatars/logos, "rounded" for full-frame drawings like outfits. */
+  export let shape: "circle" | "rounded" = "circle";
+  /** Whether to show the circular PlayerIcon preview above the canvas. */
+  export let showPreview = true;
+  /** Optional faint non-saved silhouette guide inside the drawing canvas. */
+  export let guideKind: "none" | "outfit" = "none";
+  export let canvasAriaLabel = "Player icon drawing canvas";
+  export let canvasTestId = "";
 
   const PALETTE = [
     "#ffffff",
@@ -235,9 +243,11 @@
 </script>
 
 <div class="space-y-4">
-  <div class="flex justify-center">
-    <PlayerIcon player={previewPlayer} size={previewSize} designOverride={design} />
-  </div>
+  {#if showPreview}
+    <div class="flex justify-center">
+      <PlayerIcon player={previewPlayer} size={previewSize} designOverride={design} />
+    </div>
+  {/if}
 
   <div class="bg-app-overlay border border-app rounded-2xl p-4 space-y-4">
     <div class="text-xs text-app-muted">Tap for dots, drag for strokes</div>
@@ -246,8 +256,9 @@
       <div
         bind:this={canvasEl}
         role="img"
-        aria-label="Player icon drawing canvas"
-        class="relative {canvasClass} select-none rounded-full overflow-hidden border-2 border-white/10 shadow-inner touch-none"
+        aria-label={canvasAriaLabel}
+        data-testid={canvasTestId || undefined}
+        class="relative {canvasClass} select-none {shape === 'rounded' ? 'rounded-2xl' : 'rounded-full'} overflow-hidden border-2 border-white/10 shadow-inner touch-none"
         style="background:{design.bgColor};background-color:{design.bgColor};"
         on:pointerdown={startStroke}
         on:pointermove={moveStroke}
@@ -258,6 +269,13 @@
         on:contextmenu|preventDefault
       >
         <svg class="absolute inset-0 w-full h-full" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          {#if guideKind === "outfit"}
+            <!-- Subtle non-saved mannequin guide so players can sketch outfits comfortably -->
+            <g fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1.2" stroke-dasharray="2.5 2.5" pointer-events="none">
+              <circle cx="50" cy="14" r="7" />
+              <path d="M43 24 L31 32 L25 52 L32 54 L36 39 L37 56 L35 88 L45 88 L50 64 L55 88 L65 88 L63 56 L64 39 L68 54 L75 52 L69 32 L57 24 Z" />
+            </g>
+          {/if}
           {#each design.strokes as stroke}
             {#if stroke.points.length === 1}
               <circle

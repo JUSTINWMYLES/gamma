@@ -1,0 +1,52 @@
+{
+  "gameId": "registry-47-dream-pitch",
+  "modes": {
+    "default": [
+      {
+        "heading": "Dream Pitch!",
+        "body": "Design the ultimate event in three parts — then stand up and pitch it to the room!",
+        "bgClass": "bg-gradient-to-br from-rose-950 via-fuchsia-950 to-amber-950",
+        "headingColor": "text-amber-300",
+        "bodyColor": "text-rose-100",
+        "fontClass": "font-black",
+        "icon": "mark-dream-pitch"
+      },
+      {
+        "heading": "1. Define the Event",
+        "body": "One player picks the category — like Ideal First Date, Best Vacation, or anything they invent!",
+        "bgClass": "bg-gradient-to-br from-indigo-950 via-violet-950 to-fuchsia-950",
+        "headingColor": "text-fuchsia-300",
+        "bodyColor": "text-indigo-100",
+        "fontClass": "font-black",
+        "icon": "pencil"
+      },
+      {
+        "heading": "2. Build All 3 Parts",
+        "body": "Pick a Location on the world map, choose an Activity GIF, and draw the Outfit on your canvas.",
+        "bgClass": "bg-gradient-to-br from-teal-950 via-emerald-950 to-cyan-950",
+        "headingColor": "text-teal-300",
+        "bodyColor": "text-teal-100",
+        "fontClass": "font-black",
+        "icon": "globe"
+      },
+      {
+        "heading": "3. Stand Up & Pitch!",
+        "body": "Use your phone as a clicker to unveil each part on the TV and sell your vision to the crowd!",
+        "bgClass": "bg-gradient-to-br from-amber-950 via-orange-950 to-rose-950",
+        "headingColor": "text-orange-300",
+        "bodyColor": "text-amber-100",
+        "fontClass": "font-black",
+        "icon": "megaphone"
+      },
+      {
+        "heading": "4. Vote for the Best",
+        "body": "After everyone has pitched, vote for your favourite event. Most votes wins the crown!",
+        "bgClass": "bg-gradient-to-br from-violet-950 via-purple-950 to-pink-950",
+        "headingColor": "text-pink-300",
+        "bodyColor": "text-purple-100",
+        "fontClass": "font-black",
+        "icon": "vote"
+      }
+    ]
+  }
+}

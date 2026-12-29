@@ -1079,6 +1079,41 @@
     </g>
   </svg>
 
+{:else if gameId === "registry-47-dream-pitch"}
+  <!-- Dream Pitch: three fanned pitch cards (Map Pin, GIF Play, Drawn Outfit) lit by a stage spotlight -->
+  <svg viewBox="0 0 200 100" class="card-svg" aria-hidden="true">
+    <!-- soft stage spotlight beam -->
+    <polygon points="100,2 42,96 158,96" fill={accent} fill-opacity="0.14"/>
+    <!-- Card 1: Location pin -->
+    <g transform="translate(56 58) rotate(-9)">
+      <g class="dp-art-c1">
+        <rect x="-20" y="-26" width="40" height="52" rx="6" fill="#0f2e3a" stroke="#2dd4bf" stroke-width="1.6"/>
+        <path d="M-13 6 Q-2 -6 12 4" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round"/>
+        <path d="M0 0 C-4.5 -5 -6 -8.5 -6 -11.5 A6 6 0 1 1 6 -11.5 C6 -8.5 4.5 -5 0 0 Z" fill="#fb7185"/>
+        <circle cy="-11.5" r="2.2" fill="#fff"/>
+        <text y="19" text-anchor="middle" class="art-display" font-size="9" fill="#5eead4">SPOT</text>
+      </g>
+    </g>
+    <!-- Card 2: Activity GIF -->
+    <g transform="translate(100 52)">
+      <g class="dp-art-c2">
+        <rect x="-22" y="-28" width="44" height="56" rx="6" fill="#2d1b4e" stroke="#fbbf24" stroke-width="1.8"/>
+        <circle cy="-4" r="12" fill="#fbbf24" fill-opacity="0.22" stroke="#fbbf24" stroke-width="1.4"/>
+        <polygon points="-4,-10 8,-4 -4,2" fill="#fde047"/>
+        <text y="20" text-anchor="middle" class="art-display" font-size="9.5" fill="#fde047">GIF</text>
+      </g>
+    </g>
+    <!-- Card 3: Hand-drawn Outfit -->
+    <g transform="translate(144 58) rotate(9)">
+      <g class="dp-art-c3">
+        <rect x="-20" y="-26" width="40" height="52" rx="6" fill="#3a122e" stroke={accent} stroke-width="1.6"/>
+        <!-- tiny sketched t-shirt -->
+        <path d="M-6 -14 L-13 -8 L-9 -4 L-6 -7 V8 H6 V-7 L9 -4 L13 -8 L6 -14 Q0 -10 -6 -14 Z" fill="none" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/>
+        <text y="19" text-anchor="middle" class="art-display" font-size="9" fill="#fda4af">LOOK</text>
+      </g>
+    </g>
+  </svg>
+
 {:else}
   <!-- Fallback: dice -->
   <svg viewBox="0 0 200 100" class="card-svg" aria-hidden="true">
@@ -1763,6 +1798,15 @@
   @keyframes sm-art-ring {
     0% { transform: scale(0.5); opacity: 0.9; }
     100% { transform: scale(1.8); opacity: 0; }
+  }
+
+  /* ── Dream Pitch ── */
+  .dp-art-c1 { animation: dp-art-card 3s ease-in-out infinite; }
+  .dp-art-c2 { animation: dp-art-card 3s ease-in-out 0.45s infinite; }
+  .dp-art-c3 { animation: dp-art-card 3s ease-in-out 0.9s infinite; }
+  @keyframes dp-art-card {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(-4px); }
   }
 
   /* ── Light mode: parts that would blend into the brighter backdrops ── */
