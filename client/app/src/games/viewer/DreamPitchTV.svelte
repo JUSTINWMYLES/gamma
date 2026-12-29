@@ -26,7 +26,6 @@
   import type { StockLocationItem } from "../shared/streetMatch";
   import {
     PITCH_STEPS,
-    STEP_META,
     formatPitchTimer,
     reactionEmoji,
     type PitchEntry,
@@ -322,7 +321,6 @@
   $: playersList = state?.players ? [...state.players.values()].filter((p) => !p.sittingOut) : [];
   $: buildProgressPct = buildTotalCount > 0 ? Math.min(100, Math.round((buildDoneCount / buildTotalCount) * 100)) : 0;
   $: voteProgressPct = totalVoters > 0 ? Math.min(100, Math.round((votedCount / totalVoters) * 100)) : 0;
-  $: stepInfo = STEP_META[activeStep] ?? STEP_META.location;
   $: topWinner = roundResults.find((r) => r.isWinner) ?? roundResults[0] ?? null;
 </script>
 
