@@ -32,6 +32,17 @@
   import { isMotionPermissionGrantedThisSession, markMotionPermissionGranted } from "../../lib/permissions";
   import { resumeAudioContext, watchMediaResume, type MediaResumeReport, type MediaResumeWatcher } from "../../lib/mediaResume";
   import {
+    fireSoundEnabled,
+    installFireAudioUnlock,
+    playDouseSizzle,
+    playFireFinish,
+    playMatchStrike,
+    playShakeFan,
+    playStageComplete,
+    setFireSoundEnabled,
+    unlockFireAudio,
+  } from "../shared/fireMatchFx";
+  import {
     BlowDetector,
     FIRE_STAGES,
     GAINS,
@@ -169,6 +180,8 @@
 
   function strike(swipe: boolean, at: { x: number; y: number }): void {
     if (!canInput("strike")) return;
+    unlockFireAudio();
+    playMatchStrike(swipe);
     room.send("game_input", { action: "fire_strike", swipe });
     strikeCount++;
     local.add(swipe ? GAINS.strikeSwipe : GAINS.strikeTap, Date.now());
@@ -481,6 +494,7 @@
       shakeKey++;
       wiggleKey++;
       impactHaptic("light");
+      playShakeFan();
     }
   }
 
@@ -518,6 +532,8 @@
 
   function shakeTap(): void {
     if (!canInput("shake")) return;
+    unlockFireAudio();
+    playShakeFan();
     room.send("game_input", { action: "fire_shake_tap" });
     local.add(GAINS.shakeTap, Date.now());
     refreshDisplay();
@@ -532,6 +548,8 @@
 
   function douse(): void {
     if (!canInput("extinguish")) return;
+    unlockFireAudio();
+    playDouseSizzle();
     room.send("game_input", { action: "fire_tap" });
     douseCount++;
     local.add(GAINS.extinguishTap, Date.now());
@@ -671,6 +689,7 @@
       celebrated.add(d.stageIndex);
       showBanner(d.stage, d.stageIndex);
       successHaptic();
+      playStageComplete(d.stage);
       if (d.stage === "extinguish") puffKey++;
       // Move on now so the next stage's controls don't wait for fire_update.
       if (d.stageIndex === myStageIndex && d.stageIndex + 1 < FIRE_STAGES.length) {
@@ -689,6 +708,7 @@
       myPlace = typeof d.place === "number" ? d.place : 0;
       myTimeMs = typeof d.timeMs === "number" ? d.timeMs : 0;
       syncStageSetup();
+      playFireFinish(myPlace === 1);
       if (myPlace === 1) {
         showConfetti = true;
         void vibrate([40, 60, 40, 60, 120]);
@@ -718,13 +738,24 @@
     // to re-send the current round state so we don't sit on "waiting".
     requestRoundState(room);
 
+    soundOn = fireSoundEnabled();
+    removeAudioUnlock = installFireAudioUnlock();
     window.addEventListener("devicemotion", onMotion);
     uiTimer = setInterval(uiTick, 200);
   });
 
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setFireSoundEnabled(soundOn);
+  }
+
   onDestroy(() => {
     if (uiTimer) clearInterval(uiTimer);
     if (bannerTimer) clearTimeout(bannerTimer);
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
     closeMic();
     media?.stop();
     media = null;
@@ -747,13 +778,25 @@
 >
   <header class="cf-head">
     <span class="cf-brand"><Icon name="mark-fire-match-blow-shake" size={26} /><span class="cf-title">Camp Fire</span></span>
-    {#if timerVisible}
-      <span class="cf-timer" class:low={secs <= 10} class:last={lastCall} data-testid="fire-timer" role="timer" aria-label="{secs} seconds left">
-        <Icon name="timer" size="1.05em" />
-        {#if lastCall}<span class="cf-timer-tag">Last call</span>{/if}
-        <span class="cf-timer-num">{secs}</span>
-      </span>
-    {/if}
+    <div class="flex items-center gap-2">
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm"
+        aria-pressed={soundOn}
+        aria-label={soundOn ? "Sound on (tap to mute)" : "Sound off (tap to unmute)"}
+        on:click={toggleSound}
+        data-testid="fire-sound"
+      >
+        <Icon name={soundOn ? "speaker" : "speaker-off"} size="1.15em" />
+      </button>
+      {#if timerVisible}
+        <span class="cf-timer" class:low={secs <= 10} class:last={lastCall} data-testid="fire-timer" role="timer" aria-label="{secs} seconds left">
+          <Icon name="timer" size="1.05em" />
+          {#if lastCall}<span class="cf-timer-tag">Last call</span>{/if}
+          <span class="cf-timer-num">{secs}</span>
+        </span>
+      {/if}
+    </div>
   </header>
 
   <ol class="cf-chips" aria-label="Stages">

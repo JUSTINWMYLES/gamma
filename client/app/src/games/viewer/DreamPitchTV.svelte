@@ -19,6 +19,16 @@
   import Icon from "../../components/Icon.svelte";
   import PlayerIcon from "../../components/PlayerIcon.svelte";
   import Confetti from "../../components/Confetti.svelte";
+  import TvSoundToggle from "../shared/TvSoundToggle.svelte";
+  import {
+    dreamPitchSoundEnabled,
+    installDreamPitchAudioUnlock,
+    playPitchFanfare,
+    playPitchStart,
+    playReactionPop,
+    playSlideClick,
+    setDreamPitchSoundEnabled,
+  } from "../shared/dreamPitchFx";
   import StreetMatchMap from "../shared/StreetMatchMap.svelte";
   import StreetMatchViewer from "../shared/StreetMatchViewer.svelte";
   import NewsBroadcastMedia from "../shared/NewsBroadcastMedia.svelte";
@@ -160,7 +170,16 @@
 
   const unsubs: Array<() => void> = [];
 
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setDreamPitchSoundEnabled(soundOn);
+  }
+
   onMount(() => {
+    soundOn = dreamPitchSoundEnabled();
+    removeAudioUnlock = installDreamPitchAudioUnlock();
     unsubs.push(
       room.onMessage("dp_category_start", (msg: Record<string, unknown>) => {
         stage = "category";
@@ -217,12 +236,14 @@
 
     unsubs.push(
       room.onMessage("dp_pitch_start", (msg: Record<string, unknown>) => {
+        const nextPitchIdx = Number(msg.pitchIndex ?? 0);
+        const fresh = stage !== "pitch" || nextPitchIdx !== activePitchIndex;
         stage = "pitch";
         roundNum = Number(msg.round ?? roundNum);
         totalRounds = Number(msg.totalRounds ?? totalRounds);
         isPractice = Boolean(msg.practice);
         categoryText = String(msg.category ?? categoryText);
-        activePitchIndex = Number(msg.pitchIndex ?? 0);
+        activePitchIndex = nextPitchIdx;
         pitchCount = Number(msg.pitchCount ?? 1);
         activePitch = (msg.pitch as PitchEntry) ?? null;
         activeStepIndex = Number(msg.stepIndex ?? 0);
@@ -237,13 +258,16 @@
           showLocationFlyIn = false;
         }
         startClock(Number(msg.durationMs ?? 90_000), elapsed);
+        if (fresh) playPitchStart();
       }),
     );
 
     unsubs.push(
       room.onMessage("dp_pitch_step", (msg: { pitchIndex?: number; stepIndex?: number; step?: PitchStep }) => {
         if (typeof msg.pitchIndex === "number" && msg.pitchIndex !== activePitchIndex) return;
-        activeStepIndex = Number(msg.stepIndex ?? activeStepIndex);
+        const nextStepIdx = Number(msg.stepIndex ?? activeStepIndex);
+        const changed = nextStepIdx !== activeStepIndex;
+        activeStepIndex = nextStepIdx;
         activeStep = (msg.step as PitchStep) ?? PITCH_STEPS[activeStepIndex] ?? "location";
         if (activeStep !== "location") {
           showLocationFlyIn = false;
@@ -252,6 +276,7 @@
             flyInTimer = null;
           }
         }
+        if (changed) playSlideClick();
       }),
     );
 
@@ -260,6 +285,7 @@
         if (stage !== "pitch") return;
         if (typeof msg.pitchIndex === "number" && msg.pitchIndex !== activePitchIndex) return;
         pushReaction(msg);
+        playReactionPop(String(msg.kind ?? ""));
       }),
     );
 
@@ -288,6 +314,7 @@
 
     unsubs.push(
       room.onMessage("dp_round_result", (msg: Record<string, unknown>) => {
+        const fresh = stage !== "results";
         stage = "results";
         roundNum = Number(msg.round ?? roundNum);
         totalRounds = Number(msg.totalRounds ?? totalRounds);
@@ -299,6 +326,7 @@
         if (typeof msg.mapillaryToken === "string" && msg.mapillaryToken) mapillaryToken = msg.mapillaryToken;
         if (Array.isArray(msg.stockLocations)) stockLocations = msg.stockLocations as StockLocationItem[];
         startClock(Number(msg.durationMs ?? 8_000), Number(msg.elapsedMs ?? 0));
+        if (fresh && winnerIds.length > 0) playPitchFanfare();
       }),
     );
 
@@ -316,6 +344,8 @@
     if (flyInTimer) clearTimeout(flyInTimer);
     for (const t of reactionTimers) clearTimeout(t);
     reactionTimers.clear();
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
   });
 
   $: playersList = state?.players ? [...state.players.values()].filter((p) => !p.sittingOut) : [];
@@ -832,6 +862,7 @@
       </div>
     {/if}
   </main>
+  <TvSoundToggle {soundOn} testid="dp-tv-sound" on:click={toggleSound} />
 </div>
 
 <style>

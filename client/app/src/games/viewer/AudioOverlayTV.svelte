@@ -39,6 +39,15 @@
   import PlayerIcon from "../../components/PlayerIcon.svelte";
   import Icon from "../../components/Icon.svelte";
   import Confetti from "../../components/Confetti.svelte";
+  import TvSoundToggle from "../shared/TvSoundToggle.svelte";
+  import {
+    audioOverlaySoundEnabled,
+    installAudioOverlayAudioUnlock,
+    playClapperSnap,
+    playOverlayFanfare,
+    playVotePop,
+    setAudioOverlaySoundEnabled,
+  } from "../shared/audioOverlayFx";
   import ClipMedia from "../shared/audioOverlay/ClipMedia.svelte";
   import CategoryBadge from "../shared/audioOverlay/CategoryBadge.svelte";
   import LevelMeter from "../shared/audioOverlay/LevelMeter.svelte";
@@ -475,6 +484,7 @@
       // Hold the clip on its first frame through the lead-in.
       clipPlaying = false;
       clipRestart += 1;
+      playClapperSnap();
     } else {
       // Joined after the lead-in: no sound for this one, just the clip.
       playbackStage = "dub";
@@ -495,6 +505,13 @@
     clearClipFallback();
     onAir = false;
     playbackGifUrl = "";
+  }
+
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setAudioOverlaySoundEnabled(soundOn);
   }
 
   function onVotingStart(data: {
@@ -520,11 +537,14 @@
   }
 
   function onVoteCountUpdate(data: { votesIn: number; totalVoters: number }) {
+    const prevVotes = votesIn;
     votesIn = data.votesIn;
     totalVoters = data.totalVoters;
+    if (subPhase === "voting" && reelDone && data.votesIn > prevVotes) playVotePop();
   }
 
   function onRoundResult(data: typeof results) {
+    const fresh = subPhase !== "results";
     subPhase = "results";
     results = data;
     if (data) applyRound(data);
@@ -533,6 +553,7 @@
     barsShown = false;
     if (barsTimer) clearTimeout(barsTimer);
     barsTimer = setTimeout(() => { barsShown = true; }, 120);
+    if (fresh) playOverlayFanfare();
     // Encore: the winning dub once more, after the crown lands. A TV that
     // just rejoined may still be fetching it: `play` waits for that, and
     // does nothing when this TV has no copy at all.
@@ -569,6 +590,8 @@
   // ── Lifecycle ────────────────────────────────────────────────────
 
   onMount(() => {
+    soundOn = audioOverlaySoundEnabled();
+    removeAudioUnlock = installAudioOverlayAudioUnlock();
     // §8.3: resolve the HTTP base URL for clip playback (async).
     void getServerHttpBaseUrl().then((url) => {
       SERVER_HTTP_BASE_URL = url;
@@ -601,6 +624,8 @@
     clearClipFallback();
     if (encoreTimer) clearTimeout(encoreTimer);
     if (barsTimer) clearTimeout(barsTimer);
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
     dub.dispose();
     for (const unsub of unsubs) unsub();
     unsubs = [];
@@ -986,6 +1011,7 @@
       {/if}
     </div>
   {/if}
+  <TvSoundToggle {soundOn} testid="ao-tv-sound" on:click={toggleSound} />
 </div>
 
 <style>

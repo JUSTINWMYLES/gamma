@@ -29,6 +29,14 @@
   import PlayerIcon from "../../components/PlayerIcon.svelte";
   import Icon from "../../components/Icon.svelte";
   import Confetti from "../../components/Confetti.svelte";
+  import TvSoundToggle from "../shared/TvSoundToggle.svelte";
+  import {
+    installYakAudioUnlock,
+    playShutterClick,
+    playYakFanfare,
+    setYakSoundEnabled,
+    yakSoundEnabled,
+  } from "../shared/shaveYakFx";
 
   export let room: Room;
   export let state: RoomState;
@@ -187,14 +195,24 @@
     }
   }
 
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setYakSoundEnabled(soundOn);
+  }
+
   function onPhoto(data: { playerId?: unknown; image?: unknown }) {
     if (!data || typeof data.playerId !== "string" || typeof data.image !== "string") return;
     if (!data.image.startsWith("data:image/")) return;
+    const fresh = !(data.playerId in photos);
     photos = { ...photos, [data.playerId]: data.image };
+    if (fresh) playShutterClick();
   }
 
   function onRoundOver(data: { players: RoundResult[] }) {
     if (!data || !Array.isArray(data.players)) return;
+    const fresh = !results;
     const byId: Record<string, RoundResult> = {};
     for (const r of data.players) byId[r.playerId] = r;
     // The final numbers, so every column ends exactly where the phones do.
@@ -207,10 +225,13 @@
     results = byId;
     gains = {};
     wobbly = new Set();
+    if (fresh && winnerId) playYakFanfare();
   }
 
   // ── Lifecycle ─────────────────────────────────────────────────────
   onMount(() => {
+    soundOn = yakSoundEnabled();
+    removeAudioUnlock = installYakAudioUnlock();
     unsubs = [
       room.onMessage("shave_progress_all", onProgressAll),
       room.onMessage("yak_round_start", onRoundStart),
@@ -227,6 +248,8 @@
 
   onDestroy(() => {
     clearInterval(timerInterval);
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
@@ -401,11 +424,13 @@
   {/if}
 
   {#if results && winnerId}<Confetti count={60} duration={3} />{/if}
+  <TvSoundToggle {soundOn} testid="yak-tv-sound" on:click={toggleSound} />
 </div>
 
 <style>
   /* Accent = the game card's mint (P13). */
   .yak-tv {
+    position: relative;
     --game-accent: #40f0a0;
     --game-accent-strong: #1fc47f;
     --game-accent-contrast: #062a1b;

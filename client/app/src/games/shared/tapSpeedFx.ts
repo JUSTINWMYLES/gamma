@@ -67,6 +67,18 @@ export function unlockTapAudio(): void {
   if (tapSoundEnabled()) audio();
 }
 
+/** Resume audio on the next click/tap/key anywhere (used by TV). */
+export function installTapAudioUnlock(): () => void {
+  if (typeof window === "undefined") return () => {};
+  const onGesture = (): void => unlockTapAudio();
+  window.addEventListener("pointerdown", onGesture, { passive: true, capture: true });
+  window.addEventListener("keydown", onGesture, { passive: true, capture: true });
+  return () => {
+    window.removeEventListener("pointerdown", onGesture, { capture: true });
+    window.removeEventListener("keydown", onGesture, { capture: true });
+  };
+}
+
 function ready(): { c: AudioContext; out: GainNode } | null {
   if (!tapSoundEnabled()) return null;
   const c = audio();
@@ -105,6 +117,34 @@ export function playTapClick(tier: 0 | 1 | 2): void {
 export function playCountBeep(go: boolean): void {
   if (go) blip(880, 0.22, "square", 0.18, 990);
   else blip(440, 0.12, "square", 0.14);
+}
+
+/** Finish-line whistle when the surprise timer expires on TV. */
+export function playFinishWhistle(): void {
+  const a = ready();
+  if (!a) return;
+  const { c, out } = a;
+  const t = c.currentTime;
+  const osc = c.createOscillator();
+  const lfo = c.createOscillator();
+  const lfoGain = c.createGain();
+  const gain = c.createGain();
+  osc.type = "sine";
+  osc.frequency.setValueAtTime(2480, t);
+  osc.frequency.exponentialRampToValueAtTime(2150, t + 0.34);
+  lfo.frequency.value = 34;
+  lfoGain.gain.value = 110;
+  lfo.connect(lfoGain);
+  lfoGain.connect(osc.frequency);
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.exponentialRampToValueAtTime(0.22, t + 0.015);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.36);
+  osc.connect(gain);
+  gain.connect(out);
+  osc.start(t);
+  lfo.start(t);
+  osc.stop(t + 0.4);
+  lfo.stop(t + 0.4);
 }
 
 /** Going through / winning: a quick rising three-note chime. */

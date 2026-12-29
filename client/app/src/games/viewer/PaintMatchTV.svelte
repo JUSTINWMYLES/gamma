@@ -19,6 +19,14 @@
   import PlayerIcon from "../../components/PlayerIcon.svelte";
   import Icon from "../../components/Icon.svelte";
   import Confetti from "../../components/Confetti.svelte";
+  import TvSoundToggle from "../shared/TvSoundToggle.svelte";
+  import {
+    installPaintAudioUnlock,
+    paintSoundEnabled,
+    playRevealTick,
+    playSubmitPop,
+    setPaintSoundEnabled,
+  } from "../shared/paintMatchFx";
   import { colourName, matchPercent, rgbCss } from "../shared/paintMix";
   import type { RGB } from "../shared/paintMix";
 
@@ -101,13 +109,25 @@
     return null;
   }
 
+  let revealTimers: Array<ReturnType<typeof setTimeout>> = [];
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setPaintSoundEnabled(soundOn);
+  }
+
   function clearConfetti() {
     if (confettiTimer) clearTimeout(confettiTimer);
     confettiTimer = null;
+    for (const t of revealTimers) clearTimeout(t);
+    revealTimers = [];
     showConfetti = false;
   }
 
   onMount(() => {
+    soundOn = paintSoundEnabled();
+    removeAudioUnlock = installPaintAudioUnlock();
     timerInterval = setInterval(refreshTimer, 200);
     try {
       clap = new Audio("/disco_clap.wav");
@@ -142,10 +162,12 @@
       submittedIds?: string[];
       playerIds?: string[];
     }) => {
+      const prevSubmitted = submitCount;
       submitCount = msg.submitted;
       totalPlayers = msg.total;
       if (Array.isArray(msg.submittedIds)) submittedIds = msg.submittedIds;
       if (Array.isArray(msg.playerIds)) playerIds = msg.playerIds;
+      if (!showResults && msg.submitted > prevSubmitted) playSubmitPop();
     }));
 
     unsubs.push(room.onMessage("round_results", (msg: {
@@ -159,13 +181,18 @@
       showResults = true;
       if (!firstShow || rankings.length === 0) return;
       clearConfetti();
+      const stepMs = revealStep(rankings.length);
+      for (let i = 0; i < rankings.length; i++) {
+        const idx = i;
+        revealTimers.push(setTimeout(() => playRevealTick(idx, rankings.length), idx * stepMs));
+      }
       const winnerScored = rankings.some((r) => r.rank === 1 && !r.noPaint);
       confettiTimer = setTimeout(() => {
         confettiTimer = null;
         if (!winnerScored) return;
         showConfetti = true;
-        clap?.play().catch(() => {});
-      }, Math.max(0, rankings.length - 1) * revealStep(rankings.length) + 250);
+        if (paintSoundEnabled()) clap?.play().catch(() => {});
+      }, Math.max(0, rankings.length - 1) * stepMs + 250);
     }));
 
     return () => {
@@ -176,6 +203,8 @@
   onDestroy(() => {
     if (timerInterval) clearInterval(timerInterval);
     clearConfetti();
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
     if (clap) {
       clap.pause();
       clap.src = "";
@@ -188,7 +217,7 @@
 
 <svelte:window bind:innerHeight />
 
-<div class="flex-1 min-h-0 overflow-hidden flex flex-col bg-app-base" data-testid="paint-match-tv" style="--game-accent: #f472b6; --game-accent-strong: #ec4899;">
+<div class="relative flex-1 min-h-0 overflow-hidden flex flex-col bg-app-base" data-testid="paint-match-tv" style="--game-accent: #f472b6; --game-accent-strong: #ec4899;">
   {#if showResults && rankings.length > 0}
     <!-- ── Results reveal: last place first, the winner lands last ── -->
     {#if showConfetti}
@@ -320,6 +349,7 @@
       <p class="text-2xl text-app-faint">Mixing a mystery colour…</p>
     </div>
   {/if}
+  <TvSoundToggle {soundOn} testid="pm-tv-sound" on:click={toggleSound} />
 </div>
 
 <style>

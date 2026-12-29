@@ -76,6 +76,18 @@ export function unlockHotDogAudio(): void {
   if (hotDogSoundEnabled()) audio();
 }
 
+/** Resume audio on the next click/tap/key anywhere (used by TV). */
+export function installHotDogAudioUnlock(): () => void {
+  if (typeof window === "undefined") return () => {};
+  const onGesture = (): void => unlockHotDogAudio();
+  window.addEventListener("pointerdown", onGesture, { passive: true, capture: true });
+  window.addEventListener("keydown", onGesture, { passive: true, capture: true });
+  return () => {
+    window.removeEventListener("pointerdown", onGesture, { capture: true });
+    window.removeEventListener("keydown", onGesture, { capture: true });
+  };
+}
+
 function ready(): { c: AudioContext; out: GainNode } | null {
   if (!hotDogSoundEnabled()) return null;
   const c = audio();

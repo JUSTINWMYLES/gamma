@@ -13,6 +13,15 @@
   import Confetti from "../../components/Confetti.svelte";
   import Icon from "../../components/Icon.svelte";
   import IconTile from "../../components/IconTile.svelte";
+  import TvSoundToggle from "../shared/TvSoundToggle.svelte";
+  import {
+    fireSoundEnabled,
+    installFireAudioUnlock,
+    playFireFanfare,
+    playFireFinish,
+    playStageComplete,
+    setFireSoundEnabled,
+  } from "../shared/fireMatchFx";
   import type { IconName } from "../../lib/icons";
   import {
     campfireFireHeight,
@@ -65,6 +74,13 @@
   let timeLeftMs = 0;
   let lastCall = false;
   let timer: ReturnType<typeof setInterval> | null = null;
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setFireSoundEnabled(soundOn);
+  }
 
   let innerHeight = 720;
   let gridW = 0;
@@ -116,10 +132,12 @@
         f.puffKey++;
         f.flashKey++;
         f.flashWord = STAGE_META.extinguish.done;
+        playFireFinish(p.place === 1);
       } else if (p.stageIndex > was.stageIndex) {
         const doneStage = FIRE_STAGES[Math.min(was.stageIndex, FIRE_STAGES.length - 1)];
         f.flashKey++;
         f.flashWord = STAGE_META[doneStage].done;
+        playStageComplete(doneStage, true);
       } else if (p.current > was.current && !p.finished) {
         // Someone's working their fire right now: show it on their tile.
         if (p.stage === "strike") f.sparkKey++;
@@ -136,6 +154,8 @@
   }
 
   onMount(() => {
+    soundOn = fireSoundEnabled();
+    removeAudioUnlock = installFireAudioUnlock();
     // GX-02: display-only — a TV that remounted mid-round is re-synced by the
     // server pushing `fire_round_start` (never call room.send from a TV).
     unsubs.push(room.onMessage("fire_round_start", (d: FireRoundStartMsg) => {
@@ -161,6 +181,7 @@
     }));
 
     unsubs.push(room.onMessage("fire_round_end", (d: FireRoundEndMsg) => {
+      const fresh = phase !== "round_end";
       phase = "round_end";
       endAt = 0;
       endReason = d.reason ?? (d.allFinished ? "all_finished" : "time_up");
@@ -170,6 +191,9 @@
         .map((r, i) => ({ r, i }))
         .sort((a, b) => (a.r.rank ?? a.i + 1) - (b.r.rank ?? b.i + 1) || a.i - b.i)
         .map(({ r }) => r);
+      if (fresh && results.some((r) => r.finished && (r.rank ?? 0) === 1)) {
+        playFireFanfare();
+      }
       tick();
     }));
 
@@ -178,6 +202,8 @@
 
   onDestroy(() => {
     if (timer) clearInterval(timer);
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
@@ -332,6 +358,7 @@
       <CampfireCanvas maxDpr={1} intensity={0} width={Math.round(innerHeight * 0.36)} height={Math.round(innerHeight * 0.4)} />
     </div>
   {/if}
+  <TvSoundToggle {soundOn} testid="fire-tv-sound" on:click={toggleSound} />
 </div>
 
 <style>

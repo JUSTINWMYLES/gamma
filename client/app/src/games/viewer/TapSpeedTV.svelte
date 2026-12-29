@@ -26,6 +26,15 @@
   import Icon from "../../components/Icon.svelte";
   import Confetti from "../../components/Confetti.svelte";
   import TapSpeedBracketTree from "../shared/TapSpeedBracketTree.svelte";
+  import TvSoundToggle from "../shared/TvSoundToggle.svelte";
+  import {
+    installTapAudioUnlock,
+    playCountBeep,
+    playFinishWhistle,
+    playWinChime,
+    setTapSoundEnabled,
+    tapSoundEnabled,
+  } from "../shared/tapSpeedFx";
   import {
     advanceRule,
     getTapSpeedTimeRemainingSecs,
@@ -133,22 +142,33 @@
     clearCountdown();
   }
 
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setTapSoundEnabled(soundOn);
+  }
+
   function onCountdown(data: { seconds: number }): void {
     wavePhase = "countdown";
     countdownValue = data.seconds;
+    if (countdownValue > 0) playCountBeep(false);
     clearCountdown();
     countdownInterval = setInterval(() => {
       countdownValue--;
-      if (countdownValue <= 0) clearCountdown();
+      if (countdownValue > 0) playCountBeep(false);
+      else clearCountdown();
     }, 1000);
   }
 
   function onTimerStart(data: TapTimerStartPayload): void {
     if (wavePhase === "result") return;
+    const fresh = wavePhase !== "live";
     wavePhase = "live";
     clearCountdown();
     countdownValue = 0;
     startTimer(data.durationMs, data.endsAt);
+    if (fresh) playCountBeep(true);
   }
 
   function onTapCounts(data: TapCountsPayload): void {
@@ -174,6 +194,7 @@
   }
 
   function onHeatResult(data: TapHeatResultPayload): void {
+    const wasResult = wavePhase === "result";
     results = { ...results, [data.matchId]: data };
     counts = { ...counts, [data.matchId]: Object.fromEntries(data.standings.map((s) => [s.playerId, s.taps])) };
     if (data.isFinal && !data.practice) finalResult = data;
@@ -182,6 +203,7 @@
       clearTimer();
       clearCountdown();
       timeRemaining = 0;
+      if (!wasResult) playFinishWhistle();
     }
   }
 
@@ -193,10 +215,12 @@
   }
 
   function onTournamentComplete(data: TapChampionPayload): void {
+    const fresh = phase !== "champion";
     phase = "champion";
     champion = data;
     clearTimer();
     clearCountdown();
+    if (fresh) playWinChime();
   }
 
   function onRoundSkipped(data: { reason: string }): void {
@@ -207,6 +231,8 @@
   // ── Lifecycle ───────────────────────────────────────────────────
 
   onMount(() => {
+    soundOn = tapSoundEnabled();
+    removeAudioUnlock = installTapAudioUnlock();
     reducedMotion = typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     unsubs = [
       room.onMessage("tap_bracket_init", onBracketInit),
@@ -224,6 +250,8 @@
   onDestroy(() => {
     clearTimer();
     clearCountdown();
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
     for (const unsub of unsubs) unsub();
     unsubs = [];
   });
@@ -463,6 +491,7 @@
       {/if}
     </div>
   {/if}
+  <TvSoundToggle {soundOn} testid="ts-tv-sound" on:click={toggleSound} />
 </div>
 
 <style>

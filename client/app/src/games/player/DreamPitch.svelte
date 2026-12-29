@@ -30,6 +30,14 @@
   import StandingsList from "../../components/StandingsList.svelte";
   import Confetti from "../../components/Confetti.svelte";
   import Modal from "../../components/Modal.svelte";
+  import {
+    dreamPitchSoundEnabled,
+    installDreamPitchAudioUnlock,
+    playPitchConfirm,
+    playSlideClick,
+    setDreamPitchSoundEnabled,
+    unlockDreamPitchAudio,
+  } from "../shared/dreamPitchFx";
   import { errorHaptic, impactHaptic, successHaptic, tapHaptic } from "../../lib/haptics";
   import { isRecord, isString, openDrafts, roundKey } from "../../lib/drafts";
   import { requestRoundState } from "../roundStateSync";
@@ -548,6 +556,8 @@
 
     impactHaptic();
     submitError = "";
+    unlockDreamPitchAudio();
+    playPitchConfirm();
     room.send("game_input", {
       action: "dp_submit_pitch",
       roundToken,
@@ -559,8 +569,17 @@
 
   // ── Stage 3: Pitch Remote & Audience Reactions ─────────────────────────────
 
+  let soundOn = true;
+  let removeAudioUnlock: (() => void) | null = null;
+  function toggleSound(): void {
+    soundOn = !soundOn;
+    setDreamPitchSoundEnabled(soundOn);
+  }
+
   function stepPitch(direction: "next" | "prev"): void {
     if (!canControlPitch) return;
+    unlockDreamPitchAudio();
+    playSlideClick();
     tapHaptic();
     room.send("game_input", {
       action: "dp_pitch_step",
@@ -572,6 +591,8 @@
 
   function jumpPitchStep(stepIndex: number): void {
     if (!canControlPitch) return;
+    unlockDreamPitchAudio();
+    playSlideClick();
     tapHaptic();
     room.send("game_input", {
       action: "dp_pitch_step",
@@ -583,6 +604,8 @@
 
   function finishPitch(): void {
     if (!canControlPitch) return;
+    unlockDreamPitchAudio();
+    playPitchConfirm();
     successHaptic();
     room.send("game_input", {
       action: "dp_pitch_done",
@@ -607,6 +630,8 @@
 
   function submitVote(targetId: string): void {
     if (myVoteId) return;
+    unlockDreamPitchAudio();
+    playPitchConfirm();
     impactHaptic();
     selectedVoteId = targetId;
     voteError = "";
@@ -622,6 +647,8 @@
   const unsubs: Array<() => void> = [];
 
   onMount(() => {
+    soundOn = dreamPitchSoundEnabled();
+    removeAudioUnlock = installDreamPitchAudioUnlock();
     unsubs.push(
       room.onMessage("dp_category_start", (msg: Record<string, unknown>) => {
         stage = "category";
@@ -848,6 +875,8 @@
     placeSearchAbort?.abort();
     lookupAbort?.abort();
     reverseAbort?.abort();
+    removeAudioUnlock?.();
+    removeAudioUnlock = null;
   });
 </script>
 
@@ -873,14 +902,26 @@
         </span>
       {/if}
     </div>
-    {#if stage !== "waiting" && stage !== "skipped"}
-      <span
-        class="chip font-black tabular-nums text-xs shrink-0"
-        class:text-amber-400={remainingSecs <= 15}
+    <div class="flex items-center gap-1.5 shrink-0">
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm px-1.5"
+        aria-pressed={soundOn}
+        aria-label={soundOn ? "Sound on (tap to mute)" : "Sound off (tap to unmute)"}
+        on:click={toggleSound}
+        data-testid="dp-sound"
       >
-        {formatPitchTimer(remainingSecs)}
-      </span>
-    {/if}
+        <Icon name={soundOn ? "speaker" : "speaker-off"} size="1.05em" />
+      </button>
+      {#if stage !== "waiting" && stage !== "skipped"}
+        <span
+          class="chip font-black tabular-nums text-xs shrink-0"
+          class:text-amber-400={remainingSecs <= 15}
+        >
+          {formatPitchTimer(remainingSecs)}
+        </span>
+      {/if}
+    </div>
   </div>
 
   <!-- ══ WAITING ════════════════════════════════════════════════════════════ -->
