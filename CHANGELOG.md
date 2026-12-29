@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/JUSTINWMYLES/gamma/compare/v1.3.0...v1.4.0) (2026-12-29)
+
+
+### Features
+
+* add Web Audio sound effects across all games and TV music for Word Build ([e399206](https://github.com/JUSTINWMYLES/gamma/commit/e39920631274bb9882373bed53e880b554d94c35))
+
 ## [1.3.0](https://github.com/JUSTINWMYLES/gamma/compare/v1.2.0...v1.3.0) (2026-12-29)
 
 
