@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.5.0](https://github.com/JUSTINWMYLES/gamma/compare/v1.4.0...v1.5.0) (2026-12-30)
+
+
+### Features
+
+* lengthen timers and instructions, trim copy, and add TV-only phone views ([2857ee5](https://github.com/JUSTINWMYLES/gamma/commit/2857ee58ac5688b2116cce405c7ffa47068ec9c0))
+
+
+### Bug Fixes
+
+* fix Audio Overlay GIF clipping and Street Match 2D map loading ([0b5cd3a](https://github.com/JUSTINWMYLES/gamma/commit/0b5cd3ab8298b4e342e63e220cf0b3afb6290bb5))
+
 ## [1.4.0](https://github.com/JUSTINWMYLES/gamma/compare/v1.3.0...v1.4.0) (2026-12-29)
 
 
