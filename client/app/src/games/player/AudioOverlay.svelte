@@ -1364,30 +1364,32 @@
       {:else if gifPool.length === 0}
         <p class="text-center text-app-muted py-8">Nothing here yet — try another search.</p>
       {:else}
-        <div class="grid grid-cols-2 gap-2 overflow-y-auto max-h-[50vh] pb-1" class:searching={isSearching}>
-          {#each gifPool as gif}
-            {@const taken = isTakenByOther(gif.url, takenClips, confirmedGifUrl)}
-            <button
-              type="button"
-              class="clip-tile"
-              class:picked={selectedGifUrl === gif.url}
-              class:taken
-              aria-pressed={selectedGifUrl === gif.url}
-              aria-label={taken ? `${gif.label} (taken)` : gif.label}
-              disabled={taken}
-              on:click={() => selectGif(gif.url)}
-              data-testid="audio-overlay-clip-option"
-              data-taken={taken ? "true" : "false"}
-            >
-              <span class="tile-media"><ClipMedia src={gif.url} label={gif.label} lazy /></span>
-              <span class="tile-label">{gif.label}</span>
-              {#if taken}
-                <span class="taken-badge animate-pop-in">Taken</span>
-              {:else if selectedGifUrl === gif.url}
-                <span class="tile-check animate-pop-in" aria-hidden="true"><Icon name="check" size="1.1rem" /></span>
-              {/if}
-            </button>
-          {/each}
+        <div class="clip-grid-scroll overflow-y-auto max-h-[50vh] pb-1" class:searching={isSearching}>
+          <div class="grid grid-cols-2 gap-2 items-start">
+            {#each gifPool as gif}
+              {@const taken = isTakenByOther(gif.url, takenClips, confirmedGifUrl)}
+              <button
+                type="button"
+                class="clip-tile"
+                class:picked={selectedGifUrl === gif.url}
+                class:taken
+                aria-pressed={selectedGifUrl === gif.url}
+                aria-label={taken ? `${gif.label} (taken)` : gif.label}
+                disabled={taken}
+                on:click={() => selectGif(gif.url)}
+                data-testid="audio-overlay-clip-option"
+                data-taken={taken ? "true" : "false"}
+              >
+                <span class="tile-media"><ClipMedia src={gif.url} label={gif.label} lazy /></span>
+                <span class="tile-label">{gif.label}</span>
+                {#if taken}
+                  <span class="taken-badge animate-pop-in">Taken</span>
+                {:else if selectedGifUrl === gif.url}
+                  <span class="tile-check animate-pop-in" aria-hidden="true"><Icon name="check" size="1.1rem" /></span>
+                {/if}
+              </button>
+            {/each}
+          </div>
         </div>
       {/if}
 
@@ -1607,35 +1609,37 @@
         {#if voteNotice}<p class="form-error" role="alert">{voteNotice}</p>{/if}
       {/if}
 
-      <div class="grid grid-cols-2 gap-2 overflow-y-auto max-h-[58vh] pb-1">
-        {#each voteEntries as entry (entry.entryNumber)}
-          {@const mine = entry.playerId === me?.id}
-          {@const chosen = myVoteNumber === entry.entryNumber}
-          <button
-            type="button"
-            class="vote-card"
-            class:on-tv={nowOnTv === entry.entryNumber}
-            class:chosen
-            class:mine
-            aria-pressed={chosen}
-            aria-label={mine ? `Dub ${entry.entryNumber}, yours` : `Vote for dub ${entry.entryNumber}`}
-            disabled={mine || !canVote || voteConfirmed || myVoteNumber !== null}
-            on:click={() => castVote(entry)}
-            data-testid="audio-overlay-vote-{entry.entryNumber}"
-          >
-            <span class="tile-media"><ClipMedia src={entry.gifUrl} label={entry.gifLabel} lazy /></span>
-            <span class="vote-num">#{entry.entryNumber}</span>
-            {#if nowOnTv === entry.entryNumber}
-              <span class="on-tv-badge"><span class="live-dot"></span>On TV</span>
-            {/if}
-            {#if mine}
-              <span class="mine-label">Yours</span>
-            {/if}
-            {#if chosen}
-              <span class="tile-check animate-pop-in" aria-hidden="true"><Icon name="check" size="1.1rem" /></span>
-            {/if}
-          </button>
-        {/each}
+      <div class="clip-grid-scroll overflow-y-auto max-h-[58vh] pb-1">
+        <div class="grid grid-cols-2 gap-2 items-start">
+          {#each voteEntries as entry (entry.entryNumber)}
+            {@const mine = entry.playerId === me?.id}
+            {@const chosen = myVoteNumber === entry.entryNumber}
+            <button
+              type="button"
+              class="vote-card"
+              class:on-tv={nowOnTv === entry.entryNumber}
+              class:chosen
+              class:mine
+              aria-pressed={chosen}
+              aria-label={mine ? `Dub ${entry.entryNumber}, yours` : `Vote for dub ${entry.entryNumber}`}
+              disabled={mine || !canVote || voteConfirmed || myVoteNumber !== null}
+              on:click={() => castVote(entry)}
+              data-testid="audio-overlay-vote-{entry.entryNumber}"
+            >
+              <span class="tile-media"><ClipMedia src={entry.gifUrl} label={entry.gifLabel} lazy /></span>
+              <span class="vote-num">#{entry.entryNumber}</span>
+              {#if nowOnTv === entry.entryNumber}
+                <span class="on-tv-badge"><span class="live-dot"></span>On TV</span>
+              {/if}
+              {#if mine}
+                <span class="mine-label">Yours</span>
+              {/if}
+              {#if chosen}
+                <span class="tile-check animate-pop-in" aria-hidden="true"><Icon name="check" size="1.1rem" /></span>
+              {/if}
+            </button>
+          {/each}
+        </div>
       </div>
       {#if myVoteEntryNumber !== null && canVote && !voteConfirmed}
         <p class="text-xs text-app-faint text-center">You can't vote for your own dub (#{myVoteEntryNumber}).</p>
@@ -1798,28 +1802,42 @@
   .cat-btn:focus-visible { outline: 2px solid var(--game-accent); outline-offset: 2px; }
 
   /* Clip frames and tiles */
+  .clip-grid-scroll {
+    -webkit-overflow-scrolling: touch;
+  }
   .clip-frame {
     position: relative;
-    aspect-ratio: 16 / 10;
+    flex-shrink: 0;
+    width: 100%;
     border-radius: 1rem;
     overflow: hidden;
     border: 2px solid var(--border-default);
     background: #1c1530;
   }
+  .clip-frame::before {
+    content: "";
+    display: block;
+    padding-top: 62.5%; /* 16:10 — uncompressible in flex columns on iOS WebKit */
+  }
+  .clip-frame > :global(.clip-media) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
   .clip-frame.rec { border-color: #ef4444; }
   .clip-tile,
   .vote-card {
     position: relative;
-    display: flex;
-    flex-direction: column;
+    display: block;
+    width: 100%;
+    padding: 0;
     border-radius: 0.9rem;
     overflow: hidden;
     background: var(--bg-surface-alt);
     border: 2px solid var(--border-default);
     text-align: left;
     transition: transform 90ms ease, border-color 150ms ease, opacity 200ms ease;
-    content-visibility: auto;
-    contain-intrinsic-size: auto 8.5rem;
   }
   .clip-tile:active:not(:disabled),
   .vote-card:active:not(:disabled) { transform: scale(0.96); }
@@ -1830,9 +1848,20 @@
   .tile-media {
     display: block;
     position: relative;
-    aspect-ratio: 16 / 10;
     width: 100%;
     overflow: hidden;
+    background: #1c1530;
+  }
+  .tile-media::before {
+    content: "";
+    display: block;
+    padding-top: 62.5%; /* 16:10 — immune to Safari/WebKit button flex/aspect-ratio collapse */
+  }
+  .tile-media > :global(.clip-media) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
   }
   .tile-label {
     display: block;

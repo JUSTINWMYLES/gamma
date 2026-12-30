@@ -586,7 +586,7 @@
 </script>
 
 <div
-  class="sm-player-root flex flex-col w-full h-full min-h-0 px-3 py-3 gap-3 max-w-lg mx-auto"
+  class="sm-player-root flex-1 flex flex-col w-full min-h-0 px-3 py-3 gap-3 max-w-lg mx-auto"
   style="--game-accent: #14b8a6; --game-accent-strong: #0d9488;"
   data-testid="street-match-player"
 >
@@ -776,6 +776,7 @@
             class:border-app={huntSubView !== "map"}
             on:click={() => {
               huntSubView = "map";
+              requestAnimationFrame(() => mapRef?.resize());
             }}
           >
             2D World Map
@@ -800,8 +801,8 @@
       </div>
 
       <!-- Main interactive viewport (Map or Street View) -->
-      <div class="relative flex-1 min-h-[240px] rounded-xl overflow-hidden border border-app">
-        <div class="w-full h-full" class:hidden={huntSubView !== "map"}>
+      <div class="relative flex-1 min-h-[260px] rounded-xl overflow-hidden border border-app">
+        <div class="absolute inset-0" class:hidden={huntSubView !== "map"}>
           <StreetMatchMap
             bind:this={mapRef}
             mode="picker"
@@ -824,13 +825,15 @@
         </div>
 
         {#if huntSubView === "street"}
-          <StreetMatchViewer
-            spot={selectedSpot}
-            {mapillaryToken}
-            {stockLocations}
-            interactive={true}
-            on:viewchange={handleViewerChange}
-          />
+          <div class="absolute inset-0">
+            <StreetMatchViewer
+              spot={selectedSpot}
+              {mapillaryToken}
+              {stockLocations}
+              interactive={true}
+              on:viewchange={handleViewerChange}
+            />
+          </div>
         {/if}
 
         {#if searchingSpot}
