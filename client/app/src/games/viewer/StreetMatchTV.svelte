@@ -335,7 +335,7 @@
   {:else if stage === "hunt"}
     <div class="flex-1 relative rounded-2xl overflow-hidden border border-white/15">
       <div class="absolute inset-0 opacity-45 pointer-events-none">
-        <StreetMatchMap mode="tv_mini" {stockLocations} pinLat={20} pinLng={10} />
+        <StreetMatchMap mode="tv_mini" {stockLocations} />
       </div>
       <div class="relative z-10 w-full h-full flex flex-col items-center justify-center text-center p-8 bg-gradient-to-b from-[#08121e]/75 via-[#08121e]/55 to-[#08121e]/85 gap-[3vh]">
         <Icon name="compass" size={62} />
@@ -427,14 +427,16 @@
           class="h-[34%] min-h-[140px] rounded-2xl overflow-hidden border border-white/20 shadow-lg relative shrink-0"
           data-testid="sm-tv-minimap"
         >
-          <StreetMatchMap
-            mode="tv_mini"
-            {mapillaryToken}
-            {stockLocations}
-            pinLat={activeSpot.lat}
-            pinLng={activeSpot.lng}
-            pinLabel={activeSpot.placeLabel}
-          />
+          <div class="absolute inset-0">
+            <StreetMatchMap
+              mode="tv_mini"
+              {mapillaryToken}
+              {stockLocations}
+              pinLat={activeSpot.lat}
+              pinLng={activeSpot.lng}
+              pinLabel={activeSpot.placeLabel}
+            />
+          </div>
           <div class="absolute bottom-2 left-2 right-2 px-2.5 py-1 rounded-lg bg-black/75 text-[11px] font-bold text-white/90 truncate pointer-events-none">
             {activeSpot.placeLabel}
           </div>
@@ -490,14 +492,16 @@
       <div class="col-span-5 min-h-0 flex flex-col gap-[1.5vh]">
         <!-- Side 2D Map -->
         <div class="h-[30%] min-h-[120px] rounded-2xl overflow-hidden border border-white/20 relative shrink-0">
-          <StreetMatchMap
-            mode="tv_mini"
-            {mapillaryToken}
-            {stockLocations}
-            pinLat={activeReveal.spot.lat}
-            pinLng={activeReveal.spot.lng}
-            pinLabel={activeReveal.spot.placeLabel}
-          />
+          <div class="absolute inset-0">
+            <StreetMatchMap
+              mode="tv_mini"
+              {mapillaryToken}
+              {stockLocations}
+              pinLat={activeReveal.spot.lat}
+              pinLng={activeReveal.spot.lng}
+              pinLabel={activeReveal.spot.placeLabel}
+            />
+          </div>
         </div>
 
         <!-- True Prompt & Credits -->

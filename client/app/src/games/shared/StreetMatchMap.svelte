@@ -46,11 +46,64 @@
   let lastFlyKey = "";
   let fallbackZoomed = false;
   let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let loadTimeout: ReturnType<typeof setTimeout> | null = null;
+  let resizeObserver: ResizeObserver | null = null;
+  let destroyed = false;
+
+  const MAP_LOAD_TIMEOUT_MS = 10_000;
 
   /** Public helper so parent search bar / quick-jump buttons can fly the map. */
   export function flyToLocation(lat: number, lng: number, zoom = 14): void {
     if (map && mapReady) {
       map.flyTo({ center: [lng, lat], zoom, speed: 1.6, curve: 1.35, essential: true });
+    }
+  }
+
+  /** Public helper so parents can re-sync canvas size after unhiding the map tab. */
+  export function resize(): void {
+    if (map) {
+      map.resize();
+    }
+  }
+
+  function clearLoadTimeout(): void {
+    if (loadTimeout) {
+      clearTimeout(loadTimeout);
+      loadTimeout = null;
+    }
+  }
+
+  function activateFallback(): void {
+    if (destroyed || webglFallback) return;
+    clearLoadTimeout();
+    resizeObserver?.disconnect();
+    resizeObserver = null;
+    activePinMarker?.remove();
+    activePinMarker = null;
+    for (const m of stockMarkers) m.remove();
+    stockMarkers = [];
+    try {
+      map?.remove();
+    } catch {
+      // ignore teardown errors on a broken WebGL context
+    }
+    map = null;
+    mapReady = false;
+    webglFallback = true;
+    runTvAnimation();
+  }
+
+  function probeWebGL2(): boolean {
+    try {
+      const testCanvas = document.createElement("canvas");
+      const gl = testCanvas.getContext("webgl2");
+      if (!gl) return false;
+      // Release the probe context right away so mobile Safari/WebView doesn't
+      // hit its per-page WebGL context cap across rounds.
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -204,39 +257,34 @@
   onMount(async () => {
     if (!mapContainer) return;
 
-    // Quick WebGL probe so headless browsers fall back cleanly without console spam
-    let hasWebGL = false;
-    try {
-      const testCanvas = document.createElement("canvas");
-      hasWebGL = Boolean(testCanvas.getContext("webgl2") || testCanvas.getContext("webgl"));
-    } catch {
-      hasWebGL = false;
-    }
-
-    if (!hasWebGL) {
-      webglFallback = true;
-      runTvAnimation();
+    // MapLibre GL JS v6 requires WebGL 2. Probe and immediately release the
+    // probe context so headless browsers and non-WebGL2 devices fall back cleanly.
+    if (!probeWebGL2()) {
+      activateFallback();
       return;
     }
 
     try {
-      const [mod, workerMod] = await Promise.all([
+      const [mod] = await Promise.all([
         import("maplibre-gl"),
-        import("maplibre-gl/dist/maplibre-gl-worker.mjs?url"),
         import("maplibre-gl/dist/maplibre-gl.css"),
       ]);
-      if (typeof workerMod?.default === "string" && workerMod.default) {
-        mod.setWorkerUrl(workerMod.default);
+      if (destroyed || !mapContainer) return;
+      // Served verbatim as a same-origin `.js` asset by `maplibreWorkerAsset()`
+      // in vite.config.ts (avoids `.mjs` MIME blocks, Vite worker re-minification,
+      // and WebKit/Capacitor `blob:` module-worker bugs).
+      const workerVersion = typeof mod.getVersion === "function" ? mod.getVersion() : "";
+      if (workerVersion) {
+        mod.setWorkerUrl(new URL(`/assets/maplibre-gl-worker-${workerVersion}.js`, window.location.href).href);
       }
       maplibreMod = mod;
-      if (!mapContainer) return;
 
       const interactive = mode === "picker";
+      const hasPin = pinLng !== null && pinLat !== null;
       const initialCenter: [number, number] =
-        pinLng !== null && pinLat !== null && mode === "tv_mini"
-          ? [pinLng, pinLat]
-          : [10, 20];
-      const initialZoom = mode === "tv_mini" ? 12.2 : mode === "tv_fly_in" ? 1.35 : 1.7;
+        hasPin && mode === "tv_mini" ? [pinLng!, pinLat!] : [10, 20];
+      const initialZoom =
+        mode === "tv_mini" ? (hasPin ? 12.2 : 1.7) : mode === "tv_fly_in" ? 1.35 : 1.7;
 
       const instance = new mod.Map({
         container: mapContainer,
@@ -248,6 +296,16 @@
       });
       map = instance;
 
+      if (typeof ResizeObserver !== "undefined") {
+        resizeObserver = new ResizeObserver((entries) => {
+          const rect = entries[0]?.contentRect;
+          if (rect && rect.width > 0 && rect.height > 0 && map === instance) {
+            instance.resize();
+          }
+        });
+        resizeObserver.observe(mapContainer);
+      }
+
       if (interactive) {
         instance.addControl(new mod.NavigationControl({ showCompass: false }), "bottom-right");
         instance.on("click", (ev) => {
@@ -255,8 +313,17 @@
         });
       }
 
+      loadTimeout = setTimeout(() => {
+        if (!mapReady && !destroyed) {
+          activateFallback();
+        }
+      }, MAP_LOAD_TIMEOUT_MS);
+
       instance.on("load", () => {
+        if (destroyed || map !== instance) return;
+        clearLoadTimeout();
         mapReady = true;
+        instance.resize();
         addMapillaryCoverageLayer();
         syncStockMarkers();
         syncActivePin();
@@ -266,17 +333,45 @@
         }
       });
 
-      instance.on("error", () => {
-        // Keep map alive even if an individual remote tile fails
+      instance.on("error", (ev) => {
+        if (destroyed || map !== instance) return;
+        // Before the base map has loaded, a fatal worker/WebGL/style failure
+        // would leave an empty dark box forever — fall back to the SVG world map.
+        if (!mapReady) {
+          const err = (ev as { error?: { message?: string; name?: string; url?: string } })?.error;
+          const msg = `${err?.name ?? ""} ${err?.message ?? ""}`;
+          if (
+            err?.url === OPENFREEMAP_STYLE_URL ||
+            /worker|webgl|gpu|context/i.test(msg)
+          ) {
+            activateFallback();
+          }
+        }
+      });
+
+      const canvas = instance.getCanvas();
+      canvas?.addEventListener(
+        "webglcontextlost",
+        () => {
+          if (!mapReady) activateFallback();
+        },
+        { once: true },
+      );
+
+      requestAnimationFrame(() => {
+        if (!destroyed && map === instance) instance.resize();
       });
     } catch {
-      webglFallback = true;
-      runTvAnimation();
+      activateFallback();
     }
   });
 
   onDestroy(() => {
+    destroyed = true;
+    clearLoadTimeout();
     if (fallbackTimer) clearTimeout(fallbackTimer);
+    resizeObserver?.disconnect();
+    resizeObserver = null;
     activePinMarker?.remove();
     for (const m of stockMarkers) m.remove();
     stockMarkers = [];
@@ -419,7 +514,15 @@
       </div>
     </div>
   {:else}
-    <div bind:this={mapContainer} class="w-full h-full touch-none"></div>
+    <div bind:this={mapContainer} class="absolute inset-0 w-full h-full touch-none"></div>
+    {#if !mapReady}
+      <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
+        <div class="px-3 py-1.5 rounded-full bg-black/60 text-white/80 text-xs font-semibold flex items-center gap-2">
+          <span class="spinner !w-3.5 !h-3.5" aria-hidden="true"></span>
+          <span>Loading map…</span>
+        </div>
+      </div>
+    {/if}
   {/if}
 </div>
 

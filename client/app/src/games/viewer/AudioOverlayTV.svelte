@@ -1204,6 +1204,7 @@
   @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.2; } }
   .screen {
     position: relative;
+    flex-shrink: 0;
     height: 58vh;
     aspect-ratio: 16 / 10;
     max-width: 92vw;

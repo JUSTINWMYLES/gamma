@@ -125,6 +125,44 @@ function getMime(f: string): string {
   return map[ext ?? ""] ?? "application/octet-stream";
 }
 
+/**
+ * Serve MapLibre GL JS's pre-bundled worker verbatim under `/assets/` with a
+ * `.js` extension (not `.mjs`).
+ *
+ * Why not `?worker&url`? Vite 5 re-minifies the already-minified worker bundle,
+ * breaking internal worker variables (`Error: e is not defined`).
+ * Why not `?url` directly or a `blob:` URL? Raw `.mjs` fails under `nosniff` on
+ * WebViews/proxies without a `.mjs` MIME mapping, and `blob:` module workers
+ * can fail in WebKit / Capacitor `capacitor://localhost`.
+ */
+function maplibreWorkerAsset(): Plugin {
+  const pkgPath = resolve(__dirname, "../../node_modules/maplibre-gl/package.json");
+  const localPkgPath = resolve(__dirname, "node_modules/maplibre-gl/package.json");
+  const resolvedPkg = fs.existsSync(pkgPath) ? pkgPath : localPkgPath;
+  const version: string = JSON.parse(fs.readFileSync(resolvedPkg, "utf8")).version;
+  const workerSrcPath = resolve(resolvedPkg, "../dist/maplibre-gl-worker.mjs");
+  const publicPath = `/assets/maplibre-gl-worker-${version}.js`;
+  const bundleFileName = `assets/maplibre-gl-worker-${version}.js`;
+
+  return {
+    name: "maplibre-worker-asset",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (!req.url || req.url.split("?")[0] !== publicPath) return next();
+        res.setHeader("Content-Type", "text/javascript; charset=utf-8");
+        fs.createReadStream(workerSrcPath).pipe(res);
+      });
+    },
+    generateBundle() {
+      this.emitFile({
+        type: "asset",
+        fileName: bundleFileName,
+        source: fs.readFileSync(workerSrcPath),
+      });
+    },
+  };
+}
+
 // Unified client Vite config — serves both viewer and player roles from one port
 export default defineConfig({
   root: ".",
@@ -134,6 +172,7 @@ export default defineConfig({
     svelte(),
     extraStaticDir("../../audio", (name) => AUDIO_ALLOWLIST.has(name)),
     extraStaticDir("../../models"),
+    maplibreWorkerAsset(),
     svelteStyleCacheFallback(),
   ],
   server: {

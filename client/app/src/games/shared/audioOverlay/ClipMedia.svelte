@@ -97,6 +97,7 @@
 
 <style>
   .gif-frame {
+    display: block;
     position: relative;
     width: 100%;
     height: 100%;
@@ -105,6 +106,8 @@
     line-height: 0;
   }
   .gif-frame img {
+    position: absolute;
+    inset: 0;
     display: block;
     width: 100%;
     height: 100%;

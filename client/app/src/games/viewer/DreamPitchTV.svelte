@@ -547,7 +547,7 @@
           <!-- SLIDE 0: LOCATION (World Map Fly-In → Street View + Docked 2D Map) -->
           {#if activeStep === "location"}
             {#if showLocationFlyIn}
-              <div class="relative w-full h-full">
+              <div class="absolute inset-0">
                 <StreetMatchMap
                   mode="tv_fly_in"
                   {mapillaryToken}
@@ -584,15 +584,17 @@
                       {activePitch.spot.placeLabel}
                     </h3>
                   </div>
-                  <div class="flex-1 min-h-0 rounded-2xl overflow-hidden border border-white/15">
-                    <StreetMatchMap
-                      mode="tv_mini"
-                      {mapillaryToken}
-                      {stockLocations}
-                      pinLat={activePitch.spot.lat}
-                      pinLng={activePitch.spot.lng}
-                      pinLabel={activePitch.spot.placeLabel}
-                    />
+                  <div class="relative flex-1 min-h-0 rounded-2xl overflow-hidden border border-white/15">
+                    <div class="absolute inset-0">
+                      <StreetMatchMap
+                        mode="tv_mini"
+                        {mapillaryToken}
+                        {stockLocations}
+                        pinLat={activePitch.spot.lat}
+                        pinLng={activePitch.spot.lng}
+                        pinLabel={activePitch.spot.placeLabel}
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
