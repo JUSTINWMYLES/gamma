@@ -109,9 +109,9 @@ import { seededRng, seededShuffle, stringSeed } from "../../utils/rng";
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 /** Classic bidding time: the lobby time limit, clamped to this range (H). */
-export const BIDDING_DEFAULT_SECS = 20;
+export const BIDDING_DEFAULT_SECS = 30;
 export const BIDDING_MIN_SECS = 10;
-export const BIDDING_MAX_SECS = 60;
+export const BIDDING_MAX_SECS = 90;
 /** Bids already in flight when the clock hits zero still count. */
 const BID_GRACE_MS = 1_500;
 /** The TV drops one bid onto the price line every 800 ms, then the reserve. */
@@ -142,19 +142,22 @@ const CLOSE_SHAVE_BONUS = 25;
  * Combined browse + write time (ms). Players share one clock for both:
  * picking a listing moves straight on to writing.
  */
-export const FM_WRITE_DURATION_MS = 90_000;
+export const FM_WRITE_DURATION_MS = 120_000;
 /** Once this share of the room has sent a message… */
 export const FM_RUSH_FRACTION = 0.75;
 /** …whoever is still writing gets this long (if the clock had more left). */
-export const FM_RUSH_REMAINING_MS = 20_000;
+export const FM_RUSH_REMAINING_MS = 30_000;
 /** Messages already in flight when the clock hits zero still count. */
 const FM_WRITE_GRACE_MS = 1_500;
 /** Duration each message is revealed (ms). */
 export const FM_REVEAL_ENTRY_MS = 9_500;
 /** Within a reveal: the ad shows, "Buyer #n is typing…", then the message. */
 export const FM_REVEAL_MESSAGE_AT_MS = 2_500;
-/** Voting duration (ms). */
-const FM_VOTING_DURATION_MS = 20_000;
+/** Voting duration scaled by message count: clamp(30s, 15s + messageCount * 3s, 60s). */
+export function fmVotingDurationMsFor(messageCount: number): number {
+  const count = Number.isFinite(messageCount) ? Math.max(0, Math.floor(messageCount)) : 0;
+  return Math.min(60, Math.max(30, 15 + count * 3)) * 1000;
+}
 /** Results display (ms). */
 const FM_RESULTS_DISPLAY_MS = 15_000;
 /** Number of items shown per round for selection. */
@@ -2384,7 +2387,9 @@ export default class LowballMarketplaceGame extends BaseGame {
     const item = this._pickItem();
     const characteristics = getCharacteristics(item);
     const reserve = computeReserve(item);
-    const biddingMs = LowballMarketplaceGame.biddingDurationMs(this.room.state.gameConfig.timeLimitSecs);
+    const biddingMs = this.scaleTimerMs(
+      LowballMarketplaceGame.biddingDurationMs(this.room.state.gameConfig.timeLimitSecs),
+    );
 
     this.roundData = {
       item,
@@ -2659,6 +2664,7 @@ export default class LowballMarketplaceGame extends BaseGame {
     }
 
     const browseWriteStartedAt = Date.now();
+    const writeDurationMs = this.scaleTimerMs(FM_WRITE_DURATION_MS);
 
     this.fmRoundData = {
       itemPool,
@@ -2666,7 +2672,7 @@ export default class LowballMarketplaceGame extends BaseGame {
       entries: new Map(),
       votes: new Map(),
       browseWriteStartedAt,
-      writeDeadline: browseWriteStartedAt + FM_WRITE_DURATION_MS,
+      writeDeadline: browseWriteStartedAt + writeDurationMs,
       rushed: false,
       votingOpen: false,
       phase: "writing",
@@ -2694,7 +2700,7 @@ export default class LowballMarketplaceGame extends BaseGame {
       type: "fm_browse_start",
       payload: {
         items: itemPool,
-        durationMs: FM_WRITE_DURATION_MS,
+        durationMs: writeDurationMs,
         serverTimestamp: browseWriteStartedAt,
         rushed: false,
       },
@@ -2713,7 +2719,7 @@ export default class LowballMarketplaceGame extends BaseGame {
         const blockingPlayers = this.getWaitBlockingPlayers();
         return blockingPlayers.every((p) => rd.entries.has(p.id));
       },
-      FM_WRITE_DURATION_MS + FM_WRITE_GRACE_MS + 500,
+      writeDurationMs + FM_WRITE_GRACE_MS + 500,
     );
 
     const rd = this.fmRoundData;
@@ -2768,10 +2774,11 @@ export default class LowballMarketplaceGame extends BaseGame {
       // count (a stale replay can't resolve the wait prematurely).
       rd.phase = "voting";
       rd.votingOpen = true;
+      const votingDurationMs = this.scaleTimerMs(fmVotingDurationMsFor(votable.length));
       this.lastSync = {
         type: "fm_voting_start",
         payload: {
-          durationMs: FM_VOTING_DURATION_MS,
+          durationMs: votingDurationMs,
           serverTimestamp: Date.now(),
           totalVoters: this.getWaitBlockingPlayers().length,
           entries: votable.map((e) => ({
@@ -2789,7 +2796,7 @@ export default class LowballMarketplaceGame extends BaseGame {
           const blockingPlayers = this.getWaitBlockingPlayers();
           return blockingPlayers.every((p) => this.fmRoundData?.votes.has(p.id) ?? false);
         },
-        FM_VOTING_DURATION_MS + 2000,
+        votingDurationMs + 2000,
       );
       if (this.isCancelled()) return;
       rd.votingOpen = false;
@@ -3046,10 +3053,11 @@ export default class LowballMarketplaceGame extends BaseGame {
 
     rd.rushed = true;
     const now = Date.now();
-    if (rd.writeDeadline - now <= FM_RUSH_REMAINING_MS) return;
-    rd.writeDeadline = now + FM_RUSH_REMAINING_MS;
+    const rushRemainingMs = this.scaleTimerMs(FM_RUSH_REMAINING_MS);
+    if (rd.writeDeadline - now <= rushRemainingMs) return;
+    rd.writeDeadline = now + rushRemainingMs;
 
-    const deadline = { durationMs: FM_RUSH_REMAINING_MS, serverTimestamp: now, rushed: true };
+    const deadline = { durationMs: rushRemainingMs, serverTimestamp: now, rushed: true };
     if (this.lastSync?.type === "fm_browse_start") {
       this.lastSync = {
         type: "fm_browse_start",

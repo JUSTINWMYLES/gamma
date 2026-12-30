@@ -78,8 +78,8 @@ import {
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-/** Time the judging team has to give a verdict (ms). Fixed. */
-export const CONFIRM_DURATION_MS = 15_000;
+/** Time the judging team has to give a verdict (ms). */
+export const CONFIRM_DURATION_MS = 25_000;
 
 /** Time to display results before moving on (ms). Fixed. */
 export const RESULTS_DISPLAY_MS = 5_000;
@@ -320,7 +320,7 @@ export default class WordBuildGame extends BaseGame {
 
     // The host's lobby "Time limit" drives the build stage (default 60 s).
     const buildSecs = buildDurationSecs(this.room.state.gameConfig.timeLimitSecs);
-    const roundDurationMs = buildSecs * 1000;
+    const roundDurationMs = this.scaleTimerMs(buildSecs * 1000);
 
     const rd: RoundData = {
       word: wordEntry,
@@ -698,10 +698,11 @@ export default class WordBuildGame extends BaseGame {
       });
     }
 
-    rd.confirmEndsAt = Date.now() + CONFIRM_DURATION_MS;
+    const confirmDurationMs = this.scaleTimerMs(CONFIRM_DURATION_MS);
+    rd.confirmEndsAt = Date.now() + confirmDurationMs;
     this.broadcast("wb_judging", this._judgingPayload(rd));
 
-    await this._waitForStage(rd, CONFIRM_DURATION_MS);
+    await this._waitForStage(rd, confirmDurationMs);
     rd.confirmEndsAt = 0;
 
     // Nobody objected in time: the claim stands, so a quiet judge can't
@@ -868,7 +869,7 @@ export default class WordBuildGame extends BaseGame {
     return {
       claims: [...rd.claims.values()].map((c) => this._claimPayload(rd, c)),
       remainingMs: Math.max(0, rd.confirmEndsAt - Date.now()),
-      totalMs: CONFIRM_DURATION_MS,
+      totalMs: this.scaleTimerMs(CONFIRM_DURATION_MS),
     };
   }
 

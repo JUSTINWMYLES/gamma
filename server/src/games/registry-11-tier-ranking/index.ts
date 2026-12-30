@@ -266,11 +266,12 @@ export default class TierRankingGame extends BaseGame {
     );
 
     this.phase = "category";
-    this.phaseEndsAt = Date.now() + CATEGORY_PICK_DURATION_SECS * 1000;
-    this.broadcast("tr_category_phase", this._categoryPhasePayload(rd, CATEGORY_PICK_DURATION_SECS * 1000));
+    const categoryDurationMs = this.scaleTimerMs(CATEGORY_PICK_DURATION_SECS * 1000);
+    this.phaseEndsAt = Date.now() + categoryDurationMs;
+    this.broadcast("tr_category_phase", this._categoryPhasePayload(rd, categoryDurationMs));
 
     // ── 2. Wait for category choice (or timeout) ───────────────────────────
-    const category = await this._waitForCategory(rd);
+    const category = await this._waitForCategory(rd, categoryDurationMs);
     if (this.isCancelled() || this.round !== rd) return;
     rd.category = category;
     this.usedCategories.add(normalizeCategory(category));
@@ -279,16 +280,17 @@ export default class TierRankingGame extends BaseGame {
 
     // ── 3. Entry submission phase ──────────────────────────────────────────
     this.phase = "entry";
-    this.phaseEndsAt = Date.now() + ENTRY_SUBMIT_DURATION_SECS * 1000;
+    const entryDurationMs = this.scaleTimerMs(ENTRY_SUBMIT_DURATION_SECS * 1000);
+    this.phaseEndsAt = Date.now() + entryDurationMs;
     this.expectedEntryPlayerIds = [...rd.playerIds];
     this.broadcast("tr_entry_phase", {
       category,
-      durationMs: ENTRY_SUBMIT_DURATION_SECS * 1000,
+      durationMs: entryDurationMs,
       roundToken,
       ...this._entryProgressPayload(rd),
     });
 
-    await this._waitForEntries(rd.playerIds);
+    await this._waitForEntries(rd.playerIds, entryDurationMs);
     if (this.isCancelled() || this.round !== rd) return;
 
     const entries = rd.entries;
@@ -305,6 +307,9 @@ export default class TierRankingGame extends BaseGame {
     }
 
     // ── 4. Tier ranking phase ──────────────────────────────────────────────
+    rd.rankingDurationMs = this.scaleTimerMs(
+      rankingDurationSecs(this.room.state.gameConfig?.timeLimitSecs, entries.length) * 1000,
+    );
     this.phase = "ranking";
     this.phaseEndsAt = Date.now() + rd.rankingDurationMs;
     this.expectedRankingPlayerIds = [...rd.playerIds];
@@ -728,7 +733,7 @@ export default class TierRankingGame extends BaseGame {
     return pickRandomSuggestion(rng, rd.suggestions);
   }
 
-  private _waitForCategory(rd: RoundData): Promise<string> {
+  private _waitForCategory(rd: RoundData, durationMs: number): Promise<string> {
     return new Promise<string>((resolve) => {
       const auto = (done: (category: string) => void) => {
         rd.categoryAuto = true;
@@ -736,7 +741,7 @@ export default class TierRankingGame extends BaseGame {
       };
       const finish = this._armPhaseTimeout<string>(
         resolve,
-        CATEGORY_PICK_DURATION_SECS * 1000,
+        durationMs,
         auto,
         (done) => {
           if (this.categoryResolve === done) this.categoryResolve = null;
@@ -752,12 +757,12 @@ export default class TierRankingGame extends BaseGame {
     });
   }
 
-  private _waitForEntries(playerIds: string[]): Promise<void> {
+  private _waitForEntries(playerIds: string[], durationMs: number): Promise<void> {
     return new Promise<void>((resolve) => {
       this.expectedEntryPlayerIds = [...playerIds];
       const finish = this._armPhaseTimeout<void>(
         resolve,
-        ENTRY_SUBMIT_DURATION_SECS * 1000,
+        durationMs,
         (done) => done(),
         (done) => {
           if (this.entryPhaseResolve === done) this.entryPhaseResolve = null;

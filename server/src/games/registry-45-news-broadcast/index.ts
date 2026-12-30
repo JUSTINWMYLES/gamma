@@ -43,7 +43,7 @@ import {
   tallyBroadcastVotes,
   trimTextToSpeechBudget,
   validateSpokenTextWithinBudget,
-  VOTING_DURATION_MS,
+  votingDurationMsFor,
   RESULTS_DISPLAY_MS,
   ASSIGNMENT_REVEAL_DURATION_MS,
   pickFallbackHeadline,
@@ -268,12 +268,13 @@ export default class NewsBroadcastGame extends BaseGame {
     // syncs) behind an up-to-8s API call.
     const voicesPromise = this._resolveVoices().catch(() => FALLBACK_VOICE_OPTIONS);
 
+    const headlineDurationMs = this.scaleTimerMs(HEADLINE_SUBMISSION_DURATION_MS);
     const session: SessionData = {
       idAliases: new Map(),
       seed: roundSeed,
       roundId,
       stage: "headline_submission",
-      stageEndsAt: Date.now() + HEADLINE_SUBMISSION_DURATION_MS,
+      stageEndsAt: Date.now() + headlineDurationMs,
       expectedPlayerIds: [...playerIds],
       voices: FALLBACK_VOICE_OPTIONS,
       headlineDrafts: new Map(),
@@ -298,10 +299,10 @@ export default class NewsBroadcastGame extends BaseGame {
 
     const ttsEnabled = isTTSEnabled();
     const headlineResponded = () => new Set(session.headlineSubmissions.keys());
-    this._startStage(session, "headline_submission", "headline_submission_start", HEADLINE_SUBMISSION_DURATION_MS, {
+    this._startStage(session, "headline_submission", "headline_submission_start", headlineDurationMs, {
       totalPlayers: playerIds.length,
     });
-    await this._waitForResponses(session, () => this._allResponded(headlineResponded(), session), HEADLINE_SUBMISSION_DURATION_MS, headlineResponded);
+    await this._waitForResponses(session, () => this._allResponded(headlineResponded(), session), headlineDurationMs, headlineResponded);
     if (!this._live(session)) return;
 
     this._finalizeHeadlineSubmissions(session);
@@ -314,12 +315,13 @@ export default class NewsBroadcastGame extends BaseGame {
     session.voices = await voicesPromise;
     if (!this._live(session)) return;
 
-    this._startStage(session, "script_voice_submission", "script_voice_submission_start", SCRIPT_VOICE_DURATION_MS, {
+    const scriptVoiceDurationMs = this.scaleTimerMs(SCRIPT_VOICE_DURATION_MS);
+    this._startStage(session, "script_voice_submission", "script_voice_submission_start", scriptVoiceDurationMs, {
       voices: session.voices,
       ttsEnabled,
       totalPlayers: session.expectedPlayerIds.length,
     });
-    await this._waitForResponses(session, () => this._allResponded(session.scriptVoiceSubmitted, session), SCRIPT_VOICE_DURATION_MS, () => session.scriptVoiceSubmitted);
+    await this._waitForResponses(session, () => this._allResponded(session.scriptVoiceSubmitted, session), scriptVoiceDurationMs, () => session.scriptVoiceSubmitted);
     if (!this._live(session)) return;
 
     // Job creation keeps running in the background: the visual stage starts
@@ -327,18 +329,20 @@ export default class NewsBroadcastGame extends BaseGame {
     // API). Buffering awaits whatever is still in flight.
     this._finalizeScriptVoiceSubmissions(session);
 
-    this._startStage(session, "gif_selection", "gif_selection_start", GIF_SELECTION_DURATION_MS, {
+    const gifSelectionDurationMs = this.scaleTimerMs(GIF_SELECTION_DURATION_MS);
+    this._startStage(session, "gif_selection", "gif_selection_start", gifSelectionDurationMs, {
       totalPlayers: session.expectedPlayerIds.length,
       ...this._mediaStagePayload(),
     });
-    await this._waitForResponses(session, () => this._allResponded(session.gifSelectedPlayers, session), GIF_SELECTION_DURATION_MS, () => session.gifSelectedPlayers);
+    await this._waitForResponses(session, () => this._allResponded(session.gifSelectedPlayers, session), gifSelectionDurationMs, () => session.gifSelectedPlayers);
     if (!this._live(session)) return;
     this._finalizeGifSelections(session);
 
-    this._startStage(session, "logo_creation", "logo_creation_start", LOGO_CREATION_DURATION_MS, {
+    const logoCreationDurationMs = this.scaleTimerMs(LOGO_CREATION_DURATION_MS);
+    this._startStage(session, "logo_creation", "logo_creation_start", logoCreationDurationMs, {
       totalPlayers: session.expectedPlayerIds.length,
     });
-    await this._waitForResponses(session, () => this._allResponded(session.logoSubmittedPlayers, session), LOGO_CREATION_DURATION_MS, () => session.logoSubmittedPlayers);
+    await this._waitForResponses(session, () => this._allResponded(session.logoSubmittedPlayers, session), logoCreationDurationMs, () => session.logoSubmittedPlayers);
     if (!this._live(session)) return;
 
     this._finalizeBroadcastSubmissions(session);
@@ -442,11 +446,12 @@ export default class NewsBroadcastGame extends BaseGame {
         logoDesign: entry.logoDesign,
       }));
 
-    this._startStage(session, "voting", "voting_start", VOTING_DURATION_MS, {
+    const votingDurationMs = this.scaleTimerMs(votingDurationMsFor(votingEntries.length));
+    this._startStage(session, "voting", "voting_start", votingDurationMs, {
       totalVoters: session.expectedPlayerIds.length,
       entries: votingEntries,
     });
-    await this._waitForResponses(session, () => this._allResponded(session.votedPlayers, session), VOTING_DURATION_MS);
+    await this._waitForResponses(session, () => this._allResponded(session.votedPlayers, session), votingDurationMs);
     if (!this._live(session)) return;
 
     const orderedSubmissions = session.presentationOrder
@@ -764,18 +769,19 @@ export default class NewsBroadcastGame extends BaseGame {
     timeoutMs: number,
     respondedIds?: () => ReadonlySet<string>,
   ): Promise<void> {
+    const lastCallMs = this.scaleTimerMs(LAST_CALL_MS);
     let deadline = Date.now() + timeoutMs;
     let lastCalled = false;
     while (this._live(session) && Date.now() < deadline) {
       if (isComplete()) return;
-      if (respondedIds && !lastCalled && deadline - Date.now() > LAST_CALL_MS) {
+      if (respondedIds && !lastCalled && deadline - Date.now() > lastCallMs) {
         const waitIds = this._waitIds(session);
         const responded = respondedIds();
         const missing = waitIds.filter((id) => !responded.has(id)).length;
         if (waitIds.length >= LAST_CALL_MIN_PLAYERS && missing === 1) {
           lastCalled = true;
-          deadline = Date.now() + LAST_CALL_MS;
-          this._announceLastCall(session, LAST_CALL_MS);
+          deadline = Date.now() + lastCallMs;
+          this._announceLastCall(session, lastCallMs);
         }
       }
       await this._sleep(250);

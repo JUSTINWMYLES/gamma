@@ -416,7 +416,7 @@
         {/if}
       </div>
 
-      {#if podium.length > 0}
+      {#if tvMissing && podium.length > 0}
         <ol class="w-full max-w-sm flex flex-col gap-1.5" data-testid="pm-podium">
           {#each podium as r (r.playerId)}
             {@const icon = rankIcon(r.rank)}
@@ -441,6 +441,8 @@
             </li>
           {/if}
         </ol>
+      {:else if !tvMissing}
+        <p class="text-sm font-semibold text-app-muted">Full podium on the TV</p>
       {/if}
     </div>
   {:else if !targetRGB}

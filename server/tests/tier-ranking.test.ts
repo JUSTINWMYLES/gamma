@@ -426,18 +426,22 @@ describe("roundSuggestions", () => {
 // ── Constants ───────────────────────────────────────────────────────────────
 
 describe("constants", () => {
-  it("CATEGORY_PICK_DURATION_SECS is 30", () => {
-    expect(CATEGORY_PICK_DURATION_SECS).toBe(30);
+  it("CATEGORY_PICK_DURATION_SECS is 45", () => {
+    expect(CATEGORY_PICK_DURATION_SECS).toBe(45);
   });
 
-  it("ENTRY_SUBMIT_DURATION_SECS is 30", () => {
-    expect(ENTRY_SUBMIT_DURATION_SECS).toBe(30);
+  it("ENTRY_SUBMIT_DURATION_SECS is 50", () => {
+    expect(ENTRY_SUBMIT_DURATION_SECS).toBe(50);
   });
 
-  it("TIER_RANK_DURATION_SECS is 90 and the lobby time limit overrides it (10–300 s)", () => {
+  it("TIER_RANK_DURATION_SECS is 90, scales with item count at default, and respects overrides (10–300 s)", () => {
     expect(TIER_RANK_DURATION_SECS).toBe(90);
     expect(rankingDurationSecs(undefined)).toBe(90);
+    expect(rankingDurationSecs(undefined, 4)).toBe(90);
+    expect(rankingDurationSecs(90, 10)).toBe(110);
+    expect(rankingDurationSecs(90, 30)).toBe(180);
     expect(rankingDurationSecs(120)).toBe(120);
+    expect(rankingDurationSecs(120, 10)).toBe(120);
     expect(rankingDurationSecs(2)).toBe(10);
     expect(rankingDurationSecs(1e6)).toBe(300);
     expect(TierRankingGame.defaultTimeLimitSecs).toBe(90);

@@ -96,16 +96,16 @@ export interface Submission {
 // ── Timing constants ──────────────────────────────────────────────────────────
 
 /** Duration for the role-voting phase (seconds); it ends early once everyone has voted. */
-export const ROLE_VOTE_DURATION_SECS = 30;
+export const ROLE_VOTE_DURATION_SECS = 35;
 
 /**
  * Default submission window (seconds), also the game's
  * `static defaultTimeLimitSecs`: the host's lobby "Time limit" sets it,
  * clamped to MIN/MAX_SUBMISSION_SECS (`submissionSecsFor`).
  */
-export const SUBMISSION_DURATION_SECS = 45;
+export const SUBMISSION_DURATION_SECS = 65;
 export const MIN_SUBMISSION_SECS = 20;
-export const MAX_SUBMISSION_SECS = 90;
+export const MAX_SUBMISSION_SECS = 120;
 
 /** The ambulance intro before the role vote (ms). */
 export const INTRO_MS = 3_000;
@@ -116,8 +116,8 @@ export const ROLES_REVEAL_MS = 5_000;
 /** The phase preview: the prompt and the story so far, before typing opens (seconds). */
 export const PHASE_PREVIEW_SECS = 5;
 
-/** Default voting window (seconds): `votingSecsFor(SUBMISSION_DURATION_SECS)`. */
-export const VOTING_DURATION_SECS = 25;
+/** Minimum / default voting window (seconds). */
+export const VOTING_DURATION_SECS = 30;
 
 /** The drumroll before each phase's winner is revealed (ms). */
 export const RESULTS_PENDING_MS = 3_000;
@@ -135,17 +135,18 @@ export const RECAP_DISPLAY_MS = 12_000;
 export const ROUND_SKIPPED_HOLD_MS = 4_000;
 
 /**
- * The submission window for a lobby time limit: clamped to 20–90 s, and the
- * default (45 s) for anything that isn't a finite number.
+ * The submission window for a lobby time limit: clamped to 20–120 s, and the
+ * default (65 s) for anything that isn't a finite number.
  */
 export function submissionSecsFor(timeLimitSecs: unknown): number {
   if (typeof timeLimitSecs !== "number" || !Number.isFinite(timeLimitSecs)) return SUBMISSION_DURATION_SECS;
   return Math.min(MAX_SUBMISSION_SECS, Math.max(MIN_SUBMISSION_SECS, Math.round(timeLimitSecs)));
 }
 
-/** The voting window: about half the submission window, to the nearest 5 s, at least 20 s. */
-export function votingSecsFor(submissionSecs: number): number {
-  return Math.max(20, 5 * Math.round(submissionSecs / 10));
+/** The voting window scaled by submission count: clamp(30, 15 + entryCount * 4, 65). */
+export function votingSecsFor(entryCount: number): number {
+  const count = Number.isFinite(entryCount) ? Math.max(0, Math.floor(entryCount)) : 0;
+  return Math.min(65, Math.max(30, 15 + count * 4));
 }
 
 /** Maximum length of a submission text. */

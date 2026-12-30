@@ -511,7 +511,7 @@ describe("NewsBroadcastGame script deadline with a slow TTS API", () => {
 
     // Nobody submits: at the deadline both drafts are filed and their TTS
     // jobs are requested, but the API never answers yet.
-    await vi.advanceTimersByTimeAsync(90_500);
+    await vi.advanceTimersByTimeAsync(120_500);
     expect(game.session.stage).toBe("gif_selection");
     expect(game.session.pendingJobCreations.size).toBe(2);
     expect(broadcastPayloads(room, "gif_selection_start")).toHaveLength(1);

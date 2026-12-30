@@ -19,7 +19,7 @@ import {
   validateShotPose,
 } from "./westernStandoffLogic";
 
-const MATCH_PREVIEW_MS = 10_000;
+const MATCH_PREVIEW_MS = 14_000;
 const CALIBRATION_TIMEOUT_MS = 20_000;
 const PACE_COUNTDOWN_SECONDS = 3;
 /**

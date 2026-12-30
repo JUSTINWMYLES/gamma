@@ -565,13 +565,13 @@ describe("Lowball untrusted input", () => {
 // ── H: bidding time follows the lobby time limit ─────────────────────────────
 
 describe("Lowball classic bidding time (H)", () => {
-  it("uses the lobby time limit, clamped to 10–60 s", () => {
+  it("uses the lobby time limit, clamped to 10–90 s", () => {
     expect(LowballGame.biddingDurationMs(20)).toBe(20_000);
     expect(LowballGame.biddingDurationMs(5)).toBe(10_000);
-    expect(LowballGame.biddingDurationMs(300)).toBe(60_000);
-    expect(LowballGame.biddingDurationMs(Number.NaN)).toBe(20_000);
-    expect(LowballGame.biddingDurationMs(undefined)).toBe(20_000);
-    expect(LowballGame.defaultTimeLimitSecs).toBe(20);
+    expect(LowballGame.biddingDurationMs(300)).toBe(90_000);
+    expect(LowballGame.biddingDurationMs(Number.NaN)).toBe(30_000);
+    expect(LowballGame.biddingDurationMs(undefined)).toBe(30_000);
+    expect(LowballGame.defaultTimeLimitSecs).toBe(30);
   });
 
   it("announces the configured bidding time and closes bidding after it", async () => {

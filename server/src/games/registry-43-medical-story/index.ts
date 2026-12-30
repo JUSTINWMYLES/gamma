@@ -274,8 +274,8 @@ export default class MedicalStoryGame extends BaseGame {
 
     const practice = this.isPracticeRoundNow();
     this.roundPhases = practice ? ["complaint"] : [...PHASES];
-    this.submissionSecs = submissionSecsFor(this.room.state.gameConfig?.timeLimitSecs);
-    this.votingSecs = votingSecsFor(this.submissionSecs);
+    this.submissionSecs = this.scaleTimerSecs(submissionSecsFor(this.room.state.gameConfig?.timeLimitSecs));
+    this.votingSecs = this.scaleTimerSecs(VOTING_DURATION_SECS);
 
     const players = this._activePlayers();
 
@@ -343,13 +343,14 @@ export default class MedicalStoryGame extends BaseGame {
     if (!rd) return;
 
     if (!practice) {
+      const roleVoteDurationMs = this.scaleTimerMs(ROLE_VOTE_DURATION_SECS * 1000);
       this._publish("ms_role_phase", {
         playerList: this._rolePlayerList(),
-        durationMs: ROLE_VOTE_DURATION_SECS * 1000,
+        durationMs: roleVoteDurationMs,
         serverTimestamp: Date.now(),
         ...this._storyPayload(),
       });
-      await this._waitForRoleVotes(this._currentRoundPlayerIds());
+      await this._waitForRoleVotes(this._currentRoundPlayerIds(), roleVoteDurationMs);
       if (this.round !== rd) return;
     }
 
@@ -414,6 +415,7 @@ export default class MedicalStoryGame extends BaseGame {
     }
 
     // ── Voting: anonymous, in a seeded shuffle (M2) ─────────────────────
+    this.votingSecs = this.scaleTimerSecs(votingSecsFor(submissions.length));
     const seedBase = `${this.seedPrefix}:${this.roundSeedKey(roundNum)}:${phase}`;
     const submissionList = seededShuffle(submissions, stringSeed(`${seedBase}:order`)).map((s) => ({
       playerId: s.playerId,
@@ -756,7 +758,7 @@ export default class MedicalStoryGame extends BaseGame {
     }
   }
 
-  private _waitForRoleVotes(playerIds: string[]): Promise<void> {
+  private _waitForRoleVotes(playerIds: string[], durationMs: number): Promise<void> {
     return new Promise<void>((resolve) => {
       this.expectedRoleVotePlayerIds = [...playerIds];
       this._clearRoleVoteTimeout();
@@ -778,7 +780,7 @@ export default class MedicalStoryGame extends BaseGame {
       this.roleVoteInterval = interval;
       this._extraTimers.push(interval as unknown as ReturnType<typeof setTimeout>);
 
-      const timeout = setTimeout(finish, ROLE_VOTE_DURATION_SECS * 1000);
+      const timeout = setTimeout(finish, durationMs);
 
       this.roleVoteTimeout = timeout;
       this._extraTimers.push(timeout);

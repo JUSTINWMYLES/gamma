@@ -35,13 +35,14 @@ import { seededRng, stringSeed } from "../../utils/rng";
 import {
   FALLBACK_PROMPTS,
   FLY_IN_MS,
-  GUESS_PHASE_MS,
+  HUNT_DEFAULT_SECS,
   PROMPT_PHASE_MS,
   REVEAL_PER_SPOT_MS,
   ROUND_SUMMARY_MS,
   STOCK_LOCATIONS,
   clampHuntSecs,
   dealPromptsDerangement,
+  guessPhaseMsFor,
   pickFallbackPrompts,
   pickFallbackStockSpot,
   sanitizePromptText,
@@ -85,7 +86,7 @@ export default class StreetMatchGame extends BaseGame {
   static override defaultRoundCount = 1;
   static override minRounds = 1;
   static override maxRounds = 3;
-  static override defaultTimeLimitSecs = 120;
+  static override defaultTimeLimitSecs = HUNT_DEFAULT_SECS;
   static override hasInstructionsPhase = true;
   static override instructionsDelivery = "broadcast" as const;
   static override activityLevel: "none" | "some" | "full" = "none";
@@ -262,7 +263,8 @@ export default class StreetMatchGame extends BaseGame {
     const roundSeedBase = `${this.seedPrefix}:${this.roundSeedKey(round)}`;
 
     // ── STAGE 1: Prompt Writing ──────────────────────────────────────────────
-    this._setStage("prompt", PROMPT_PHASE_MS);
+    const promptDurationMs = this.scaleTimerMs(PROMPT_PHASE_MS);
+    this._setStage("prompt", promptDurationMs);
     const inspireRng = seededRng(stringSeed(`${roundSeedBase}:inspire`));
     const shuffledInspire = seededShuffle(FALLBACK_PROMPTS, inspireRng);
 
@@ -271,14 +273,14 @@ export default class StreetMatchGame extends BaseGame {
       round,
       totalRounds,
       practice,
-      durationMs: PROMPT_PHASE_MS,
+      durationMs: promptDurationMs,
       serverTimestamp: this.stageStartedAt,
       submitted: promptProgress.done,
       total: promptProgress.total,
       inspirePrompts: shuffledInspire.slice(0, 12),
     });
 
-    await this._waitForStage(PROMPT_PHASE_MS, () => this._allBlockingSubmitted(this.submittedPrompts));
+    await this._waitForStage(promptDurationMs, () => this._allBlockingSubmitted(this.submittedPrompts));
     if (this.isCancelled()) return;
 
     // Finalize prompts for everyone still active (plus anyone who already submitted)
@@ -330,7 +332,7 @@ export default class StreetMatchGame extends BaseGame {
 
     // ── STAGE 3: Hunt & Frame ────────────────────────────────────────────────
     const huntSecs = clampHuntSecs(this.room.state.gameConfig.timeLimitSecs);
-    const huntDurationMs = huntSecs * 1000;
+    const huntDurationMs = this.scaleTimerMs(huntSecs * 1000);
     this._setStage("hunt", huntDurationMs);
 
     const mapillaryToken = this.getMapillaryToken();
@@ -454,7 +456,8 @@ export default class StreetMatchGame extends BaseGame {
       if (this.isCancelled()) return;
 
       // 4b. Spotlight & Guess beat
-      this._setStage("guess", GUESS_PHASE_MS);
+      const guessDurationMs = this.scaleTimerMs(guessPhaseMsFor(this.promptChoices.length));
+      this._setStage("guess", guessDurationMs);
       const guessProgress = this._countProgress(spotGuesses, entry.pickerId);
 
       // TV receives display-only payload (no picker identity, no answers)
@@ -467,7 +470,7 @@ export default class StreetMatchGame extends BaseGame {
         spotId: entry.spotId,
         spot: entry.spot,
         prompts: this.promptChoices,
-        durationMs: GUESS_PHASE_MS,
+        durationMs: guessDurationMs,
         serverTimestamp: this.stageStartedAt,
         guessed: guessProgress.done,
         totalGuessers: guessProgress.total,
@@ -489,14 +492,14 @@ export default class StreetMatchGame extends BaseGame {
           prompts: this.promptChoices,
           isPicker: client.sessionId === entry.pickerId,
           previousPicks: this._getPlayerPreviousPicks(client.sessionId),
-          durationMs: GUESS_PHASE_MS,
+          durationMs: guessDurationMs,
           serverTimestamp: this.stageStartedAt,
           guessed: guessProgress.done,
           totalGuessers: guessProgress.total,
         });
       }
 
-      await this._waitForStage(GUESS_PHASE_MS, () => this._allBlockingSubmitted(spotGuesses, entry.pickerId));
+      await this._waitForStage(guessDurationMs, () => this._allBlockingSubmitted(spotGuesses, entry.pickerId));
       if (this.isCancelled()) return;
     }
 

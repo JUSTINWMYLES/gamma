@@ -28,6 +28,9 @@
   $: isHost = me?.id === state.hostSessionId;
   $: myRank = rankOf(sortedPlayers, me?.id);
   $: hasMoreInPlaylist = (state.gameQueue?.length ?? 0) > 0 && (state.queueIndex ?? 0) < (state.gameQueue?.length ?? 0) - 1;
+  $: tvConnected = !!state.viewScreenConnected;
+
+  let showStandings = false;
 
   // Celebrate once, on arrival, if this phone won or shares the win.
   let celebrate = false;
@@ -45,7 +48,7 @@
 
 {#if celebrate}<Confetti />{/if}
 
-<div class="relative z-10 flex flex-1 flex-col items-center gap-6 overflow-y-auto p-6 pb-[calc(env(safe-area-inset-bottom)+1.5rem)]" data-testid="phone-game-over">
+<div class="relative z-10 flex flex-1 flex-col items-center {tvConnected && !showStandings ? 'justify-center' : ''} gap-6 overflow-y-auto p-6 pb-[calc(env(safe-area-inset-bottom)+1.5rem)]" data-testid="phone-game-over">
   <div class="hero panel w-full max-w-sm px-6 pb-6 pt-7 text-center animate-pop-in" class:is-win={isWinner || (isTopTie && iAmTopScorer)}>
     {#if teamWin && iAmTopScorer}
       <div class="trophy"><IconTile name="trophy" size="6.5rem" /></div>
@@ -93,7 +96,19 @@
     {/if}
   </div>
 
-  <StandingsList players={sortedPlayers} meId={me?.id} label="Final standings" />
+  {#if !tvConnected || showStandings}
+    <StandingsList players={sortedPlayers} meId={me?.id} label="Final standings" />
+  {/if}
+
+  {#if tvConnected}
+    <button
+      type="button"
+      class="btn btn-ghost btn-sm text-app-muted"
+      on:click={() => (showStandings = !showStandings)}
+    >
+      {showStandings ? "Hide standings" : "Show standings"}
+    </button>
+  {/if}
 </div>
 
 <style>

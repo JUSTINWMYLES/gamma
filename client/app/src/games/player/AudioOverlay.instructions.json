@@ -4,7 +4,7 @@
     "default": [
       {
         "heading": "Audio Overlay",
-        "body": "Dub a silly clip in secret, then watch every dub on the big screen. The funniest one wins!",
+        "body": "Dub a silly clip in secret, then watch every dub on the TV. Funniest wins!",
         "bgClass": "bg-gradient-to-br from-fuchsia-900 via-pink-900 to-rose-900",
         "headingColor": "text-fuchsia-300",
         "bodyColor": "text-pink-100",
@@ -13,7 +13,7 @@
       },
       {
         "heading": "Pick a Category",
-        "body": "Each round a different player picks the theme: evil laughs, animals, vehicles, yells, dance or sports. Each theme plays once per game.",
+        "body": "Each round, a different player picks the theme: evil laughs, animals, vehicles, yells, dance, or sports.",
         "bgClass": "bg-gradient-to-br from-purple-900 via-violet-900 to-indigo-900",
         "headingColor": "text-purple-300",
         "bodyColor": "text-purple-100",
@@ -22,7 +22,7 @@
       },
       {
         "heading": "Pick a Clip",
-        "body": "Choose a GIF or one of the built-in clips. Then they get shuffled, so you dub someone else's pick! Clips never repeat, and once someone takes a clip nobody else can pick it.",
+        "body": "Pick a GIF or built-in clip. Clips get shuffled, so you dub someone else's pick!",
         "bgClass": "bg-gradient-to-br from-teal-900 via-cyan-900 to-blue-900",
         "headingColor": "text-teal-300",
         "bodyColor": "text-teal-100",
@@ -31,7 +31,7 @@
       },
       {
         "heading": "Record in Secret",
-        "body": "On your turn, step away and hold the button to talk. The clip restarts when you press, so time your joke! Everyone else covers their ears.",
+        "body": "Step away on your turn and hold to talk. The clip restarts when you press—time your joke!",
         "bgClass": "bg-gradient-to-br from-red-900 via-rose-900 to-pink-900",
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
@@ -40,7 +40,7 @@
       },
       {
         "heading": "Watch and Vote",
-        "body": "The TV counts down 3-2-1 and plays each dub, then replays them all. Vote by number for the funniest! Play more rounds and your points add up.",
+        "body": "Watch every dub on the TV, then vote by number for the funniest. Points add up across rounds!",
         "bgClass": "bg-gradient-to-br from-yellow-900 via-amber-900 to-orange-900",
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
@@ -51,7 +51,7 @@
     "randomized": [
       {
         "heading": "Audio Overlay",
-        "body": "Dub a silly clip in secret, then watch every dub on the big screen. The funniest one wins!",
+        "body": "Dub a silly clip in secret, then watch every dub on the TV. Funniest wins!",
         "bgClass": "bg-gradient-to-br from-fuchsia-900 via-pink-900 to-rose-900",
         "headingColor": "text-fuchsia-300",
         "bodyColor": "text-pink-100",
@@ -60,7 +60,7 @@
       },
       {
         "heading": "Pick a Category",
-        "body": "Each round a different player picks the theme: evil laughs, animals, vehicles, yells, dance or sports. Each theme plays once per game.",
+        "body": "Each round, a different player picks the theme: evil laughs, animals, vehicles, yells, dance, or sports.",
         "bgClass": "bg-gradient-to-br from-purple-900 via-violet-900 to-indigo-900",
         "headingColor": "text-purple-300",
         "bodyColor": "text-purple-100",
@@ -69,7 +69,7 @@
       },
       {
         "heading": "Pick a Clip",
-        "body": "Choose a GIF or one of the built-in clips. Then they get shuffled, so you dub someone else's pick! Clips never repeat, and once someone takes a clip nobody else can pick it.",
+        "body": "Pick a GIF or built-in clip. Clips get shuffled, so you dub someone else's pick!",
         "bgClass": "bg-gradient-to-br from-teal-900 via-cyan-900 to-blue-900",
         "headingColor": "text-teal-300",
         "bodyColor": "text-teal-100",
@@ -78,7 +78,7 @@
       },
       {
         "heading": "Record in Secret",
-        "body": "On your turn, step away and hold the button to talk. The clip restarts when you press, so time your joke! Everyone else covers their ears.",
+        "body": "Step away on your turn and hold to talk. The clip restarts when you press—time your joke!",
         "bgClass": "bg-gradient-to-br from-red-900 via-rose-900 to-pink-900",
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
@@ -87,7 +87,7 @@
       },
       {
         "heading": "Watch and Vote",
-        "body": "The TV counts down 3-2-1 and plays each dub, then replays them all. Vote by number for the funniest! Play more rounds and your points add up.",
+        "body": "Watch every dub on the TV, then vote by number for the funniest. Points add up across rounds!",
         "bgClass": "bg-gradient-to-br from-yellow-900 via-amber-900 to-orange-900",
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
@@ -98,7 +98,7 @@
     "record_own": [
       {
         "heading": "Audio Overlay",
-        "body": "Dub your own silly clip in secret, then watch every dub on the big screen. The funniest one wins!",
+        "body": "Dub your own silly clip in secret, then watch every dub on the TV. Funniest wins!",
         "bgClass": "bg-gradient-to-br from-fuchsia-900 via-pink-900 to-rose-900",
         "headingColor": "text-fuchsia-300",
         "bodyColor": "text-pink-100",
@@ -107,7 +107,7 @@
       },
       {
         "heading": "Pick a Category",
-        "body": "Each round a different player picks the theme: evil laughs, animals, vehicles, yells, dance or sports. Each theme plays once per game.",
+        "body": "Each round, a different player picks the theme: evil laughs, animals, vehicles, yells, dance, or sports.",
         "bgClass": "bg-gradient-to-br from-purple-900 via-violet-900 to-indigo-900",
         "headingColor": "text-purple-300",
         "bodyColor": "text-purple-100",
@@ -116,7 +116,7 @@
       },
       {
         "heading": "Pick Your Clip",
-        "body": "Choose a GIF or one of the built-in clips. No swap this time: you dub your own pick. Clips never repeat, and once someone takes a clip nobody else can pick it.",
+        "body": "Pick a unique GIF or built-in clip. No swap this time—you dub your own pick!",
         "bgClass": "bg-gradient-to-br from-teal-900 via-cyan-900 to-blue-900",
         "headingColor": "text-teal-300",
         "bodyColor": "text-teal-100",
@@ -125,7 +125,7 @@
       },
       {
         "heading": "Record in Secret",
-        "body": "On your turn, step away and hold the button to talk. The clip restarts when you press, so time your joke! Everyone else covers their ears.",
+        "body": "Step away on your turn and hold to talk. The clip restarts when you press—time your joke!",
         "bgClass": "bg-gradient-to-br from-red-900 via-rose-900 to-pink-900",
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
@@ -134,7 +134,7 @@
       },
       {
         "heading": "Watch and Vote",
-        "body": "The TV counts down 3-2-1 and plays each dub, then replays them all. Vote by number for the funniest! Play more rounds and your points add up.",
+        "body": "Watch every dub on the TV, then vote by number for the funniest. Points add up across rounds!",
         "bgClass": "bg-gradient-to-br from-yellow-900 via-amber-900 to-orange-900",
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",

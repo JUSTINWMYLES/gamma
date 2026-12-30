@@ -4,7 +4,7 @@
     "default": [
       {
         "heading": "Hot Dog Shop",
-        "body": "Pour ketchup and mustard on as many hot dogs as you can, head to head!",
+        "body": "Squirt ketchup and mustard onto as many hot dogs as you can, head to head!",
         "bgClass": "bg-gradient-to-br from-red-900 via-rose-900 to-amber-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
@@ -13,7 +13,7 @@
       },
       {
         "heading": "Match The Order!",
-        "body": "Each customer asks for Ketchup, Mustard, or Both. Tap the right bottle and drag across the hot dog — the faster you drag, the harder it squirts.",
+        "body": "Check for Ketchup, Mustard, or Both. Pick the bottle and drag across—faster drags squirt harder!",
         "bgClass": "bg-gradient-to-br from-red-900 via-red-800 to-orange-900",
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
@@ -22,7 +22,7 @@
       },
       {
         "heading": "Fill To Their Line",
-        "body": "Every customer wants a different amount, so watch where the fill line moves! Reach the line and let go to serve. Wrong sauce, spills, and overflow cost points.",
+        "body": "Fill up to each customer's moving line, then let go to serve. Wrong sauce or spills cost points.",
         "bgClass": "bg-gradient-to-br from-yellow-900 via-amber-900 to-orange-900",
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
@@ -31,7 +31,7 @@
       },
       {
         "heading": "Knockout Heats",
-        "body": "Every heat in a round plays at the same time, 30 to 45 seconds each. The higher score goes through. More dogs score more, and a dog right on the line scores the most.",
+        "body": "All heats run together for 30–45 seconds. Higher score advances—more accurate dogs score more!",
         "bgClass": "bg-gradient-to-br from-blue-900 via-indigo-900 to-violet-900",
         "headingColor": "text-blue-300",
         "bodyColor": "text-blue-100",
@@ -40,7 +40,7 @@
       },
       {
         "heading": "Sloppiest Dog",
-        "body": "After every round, everyone sees the messiest dog served. Knocked out? Watch the other heats live until a champion is crowned.",
+        "body": "Each round showcases the messiest dog served. Knocked out? Watch live heats until a champion wins!",
         "bgClass": "bg-gradient-to-br from-rose-900 via-red-900 to-orange-900",
         "headingColor": "text-rose-300",
         "bodyColor": "text-rose-100",

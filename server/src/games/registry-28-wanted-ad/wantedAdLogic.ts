@@ -7,20 +7,20 @@ export const MAX_PLAYERS = 12;
 // and drawing an outlaw gets a third more. Both end early once everyone
 // expected has turned in.
 
-/** `static defaultTimeLimitSecs`: a 90 s poster window and a 120 s outlaw window. */
-export const DEFAULT_TIME_LIMIT_SECS = 90;
+/** `static defaultTimeLimitSecs`: a 110 s poster window and a 150 s outlaw window. */
+export const DEFAULT_TIME_LIMIT_SECS = 110;
 export const MIN_POSTER_SECS = 30;
-export const MAX_POSTER_SECS = 180;
+export const MAX_POSTER_SECS = 240;
 export const MIN_CHARACTER_SECS = 45;
-export const MAX_CHARACTER_SECS = 240;
+export const MAX_CHARACTER_SECS = 300;
 
 /** Each finished poster is on the wanted wall for 10 s (design doc). */
 export const POSTER_REVEAL_MS = 10_000;
 
-/** The vote lasts 4 s per poster, between 20 s and 45 s. */
-export const VOTING_SECS_PER_POSTER = 4;
-export const MIN_VOTING_SECS = 20;
-export const MAX_VOTING_SECS = 45;
+/** The vote lasts 5 s per poster, between 25 s and 60 s. */
+export const VOTING_SECS_PER_POSTER = 5;
+export const MIN_VOTING_SECS = 25;
+export const MAX_VOTING_SECS = 60;
 
 export const RESULTS_DISPLAY_MS = 15_000;
 
@@ -88,10 +88,10 @@ export function posterWindowSecs(timeLimitSecs: unknown): number {
 
 /** Outlaw-creation window (name + drawing + description) for the host's time limit. */
 export function characterWindowSecs(timeLimitSecs: unknown): number {
-  return clampSecs((timeLimitOrDefault(timeLimitSecs) * 4) / 3, MIN_CHARACTER_SECS, MAX_CHARACTER_SECS);
+  return clampSecs((timeLimitOrDefault(timeLimitSecs) * 15) / 11, MIN_CHARACTER_SECS, MAX_CHARACTER_SECS);
 }
 
-/** Vote window: clamp(20 s, 4 s × posters, 45 s). */
+/** Vote window: clamp(25 s, 5 s × posters, 60 s). */
 export function votingWindowSecs(posterCount: number): number {
   const n = Number.isFinite(posterCount) ? Math.max(0, Math.floor(posterCount)) : 0;
   return clampSecs(n * VOTING_SECS_PER_POSTER, MIN_VOTING_SECS, MAX_VOTING_SECS);

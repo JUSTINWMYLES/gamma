@@ -92,17 +92,17 @@ describe("FUNNY_TESTS", () => {
 // ── Constants ───────────────────────────────────────────────────────────────
 
 describe("constants", () => {
-  it("ROLE_VOTE_DURATION_SECS is 30", () => {
-    expect(ROLE_VOTE_DURATION_SECS).toBe(30);
+  it("ROLE_VOTE_DURATION_SECS is 35", () => {
+    expect(ROLE_VOTE_DURATION_SECS).toBe(35);
   });
 
-  it("SUBMISSION_DURATION_SECS is 45", () => {
-    expect(SUBMISSION_DURATION_SECS).toBe(45);
+  it("SUBMISSION_DURATION_SECS is 65", () => {
+    expect(SUBMISSION_DURATION_SECS).toBe(65);
   });
 
-  it("VOTING_DURATION_SECS is about half the default submission window", () => {
-    expect(VOTING_DURATION_SECS).toBe(25);
-    expect(votingSecsFor(SUBMISSION_DURATION_SECS)).toBe(VOTING_DURATION_SECS);
+  it("VOTING_DURATION_SECS is 30", () => {
+    expect(VOTING_DURATION_SECS).toBe(30);
+    expect(votingSecsFor(3)).toBe(VOTING_DURATION_SECS);
   });
 
   it("M5: keeps the fixed beats short (intro 3 s, roles 5 s, preview 5 s, drumroll 3 s, result 7 s)", () => {
@@ -149,27 +149,28 @@ describe("constants", () => {
 // ── Time limit (M4) ─────────────────────────────────────────────────────────
 
 describe("submissionSecsFor / votingSecsFor (M4)", () => {
-  it("clamps the lobby time limit to 20–90 s", () => {
+  it("clamps the lobby time limit to 20–120 s", () => {
     expect(MIN_SUBMISSION_SECS).toBe(20);
-    expect(MAX_SUBMISSION_SECS).toBe(90);
+    expect(MAX_SUBMISSION_SECS).toBe(120);
     expect(submissionSecsFor(10)).toBe(20);
     expect(submissionSecsFor(45)).toBe(45);
     expect(submissionSecsFor(60)).toBe(60);
-    expect(submissionSecsFor(300)).toBe(90);
+    expect(submissionSecsFor(300)).toBe(120);
   });
 
-  it("falls back to the 45 s default for a missing or broken value", () => {
-    expect(submissionSecsFor(undefined)).toBe(45);
-    expect(submissionSecsFor(Number.NaN)).toBe(45);
-    expect(submissionSecsFor("60")).toBe(45);
+  it("falls back to the 65 s default for a missing or broken value", () => {
+    expect(submissionSecsFor(undefined)).toBe(65);
+    expect(submissionSecsFor(Number.NaN)).toBe(65);
+    expect(submissionSecsFor("60")).toBe(65);
   });
 
-  it("makes voting about half the submission window, at least 20 s", () => {
-    expect(votingSecsFor(20)).toBe(20);
-    expect(votingSecsFor(40)).toBe(20);
-    expect(votingSecsFor(45)).toBe(25);
-    expect(votingSecsFor(60)).toBe(30);
-    expect(votingSecsFor(90)).toBe(45);
+  it("scales voting by submission count: clamp(30, 15 + entries * 4, 65)", () => {
+    expect(votingSecsFor(2)).toBe(30);
+    expect(votingSecsFor(3)).toBe(30);
+    expect(votingSecsFor(5)).toBe(35);
+    expect(votingSecsFor(8)).toBe(47);
+    expect(votingSecsFor(12)).toBe(63);
+    expect(votingSecsFor(15)).toBe(65);
   });
 
   it("is the game's default lobby time limit", () => {
@@ -997,7 +998,7 @@ describe("MedicalStoryGame audit fixes", () => {
 describe("MedicalStoryGame story, pacing and feedback", () => {
   function createRoom(
     playerIds: string[] = ["p1", "p2", "p3"],
-    opts: { timeLimitSecs?: number; practice?: boolean; tvIds?: string[] } = {},
+    opts: { timeLimitSecs?: number; practice?: boolean; tvIds?: string[]; relaxedTimers?: boolean } = {},
   ) {
     const players = new Map(
       playerIds.map((id) => [id, { id, name: id.toUpperCase(), score: 0, isReady: false, isEliminated: false, isConnected: true, disconnectedAt: 0 }]),
@@ -1011,8 +1012,13 @@ describe("MedicalStoryGame story, pacing and feedback", () => {
         phaseStartedAt: 0,
         currentRound: 1,
         isPracticeRound: opts.practice ?? false,
-        roundDurationSecs: 45,
-        gameConfig: { roundCount: 1, timeLimitSecs: opts.timeLimitSecs ?? 45, practiceRoundEnabled: opts.practice ?? false },
+        roundDurationSecs: 65,
+        gameConfig: {
+          roundCount: 1,
+          timeLimitSecs: opts.timeLimitSecs ?? 65,
+          practiceRoundEnabled: opts.practice ?? false,
+          relaxedTimers: opts.relaxedTimers ?? false,
+        },
         players,
       },
       broadcast: vi.fn(),
@@ -1165,14 +1171,21 @@ describe("MedicalStoryGame story, pacing and feedback", () => {
     expect(second.map((list: any[]) => list.map((s) => s.playerId))).toEqual(first.map((list: any[]) => list.map((s) => s.playerId)));
   });
 
-  it("takes the submission window from the lobby time limit and voting from about half (M4)", async () => {
-    for (const [limit, submitMs, voteMs] of [[60, 60_000, 30_000], [300, 90_000, 45_000], [10, 20_000, 20_000]]) {
+  it("takes the submission window from the lobby time limit (20–120 s) and scales voting by entries (M4)", async () => {
+    for (const [limit, submitMs, voteMs] of [[60, 60_000, 30_000], [300, 120_000, 30_000], [10, 20_000, 30_000]]) {
       const room = createRoom(["p1", "p2", "p3"], { timeLimitSecs: limit });
       await runStubbedRound(room);
       const messages = broadcasts(room);
       expect(messages.find((m) => m.type === "ms_submission_phase")!.payload.durationMs).toBe(submitMs);
       expect(messages.find((m) => m.type === "ms_voting_phase")!.payload.durationMs).toBe(voteMs);
     }
+
+    const relaxedRoom = createRoom(["p1", "p2", "p3"], { timeLimitSecs: 60, relaxedTimers: true });
+    await runStubbedRound(relaxedRoom);
+    const relaxedMsgs = broadcasts(relaxedRoom);
+    expect(relaxedMsgs.find((m) => m.type === "ms_role_phase")!.payload.durationMs).toBe(52_500);
+    expect(relaxedMsgs.find((m) => m.type === "ms_submission_phase")!.payload.durationMs).toBe(90_000);
+    expect(relaxedMsgs.find((m) => m.type === "ms_voting_phase")!.payload.durationMs).toBe(45_000);
   });
 
   it("closes the submission window on the time-limit clock (M4)", async () => {

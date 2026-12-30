@@ -66,24 +66,24 @@ describe("constants", () => {
     expect(MAX_PLAYERS).toBe(12);
   });
 
-  it("HEADLINE_SUBMISSION_DURATION_MS is 60_000", () => {
-    expect(HEADLINE_SUBMISSION_DURATION_MS).toBe(60_000);
+  it("HEADLINE_SUBMISSION_DURATION_MS is 75_000", () => {
+    expect(HEADLINE_SUBMISSION_DURATION_MS).toBe(75_000);
   });
 
   it("ASSIGNMENT_REVEAL_DURATION_MS is 5_000", () => {
     expect(ASSIGNMENT_REVEAL_DURATION_MS).toBe(5_000);
   });
 
-  it("SCRIPT_VOICE_DURATION_MS is 90_000", () => {
-    expect(SCRIPT_VOICE_DURATION_MS).toBe(90_000);
+  it("SCRIPT_VOICE_DURATION_MS is 120_000", () => {
+    expect(SCRIPT_VOICE_DURATION_MS).toBe(120_000);
   });
 
   it("GIF_SELECTION_DURATION_MS is 120_000", () => {
     expect(GIF_SELECTION_DURATION_MS).toBe(120_000);
   });
 
-  it("LOGO_CREATION_DURATION_MS is 120_000", () => {
-    expect(LOGO_CREATION_DURATION_MS).toBe(120_000);
+  it("LOGO_CREATION_DURATION_MS is 135_000", () => {
+    expect(LOGO_CREATION_DURATION_MS).toBe(135_000);
   });
 
   // M38: capped so a queued-but-never-ready TTS job can't leave "Up Next" on
@@ -104,8 +104,8 @@ describe("constants", () => {
     expect(PRESENTATION_EXTRA_WAIT_MS).toBe(20_000);
   });
 
-  it("VOTING_DURATION_MS is 30_000", () => {
-    expect(VOTING_DURATION_MS).toBe(30_000);
+  it("VOTING_DURATION_MS is 35_000", () => {
+    expect(VOTING_DURATION_MS).toBe(35_000);
   });
 
   it("RESULTS_DISPLAY_MS is 8_000", () => {
@@ -382,8 +382,8 @@ describe("countHeadlineWords / captionsOnlyDurationMs", () => {
     expect(captionsOnlyDurationMs(Number.NaN)).toBe(CAPTIONS_ONLY_MIN_MS);
   });
 
-  it("LAST_CALL_MS is 20_000", () => {
-    expect(LAST_CALL_MS).toBe(20_000);
+  it("LAST_CALL_MS is 30_000", () => {
+    expect(LAST_CALL_MS).toBe(30_000);
   });
 });
 

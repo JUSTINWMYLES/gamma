@@ -359,18 +359,26 @@ export function getResultsDisplayMs(ordered: readonly { tier: Tier | null }[]): 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 /** Duration for the category-pick phase (seconds). */
-export const CATEGORY_PICK_DURATION_SECS = 30;
+export const CATEGORY_PICK_DURATION_SECS = 45;
 
 /** Duration for the entry-submission phase (seconds). */
-export const ENTRY_SUBMIT_DURATION_SECS = 30;
+export const ENTRY_SUBMIT_DURATION_SECS = 50;
 
 /** Default duration for the tier-ranking phase (seconds); the lobby's time limit overrides it. */
 export const TIER_RANK_DURATION_SECS = 90;
 
-/** P10: the lobby's "Time limit" sets the ranking window (same 10–300 s bounds as the room). */
-export function rankingDurationSecs(timeLimitSecs: unknown): number {
-  if (typeof timeLimitSecs !== "number" || !Number.isFinite(timeLimitSecs)) return TIER_RANK_DURATION_SECS;
-  return Math.max(10, Math.min(300, Math.round(timeLimitSecs)));
+/**
+ * P10: the lobby's "Time limit" sets the ranking window (same 10–300 s bounds as the room).
+ * When left at the default (or unset), scales with item count: clamp(90, 60 + items*5, 180).
+ */
+export function rankingDurationSecs(timeLimitSecs: unknown, itemCount?: number): number {
+  const scaledDefault =
+    typeof itemCount === "number" && Number.isFinite(itemCount) && itemCount >= 0
+      ? Math.min(180, Math.max(90, 60 + Math.floor(itemCount) * 5))
+      : TIER_RANK_DURATION_SECS;
+  if (typeof timeLimitSecs !== "number" || !Number.isFinite(timeLimitSecs)) return scaledDefault;
+  const clamped = Math.max(10, Math.min(300, Math.round(timeLimitSecs)));
+  return clamped === TIER_RANK_DURATION_SECS ? scaledDefault : clamped;
 }
 
 /** Fewer unique entries than this and the round is skipped (nothing to compare). */

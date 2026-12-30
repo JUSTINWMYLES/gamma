@@ -8,11 +8,11 @@ import {
 export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 12;
 
-export const HEADLINE_SUBMISSION_DURATION_MS = 60_000;
+export const HEADLINE_SUBMISSION_DURATION_MS = 75_000;
 export const ASSIGNMENT_REVEAL_DURATION_MS = 5_000;
-export const SCRIPT_VOICE_DURATION_MS = 90_000;
+export const SCRIPT_VOICE_DURATION_MS = 120_000;
 export const GIF_SELECTION_DURATION_MS = 120_000;
-export const LOGO_CREATION_DURATION_MS = 120_000;
+export const LOGO_CREATION_DURATION_MS = 135_000;
 // M38: capped the buffering and per-segment waits so a queued-but-never-ready
 // TTS job can't leave the TV on "Up Next" for a full minute per segment.
 // Shortening the cap trades a bit more captions-only fallback for much less
@@ -21,8 +21,13 @@ export const BUFFERING_MAX_WAIT_MS = 40_000;
 export const PRESENTATION_PREPARE_MS = 2_000;
 export const PRESENTATION_END_HOLD_MS = 4_000;
 export const PRESENTATION_EXTRA_WAIT_MS = 20_000;
-export const VOTING_DURATION_MS = 30_000;
+export const VOTING_DURATION_MS = 35_000;
 export const RESULTS_DISPLAY_MS = 8_000;
+/** Voting window scaled by broadcast count: clamp(35s, 15s + broadcastCount * 4s, 70s). */
+export function votingDurationMsFor(broadcastCount: number): number {
+  const count = Number.isFinite(broadcastCount) ? Math.max(0, Math.floor(broadcastCount)) : 0;
+  return Math.min(70, Math.max(35, 15 + count * 4)) * 1000;
+}
 /** A captions-only segment (no TTS audio) is on screen for its estimated
  * read-out time (headline + script), clamped to this window. */
 export const CAPTIONS_ONLY_MIN_MS = 5_000;
@@ -32,7 +37,7 @@ export const CAPTIONS_ONLY_MAX_MS = 14_000;
  * in (rooms of 3+), the time left is cut to this, so one wandering guest
  * doesn't hold the room for the whole stage.
  */
-export const LAST_CALL_MS = 20_000;
+export const LAST_CALL_MS = 30_000;
 export const LAST_CALL_MIN_PLAYERS = 3;
 
 export const MIN_HEADLINE_LENGTH = 12;

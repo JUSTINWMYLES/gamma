@@ -28,4 +28,7 @@ export class GameConfig extends Schema {
    *   - Other games: ignored (default "default")
    */
   @type("string") gameMode: string = "default";
+
+  /** When true, creative/submission/voting timers get 1.5× duration. */
+  @type("boolean") relaxedTimers: boolean = false;
 }

@@ -47,6 +47,8 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
+  $: tvConnected = !!state?.viewScreenConnected;
+
   type Stage = "waiting" | "prompt" | "hunt" | "fly_in" | "guess" | "reveal" | "summary" | "skipped";
 
   let stage: Stage = "waiting";
@@ -638,18 +640,14 @@
           <p class="eyebrow text-teal-400 mb-1">Prompt Locked In</p>
           <p class="text-lg font-extrabold leading-snug">“{promptText}”</p>
         </div>
-        <p class="text-sm text-app-muted">
-          Waiting for other players… ({promptDoneCount} / {promptTotalCount})
-        </p>
+        <p class="text-sm text-app-muted">{promptDoneCount}/{promptTotalCount} in</p>
       </div>
     {:else}
       <div class="panel p-5 flex flex-col gap-4">
         <div>
-          <p class="eyebrow text-teal-400 mb-1">Step 1 • Invent a Prompt</p>
-          <h2 class="text-xl font-black leading-tight">Write a prompt for someone else to find on the map</h2>
-          <p class="text-xs text-app-muted mt-1">
-            Make it visual or funny — another player will hunt down a real street view to match it!
-          </p>
+          <p class="eyebrow text-teal-400 mb-1">Step 1 · Write a prompt</p>
+          <h2 class="text-xl font-black leading-tight">Write a Street View prompt</h2>
+          <p class="text-xs text-app-muted mt-1">Someone else finds a spot for it.</p>
         </div>
 
         <div class="flex flex-col gap-1.5">
@@ -705,9 +703,7 @@
             <p class="text-xs text-app-muted mt-1">Prompt: “{assignedPromptText}”</p>
           {/if}
         </div>
-        <p class="text-sm text-app-muted">
-          Waiting for other players… ({huntDoneCount} / {huntTotalCount})
-        </p>
+        <p class="text-sm text-app-muted">{huntDoneCount}/{huntTotalCount} locked in</p>
       </div>
     {:else}
       <!-- Assigned prompt card -->
@@ -815,11 +811,11 @@
           />
           {#if mapillaryToken}
             <div class="absolute top-2 left-2 px-2.5 py-1 rounded-full bg-black/70 text-emerald-300 text-[11px] font-bold pointer-events-none">
-              Zoom in & tap green roads for Street View
+              Tap green roads for Street View
             </div>
           {:else}
             <div class="absolute top-2 left-2 px-2.5 py-1 rounded-full bg-black/70 text-amber-300 text-[11px] font-bold pointer-events-none">
-              Tap a gold pin or search a destination
+              Tap a pin or search
             </div>
           {/if}
         </div>
@@ -862,7 +858,7 @@
               {selectedSpot.placeLabel}
             </p>
           {:else}
-            <p class="text-xs text-app-muted">Pick a street on the map or tap Random</p>
+            <p class="text-xs text-app-muted">Pick a spot or tap Random</p>
           {/if}
         </div>
         <button
@@ -882,8 +878,8 @@
     <div class="panel p-6 flex-1 flex flex-col items-center justify-center text-center gap-3">
       <Icon name="compass" size={44} />
       <p class="eyebrow text-teal-400">Spot {currentSpotIndex + 1} of {currentSpotCount}</p>
-      <h2 class="text-2xl font-black">Watch the TV!</h2>
-      <p class="text-sm text-app-muted">Zooming in across the globe…</p>
+      <h2 class="text-2xl font-black">{tvConnected ? "Eyes on the TV" : "Flying to spot…"}</h2>
+      <p class="text-sm text-app-muted">Zooming in…</p>
     </div>
 
   <!-- ── STAGE 4B: GUESSING ───────────────────────────────────────────────── -->
@@ -897,7 +893,7 @@
           <p class="text-sm font-bold text-teal-300">{currentSpot.placeLabel}</p>
         {/if}
         <p class="text-sm text-app-muted">
-          Keep a straight face while everyone guesses… ({guessedCount} / {totalGuessers})
+          Everyone is guessing… ({guessedCount}/{totalGuessers})
         </p>
       </div>
     {:else if myGuessPromptId}
@@ -909,15 +905,13 @@
         <p class="text-base font-extrabold">
           “{promptChoices.find((p) => p.promptId === myGuessPromptId)?.text ?? ""}”
         </p>
-        <p class="text-sm text-app-muted">
-          Waiting for other players… ({guessedCount} / {totalGuessers})
-        </p>
+        <p class="text-sm text-app-muted">{guessedCount}/{totalGuessers} guessed</p>
       </div>
     {:else}
       <div class="flex flex-col gap-2.5 flex-1 min-h-0">
         <div class="panel px-4 py-3 shrink-0">
           <p class="eyebrow text-teal-400">Spot {currentSpotIndex + 1} of {currentSpotCount}</p>
-          <h2 class="text-base font-black leading-snug">Which prompt matches this location?</h2>
+          <h2 class="text-base font-black leading-snug">Match the prompt</h2>
           {#if currentSpot}
             <p class="text-xs text-app-muted mt-0.5 truncate">{currentSpot.placeLabel}</p>
           {/if}
@@ -951,46 +945,59 @@
   <!-- ── STAGE 5A: REVEAL ─────────────────────────────────────────────────── -->
   {:else if stage === "reveal" && activeReveal}
     <div class="panel p-5 flex-1 flex flex-col justify-center gap-4 text-center">
-      <p class="eyebrow text-teal-400">Reveal {revealIndex + 1} of {revealCount}</p>
-      <div>
-        <p class="text-xs text-app-muted uppercase font-bold tracking-wider">Location</p>
-        <p class="text-lg font-black">{activeReveal.spot.placeLabel}</p>
-      </div>
-      <div class="rounded-xl bg-teal-500/15 border border-teal-400/40 p-3.5">
-        <p class="text-[11px] text-teal-300 uppercase font-bold tracking-wider mb-1">True Prompt</p>
-        <p class="text-base font-black leading-snug">“{activeReveal.promptText}”</p>
-        <p class="text-xs text-app-muted mt-1.5">
-          Written by <strong class="text-app-text">{activeReveal.authorName}</strong> • Found by
-          <strong class="text-app-text">{activeReveal.pickerName}</strong>
-        </p>
-      </div>
+      {#if tvConnected}
+        <div class="flex justify-center"><Icon name="tv" size={36} /></div>
+        <p class="eyebrow text-teal-400">Eyes on the TV · Reveal {revealIndex + 1}/{revealCount}</p>
+      {:else}
+        <p class="eyebrow text-teal-400">Reveal {revealIndex + 1} of {revealCount}</p>
+        <div>
+          <p class="text-xs text-app-muted uppercase font-bold tracking-wider">Location</p>
+          <p class="text-lg font-black">{activeReveal.spot.placeLabel}</p>
+        </div>
+        <div class="rounded-xl bg-teal-500/15 border border-teal-400/40 p-3.5">
+          <p class="text-[11px] text-teal-300 uppercase font-bold tracking-wider mb-1">True Prompt</p>
+          <p class="text-base font-black leading-snug">“{activeReveal.promptText}”</p>
+          <p class="text-xs text-app-muted mt-1.5">
+            Written by <strong class="text-app-text">{activeReveal.authorName}</strong> • Found by
+            <strong class="text-app-text">{activeReveal.pickerName}</strong>
+          </p>
+        </div>
+      {/if}
 
       {#if myRevealIsPicker}
-        <p class="text-sm font-bold text-teal-300">
+        <p class="text-lg font-black text-teal-300">
           {activeReveal.pickerPoints > 0
-            ? `Nice find! +${activeReveal.pickerPoints} pts (${activeReveal.correctGuessers.length} guessed it)`
-            : "Nobody matched your spot this time!"}
+            ? `Your spot! +${activeReveal.pickerPoints} pts`
+            : "Your spot · 0 matches"}
         </p>
+        {#if activeReveal.pickerPoints > 0}
+          <p class="text-xs text-app-muted">{activeReveal.correctGuessers.length} matched it</p>
+        {/if}
       {:else if myRevealHit}
-        <p class="text-base font-black text-emerald-400">Nailed it! +{myRevealHit.points} pts</p>
+        <p class="text-xl font-black text-emerald-400">Hit! +{myRevealHit.points} pts</p>
       {:else}
-        <p class="text-sm text-app-muted">Better luck on the next spot!</p>
+        <p class="text-base font-bold text-app-muted">Miss · +0 pts</p>
       {/if}
     </div>
 
   <!-- ── STAGE 5B: ROUND SUMMARY ──────────────────────────────────────────── -->
   {:else if stage === "summary"}
-    <div class="panel p-5 flex-1 flex flex-col gap-4 overflow-y-auto">
-      <div class="text-center">
+    <div class="panel p-5 flex-1 flex flex-col gap-4 overflow-y-auto" class:justify-center={tvConnected}>
+      <div class="text-center space-y-2">
         <p class="eyebrow text-teal-400">Round Complete</p>
         <h2 class="text-2xl font-black">
-          {isPractice ? "Practice Wrap-Up" : myRoundPoints > 0 ? `You earned +${myRoundPoints} pts!` : "Round Standings"}
+          {isPractice ? "Practice complete" : `+${myRoundPoints} pts this round`}
         </h2>
+        {#if tvConnected}
+          <p class="text-xs text-app-muted">Full standings on TV</p>
+        {/if}
       </div>
-      <StandingsList
-        players={[...state.players.values()]}
-        meId={me?.id}
-      />
+      {#if !tvConnected}
+        <StandingsList
+          players={[...state.players.values()]}
+          meId={me?.id}
+        />
+      {/if}
     </div>
 
   <!-- ── SKIPPED ──────────────────────────────────────────────────────────── -->

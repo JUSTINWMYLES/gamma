@@ -75,6 +75,8 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
+  $: tvConnected = !!state?.viewScreenConnected;
+
   type Stage =
     | "waiting"
     | "category"
@@ -939,9 +941,7 @@
         <div class="space-y-1">
           <span class="eyebrow text-rose-400">You're the Event Host!</span>
           <h2 class="display-title text-2xl">Define the Event Category</h2>
-          <p class="text-sm text-app-muted">
-            Everyone will pitch their ideal version of your category — with a Location, Activity GIF, and Outfit!
-          </p>
+          <p class="text-sm text-app-muted">Pick the theme everyone pitches.</p>
         </div>
 
         <div class="space-y-2">
@@ -965,7 +965,7 @@
         </div>
 
         <div class="space-y-1.5">
-          <p class="text-xs font-semibold uppercase tracking-wider text-app-muted">Or tap a quick idea</p>
+          <p class="text-xs font-semibold uppercase tracking-wider text-app-muted">Quick ideas</p>
           <div class="flex flex-wrap gap-1.5">
             {#each categorySuggestions as suggestion}
               <button
@@ -997,20 +997,24 @@
         </div>
         <span class="eyebrow text-rose-400">Picking the Theme</span>
         <h2 class="display-title text-2xl">{chooserName} is choosing…</h2>
-        <p class="text-sm text-app-muted">
-          Get ready to design your ideal Location, Activity GIF, and Outfit!
-        </p>
+        <p class="text-sm text-app-muted">Theme coming up…</p>
       </div>
     {/if}
 
   <!-- ══ STAGE 1B: CATEGORY REVEAL ══════════════════════════════════════════ -->
   {:else if stage === "category_reveal"}
     <div class="panel p-6 text-center space-y-3 animate-pop-in">
-      <span class="eyebrow text-amber-400">
-        {categoryAuto ? "House Pick" : `${chooserName}'s Category`}
-      </span>
-      <h2 class="display-title text-3xl text-rose-400">{categoryText}</h2>
-      <p class="text-sm text-app-muted">Get ready to build your 3-part pitch!</p>
+      {#if tvConnected}
+        <div class="flex justify-center"><Icon name="tv" size={32} /></div>
+        <span class="eyebrow text-amber-400">Eyes on the TV</span>
+        <h2 class="display-title text-3xl text-rose-400">{categoryText}</h2>
+      {:else}
+        <span class="eyebrow text-amber-400">
+          {categoryAuto ? "House Pick" : `${chooserName}'s Category`}
+        </span>
+        <h2 class="display-title text-3xl text-rose-400">{categoryText}</h2>
+        <p class="text-sm text-app-muted">Build your pitch next.</p>
+      {/if}
     </div>
 
   <!-- ══ STAGE 2: BUILD 3-PART PITCH ════════════════════════════════════════ -->
@@ -1021,9 +1025,7 @@
         <div class="space-y-1">
           <span class="eyebrow text-emerald-400">Pitch Locked In!</span>
           <h2 class="display-title text-2xl">{categoryText}</h2>
-          <p class="text-sm text-app-muted">
-            {buildDoneCount} of {buildTotalCount} pitches ready — warm up your presentation voice!
-          </p>
+          <p class="text-sm text-app-muted">{buildDoneCount}/{buildTotalCount} pitches ready</p>
         </div>
 
         {#if submittedPitch}
@@ -1111,7 +1113,7 @@
           <div class="flex items-center justify-between gap-2">
             <div>
               <h3 class="font-bold text-sm">1. Pick the Location</h3>
-              <p class="text-xs text-app-muted">Search the globe or tap the map to pick your spot.</p>
+              <p class="text-xs text-app-muted">Search or tap the map.</p>
             </div>
             <button
               type="button"
@@ -1260,9 +1262,7 @@
           <div>
             <h3 class="font-bold text-sm">2. Pick the Activity GIF</h3>
             <p class="text-xs text-app-muted">
-              {klipyEnabled
-                ? "Search GIFs to show what you'll be doing or how you'll pull it off."
-                : "Search or browse built-in animated clips for your activity."}
+              {klipyEnabled ? "Search GIFs for your activity." : "Pick a clip for your activity."}
             </p>
           </div>
 
@@ -1301,7 +1301,7 @@
           </div>
 
           {#if mediaFallback}
-            <p class="text-xs text-amber-400">No exact match — showing studio clips instead.</p>
+            <p class="text-xs text-amber-400">No matches — showing stock clips.</p>
           {/if}
 
           <!-- Selected GIF Preview -->
@@ -1360,7 +1360,7 @@
         <div class="panel p-3 space-y-3">
           <div>
             <h3 class="font-bold text-sm">3. Draw the Outfit</h3>
-            <p class="text-xs text-app-muted">Sketch what you're wearing for this event — follow the faint outline or go wild!</p>
+            <p class="text-xs text-app-muted">Draw your outfit.</p>
           </div>
 
           <IconDesignEditor
@@ -1430,26 +1430,26 @@
         <!-- Live preview of what is currently on the TV -->
         <div class="rounded-2xl border border-app bg-app-surface-alt p-3 space-y-2">
           <div class="flex items-center justify-between">
-            <span class="text-xs font-bold uppercase tracking-wider text-app-muted">Now on the TV</span>
+            <span class="text-xs font-bold uppercase tracking-wider text-app-muted">{tvConnected ? "Now on TV" : "Current slide"}</span>
             <span class="text-xs font-bold">{stepInfo.title}</span>
           </div>
 
           {#if activeStep === "location"}
-            <div class="space-y-1.5">
+            <div class="space-y-1">
               <p class="font-bold text-sm text-teal-300">{activePitch.spot.placeLabel}</p>
-              <p class="text-xs text-app-muted">Tell everyone why this is the ultimate setting for "{categoryText}"!</p>
+              <p class="text-xs text-app-muted">Pitch the location</p>
             </div>
           {:else if activeStep === "activity"}
             <div class="space-y-2">
               <div class="h-36 rounded-xl overflow-hidden">
                 <NewsBroadcastMedia media={activePitch.media} variant="full" />
               </div>
-              <p class="text-xs text-app-muted">Sell the main activity: <strong class="text-app-primary">{activePitch.media.label}</strong></p>
+              <p class="text-xs font-semibold text-app-primary truncate">{activePitch.media.label}</p>
             </div>
           {:else if activeStep === "outfit"}
             <div class="flex items-center gap-3">
               <DreamPitchDrawing serialized={activePitch.outfitDesign} class="w-24 h-24 rounded-xl shrink-0" />
-              <p class="text-xs text-app-muted">Walk the crowd through every detail of this iconic outfit!</p>
+              <p class="text-xs text-app-muted">Show off the outfit</p>
             </div>
           {:else}
             <div class="grid grid-cols-3 gap-2">
@@ -1459,7 +1459,7 @@
               </div>
               <DreamPitchDrawing serialized={activePitch.outfitDesign} class="w-14 h-14 rounded-lg mx-auto" />
             </div>
-            <p class="text-xs text-app-muted">Give your closing pitch — then tap Finish Pitch for the next presenter!</p>
+            <p class="text-xs text-app-muted">Closing pitch</p>
           {/if}
         </div>
 
@@ -1505,13 +1505,11 @@
         <div class="space-y-1">
           <span class="eyebrow text-amber-400">Pitch {activePitchIndex + 1} of {pitchCount}</span>
           <h2 class="display-title text-2xl">{activePitch.playerName} is Pitching!</h2>
-          <p class="text-sm text-app-muted">
-            Watch the TV — currently showing <strong>{stepInfo.title}</strong>.
-          </p>
+          <p class="text-sm text-app-muted">Showing: <strong>{stepInfo.title}</strong></p>
         </div>
 
         <div class="space-y-2 pt-1">
-          <p class="text-xs font-semibold uppercase tracking-wider text-app-muted">Send a live crowd reaction</p>
+          <p class="text-xs font-semibold uppercase tracking-wider text-app-muted">React live</p>
           <div class="grid grid-cols-4 gap-2">
             {#each PITCH_REACTIONS as rx}
               <button
@@ -1555,7 +1553,7 @@
         </div>
         <h2 class="display-title text-2xl">Best {categoryText}?</h2>
         <p class="text-xs text-app-muted">
-          {myVoteId ? "Your vote is locked in! Waiting for the rest of the room…" : "Pick the pitch that won you over (you can't vote for yourself)."}
+          {myVoteId ? "Vote locked in." : "Pick your favourite pitch."}
         </p>
       </div>
 
@@ -1630,37 +1628,42 @@
           {/if}
         </h2>
         <p class="text-sm text-app-muted">
-          You earned <strong class="text-emerald-400">+{myRoundPoints} pts</strong> this round!
+          <strong class="text-emerald-400">+{myRoundPoints} pts</strong> this round
         </p>
+        {#if tvConnected}
+          <p class="text-xs text-app-muted">Full standings on TV</p>
+        {/if}
       </div>
 
-      <!-- Vote breakdown -->
-      <div class="panel p-3 space-y-2">
-        <p class="text-xs font-bold uppercase tracking-wider text-app-muted">Vote Tally</p>
-        {#each roundResults as res (res.playerId)}
-          <div class="flex items-center justify-between gap-2 py-1.5 border-b border-app last:border-b-0">
-            <div class="flex items-center gap-2 min-w-0">
-              <PlayerIcon player={findPlayer(res.playerId)} size={28} />
-              <div class="min-w-0">
-                <p class="text-sm font-bold truncate">
-                  {res.playerName} {res.isWinner ? "👑" : ""}
-                </p>
-                <p class="text-[11px] text-app-muted truncate">{res.spot.placeLabel}</p>
+      {#if !tvConnected}
+        <!-- Vote breakdown -->
+        <div class="panel p-3 space-y-2">
+          <p class="text-xs font-bold uppercase tracking-wider text-app-muted">Vote Tally</p>
+          {#each roundResults as res (res.playerId)}
+            <div class="flex items-center justify-between gap-2 py-1.5 border-b border-app last:border-b-0">
+              <div class="flex items-center gap-2 min-w-0">
+                <PlayerIcon player={findPlayer(res.playerId)} size={28} />
+                <div class="min-w-0">
+                  <p class="text-sm font-bold truncate">
+                    {res.playerName} {res.isWinner ? "👑" : ""}
+                  </p>
+                  <p class="text-[11px] text-app-muted truncate">{res.spot.placeLabel}</p>
+                </div>
+              </div>
+              <div class="text-right shrink-0">
+                <span class="text-xs font-black text-amber-400">{res.voteCount} {res.voteCount === 1 ? "vote" : "votes"}</span>
+                <p class="text-[11px] text-emerald-400 font-semibold">+{res.roundPoints} pts</p>
               </div>
             </div>
-            <div class="text-right shrink-0">
-              <span class="text-xs font-black text-amber-400">{res.voteCount} {res.voteCount === 1 ? "vote" : "votes"}</span>
-              <p class="text-[11px] text-emerald-400 font-semibold">+{res.roundPoints} pts</p>
-            </div>
-          </div>
-        {/each}
-      </div>
+          {/each}
+        </div>
 
-      {#if state?.players}
-        <StandingsList
-          players={[...state.players.values()].sort((a, b) => b.score - a.score)}
-          meId={myId}
-        />
+        {#if state?.players}
+          <StandingsList
+            players={[...state.players.values()].sort((a, b) => b.score - a.score)}
+            meId={myId}
+          />
+        {/if}
       {/if}
     </div>
 

@@ -13,7 +13,7 @@
       },
       {
         "heading": "Pass It!",
-        "body": "One phone is the potato. It shows who gets it next, and so does the TV. Hand it over fast!",
+        "body": "One phone is the potato. Both screens show who's next—pass it over fast!",
         "bgClass": "bg-gradient-to-br from-orange-900 via-amber-900 to-yellow-900",
         "headingColor": "text-orange-300",
         "bodyColor": "text-orange-100",
@@ -22,7 +22,7 @@
       },
       {
         "heading": "Take It!",
-        "body": "Got the phone? Tap \"I'm you — I have it!\" on it and a new name appears. Named but never got it? Tap \"Not me\" on your own phone.",
+        "body": "Got the potato? Tap \"I have it!\" to pick the next target. Never got it? Tap \"Not me\".",
         "bgClass": "bg-gradient-to-br from-yellow-900 via-amber-900 to-orange-900",
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
@@ -31,7 +31,7 @@
       },
       {
         "heading": "Boom!",
-        "body": "The fuse is hidden, but the potato heats up: it wobbles, ticks and glows faster. Then it blows!",
+        "body": "The fuse is hidden, but the potato wobbles, ticks, and glows faster right before it blows!",
         "bgClass": "bg-gradient-to-br from-red-950 via-rose-900 to-red-900",
         "headingColor": "text-red-400",
         "bodyColor": "text-red-100",
@@ -40,7 +40,7 @@
       },
       {
         "heading": "The Verdict",
-        "body": "Everyone else votes on their own phone: the holder's fault or the receiver's? The two on trial don't vote. Potato phone owner: take yours back first.",
+        "body": "Everyone else votes: holder's fault or receiver's? Return the potato phone first—those on trial can't vote.",
         "bgClass": "bg-gradient-to-br from-violet-900 via-purple-900 to-indigo-900",
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-100",
@@ -49,7 +49,7 @@
       },
       {
         "heading": "Scoring",
-        "body": "Most votes loses 50 and everyone else gets 50. A tie, or nobody left to vote, burns the holder. Fastest average hand-off: +25.",
+        "body": "Most votes loses 50; everyone else gains 50. Ties burn the holder. Fastest average hand-off gets +25!",
         "bgClass": "bg-gradient-to-br from-green-900 via-lime-900 to-yellow-900",
         "headingColor": "text-lime-300",
         "bodyColor": "text-lime-100",

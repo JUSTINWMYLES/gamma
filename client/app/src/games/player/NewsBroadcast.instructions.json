@@ -4,7 +4,7 @@
     "default": [
       {
         "heading": "News Broadcast",
-        "body": "Pitch a fake breaking headline, then turn somebody else's chaos into a TV segment that airs on the big screen.",
+        "body": "Pitch a fake breaking headline, then turn someone else's chaos into a TV news segment!",
         "bgClass": "bg-gradient-to-br from-sky-900 via-blue-900 to-indigo-900",
         "headingColor": "text-sky-300",
         "bodyColor": "text-sky-100",
@@ -13,7 +13,7 @@
       },
       {
         "heading": "Pitch The Headline",
-        "body": "Invent one absurd headline on your phone: at least 12 characters and two words. Short, specific, ridiculous.",
+        "body": "Write one absurd breaking headline—at least 12 characters and two words. Short, specific, ridiculous.",
         "bgClass": "bg-gradient-to-br from-violet-900 via-fuchsia-900 to-purple-900",
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-100",
@@ -22,7 +22,7 @@
       },
       {
         "heading": "Swap Stories",
-        "body": "Headlines get reassigned, so you will produce the segment for somebody else's breaking news.",
+        "body": "Headlines get shuffled, so you'll produce the broadcast for someone else's breaking news.",
         "bgClass": "bg-gradient-to-br from-slate-900 via-slate-800 to-sky-950",
         "headingColor": "text-cyan-300",
         "bodyColor": "text-cyan-100",
@@ -31,7 +31,7 @@
       },
       {
         "heading": "Build The Segment",
-        "body": "Write what your anchor says (and pick a voice when the studio has them: tap a speaker to hear one), then choose a visual: a GIF or one of the studio's stock clips. What you type is saved as you go.",
+        "body": "Write the anchor's script, pick a voice if available, and choose a GIF or stock clip.",
         "bgClass": "bg-gradient-to-br from-fuchsia-900 via-pink-900 to-rose-900",
         "headingColor": "text-fuchsia-300",
         "bodyColor": "text-fuchsia-100",
@@ -40,7 +40,7 @@
       },
       {
         "heading": "Brand Your Station",
-        "body": "Draw your station logo. It sits on the anchor desk and in the corner of the screen while your segment airs.",
+        "body": "Draw your station logo—it appears on the anchor desk and screen corner while your story airs.",
         "bgClass": "bg-gradient-to-br from-indigo-900 via-violet-900 to-fuchsia-900",
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-100",
@@ -49,7 +49,7 @@
       },
       {
         "heading": "Watch And Vote",
-        "body": "The TV airs every segment with your sticker behind the anchor desk. Then everyone votes for the funniest newscast (not your own).",
+        "body": "Watch every broadcast air on the TV, then vote for the funniest segment (not your own)!",
         "bgClass": "bg-gradient-to-br from-amber-900 via-orange-900 to-red-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",

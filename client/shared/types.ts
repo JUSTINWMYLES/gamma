@@ -125,6 +125,7 @@ export interface GameConfig {
   timeLimitSecs: number;
   matchMode: "ffa" | "1v1_bracket";
   gameMode: string;
+  relaxedTimers?: boolean;
 }
 
 export interface GuardState {

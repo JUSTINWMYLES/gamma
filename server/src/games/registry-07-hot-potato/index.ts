@@ -128,7 +128,7 @@ const TIMER_TICK_MS = 500;
 const EXPLOSION_REVEAL_MS = 3_000;
 
 /** Duration of the voting phase (ms). */
-const VOTING_DURATION_MS = 15_000;
+const VOTING_DURATION_MS = 20_000;
 
 /** Time to display results before moving on (ms). */
 const RESULTS_DISPLAY_MS = 5_000;
@@ -851,9 +851,10 @@ export default class HotPotatoGame extends BaseGame {
     if (rd.juryCount === 0) return;
 
     rd.votingOpen = true;
-    this.votingEndsAt = Date.now() + VOTING_DURATION_MS;
+    const votingDurationMs = this.scaleTimerMs(VOTING_DURATION_MS);
+    this.votingEndsAt = Date.now() + votingDurationMs;
 
-    this.broadcast("potato_vote_start", this._voteStartPayload(VOTING_DURATION_MS));
+    this.broadcast("potato_vote_start", this._voteStartPayload(votingDurationMs));
     // Seed the "0 / N voted" progress so the TV shows it before the first vote.
     this.broadcast("potato_vote_update", this._voteUpdatePayload());
 
@@ -870,7 +871,7 @@ export default class HotPotatoGame extends BaseGame {
         resolve();
       };
       this._extraIntervals.push(checkInterval);
-      timeout = setTimeout(finish, VOTING_DURATION_MS);
+      timeout = setTimeout(finish, votingDurationMs);
       this._registerTimer(timeout);
     });
 

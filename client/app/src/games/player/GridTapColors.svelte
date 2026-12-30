@@ -35,6 +35,8 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
+  $: tvConnected = !!state.viewScreenConnected;
+
   /** C9: per-handler unsubscribe fns collected so onDestroy can deregister
    * every room.onMessage handler (the player side leaked all 12). */
   interface Unsubscribe {
@@ -582,26 +584,44 @@
     </div>
 
   {:else if subPhase === "group_results"}
+    {@const myGroupResult = groupResults.find((r) => r.playerId === myId)}
     <div class="w-full max-w-sm space-y-3 text-center" data-testid="grid-group-results">
       <p class="eyebrow">Turn results</p>
-      <ul class="space-y-2">
-        {#each groupResults as result, i (result.playerId)}
-          <li class="panel gtc-result animate-pop-in" style="animation-delay: {i * 90}ms" class:mine={result.playerId === myId}>
+      {#if tvConnected}
+        {#if myGroupResult}
+          <div class="panel gtc-result mine animate-pop-in">
             <div class="flex items-center justify-between gap-2">
-              <span class="flex min-w-0 items-center gap-2 font-bold text-app-primary">
-                {#if result.color}<span class="gtc-dot" style="--c: {result.color}"></span>{/if}
-                <span class="truncate">{result.playerName}</span>
-              </span>
-              <span class="gtc-result-time" class:muted={!result.completed}>
-                {result.completed ? formatSeconds(Number(result.completionTimeMs)) : `Time! ${result.tapCount ?? 0}/${totalTaps}`}
+              <span class="font-bold text-app-primary">Your run</span>
+              <span class="gtc-result-time" class:muted={!myGroupResult.completed}>
+                {myGroupResult.completed ? formatSeconds(Number(myGroupResult.completionTimeMs)) : `Time! ${myGroupResult.tapCount ?? 0}/${totalTaps}`}
               </span>
             </div>
             <p class="mt-1 text-xs text-app-muted">
-              Avg {result.averageTapTimeMs ?? "–"} ms · best {result.fastestTapTimeMs ?? "–"} ms
+              Avg {myGroupResult.averageTapTimeMs ?? "–"} ms · best {myGroupResult.fastestTapTimeMs ?? "–"} ms
             </p>
-          </li>
-        {/each}
-      </ul>
+          </div>
+        {/if}
+        <p class="text-sm font-semibold text-app-muted">Full turn results on the TV</p>
+      {:else}
+        <ul class="space-y-2">
+          {#each groupResults as result, i (result.playerId)}
+            <li class="panel gtc-result animate-pop-in" style="animation-delay: {i * 90}ms" class:mine={result.playerId === myId}>
+              <div class="flex items-center justify-between gap-2">
+                <span class="flex min-w-0 items-center gap-2 font-bold text-app-primary">
+                  {#if result.color}<span class="gtc-dot" style="--c: {result.color}"></span>{/if}
+                  <span class="truncate">{result.playerName}</span>
+                </span>
+                <span class="gtc-result-time" class:muted={!result.completed}>
+                  {result.completed ? formatSeconds(Number(result.completionTimeMs)) : `Time! ${result.tapCount ?? 0}/${totalTaps}`}
+                </span>
+              </div>
+              <p class="mt-1 text-xs text-app-muted">
+                Avg {result.averageTapTimeMs ?? "–"} ms · best {result.fastestTapTimeMs ?? "–"} ms
+              </p>
+            </li>
+          {/each}
+        </ul>
+      {/if}
     </div>
 
   {:else if subPhase === "round_scores"}
@@ -611,28 +631,32 @@
       <div class="panel gtc-points animate-pop-in" class:won={iWonAward && !isPractice}>
         {#if isPractice}
           <p class="gtc-points-num">No points</p>
-          <p class="mt-1 text-sm text-app-muted">Practice only — the real rounds count</p>
+          <p class="mt-1 text-sm text-app-muted">Practice only</p>
         {:else}
           <p class="gtc-points-num">+{myRoundPoints}</p>
           <p class="mt-1 text-sm text-app-muted">{placeLine(myPlacement)}</p>
         {/if}
       </div>
-      <ul class="space-y-1.5 text-left">
-        {#each awards as award (award.category)}
-          {@const mine = award.winners.some((w) => w.playerId === myId)}
-          <li class="gtc-award-line" class:mine>
-            <Icon name={award.icon} size="1.35em" />
-            <span class="font-bold text-app-primary">{award.title}</span>
-            <span class="min-w-0 flex-1 truncate text-right text-app-secondary">
-              {#if award.valueMs === null}
-                —
-              {:else}
-                {award.winners.map((w) => (w.playerId === myId ? "You" : w.playerName ?? "?")).join(" & ")} · {formatAwardValue(award.category, award.valueMs ?? 0)}
-              {/if}
-            </span>
-          </li>
-        {/each}
-      </ul>
+      {#if tvConnected}
+        <p class="text-sm font-semibold text-app-muted">Round awards on the TV</p>
+      {:else}
+        <ul class="space-y-1.5 text-left">
+          {#each awards as award (award.category)}
+            {@const mine = award.winners.some((w) => w.playerId === myId)}
+            <li class="gtc-award-line" class:mine>
+              <Icon name={award.icon} size="1.35em" />
+              <span class="font-bold text-app-primary">{award.title}</span>
+              <span class="min-w-0 flex-1 truncate text-right text-app-secondary">
+                {#if award.valueMs === null}
+                  —
+                {:else}
+                  {award.winners.map((w) => (w.playerId === myId ? "You" : w.playerName ?? "?")).join(" & ")} · {formatAwardValue(award.category, award.valueMs ?? 0)}
+                {/if}
+              </span>
+            </li>
+          {/each}
+        </ul>
+      {/if}
       {#if iWonAward && !isPractice}<Confetti count={50} />{/if}
     </div>
   {/if}

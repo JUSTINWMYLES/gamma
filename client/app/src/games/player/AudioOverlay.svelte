@@ -60,7 +60,10 @@
   import { localDeadline, localPhaseStart, reelSchedule, reelSlotAt, secondsLeft } from "../shared/audioOverlay/timing";
 
   export let room: Room;
+  export let state: RoomState;
   export let me: PlayerState | undefined;
+
+  $: tvConnected = !!state?.viewScreenConnected;
 
   type PermissionAwarePlayer = PlayerState & {
     micPermission?: string;
@@ -1238,7 +1241,7 @@
       <div class="text-center">
         {#if roundLabel}<span class="chip chip-accent mb-2" data-testid="audio-overlay-round">{roundLabel}</span>{/if}
         <h2 class="display-title"><span class="pop">You</span> choose!</h2>
-        <p class="text-sm text-app-muted mt-1">Pick the theme everyone dubs</p>
+        <p class="text-sm text-app-muted mt-1">Pick this round's theme</p>
         <span class="chip mt-2 font-mono">{fmt(categoryLeft)}</span>
       </div>
       <div class="flex flex-col gap-2 overflow-y-auto max-h-[64vh] pb-1">
@@ -1275,7 +1278,7 @@
         </div>
         <h2 class="display-title">{chosenCategory.name}</h2>
         <p class="text-app-muted">{chosenCategory.description}</p>
-        <p class="text-sm text-app-faint">Get ready to pick a clip!</p>
+        <p class="text-sm text-app-faint">Clip picking next</p>
       {:else}
         {#if roundLabel}<span class="chip chip-accent" data-testid="audio-overlay-round">{roundLabel}</span>{/if}
         <h2 class="display-title">Picking the <span class="pop">theme</span></h2>
@@ -1294,15 +1297,13 @@
   {:else if subPhase === "gif_browsing" && !micGranted}
     <!-- G26-2: no mic → not in the recording rotation. -->
     <div class="panel w-full max-w-sm p-5 text-center space-y-3" data-testid="audio-overlay-no-mic">
-      <h2 class="text-xl font-black text-app-primary">You're watching this one</h2>
+      <h2 class="text-xl font-black text-app-primary">Watching this round</h2>
       {#if gifCategoryInfo}
         <p class="flex items-center justify-center gap-2 text-app-secondary">
           <CategoryBadge icon={gifCategoryInfo.icon} size="1.75rem" /> {gifCategoryInfo.name}
         </p>
       {/if}
-      <p class="text-sm text-app-muted">
-        Audio Overlay needs your microphone to pick, dub and vote. Turn it on in the lobby before the next game to join in.
-      </p>
+      <p class="text-sm text-app-muted">Mic required — enable in lobby.</p>
       <p class="text-sm text-app-faint">
         {fmt(gifLeft)} left · {selectionsSubmitted}/{selectionsTotal} picked
       </p>
@@ -1352,7 +1353,7 @@
         <p class="text-sm text-app-secondary text-center" role="status" data-testid="audio-overlay-search-notice">{searchNotice}</p>
       {:else if poolRecycled}
         <p class="text-sm text-app-muted text-center" role="status" data-testid="audio-overlay-recycled">
-          You've dubbed almost every clip! A few from earlier rounds are back.
+          Recycled clips from earlier rounds.
         </p>
       {/if}
 
@@ -1362,7 +1363,7 @@
           <p class="text-app-muted">Searching…</p>
         </div>
       {:else if gifPool.length === 0}
-        <p class="text-center text-app-muted py-8">Nothing here yet — try another search.</p>
+        <p class="text-center text-app-muted py-8">No clips found — try another search.</p>
       {:else}
         <div class="clip-grid-scroll overflow-y-auto max-h-[50vh] pb-1" class:searching={isSearching}>
           <div class="grid grid-cols-2 gap-2 items-start">
@@ -1414,7 +1415,7 @@
       {#if confirmedGifUrl}
         <div class="clip-frame w-full max-w-xs"><ClipMedia src={confirmedGifUrl} label="Your pick" /></div>
       {/if}
-      <p class="text-sm text-app-muted">Waiting for everyone to pick…</p>
+      <p class="text-sm text-app-muted">Waiting on other players…</p>
       <div class="flex items-center gap-2">
         <span class="chip">{selectionsSubmitted}/{selectionsTotal} picked</span>
         <span class="chip font-mono">{fmt(gifLeft)}</span>
@@ -1429,23 +1430,23 @@
     <div class="cover-card w-full max-w-sm animate-pop-in" data-testid="audio-overlay-cover-ears" data-stage={coverStage}>
       <CoverEars size="9rem" />
       {#if coverStage === "prepare"}
-        <h2 class="cover-title">Get ready to cover your ears</h2>
-        <p class="cover-sub"><b>{currentRecorderName}</b> records next · {Math.ceil(prepareLeft)}</p>
+        <h2 class="cover-title">Cover your ears soon</h2>
+        <p class="cover-sub"><b>{currentRecorderName}</b> next · {Math.ceil(prepareLeft)}</p>
       {:else if coverStage === "done"}
-        <h2 class="cover-title">Phew! You can listen again</h2>
-        <p class="cover-sub"><b>{currentRecorderName}</b> is done. Next up soon…</p>
+        <h2 class="cover-title">All clear!</h2>
+        <p class="cover-sub"><b>{currentRecorderName}</b> finished.</p>
       {:else}
         <h2 class="cover-title">Cover your ears!</h2>
-        <p class="cover-sub"><b>{currentRecorderName}</b> is recording in secret</p>
+        <p class="cover-sub"><b>{currentRecorderName}</b> is recording</p>
         <span class="cover-chip font-mono">{fmt(turnLeft)}</span>
       {/if}
       {#if turnCount > 0}
         <p class="cover-foot">Dubber {turnNumber} of {turnCount}</p>
       {/if}
       {#if recordingSubmitted}
-        <p class="cover-foot">Your dub is in. No hints!</p>
+        <p class="cover-foot">Your dub is in.</p>
       {:else if !micGranted}
-        <p class="cover-foot">You're watching this game (no microphone).</p>
+        <p class="cover-foot">Watching (no mic)</p>
       {/if}
     </div>
 
@@ -1453,13 +1454,12 @@
     <div class="w-full max-w-sm text-center flex flex-col items-center gap-3" data-testid="audio-overlay-prepare">
       {#if turnCount > 0}<span class="chip chip-accent">Dubber {turnNumber} of {turnCount}</span>{/if}
       <h2 class="display-title">You're <span class="pop">up next</span></h2>
-      <p class="secret-note"><Icon name="eye" size="1.25rem" /> Step away and record in secret: nobody should hear it before the show.</p>
+      <p class="secret-note"><Icon name="eye" size="1.25rem" /> Record in secret.</p>
       {#if assignedGifUrl}
         <div class="clip-frame w-full max-w-xs"><ClipMedia src={assignedGifUrl} label={assignedGifLabel} /></div>
       {/if}
       <p class="text-sm text-app-muted">
-        {assignedMode === "record_own" ? "Your own pick." : `Picked by ${assignedOriginalPicker}.`}
-        Practise while you wait!
+        {assignedMode === "record_own" ? "Your pick" : `From ${assignedOriginalPicker}`}
       </p>
       <p class="big-count font-mono" aria-live="polite">{Math.ceil(prepareLeft)}</p>
       <span class="chip" class:chip-success={micState === "ready"} data-testid="audio-overlay-mic-state">
@@ -1496,7 +1496,7 @@
       {#if recordingSubmitted}
         <div class="panel w-full p-4 space-y-1" data-testid="audio-overlay-submitted">
           <p class="font-bold text-app-primary">Dub sent!</p>
-          <p class="text-sm text-app-muted">Keep it secret until the show.</p>
+          <p class="text-sm text-app-muted">Keep it secret!</p>
         </div>
       {:else}
         <LevelMeter read={readMicLevels} bars={14} label="Microphone level" testid="audio-overlay-mic-meter" class="w-full mic-meter" />
@@ -1534,13 +1534,13 @@
         </div>
         <p class="text-sm font-semibold text-app-primary" aria-live="polite">
           {#if isRecording}
-            Recording — let go to stop
+            Recording — release to stop
           {:else if pressing}
             Opening mic…
           {:else if takeTooShort}
-            Too quick! Hold the button the whole time you talk.
+            Too short — hold while talking.
           {:else if hasTake}
-            Try again, or send this one
+            Re-record or send
           {:else}
             Hold to record · up to {Math.round(maxClipDurationMs / 1000)}s
           {/if}
@@ -1560,27 +1560,39 @@
             >{recordingSubmitPending ? "Sending…" : "Send dub"}</button>
           </div>
           {#if takeRestored}
-            <p class="text-xs text-app-muted w-full" data-testid="audio-overlay-take-restored">We kept your take through the reconnect. Send it, or record again.</p>
+            <p class="text-xs text-app-muted w-full" data-testid="audio-overlay-take-restored">Take restored — send or re-record.</p>
           {/if}
           {#if recordingError}
             <p class="form-error w-full" role="alert">{recordingError}</p>
           {/if}
         {:else}
-          <p class="text-xs text-app-faint">The clip restarts the moment you press, just like it will on the TV.</p>
+          <p class="text-xs text-app-faint">Clip restarts when you press.</p>
         {/if}
       {/if}
     </div>
 
   {:else if subPhase === "playback"}
     <div class="w-full max-w-sm text-center flex flex-col items-center gap-3" data-testid="audio-overlay-playback">
-      <span class="chip"><Icon name="tv" size="1.1rem" /> Eyes on the TV</span>
-      <h2 class="display-title">Dub <span class="pop">#{playbackEntryNumber}</span></h2>
-      {#if playbackEntryCount > 0}<p class="text-app-muted -mt-2">of {playbackEntryCount}</p>{/if}
-      {#if playbackGifUrl}
-        <div class="clip-frame w-full max-w-xs"><ClipMedia src={playbackGifUrl} label={playbackGifLabel} /></div>
-      {/if}
-      {#if playbackMine}
-        <p class="chip chip-accent" data-testid="audio-overlay-playback-mine">This one's yours. Keep a straight face!</p>
+      {#if tvConnected}
+        <div class="panel w-full p-6 flex flex-col items-center gap-3">
+          <Icon name="tv" size="2.5rem" />
+          <span class="chip">Eyes on the TV</span>
+          <h2 class="display-title">Dub <span class="pop">#{playbackEntryNumber}</span></h2>
+          {#if playbackEntryCount > 0}<p class="text-app-muted -mt-2">of {playbackEntryCount}</p>{/if}
+          {#if playbackMine}
+            <p class="chip chip-accent animate-pop-in" data-testid="audio-overlay-playback-mine">Your dub is up!</p>
+          {/if}
+        </div>
+      {:else}
+        <span class="chip"><Icon name="speaker" size="1.1rem" /> Now playing</span>
+        <h2 class="display-title">Dub <span class="pop">#{playbackEntryNumber}</span></h2>
+        {#if playbackEntryCount > 0}<p class="text-app-muted -mt-2">of {playbackEntryCount}</p>{/if}
+        {#if playbackGifUrl}
+          <div class="clip-frame w-full max-w-xs"><ClipMedia src={playbackGifUrl} label={playbackGifLabel} /></div>
+        {/if}
+        {#if playbackMine}
+          <p class="chip chip-accent" data-testid="audio-overlay-playback-mine">Your dub is up!</p>
+        {/if}
       {/if}
     </div>
 
@@ -1596,16 +1608,16 @@
 
       {#if !canVote}
         <div class="panel p-4 text-center space-y-1" data-testid="audio-overlay-vote-spectator">
-          <p class="font-bold text-app-primary">You're watching this vote</p>
-          <p class="text-sm text-app-muted">Only players who dubbed can vote. Enjoy the replays on the TV!</p>
+          <p class="font-bold text-app-primary">Spectating vote</p>
+          <p class="text-sm text-app-muted">Dubbers only — enjoy the replays.</p>
         </div>
       {:else if voteConfirmed}
         <div class="panel p-4 text-center flex items-center justify-center gap-3" data-testid="audio-overlay-voted">
           <span class="done-badge small animate-pop-in" aria-hidden="true"><Icon name="check" size="1.25rem" /></span>
-          <p class="font-bold text-app-primary">You voted for Dub #{myVoteNumber}</p>
+          <p class="font-bold text-app-primary">Voted for Dub #{myVoteNumber}</p>
         </div>
       {:else}
-        <p class="text-sm text-app-muted text-center">The TV replays every dub. Tap the funniest!</p>
+        <p class="text-sm text-app-muted text-center">Tap the funniest dub</p>
         {#if voteNotice}<p class="form-error" role="alert">{voteNotice}</p>{/if}
       {/if}
 
@@ -1642,7 +1654,7 @@
         </div>
       </div>
       {#if myVoteEntryNumber !== null && canVote && !voteConfirmed}
-        <p class="text-xs text-app-faint text-center">You can't vote for your own dub (#{myVoteEntryNumber}).</p>
+        <p class="text-xs text-app-faint text-center">Can't vote for yours (#{myVoteEntryNumber})</p>
       {/if}
     </div>
 
@@ -1667,7 +1679,7 @@
           <p class="text-3xl font-black {myScore > 0 ? 'text-game-accent' : 'text-app-faint'}">+{myScore}</p>
           {#if myEntry}
             <p class="text-xs text-app-muted mt-1">
-              {myEntry.entryNumber ? `Your dub was #${myEntry.entryNumber} · ` : ""}{myEntry.voteCount} vote{myEntry.voteCount !== 1 ? "s" : ""}
+              {myEntry.entryNumber ? `Dub #${myEntry.entryNumber} · ` : ""}{myEntry.voteCount} vote{myEntry.voteCount !== 1 ? "s" : ""}
             </p>
           {/if}
           {#if multiRound && myStanding}
@@ -1677,13 +1689,13 @@
           {/if}
         </div>
         {#if practiceRound}
-          <p class="text-sm text-app-faint">Practice round: points don't count.</p>
+          <p class="text-sm text-app-faint">Practice — no points.</p>
         {:else if multiRound && !results.finalRound}
-          <p class="text-sm text-app-faint" data-testid="audio-overlay-next-round">Next up: round {roundNumber + 1} of {totalRounds}, with a new theme and fresh clips.</p>
+          <p class="text-sm text-app-faint" data-testid="audio-overlay-next-round">Next: Round {roundNumber + 1} of {totalRounds}</p>
         {:else if multiRound}
-          <p class="text-sm text-app-faint">Final standings coming up…</p>
-        {:else}
-          <p class="text-sm text-app-faint">Watch the TV for the full results.</p>
+          <p class="text-sm text-app-faint">Final standings next…</p>
+        {:else if tvConnected}
+          <p class="text-sm text-app-faint">Full results on TV</p>
         {/if}
       {/if}
     </div>
@@ -1710,19 +1722,21 @@
             </p>
           </div>
         {/if}
-        <ol class="w-full space-y-1.5 text-left" data-testid="audio-overlay-round-winners">
-          {#each finalStandings.history as entry, i (entry.round)}
-            <li class="round-row animate-rise-in" style="animation-delay:{200 + i * 80}ms">
-              <span class="round-num font-mono">R{entry.round}</span>
-              <CategoryBadge icon={entry.category.icon} size="1.6rem" />
-              <span class="min-w-0 flex-1 truncate font-semibold text-app-primary">
-                {entry.winnerNames.length > 0 ? entry.winnerNames.join(" & ") : "No votes"}
-              </span>
-              {#if entry.winnerIds.includes(me?.id ?? "")}<Icon name="crown" size="1.1rem" />{/if}
-              <span class="text-xs text-app-muted whitespace-nowrap">{entry.votes} vote{entry.votes === 1 ? "" : "s"}</span>
-            </li>
-          {/each}
-        </ol>
+        {#if !tvConnected}
+          <ol class="w-full space-y-1.5 text-left" data-testid="audio-overlay-round-winners">
+            {#each finalStandings.history as entry, i (entry.round)}
+              <li class="round-row animate-rise-in" style="animation-delay:{200 + i * 80}ms">
+                <span class="round-num font-mono">R{entry.round}</span>
+                <CategoryBadge icon={entry.category.icon} size="1.6rem" />
+                <span class="min-w-0 flex-1 truncate font-semibold text-app-primary">
+                  {entry.winnerNames.length > 0 ? entry.winnerNames.join(" & ") : "No votes"}
+                </span>
+                {#if entry.winnerIds.includes(me?.id ?? "")}<Icon name="crown" size="1.1rem" />{/if}
+                <span class="text-xs text-app-muted whitespace-nowrap">{entry.votes} vote{entry.votes === 1 ? "" : "s"}</span>
+              </li>
+            {/each}
+          </ol>
+        {/if}
       {/if}
     </div>
   {/if}

@@ -816,8 +816,15 @@ describe("PaintMatchGame audit fixes", () => {
     game.teardown();
   });
 
-  it("defaults to a 45 s mixing time (P9)", () => {
-    expect(PaintMatchGame.defaultTimeLimitSecs).toBe(45);
+  it("defaults to a 60 s mixing time (P9) and scales with relaxedTimers", async () => {
+    expect(PaintMatchGame.defaultTimeLimitSecs).toBe(60);
+    const room = createRoom(["p1", "p2"]);
+    room.state.gameConfig.timeLimitSecs = 60;
+    room.state.gameConfig.relaxedTimers = true;
+    const { game } = await startRound(room);
+    const target = room.broadcast.mock.calls.find(([type]: [string]) => type === "color_target")[1];
+    expect(target.endsInMs).toBe(90_000);
+    game.teardown();
   });
 
   it("sends the time left with the target so screens count down on their own clock (P12)", async () => {

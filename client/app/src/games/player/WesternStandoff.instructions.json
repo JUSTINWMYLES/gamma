@@ -4,7 +4,7 @@
     "default": [
       {
         "heading": "Western Standoff",
-        "body": "One-on-one quick-draw duels in a knockout bracket on the TV. First clean shot wins the duel; last cowboy standing wins it all.",
+        "body": "1v1 quick-draw duels in a TV knockout bracket. First clean shot wins; last cowboy standing takes it all!",
         "bgClass": "bg-gradient-to-br from-amber-950 via-orange-950 to-red-950",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
@@ -13,7 +13,7 @@
       },
       {
         "heading": "Back-to-Back, Phone Up",
-        "body": "When your duel is called, stand back-to-back with your rival. Hold your phone up in front of you, screen facing you, and tap Lock direction.",
+        "body": "Stand back-to-back with your rival, hold your phone facing you, and tap Lock direction.",
         "bgClass": "bg-gradient-to-br from-yellow-950 via-amber-900 to-orange-950",
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
@@ -22,7 +22,7 @@
       },
       {
         "heading": "Wait For The Draw",
-        "body": "Take three paces, then hold steady: the draw comes at a random moment. On DRAW! turn all the way around, keep the phone up facing your rival, and hit FIRE. Turn before the draw and it's a false start: the duel restarts, and a second one loses it.",
+        "body": "Take three paces, then hold still. On DRAW!, spin around and hit FIRE! Two false starts loses.",
         "bgClass": "bg-gradient-to-br from-stone-900 via-orange-950 to-amber-950",
         "headingColor": "text-orange-300",
         "bodyColor": "text-orange-100",
@@ -31,7 +31,7 @@
       },
       {
         "heading": "Not Dueling? Call It",
-        "body": "Everyone else picks the winner on their phone until the duelists hold steady. Call it right for +10, even after you're knocked out. The TV shows who the crowd is backing.",
+        "body": "Spectators pick the duel winner before steady-hold for +10—even after you're knocked out!",
         "bgClass": "bg-gradient-to-br from-amber-950 via-stone-900 to-orange-950",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
@@ -40,7 +40,7 @@
       },
       {
         "heading": "Clean Shot Only",
-        "body": "A shot only counts after the draw, turned all the way around with your phone raised. No motion sensor? Lock in without it and fire after a 2-second handicap. Duel win 100, bye 50, champion +200, runner-up +100, right call +10.",
+        "body": "Turn fully with phone up to shoot (no sensor: 2s delay). Win 100, bye 50, champ +200, runner-up +100.",
         "bgClass": "bg-gradient-to-br from-red-950 via-orange-950 to-zinc-950",
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",

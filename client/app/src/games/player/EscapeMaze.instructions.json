@@ -4,7 +4,7 @@
     "default": [
       {
         "heading": "Escape Maze",
-        "body": "Everyone races through the same maze to the exit. The whole maze is on the TV.",
+        "body": "Race everyone through the same maze to the exit. The whole maze is on the TV.",
         "bgClass": "bg-gradient-to-br from-slate-900 via-gray-900 to-zinc-900",
         "headingColor": "text-sky-300",
         "bodyColor": "text-sky-100",
@@ -13,7 +13,7 @@
       },
       {
         "heading": "Find Yourself",
-        "body": "The top of your phone shows your colour. Look for that colour disc with your initial on the TV. Your phone also shows a close-up map around you.",
+        "body": "Match your phone's colour and initial on the TV, or follow the close-up map on your phone.",
         "bgClass": "bg-gradient-to-br from-rose-900 via-fuchsia-900 to-violet-900",
         "headingColor": "text-rose-300",
         "bodyColor": "text-rose-100",
@@ -22,7 +22,7 @@
       },
       {
         "heading": "Tap, Hold or Tilt",
-        "body": "Tap the top, bottom, left or right side of the pad to step that way, or hold it to keep walking. Prefer tilting? Pick Tilt from the controls button at the top. Your phone buzzes when you hit a wall.",
+        "body": "Tap or hold the pad edges to move, or switch to Tilt. Your phone buzzes on walls.",
         "bgClass": "bg-gradient-to-br from-indigo-900 via-blue-900 to-cyan-900",
         "headingColor": "text-indigo-300",
         "bodyColor": "text-indigo-100",
@@ -31,7 +31,7 @@
       },
       {
         "heading": "Race to the Flag",
-        "body": "Reach the flag first for the most points, and finish fast for a time bonus. Still stuck when time runs out? The closer you got, the more you score.",
+        "body": "Reach the flag first for top points and a speed bonus. Time out? Closer to the exit scores more.",
         "bgClass": "bg-gradient-to-br from-green-900 via-emerald-900 to-lime-900",
         "headingColor": "text-green-300",
         "bodyColor": "text-green-100",
@@ -40,7 +40,7 @@
       },
       {
         "heading": "Bigger Every Round",
-        "body": "Each round brings a new, bigger maze, and the start and exit move to different corners.",
+        "body": "Each round brings a bigger maze with new start and exit corners.",
         "bgClass": "bg-gradient-to-br from-purple-900 via-violet-900 to-fuchsia-900",
         "headingColor": "text-purple-300",
         "bodyColor": "text-purple-100",
@@ -49,7 +49,7 @@
       },
       {
         "heading": "Final Round: Lights Out",
-        "body": "In a game of two or more rounds, the last one is played in the dark. Your map shows only where you've been, and the TV lights up the maze as everyone explores it. The flag still glows, so head for it.",
+        "body": "Multi-round finales play in the dark! Explore to reveal the map and follow the glowing flag.",
         "bgClass": "bg-gradient-to-br from-slate-900 via-gray-900 to-zinc-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
@@ -60,7 +60,7 @@
     "individual": [
       {
         "heading": "Escape Maze",
-        "body": "Everyone races through the same maze to the exit. The whole maze is on the TV.",
+        "body": "Race everyone through the same maze to the exit. The whole maze is on the TV.",
         "bgClass": "bg-gradient-to-br from-slate-900 via-gray-900 to-zinc-900",
         "headingColor": "text-sky-300",
         "bodyColor": "text-sky-100",
@@ -69,7 +69,7 @@
       },
       {
         "heading": "Find Yourself",
-        "body": "The top of your phone shows your colour. Look for that colour disc with your initial on the TV. Your phone also shows a close-up map around you.",
+        "body": "Match your phone's colour and initial on the TV, or follow the close-up map on your phone.",
         "bgClass": "bg-gradient-to-br from-rose-900 via-fuchsia-900 to-violet-900",
         "headingColor": "text-rose-300",
         "bodyColor": "text-rose-100",
@@ -78,7 +78,7 @@
       },
       {
         "heading": "Tap, Hold or Tilt",
-        "body": "Tap the top, bottom, left or right side of the pad to step that way, or hold it to keep walking. Prefer tilting? Pick Tilt from the controls button at the top. Your phone buzzes when you hit a wall.",
+        "body": "Tap or hold the pad edges to move, or switch to Tilt. Your phone buzzes on walls.",
         "bgClass": "bg-gradient-to-br from-indigo-900 via-blue-900 to-cyan-900",
         "headingColor": "text-indigo-300",
         "bodyColor": "text-indigo-100",
@@ -87,7 +87,7 @@
       },
       {
         "heading": "Race to the Flag",
-        "body": "Reach the flag first for the most points, and finish fast for a time bonus. Still stuck when time runs out? The closer you got, the more you score.",
+        "body": "Reach the flag first for top points and a speed bonus. Time out? Closer to the exit scores more.",
         "bgClass": "bg-gradient-to-br from-green-900 via-emerald-900 to-lime-900",
         "headingColor": "text-green-300",
         "bodyColor": "text-green-100",
@@ -96,7 +96,7 @@
       },
       {
         "heading": "Bigger Every Round",
-        "body": "Each round brings a new, bigger maze, and the start and exit move to different corners.",
+        "body": "Each round brings a bigger maze with new start and exit corners.",
         "bgClass": "bg-gradient-to-br from-purple-900 via-violet-900 to-fuchsia-900",
         "headingColor": "text-purple-300",
         "bodyColor": "text-purple-100",
@@ -105,7 +105,7 @@
       },
       {
         "heading": "Final Round: Lights Out",
-        "body": "In a game of two or more rounds, the last one is played in the dark. Your map shows only where you've been, and the TV lights up the maze as everyone explores it. The flag still glows, so head for it.",
+        "body": "Multi-round finales play in the dark! Explore to reveal the map and follow the glowing flag.",
         "bgClass": "bg-gradient-to-br from-slate-900 via-gray-900 to-zinc-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
@@ -116,7 +116,7 @@
     "team": [
       {
         "heading": "Escape Maze: Team Mode",
-        "body": "Teams of four share one runner, so every move needs teamwork. Watch your runner on the TV.",
+        "body": "Teams of four share one runner on the TV—every move takes teamwork!",
         "bgClass": "bg-gradient-to-br from-slate-900 via-gray-900 to-zinc-900",
         "headingColor": "text-sky-300",
         "bodyColor": "text-sky-100",
@@ -125,7 +125,7 @@
       },
       {
         "heading": "One Direction Each",
-        "body": "Each teammate gets one direction: up, down, left or right. Your phone shows yours.",
+        "body": "Each teammate controls one direction: up, down, left, or right. Check your phone for yours.",
         "bgClass": "bg-gradient-to-br from-violet-900 via-indigo-900 to-blue-900",
         "headingColor": "text-violet-300",
         "bodyColor": "text-violet-100",
@@ -134,7 +134,7 @@
       },
       {
         "heading": "Shake to Move",
-        "body": "When your team needs your direction, shake your phone hard to push the runner that way. No motion sensor? A tap button appears instead.",
+        "body": "Shake your phone hard to push the runner your way. No motion sensor? Tap the button instead.",
         "bgClass": "bg-gradient-to-br from-emerald-900 via-teal-900 to-cyan-900",
         "headingColor": "text-emerald-300",
         "bodyColor": "text-emerald-100",
@@ -143,7 +143,7 @@
       },
       {
         "heading": "Final Round: Map Pieces",
-        "body": "In a game of two or more rounds, the last one is played in the dark: the TV only shows where teams have been. Each of you holds a different quarter of the real map, so piece it together out loud.",
+        "body": "Multi-round finales play in the dark! Each teammate holds a quarter of the map—combine them out loud.",
         "bgClass": "bg-gradient-to-br from-slate-900 via-gray-900 to-zinc-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
@@ -152,7 +152,7 @@
       },
       {
         "heading": "Talk It Out",
-        "body": "Call out walls, corners and openings. The first team to the flag scores the most. Teams that don't make it score by how close they got.",
+        "body": "Call out walls and openings! First team to the flag scores most; unfinished teams score by distance.",
         "bgClass": "bg-gradient-to-br from-amber-900 via-orange-900 to-red-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",

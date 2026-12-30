@@ -13,7 +13,7 @@
       },
       {
         "heading": "Secret Cards",
-        "body": "Hold your card to peek. Most players share one action — the odd one out gets a slightly different one. Every phone looks the same, so keep yours hidden!",
+        "body": "Hold your card to peek—keep it hidden! One player gets a slightly different action.",
         "bgClass": "bg-gradient-to-br from-slate-900 via-gray-900 to-zinc-900",
         "headingColor": "text-amber-400",
         "bodyColor": "text-gray-200",
@@ -22,7 +22,7 @@
       },
       {
         "heading": "Act & Watch",
-        "body": "In each 10-second window, do your action once and tap \"I did it\". Watch everyone — who did something slightly different? After each window the TV replays who tapped when (your phone can too).",
+        "body": "Each 10-second window, do your action once and tap \"I did it\" while watching everyone else.",
         "bgClass": "bg-gradient-to-br from-cyan-900 via-teal-900 to-emerald-900",
         "headingColor": "text-cyan-300",
         "bodyColor": "text-teal-100",
@@ -31,7 +31,7 @@
       },
       {
         "heading": "Vote",
-        "body": "Voting opens after window 1. Lock in who you think is odd — the first correct votes earn a speed bonus. Not sure? Pass (-20): a wrong vote helps the odd one, a pass doesn't. No vote counts as a pass.",
+        "body": "Vote after window 1—faster correct picks earn a speed bonus. Unsure? Pass (-20) instead of helping them!",
         "bgClass": "bg-gradient-to-br from-rose-900 via-red-900 to-orange-900",
         "headingColor": "text-rose-300",
         "bodyColor": "text-rose-100",
@@ -40,7 +40,7 @@
       },
       {
         "heading": "Scoring",
-        "body": "Spot an odd one: 100 + speed bonus. Odd one out: up to 150 for fooling the voters — only if you do your action. Everyone: +10 per window you do it, -20 for a pass or no vote.",
+        "body": "Spot them: 100 + speed. Odd one: up to 150 for fooling voters. Acting gives +10; passing costs -20.",
         "bgClass": "bg-gradient-to-br from-amber-900 via-orange-900 to-rose-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",

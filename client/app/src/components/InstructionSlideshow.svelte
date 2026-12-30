@@ -14,7 +14,7 @@
    */
   import { onMount, onDestroy, createEventDispatcher } from "svelte";
   import type { InstructionSlide } from "../../../shared/instructionSlides";
-  import { SLIDE_DURATION_MS, SLIDE_TRANSITION_MS } from "../../../shared/instructionSlides";
+  import { getSlideDurationMs, SLIDE_TRANSITION_MS } from "../../../shared/instructionSlides";
   import IconTile from "./IconTile.svelte";
   import { isIconName } from "../lib/icons";
 
@@ -101,16 +101,17 @@
     slideProgress = 0;
 
     // Don't auto-advance on the last slide, or while paused.
-    if (isLastSlide || paused) return;
+    if (currentIndex >= slides.length - 1 || paused) return;
 
+    const durationMs = getSlideDurationMs(slides[currentIndex] ?? slides[0]);
     const startTime = Date.now();
     progressTimer = setInterval(() => {
-      slideProgress = Math.min(1, (Date.now() - startTime) / SLIDE_DURATION_MS);
+      slideProgress = Math.min(1, (Date.now() - startTime) / durationMs);
     }, 50);
 
     autoAdvanceTimer = setTimeout(() => {
       nextSlide();
-    }, SLIDE_DURATION_MS);
+    }, durationMs);
   }
 
   // Stops the auto-advance only. A crossfade already under way must finish:

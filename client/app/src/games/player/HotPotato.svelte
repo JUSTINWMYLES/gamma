@@ -241,13 +241,13 @@
   function verdictLine(verdict: Verdict, holderVotes: number, targetVotes: number): string {
     switch (verdict) {
       case "tie":
-        return `Tied ${holderVotes}–${targetVotes}: a tie goes against the holder`;
+        return `Tied ${holderVotes}–${targetVotes} — holder loses ties`;
       case "no_votes":
-        return "Nobody voted, so the holder takes the hit";
+        return "No votes — holder takes the hit";
       case "no_jury":
-        return "Nobody else to judge, so the holder takes the hit";
+        return "No jury — holder takes the hit";
       default:
-        return `${holderVotes} blamed the holder · ${targetVotes} blamed the receiver`;
+        return `Holder ${holderVotes} · Receiver ${targetVotes}`;
     }
   }
 
@@ -577,6 +577,7 @@
 
   // ── Derived ────────────────────────────────────────────────────
 
+  $: tvConnected = !!state?.viewScreenConnected;
   $: myId = me?.id ?? "";
   $: myScore = resultScores[myId] ?? 0;
   $: iWasLoser = resultLoserId === myId;
@@ -611,7 +612,7 @@
     <div class="text-center space-y-3">
       <div class="bob mx-auto w-fit"><Icon name="mark-hot-potato" size={72} /></div>
       <p class="text-app-muted">Get ready...</p>
-      <p class="text-xs text-app-faint">A phone is about to become the hot potato!</p>
+      <p class="text-xs text-app-faint">One phone is about to become the potato.</p>
     </div>
 
   {:else if subPhase === "i_am_potato"}
@@ -716,9 +717,7 @@
         {/if}
       {/key}
 
-      <p class="text-xs text-app-muted">
-        When it blows, you may get to judge who's to blame.
-      </p>
+      <p class="text-xs text-app-muted">Watch closely — you may judge the blowup.</p>
     </div>
 
   {:else if subPhase === "exploded"}
@@ -742,7 +741,7 @@
           <span class="text-xs text-app-muted font-semibold">was next</span>
         </div>
       </div>
-      <p class="text-sm text-app-faint">{explodedJuryExpected ? "The vote opens in a moment…" : "Nobody else to judge, so the holder takes the hit"}</p>
+      <p class="text-sm text-app-faint">{explodedJuryExpected ? "Voting opens next…" : "No jury — holder takes the hit."}</p>
     </div>
 
   {:else if subPhase === "voting"}
@@ -761,8 +760,8 @@
         <!-- The potato phone is in someone else's hand: its owner takes it back first. -->
         <div class="panel-solid p-5 space-y-4 text-center" data-testid="potato-reclaim-gate">
           <PlayerIcon player={me} size={72} />
-          <p class="text-lg font-black text-app-primary">Give this phone back to {me?.name ?? "its owner"}</p>
-          <p class="text-sm text-app-muted">It's {me?.name ?? "their"} phone, so it's {me?.name ?? "their"} vote. The two on trial don't vote.</p>
+          <p class="text-lg font-black text-app-primary">Return to {me?.name ?? "owner"}</p>
+          <p class="text-sm text-app-muted">Hold once it's back in {me?.name ?? "their"} hands to vote.</p>
           <button
             type="button"
             class="btn btn-primary btn-lg btn-block hold-btn"
@@ -784,21 +783,19 @@
       {:else if amAccused}
         <div class="panel-solid p-5 space-y-3 text-center" data-testid="potato-on-trial">
           <span class="inline-flex" class:charred={myId === voteHolderId}><PlayerIcon player={me} size={72} /></span>
-          <p class="text-lg font-black text-app-primary">{me?.name ?? "You"}, you're on trial</p>
+          <p class="text-lg font-black text-app-primary">You're on trial</p>
           <p class="text-sm text-app-muted">
-            {myId === voteHolderId ? "You were holding the potato." : "The potato was heading to you."}
-            The others decide, so you don't vote.
+            {myId === voteHolderId ? "You were holding it" : "It was heading to you"} — others vote.
           </p>
           {#if iAmPotatoDevice && myId === voteTargetId}
-            <p class="text-sm font-semibold t-hot">Whoever has this phone: hand it back to {me?.name ?? "its owner"}.</p>
+            <p class="text-sm font-semibold t-hot">Hand this phone back to {me?.name ?? "its owner"}.</p>
           {/if}
-          <p class="text-xs text-app-faint">A tie goes against the holder.</p>
         </div>
 
       {:else if !amJuror}
         <div class="panel-solid p-5 text-center space-y-2">
           <p class="font-bold text-app-primary">The others are voting</p>
-          <p class="text-sm text-app-muted">You'll see the verdict in a moment.</p>
+          <p class="text-sm text-app-muted">Verdict coming up.</p>
         </div>
 
       {:else if voteConfirmed}
@@ -847,8 +844,8 @@
         </div>
 
         <p class="text-xs text-app-muted text-center">
-          Most votes loses points. A tie goes against the holder.
-          {#if ownerMustReclaim && !iAmPotatoDevice}<br />{votePotatoDeviceName} votes once their phone is back in their hand.{/if}
+          Most votes loses · ties go against the holder.
+          {#if ownerMustReclaim && !iAmPotatoDevice} ({votePotatoDeviceName} reclaims phone first){/if}
         </p>
       {/if}
     </div>
@@ -860,13 +857,15 @@
         <p class="chip mx-auto w-fit" data-testid="potato-practice">Practice round — no points</p>
       {/if}
 
-      <div class="verdict-card slam-in">
-        <p class="text-xs t-bad uppercase tracking-widest font-bold">Burned</p>
-        <span class="charred mt-2"><PlayerIcon player={playerById(state?.players, resultLoserId, resultLoserName)} size={64} /></span>
-        <p class="text-2xl font-black text-app-primary mt-1">{resultLoserName}</p>
-        <p class="t-bad font-black text-lg">−{resultLoserPenalty}</p>
-        <p class="text-xs text-app-muted mt-1">{verdictLine(resultVerdict, resultHolderVotes, resultTargetVotes)}</p>
-      </div>
+      {#if !tvConnected}
+        <div class="verdict-card slam-in">
+          <p class="text-xs t-bad uppercase tracking-widest font-bold">Burned</p>
+          <span class="charred mt-2"><PlayerIcon player={playerById(state?.players, resultLoserId, resultLoserName)} size={64} /></span>
+          <p class="text-2xl font-black text-app-primary mt-1">{resultLoserName}</p>
+          <p class="t-bad font-black text-lg">−{resultLoserPenalty}</p>
+          <p class="text-xs text-app-muted mt-1">{verdictLine(resultVerdict, resultHolderVotes, resultTargetVotes)}</p>
+        </div>
+      {/if}
 
       <div class="panel-solid p-4 space-y-1">
         {#if iWasLoser}
@@ -880,20 +879,21 @@
         {#if iWasFastest}
           <p class="text-xs font-semibold text-app-muted">includes +{resultFastestBonus} for fastest hands</p>
         {/if}
-        {#if resultPractice}
-          <p class="text-xs text-app-faint">Practice — not added to your score</p>
-        {/if}
       </div>
 
-      {#if resultFastestName}
-        <p class="chip wrap-chip mx-auto w-fit max-w-full" data-testid="potato-fastest">
-          <Icon name="bolt" class="chip-icon" />Fastest hands: <strong>{resultFastestName}</strong>
-          · {seconds(resultFastestAvgMs)} s avg (+{resultFastestBonus})
+      {#if tvConnected}
+        <p class="eyebrow inline-flex items-center justify-center gap-1.5"><Icon name="tv" /> Full verdict on the TV</p>
+      {:else}
+        {#if resultFastestName}
+          <p class="chip wrap-chip mx-auto w-fit max-w-full" data-testid="potato-fastest">
+            <Icon name="bolt" class="chip-icon" />Fastest hands: <strong>{resultFastestName}</strong>
+            · {seconds(resultFastestAvgMs)} s avg (+{resultFastestBonus})
+          </p>
+        {/if}
+        <p class="text-xs text-app-faint">
+          {resultPassCount} pass{resultPassCount !== 1 ? "es" : ""} this round
         </p>
       {/if}
-      <p class="text-xs text-app-faint">
-        {resultPassCount} pass{resultPassCount !== 1 ? "es" : ""} this round
-      </p>
     </div>
   {/if}
 </div>
