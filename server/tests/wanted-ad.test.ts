@@ -43,26 +43,27 @@ describe("wanted ad timing", () => {
 
   it("scales the writing windows with the host's time limit, within clamps", () => {
     expect(WantedAdGame.defaultTimeLimitSecs).toBe(DEFAULT_TIME_LIMIT_SECS);
-    expect(posterWindowSecs(DEFAULT_TIME_LIMIT_SECS)).toBe(90);
-    expect(characterWindowSecs(DEFAULT_TIME_LIMIT_SECS)).toBe(120);
+    expect(posterWindowSecs(DEFAULT_TIME_LIMIT_SECS)).toBe(110);
+    expect(characterWindowSecs(DEFAULT_TIME_LIMIT_SECS)).toBe(150);
     expect(posterWindowSecs(60)).toBe(60);
-    expect(characterWindowSecs(60)).toBe(80);
+    expect(characterWindowSecs(60)).toBe(82);
     // Lobby extremes (10 s / 300 s) clamp to playable windows.
     expect(posterWindowSecs(10)).toBe(30);
     expect(characterWindowSecs(10)).toBe(45);
-    expect(posterWindowSecs(300)).toBe(180);
-    expect(characterWindowSecs(300)).toBe(240);
+    expect(posterWindowSecs(300)).toBe(240);
+    expect(characterWindowSecs(300)).toBe(300);
     // Garbage falls back to the default.
-    expect(posterWindowSecs(undefined)).toBe(90);
-    expect(characterWindowSecs(Number.NaN)).toBe(120);
+    expect(posterWindowSecs(undefined)).toBe(110);
+    expect(characterWindowSecs(Number.NaN)).toBe(150);
   });
 
-  it("gives the vote clamp(20 s, 4 s x posters, 45 s)", () => {
-    expect(votingWindowSecs(2)).toBe(20);
-    expect(votingWindowSecs(5)).toBe(20);
-    expect(votingWindowSecs(8)).toBe(32);
-    expect(votingWindowSecs(11)).toBe(44);
-    expect(votingWindowSecs(12)).toBe(45);
+  it("gives the vote clamp(25 s, 5 s x posters, 60 s)", () => {
+    expect(votingWindowSecs(2)).toBe(25);
+    expect(votingWindowSecs(5)).toBe(25);
+    expect(votingWindowSecs(8)).toBe(40);
+    expect(votingWindowSecs(11)).toBe(55);
+    expect(votingWindowSecs(12)).toBe(60);
+    expect(votingWindowSecs(20)).toBe(60);
   });
 
   it("uses expected player minimum and scoring", () => {
@@ -356,7 +357,7 @@ describe("WantedAdGame", () => {
     // p3 never submits a character → no assignment in the poster phase.
     // (timeLimitSecs 60 → an 80 s outlaw window.)
     submitCharacter(game, room, "p2");
-    await vi.advanceTimersByTimeAsync(80_000);
+    await vi.advanceTimersByTimeAsync(82_000);
     expect(game.round.phase).toBe("poster");
     expect(waTypes(waClient(room, "p3"))).toContain("wa_no_assignment"); // G28-2
 
@@ -427,7 +428,7 @@ describe("WantedAdGame", () => {
     await vi.advanceTimersByTimeAsync(0);
     submitPoster(game, room, "p1");
     submitPoster(game, room, "p2");
-    await vi.advanceTimersByTimeAsync(20_000 + 20_000 + 15_000);
+    await vi.advanceTimersByTimeAsync(20_000 + 25_000 + 15_000);
     await practice;
     expect(game.pendingScores.size).toBeGreaterThan(0); // practice never scores
 
@@ -501,7 +502,7 @@ describe("WantedAdGame", () => {
 
     submitCharacter(game, room, "p2");
     submitCharacter(game, room, "p3");
-    await vi.advanceTimersByTimeAsync(80_000);
+    await vi.advanceTimersByTimeAsync(82_000);
     expect(game.round.phase).toBe("poster");
 
     // A drop in the poster phase re-sends poster progress only: a character
@@ -539,7 +540,7 @@ describe("WantedAdGame", () => {
 
     const r1 = game.runRound(1);
     // timeLimitSecs 60 → an 80 s outlaw window, then a 60 s poster window.
-    expect(sent(room, "wa_character_creation_start")[0]).toMatchObject({ durationMs: 80_000, expectedIds: ids });
+    expect(sent(room, "wa_character_creation_start")[0]).toMatchObject({ durationMs: 82_000, expectedIds: ids });
     for (const id of ids) submitCharacter(game, room, id);
     await vi.advanceTimersByTimeAsync(0);
     expect(game.round.phase).toBe("poster");
@@ -588,7 +589,7 @@ describe("WantedAdGame", () => {
     const r1 = game.runRound(1);
     submitCharacter(game, room, "p1");
     submitCharacter(game, room, "p2");
-    await vi.advanceTimersByTimeAsync(80_000);
+    await vi.advanceTimersByTimeAsync(82_000);
     expect(game.round.phase).toBe("poster");
     // The TV learns who is expected, so p3 shows as sitting out, not "Writing".
     expect(sent(room, "wa_submission_start").at(-1).expectedIds.sort()).toEqual(["p1", "p2"]);
@@ -612,7 +613,7 @@ describe("WantedAdGame", () => {
     const game = new WantedAdGame(room) as any;
     const r1 = game.runRound(1);
     submitCharacter(game, room, "p1");
-    await vi.advanceTimersByTimeAsync(80_000);
+    await vi.advanceTimersByTimeAsync(82_000);
     await r1;
     expect(sent(room, "round_skipped")).toHaveLength(1);
 

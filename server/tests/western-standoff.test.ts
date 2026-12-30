@@ -485,7 +485,7 @@ describe("WesternStandoffGame reconnect + duel flow", () => {
       expect.objectContaining({ matchId: "heat-7", player1Id: "p1", player2Id: "p2" }),
     );
 
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(14_000);
     expect(game.currentMatch.stage).toBe("calibrating");
 
     game.handleInput(player1, { action: "standoff_calibrate_done", ...CAL_PORTRAIT_READING });
@@ -997,7 +997,7 @@ async function duelToSteady(room: any, game: any, options: { isPractice?: boolea
     bracketRound: 1,
     isPractice: options.isPractice ?? false,
   });
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(14_000);
   game.handleInput(getClient(room, "p1"), { action: "standoff_calibrate_done", ...P1_CAL });
   game.handleInput(getClient(room, "p2"), { action: "standoff_calibrate_done", ...P2_CAL });
   await Promise.resolve();
@@ -1157,7 +1157,7 @@ describe("Western Standoff spectator picks", () => {
       matchId: "heat-2", player1Id: "p1", player2Id: "p2", player1Name: "Alex", player2Name: "Blair", bracketRound: 1, isPractice: false,
     });
     game.handleInput(getClient(room, "p3"), { action: "standoff_pick", side: 1 });
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(14_000);
     game.handleInput(getClient(room, "p1"), { action: "standoff_calibrate_done", ...P1_CAL });
     await vi.advanceTimersByTimeAsync(20_000);
     await outcome;
@@ -1328,7 +1328,7 @@ describe("Western Standoff false starts (server-enforced)", () => {
     const game = new WesternStandoffGame(room) as any;
     game.bracketSeed = 77;
     void game._runDuel({ matchId: "heat-4", player1Id: "p1", player2Id: "p2", player1Name: "Alex", player2Name: "Blair", bracketRound: 1, isPractice: false });
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(14_000);
     game.handleInput(getClient(room, "p1"), { action: "standoff_calibrate_done", ...P1_CAL });
     game.handleInput(getClient(room, "p2"), { action: "standoff_calibrate_done", ...P2_CAL });
     await vi.advanceTimersByTimeAsync(1_000);
@@ -1492,7 +1492,7 @@ describe("WesternStandoffGame: a player back after a drop (RES-02)", () => {
     await until(() => game.currentMatch?.player1Id === "back" || game.currentMatch?.player2Id === "back");
     expect([...bracket.rounds[1]!.heats[0]!.playerIds]).toContain("back");
     expect(back.sittingOut).toBe(false);
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(14_000);
     expect(game.currentMatch.stage).toBe("calibrating");
     env.input("back", { action: "standoff_calibrate_done", ...P1_CAL });
     expect(game.currentMatch.readyPlayerIds.has("back")).toBe(true);

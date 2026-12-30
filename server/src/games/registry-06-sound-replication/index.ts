@@ -56,7 +56,7 @@ const PREPARE_PHASE_MS = 3_000;
 const COUNTDOWN_MS = 3_000;
 
 /** Review/retry window per player after the recording window (ms). */
-const REVIEW_DURATION_MS = 10_000;
+const REVIEW_DURATION_MS = 15_000;
 
 /** Maximum retries per player per round. */
 const MAX_RETRIES = 1;
@@ -493,7 +493,7 @@ export default class SoundReplicationGame extends BaseGame {
         playerId: this.currentPlayerId,
         playerName: this._playerName(this.currentPlayerId),
         durationMs: this.recordingMs,
-        reviewDurationMs: REVIEW_DURATION_MS,
+        reviewDurationMs: this.scaleTimerMs(REVIEW_DURATION_MS),
       });
 
       // Wait for submission or timeout (recording + review time)
@@ -768,7 +768,7 @@ export default class SoundReplicationGame extends BaseGame {
         durationMs: Math.min(this.recordingMs, remainingMs),
         maxRetries: MAX_RETRIES,
         retriesUsed: this.currentRetries,
-        reviewDurationMs: REVIEW_DURATION_MS,
+        reviewDurationMs: this.scaleTimerMs(REVIEW_DURATION_MS),
         endsAt: this.submissionDeadline,
         remainingMs,
       });
@@ -1012,7 +1012,8 @@ export default class SoundReplicationGame extends BaseGame {
    * player's CURRENT session id.
    */
   private _openRecordingWindow(): void {
-    const timeoutMs = this.recordingMs + REVIEW_DURATION_MS;
+    const reviewDurationMs = this.scaleTimerMs(REVIEW_DURATION_MS);
+    const timeoutMs = this.recordingMs + reviewDurationMs;
     this.recordStartedAt = Date.now();
     this.lastLevelRelayAt = 0;
     this._armSubmissionTimeout(timeoutMs);
@@ -1020,7 +1021,7 @@ export default class SoundReplicationGame extends BaseGame {
       durationMs: this.recordingMs,
       maxRetries: MAX_RETRIES,
       retriesUsed: this.currentRetries,
-      reviewDurationMs: REVIEW_DURATION_MS,
+      reviewDurationMs,
       endsAt: this.submissionDeadline,
       remainingMs: timeoutMs,
     });

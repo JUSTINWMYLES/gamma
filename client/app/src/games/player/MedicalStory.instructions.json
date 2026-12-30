@@ -4,7 +4,7 @@
     "default": [
       {
         "heading": "Medical Story",
-        "body": "A patient just arrived by ambulance. Together you write the story of their very strange hospital visit, one part at a time.",
+        "body": "A patient arrives by ambulance! Together, write their bizarre hospital visit one chapter at a time.",
         "bgClass": "bg-gradient-to-br from-red-900 via-rose-900 to-pink-900",
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
@@ -13,7 +13,7 @@
       },
       {
         "heading": "Pick The Cast",
-        "body": "Vote for a patient, a doctor and a nurse. Each role's vote counts double in one part: the patient's in the complaint, the nurse's in the diagnosis, the doctor's in the catchphrase.",
+        "body": "Vote for a patient, doctor, and nurse—each role's vote counts double during their signature chapter.",
         "bgClass": "bg-gradient-to-br from-blue-900 via-indigo-900 to-violet-900",
         "headingColor": "text-blue-300",
         "bodyColor": "text-blue-100",
@@ -22,7 +22,7 @@
       },
       {
         "heading": "Write The Story",
-        "body": "Four parts: what hurts and where, the diagnosis, the emergency procedure, and the doctor's brag. The prompts use the cast's names and build on what already happened.",
+        "body": "Write four parts: the injury, diagnosis, emergency procedure, and doctor's brag, building on what came before.",
         "bgClass": "bg-gradient-to-br from-emerald-900 via-teal-900 to-cyan-900",
         "headingColor": "text-emerald-300",
         "bodyColor": "text-emerald-100",
@@ -31,7 +31,7 @@
       },
       {
         "heading": "Vote Blind",
-        "body": "Entries show up without names, in a random order. Tap your favourite, then press Vote. You can change it until everyone has voted, but you can't vote for your own.",
+        "body": "Entries appear anonymously. Pick your favourite (never your own) and lock in your vote!",
         "bgClass": "bg-gradient-to-br from-amber-900 via-orange-900 to-yellow-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
@@ -40,7 +40,7 @@
       },
       {
         "heading": "Make It Canon",
-        "body": "Each part's winner joins the patient's chart and scores 100 (with 4+ players, second place scores 25). At the end, the whole story is read back.",
+        "body": "Winning entries join the chart for 100 points (2nd gets 25 with 4+ players) before the full read-back.",
         "bgClass": "bg-gradient-to-br from-fuchsia-900 via-purple-900 to-violet-900",
         "headingColor": "text-fuchsia-300",
         "bodyColor": "text-fuchsia-100",

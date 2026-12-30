@@ -95,11 +95,11 @@ describe("streetMatchLogic", () => {
     expect(sanitizePromptText("a".repeat(120))?.length).toBe(90);
   });
 
-  it("clamps hunt timer within 60–180 seconds", () => {
-    expect(clampHuntSecs(undefined)).toBe(120);
+  it("clamps hunt timer within 60–240 seconds", () => {
+    expect(clampHuntSecs(undefined)).toBe(150);
     expect(clampHuntSecs(15)).toBe(60);
     expect(clampHuntSecs(95)).toBe(95);
-    expect(clampHuntSecs(500)).toBe(180);
+    expect(clampHuntSecs(500)).toBe(240);
   });
 
   it("deals a strict derangement where nobody receives their own prompt", () => {

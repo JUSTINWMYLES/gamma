@@ -116,6 +116,9 @@
               {@const cbChip = colorBlindChip(true)}
               <span class="chip"><Icon name={cbChip.icon} class="chip-icon" />{cbChip.label}</span>
             {/if}
+            {#if state.gameConfig.relaxedTimers}
+              <span class="chip chip-accent"><Icon name="timer" class="chip-icon" />Relaxed 1.5×</span>
+            {/if}
             <span class="chip"><Icon name="mic" class="chip-icon" />Mic {micReadyCount}/{connectedPlayers.length}</span>
             <span class="chip"><Icon name="motion" class="chip-icon" />Motion {motionReadyCount}/{connectedPlayers.length}</span>
           </span>

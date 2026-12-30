@@ -122,11 +122,11 @@ describe("dreamPitchLogic", () => {
     expect(sanitizeCategoryText("x".repeat(100)).length).toBe(60);
   });
 
-  it("clamps build timer within 90–300 seconds", () => {
-    expect(clampBuildSecs(undefined)).toBe(180);
+  it("clamps build timer within 90–360 seconds", () => {
+    expect(clampBuildSecs(undefined)).toBe(240);
     expect(clampBuildSecs(20)).toBe(90);
     expect(clampBuildSecs(150)).toBe(150);
-    expect(clampBuildSecs(900)).toBe(300);
+    expect(clampBuildSecs(900)).toBe(360);
   });
 
   it("rotates category choosers fairly across rounds before repeating", () => {

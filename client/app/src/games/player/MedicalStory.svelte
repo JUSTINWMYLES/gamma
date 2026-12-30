@@ -72,6 +72,9 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
+  $: tvConnected = !!state?.viewScreenConnected;
+  let showStoryPeek = false;
+
   /** C9: per-handler unsubscribe fns so onDestroy deregisters every handler. */
   interface Unsubscribe {
     (): void;
@@ -304,6 +307,7 @@
     submitError = "";
     mySubmittedText = "";
     showPartList = false;
+    showStoryPeek = false;
     progress = null;
     restoreEntry(data.phase);
     applyStory(data);
@@ -334,6 +338,7 @@
     votedFor = "";
     voteSending = false;
     voteError = "";
+    showStoryPeek = false;
     clearWithdrawnNotice();
     progress = null;
     applyStory(data);
@@ -688,10 +693,10 @@
       {#if subPhase === "intro"}
         <h2 class="display-title ms-rise">Patient <span class="pop">incoming!</span></h2>
         <p class="text-app-muted ms-rise" style="animation-delay: 250ms">
-          {practiceRound ? "Practice round: just the complaint, no points." : "Clear the corridor. Roles first."}
+          {practiceRound ? "Practice — complaint only." : "Roles up first."}
         </p>
       {:else}
-        <p class="text-app-muted">A patient is on the way…</p>
+        <p class="text-app-muted">Patient incoming…</p>
       {/if}
     </div>
 
@@ -710,7 +715,7 @@
       {#if roleVoteStatus === "accepted"}
         <div class="panel ms-done-panel animate-pop-in" data-testid="ms-role-voted">
           <p class="flex items-center justify-center gap-2 font-bold text-app-primary"><Icon name="check" size="1.3rem" /> Vote in!</p>
-          <p class="text-sm text-app-muted">The roles are revealed when everyone has voted.</p>
+          <p class="text-sm text-app-muted">Waiting for everyone's votes…</p>
           {#if progress && progress.expectedIds.length > 0}
             <div class="flex items-center justify-center gap-3" data-testid="ms-progress">
               <MedicalStoryDoneRow expectedIds={progress.expectedIds} doneIds={progress.doneIds} {playerOf} size={28} max={7} compact />
@@ -719,9 +724,7 @@
           {/if}
         </div>
       {:else}
-        <p class="text-sm text-app-muted">
-          Pick one player for each job. Each role has a superpower: its vote counts double in one phase.
-        </p>
+        <p class="text-sm text-app-muted">Pick one player per role.</p>
         {#each ROLE_PICKS as role (role)}
           {@const roleMeta = ROLE_META[role]}
           <section class="space-y-2" data-testid="ms-role-group-{role}">
@@ -771,27 +774,31 @@
       <div class="ms-role-card panel animate-pop-in" data-testid="ms-my-role" data-role={myRole}>
         <MedicalStoryGlyph glyph={ROLE_META[myRole].glyph} tile size="4.5rem" />
         <div class="min-w-0">
-          <p class="eyebrow">{practiceRound ? "Practice: drawn at random" : "Your role"}</p>
+          <p class="eyebrow">{practiceRound ? "Practice: random role" : "Your role"}</p>
           <p class="ms-role-name">You're the {ROLE_META[myRole].label.toLowerCase()}</p>
           <p class="text-sm text-app-secondary">
             {#if ROLE_META[myRole].bonusPhase}
-              Your vote counts ×2 in the {PHASE_META[ROLE_META[myRole].bonusPhase ?? "complaint"].short.toLowerCase()}.
+              Vote ×2 in {PHASE_META[ROLE_META[myRole].bonusPhase ?? "complaint"].short.toLowerCase()}.
             {:else}
-              No double vote, but you write and vote in every phase.
+              Standard vote in every phase.
             {/if}
           </p>
         </div>
       </div>
-      <ul class="space-y-1.5">
-        {#each Object.entries(roles).filter(([id]) => id !== me?.id) as [playerId, role], i (playerId)}
-          {@const r = asRole(role)}
-          <li class="ms-cast-row ms-rise" style="animation-delay: {150 + i * 70}ms">
-            <PlayerIcon player={playerOf(playerId)} size={28} />
-            <span class="min-w-0 flex-1 truncate text-sm font-semibold text-app-primary">{getPlayerName(playerId)}</span>
-            <span class="chip"><MedicalStoryGlyph glyph={ROLE_META[r].glyph} class="chip-icon" />{ROLE_META[r].label}</span>
-          </li>
-        {/each}
-      </ul>
+      {#if !tvConnected}
+        <ul class="space-y-1.5">
+          {#each Object.entries(roles).filter(([id]) => id !== me?.id) as [playerId, role], i (playerId)}
+            {@const r = asRole(role)}
+            <li class="ms-cast-row ms-rise" style="animation-delay: {150 + i * 70}ms">
+              <PlayerIcon player={playerOf(playerId)} size={28} />
+              <span class="min-w-0 flex-1 truncate text-sm font-semibold text-app-primary">{getPlayerName(playerId)}</span>
+              <span class="chip"><MedicalStoryGlyph glyph={ROLE_META[r].glyph} class="chip-icon" />{ROLE_META[r].label}</span>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="text-center text-xs text-app-muted">Full cast on TV</p>
+      {/if}
     </div>
 
   {:else if showPhaseHeader}
@@ -816,7 +823,7 @@
           <div class="mt-2 flex flex-wrap gap-1.5">
             <span class="chip" data-testid="ms-role-chip-me"><MedicalStoryGlyph glyph={ROLE_META[myRole].glyph} class="chip-icon" />You're the {ROLE_META[myRole].label.toLowerCase()}</span>
             {#if myWeight === 2}
-              <span class="chip ms-chip-boost" data-testid="ms-vote-boost">Your vote ×2 this phase</span>
+              <span class="chip ms-chip-boost" data-testid="ms-vote-boost">Your vote ×2</span>
             {/if}
             {#if progress && progress.expectedIds.length > 0 && subPhase !== "phase_preview"}
               <span class="chip" data-testid="ms-progress-count">{progress.doneIds.length}/{progress.expectedIds.length} in</span>
@@ -827,13 +834,24 @@
 
       {#if subPhase === "phase_preview"}
         <!-- Think time: the prompt and the story before typing opens (V9). -->
-        <div class="ms-prompt panel ms-rise" data-testid="ms-prompt">
-          <p class="ms-prompt-head">{prompt.headline}</p>
-          <p class="ms-prompt-detail">{prompt.detail}</p>
-        </div>
-        <MedicalStoryChart {lines} variant="card" />
-        {#if boostCopy}
-          <p class="text-center text-xs font-semibold uppercase tracking-widest text-app-muted">{boostCopy}</p>
+        {#if tvConnected}
+          <div class="panel p-5 text-center space-y-2 ms-rise" data-testid="ms-prompt">
+            <div class="flex justify-center"><Icon name="tv" size="2.25rem" /></div>
+            <p class="eyebrow">Eyes on the TV</p>
+            <p class="ms-prompt-head">{meta.label}</p>
+            {#if boostCopy}
+              <p class="text-xs font-semibold uppercase tracking-widest text-app-muted">{boostCopy}</p>
+            {/if}
+          </div>
+        {:else}
+          <div class="ms-prompt panel ms-rise" data-testid="ms-prompt">
+            <p class="ms-prompt-head">{prompt.headline}</p>
+            <p class="ms-prompt-detail">{prompt.detail}</p>
+          </div>
+          <MedicalStoryChart {lines} variant="card" />
+          {#if boostCopy}
+            <p class="text-center text-xs font-semibold uppercase tracking-widest text-app-muted">{boostCopy}</p>
+          {/if}
         {/if}
         <div class="ms-meter" aria-hidden="true"><span style="transform: scaleX({Math.min(1, secs / timerTotal)})"></span></div>
         <p class="text-center text-sm text-app-muted">Writing opens in {Math.ceil(secs)}s</p>
@@ -852,9 +870,45 @@
               </div>
             {/if}
           </div>
-          <MedicalStoryChart {lines} variant="card" />
+          {#if !tvConnected}
+            <MedicalStoryChart {lines} variant="card" />
+          {:else if lines.length > 0}
+            <div class="space-y-2">
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm btn-block"
+                aria-expanded={showStoryPeek}
+                on:click={() => (showStoryPeek = !showStoryPeek)}
+                data-testid="ms-story-peek-toggle"
+              >
+                <Icon name="mark-medical-story" size="1.05rem" />
+                {showStoryPeek ? "Hide story so far" : `Story so far (${lines.length})`}
+              </button>
+              {#if showStoryPeek}
+                <MedicalStoryChart {lines} variant="card" />
+              {/if}
+            </div>
+          {/if}
         {:else}
-          <MedicalStoryChart {lines} variant="card" />
+          {#if !tvConnected}
+            <MedicalStoryChart {lines} variant="card" />
+          {:else if lines.length > 0}
+            <div class="space-y-2">
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm btn-block"
+                aria-expanded={showStoryPeek}
+                on:click={() => (showStoryPeek = !showStoryPeek)}
+                data-testid="ms-story-peek-toggle"
+              >
+                <Icon name="mark-medical-story" size="1.05rem" />
+                {showStoryPeek ? "Hide story so far" : `Story so far (${lines.length})`}
+              </button>
+              {#if showStoryPeek}
+                <MedicalStoryChart {lines} variant="card" />
+              {/if}
+            </div>
+          {/if}
           <div class="ms-prompt panel" data-testid="ms-prompt">
             <p class="ms-prompt-head">{prompt.headline}</p>
             <p class="ms-prompt-detail">{prompt.detail}</p>
@@ -959,20 +1013,38 @@
             {/key}
           {/if}
           {#if requiresBodyPart && !selectedBodyPart}
-            <p class="text-center text-xs text-app-muted">Pick where it hurts to finish your answer.</p>
+            <p class="text-center text-xs text-app-muted">Pick a body part to submit.</p>
           {:else if requiresAction && !selectedAction}
-            <p class="text-center text-xs text-app-muted">Pick a move to finish your answer.</p>
+            <p class="text-center text-xs text-app-muted">Pick a move to submit.</p>
           {/if}
         {/if}
 
       {:else}
         <!-- ── Voting (M2: no names; M8: select, then Vote) ──────── -->
-        <MedicalStoryChart {lines} variant="card" />
+        {#if !tvConnected}
+          <MedicalStoryChart {lines} variant="card" />
+        {:else if lines.length > 0}
+          <div class="space-y-2">
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm btn-block"
+              aria-expanded={showStoryPeek}
+              on:click={() => (showStoryPeek = !showStoryPeek)}
+              data-testid="ms-story-peek-toggle"
+            >
+              <Icon name="mark-medical-story" size="1.05rem" />
+              {showStoryPeek ? "Hide story so far" : `Story so far (${lines.length})`}
+            </button>
+            {#if showStoryPeek}
+              <MedicalStoryChart {lines} variant="card" />
+            {/if}
+          </div>
+        {/if}
         {#if votingSubmissions.length === 0}
-          <div class="panel p-4 text-center text-sm text-app-muted" data-testid="ms-no-vote">No other entries to vote for, so sit this one out.</div>
+          <div class="panel p-4 text-center text-sm text-app-muted" data-testid="ms-no-vote">No other entries to vote on.</div>
         {:else}
           <p class="text-sm text-app-muted">
-            {votedFor ? "Vote in. You can switch until everyone has voted." : "Tap your favourite, then press Vote."}
+            {votedFor ? "Vote in — tap to switch." : "Tap your favourite, then Vote."}
             {#if boostCopy}<span class="block text-xs font-semibold uppercase tracking-widest">{boostCopy}</span>{/if}
           </p>
           <ul class="relative space-y-2.5" data-testid="ms-vote-list">
@@ -1021,7 +1093,7 @@
           {/if}
         {/if}
         {#if myEntry}
-          <p class="text-center text-xs text-app-faint break-words">Your entry, “{myEntry.text}”, is in the vote too (you can't vote for it).</p>
+          <p class="text-center text-xs text-app-faint break-words">Yours: “{myEntry.text}”</p>
         {/if}
       {/if}
     </div>
@@ -1031,7 +1103,7 @@
     <div class="flex-1 flex flex-col items-center justify-center gap-5 text-center" data-testid="ms-pending">
       <MedicalStoryHeartbeat size="5.5rem" onBeat={selectionHaptic} />
       <h2 class="display-title">The results <span class="pop">are in…</span></h2>
-      <p class="text-app-muted">Which {PHASE_META[currentPhase].short.toLowerCase()} makes the chart?</p>
+      <p class="text-app-muted">Tallying votes…</p>
     </div>
 
   {:else if subPhase === "phase_result"}
@@ -1057,75 +1129,77 @@
         </div>
       {/if}
 
-      {#if tiedWinners.length > 1}
-        <div class="ms-winner-card panel space-y-3 animate-pop-in" data-testid="ms-winner-card">
-          <p class="eyebrow">{tiedWinners.length}-way tie · {tiedWinners[0].voteCount} vote{tiedWinners[0].voteCount !== 1 ? "s" : ""} each · everyone scores</p>
-          {#each tiedWinners as winner (winner.playerId)}
-            <div class="rounded-xl bg-app-surface-alt p-3 text-left">
-              <p class="font-bold text-app-primary break-words">“{winner.text}”</p>
-              <p class="mt-1 flex items-center gap-1.5 text-xs text-app-muted">
-                <PlayerIcon player={playerOf(winner.playerId)} size={18} /> {getPlayerName(winner.playerId)} · +{phasePoints[winner.playerId] ?? 0}
-              </p>
-            </div>
-          {/each}
-        </div>
-      {:else if phaseWinner}
-        <div class="ms-winner-card panel space-y-2 animate-pop-in" data-testid="ms-winner-card">
-          {#if currentPhase === "complaint" && phaseWinner.bodyPart}
-            <MedicalStoryBodyModel allowedParts={bodyParts} selectedPart={phaseWinner.bodyPart} compact={true} />
-          {/if}
-          <p class="text-lg font-bold text-app-primary break-words">“{phaseWinner.text}”</p>
-          {#if phaseWinner.bodyPart}
-            <p class="ms-meta justify-center"><MedicalStoryGlyph glyph={META_GLYPH.bodyPart} /> {phaseWinner.bodyPart}</p>
-          {/if}
-          {#if phaseWinner.action}
-            <p class="ms-meta justify-center"><MedicalStoryGlyph glyph={META_GLYPH.action} /> {phaseWinner.action}</p>
-          {/if}
-          {#if phaseWinner.tests && phaseWinner.tests.length > 0}
-            <p class="ms-meta justify-center"><MedicalStoryGlyph glyph={META_GLYPH.tests} /> {phaseWinner.tests.join(", ")}</p>
-          {/if}
-          <p class="flex items-center justify-center gap-2 text-sm text-app-secondary">
-            <PlayerIcon player={playerOf(phaseWinner.playerId)} size={22} />
-            <span>by <strong class="text-app-primary">{getPlayerName(phaseWinner.playerId)}</strong> · {phaseWinner.voteCount} vote{phaseWinner.voteCount !== 1 ? "s" : ""}</span>
-          </p>
-        </div>
-      {:else if resultCanon}
-        <p class="text-sm text-app-muted">Nobody voted, so nobody scores. The chart takes a random entry.</p>
-      {:else}
-        <p class="text-app-muted">No entries this time.</p>
-      {/if}
-
-      {#if resultLine}
-        <div class="panel ms-chart-add text-left ms-rise" style="animation-delay: 350ms" data-testid="ms-chart-line">
-          <p class="eyebrow">Added to the chart</p>
-          <p class="mt-1 text-sm leading-snug text-app-secondary">
-            {#each resultLine.segments as seg}{#if seg.kind === "fill"}<span class="ms-fill">{seg.text}</span>{:else if seg.kind === "name"}<strong class="text-app-primary">{seg.text}</strong>{:else}{seg.text}{/if}{/each}
-          </p>
-        </div>
-      {/if}
-
-      {#if topPhaseResults.length > 0 && tiedWinners.length <= 1}
-        <div class="space-y-2 text-left">
-          <p class="eyebrow">Top 3</p>
-          {#each topPhaseResults as result, i (result.playerId)}
-            <div class="ms-result-row" class:first={i === 0}>
-              <div class="flex items-start justify-between gap-3">
-                <div class="min-w-0 flex-1">
-                  <p class="text-xs font-semibold text-app-muted">#{i + 1} · {getPlayerName(result.playerId)}</p>
-                  <p class="mt-0.5 text-sm font-semibold text-app-primary break-words">“{result.text}”</p>
-                </div>
-                <div class="text-right text-xs whitespace-nowrap">
-                  <p class="flex items-center justify-end gap-1 font-bold text-app-secondary">{result.voteCount} <Icon name="vote" size="1.1em" /></p>
-                  <p class="mt-0.5 font-semibold" class:ms-plus={(phasePoints[result.playerId] ?? 0) > 0}>+{phasePoints[result.playerId] ?? 0}</p>
-                </div>
+      {#if !tvConnected}
+        {#if tiedWinners.length > 1}
+          <div class="ms-winner-card panel space-y-3 animate-pop-in" data-testid="ms-winner-card">
+            <p class="eyebrow">{tiedWinners.length}-way tie · {tiedWinners[0].voteCount} vote{tiedWinners[0].voteCount !== 1 ? "s" : ""} each · everyone scores</p>
+            {#each tiedWinners as winner (winner.playerId)}
+              <div class="rounded-xl bg-app-surface-alt p-3 text-left">
+                <p class="font-bold text-app-primary break-words">“{winner.text}”</p>
+                <p class="mt-1 flex items-center gap-1.5 text-xs text-app-muted">
+                  <PlayerIcon player={playerOf(winner.playerId)} size={18} /> {getPlayerName(winner.playerId)} · +{phasePoints[winner.playerId] ?? 0}
+                </p>
               </div>
-              <div class="ms-bar" aria-hidden="true"><span style="--v:{result.voteCount / maxVotes}; animation-delay: {500 + i * 120}ms"></span></div>
-            </div>
-          {/each}
-        </div>
+            {/each}
+          </div>
+        {:else if phaseWinner}
+          <div class="ms-winner-card panel space-y-2 animate-pop-in" data-testid="ms-winner-card">
+            {#if currentPhase === "complaint" && phaseWinner.bodyPart}
+              <MedicalStoryBodyModel allowedParts={bodyParts} selectedPart={phaseWinner.bodyPart} compact={true} />
+            {/if}
+            <p class="text-lg font-bold text-app-primary break-words">“{phaseWinner.text}”</p>
+            {#if phaseWinner.bodyPart}
+              <p class="ms-meta justify-center"><MedicalStoryGlyph glyph={META_GLYPH.bodyPart} /> {phaseWinner.bodyPart}</p>
+            {/if}
+            {#if phaseWinner.action}
+              <p class="ms-meta justify-center"><MedicalStoryGlyph glyph={META_GLYPH.action} /> {phaseWinner.action}</p>
+            {/if}
+            {#if phaseWinner.tests && phaseWinner.tests.length > 0}
+              <p class="ms-meta justify-center"><MedicalStoryGlyph glyph={META_GLYPH.tests} /> {phaseWinner.tests.join(", ")}</p>
+            {/if}
+            <p class="flex items-center justify-center gap-2 text-sm text-app-secondary">
+              <PlayerIcon player={playerOf(phaseWinner.playerId)} size={22} />
+              <span>by <strong class="text-app-primary">{getPlayerName(phaseWinner.playerId)}</strong> · {phaseWinner.voteCount} vote{phaseWinner.voteCount !== 1 ? "s" : ""}</span>
+            </p>
+          </div>
+        {:else if resultCanon}
+          <p class="text-sm text-app-muted">No votes — random pick added.</p>
+        {:else}
+          <p class="text-app-muted">No entries this time.</p>
+        {/if}
+
+        {#if resultLine}
+          <div class="panel ms-chart-add text-left ms-rise" style="animation-delay: 350ms" data-testid="ms-chart-line">
+            <p class="eyebrow">Added to the chart</p>
+            <p class="mt-1 text-sm leading-snug text-app-secondary">
+              {#each resultLine.segments as seg}{#if seg.kind === "fill"}<span class="ms-fill">{seg.text}</span>{:else if seg.kind === "name"}<strong class="text-app-primary">{seg.text}</strong>{:else}{seg.text}{/if}{/each}
+            </p>
+          </div>
+        {/if}
+
+        {#if topPhaseResults.length > 0 && tiedWinners.length <= 1}
+          <div class="space-y-2 text-left">
+            <p class="eyebrow">Top 3</p>
+            {#each topPhaseResults as result, i (result.playerId)}
+              <div class="ms-result-row" class:first={i === 0}>
+                <div class="flex items-start justify-between gap-3">
+                  <div class="min-w-0 flex-1">
+                    <p class="text-xs font-semibold text-app-muted">#{i + 1} · {getPlayerName(result.playerId)}</p>
+                    <p class="mt-0.5 text-sm font-semibold text-app-primary break-words">“{result.text}”</p>
+                  </div>
+                  <div class="text-right text-xs whitespace-nowrap">
+                    <p class="flex items-center justify-end gap-1 font-bold text-app-secondary">{result.voteCount} <Icon name="vote" size="1.1em" /></p>
+                    <p class="mt-0.5 font-semibold" class:ms-plus={(phasePoints[result.playerId] ?? 0) > 0}>+{phasePoints[result.playerId] ?? 0}</p>
+                  </div>
+                </div>
+                <div class="ms-bar" aria-hidden="true"><span style="--v:{result.voteCount / maxVotes}; animation-delay: {500 + i * 120}ms"></span></div>
+              </div>
+            {/each}
+          </div>
+        {/if}
       {/if}
 
-      {#if myPhaseResult && !myPhaseResultInTopThree}
+      {#if myPhaseResult && (!myPhaseResultInTopThree || tvConnected)}
         <div class="ms-result-row text-left" data-testid="ms-my-result">
           <p class="text-xs font-semibold text-app-muted">Your entry · #{myPhasePlacement}</p>
           <div class="mt-0.5 flex items-start justify-between gap-3">
@@ -1138,8 +1212,11 @@
       {#if me && myPhasePoints !== undefined && !iWon}
         <p class="text-2xl font-black ms-plus animate-pop-in">+{myPhasePoints} pts</p>
       {/if}
+      {#if tvConnected}
+        <p class="text-xs text-app-muted">Full results on TV</p>
+      {/if}
       {#if practiceRound}
-        <p class="text-xs text-app-muted">Practice: points don't count. The real rounds start next.</p>
+        <p class="text-xs text-app-muted">Practice — no points.</p>
       {/if}
     </div>
 
@@ -1147,12 +1224,26 @@
     <!-- ── Recap: the whole story (V1) ────────────────────────────── -->
     <div class="w-full max-w-sm space-y-5 pt-2" data-testid="ms-recap">
       <h2 class="display-title text-center">The <span class="pop">whole story</span></h2>
-      <MedicalStoryChart {lines} {phases} variant="recap" revealed={recapRevealed} {playerOf} patientName={cast.patient} />
-      {#if me && recapRevealed >= phases.length}
-        <div class="ms-round-score panel animate-pop-in" data-testid="ms-round-score">
-          <p class="eyebrow">Your round</p>
-          <p class="text-3xl font-black" class:ms-plus={myRoundScore > 0}>+{myRoundScore}</p>
+      {#if tvConnected}
+        <div class="panel p-6 text-center space-y-2">
+          <div class="flex justify-center"><Icon name="tv" size="2.25rem" /></div>
+          <p class="eyebrow">Eyes on the TV</p>
+          <p class="text-sm text-app-muted">Full story recap on TV</p>
         </div>
+        {#if me}
+          <div class="ms-round-score panel animate-pop-in" data-testid="ms-round-score">
+            <p class="eyebrow">Your round</p>
+            <p class="text-3xl font-black" class:ms-plus={myRoundScore > 0}>+{myRoundScore}</p>
+          </div>
+        {/if}
+      {:else}
+        <MedicalStoryChart {lines} {phases} variant="recap" revealed={recapRevealed} {playerOf} patientName={cast.patient} />
+        {#if me && recapRevealed >= phases.length}
+          <div class="ms-round-score panel animate-pop-in" data-testid="ms-round-score">
+            <p class="eyebrow">Your round</p>
+            <p class="text-3xl font-black" class:ms-plus={myRoundScore > 0}>+{myRoundScore}</p>
+          </div>
+        {/if}
       {/if}
     </div>
   {/if}

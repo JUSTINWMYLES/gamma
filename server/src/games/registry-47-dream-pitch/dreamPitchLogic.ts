@@ -34,13 +34,13 @@ export const CATEGORY_MIN_LEN = 3;
 export const CATEGORY_MAX_LEN = 60;
 export const MAX_OUTFIT_DESIGN_LENGTH = 20_000;
 
-export const CATEGORY_PHASE_MS = 40_000;
+export const CATEGORY_PHASE_MS = 50_000;
 export const CATEGORY_REVEAL_MS = 2_800;
 export const BUILD_MIN_SECS = 90;
-export const BUILD_MAX_SECS = 300;
-export const BUILD_DEFAULT_SECS = 180;
+export const BUILD_MAX_SECS = 360;
+export const BUILD_DEFAULT_SECS = 240;
 export const PITCH_MAX_DURATION_MS = 90_000;
-export const VOTING_DURATION_MS = 35_000;
+export const VOTING_DURATION_MS = 45_000;
 export const RESULTS_DISPLAY_MS = 8_000;
 
 export const PARTICIPATION_POINTS = 25;

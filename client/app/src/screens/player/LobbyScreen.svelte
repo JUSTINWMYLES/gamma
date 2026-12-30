@@ -821,6 +821,24 @@
             </div>
           {/if}
 
+          <div class="config-row border-t border-app pt-2">
+            <span class="text-left" id="cfg-relaxed-timers">
+              <span class="block text-sm font-semibold text-app-secondary">Relaxed timers</span>
+              <span class="block text-xs text-app-faint">1.5× time to write, draw &amp; vote</span>
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={!!state.gameConfig.relaxedTimers}
+              aria-labelledby="cfg-relaxed-timers"
+              class="btn btn-sm {state.gameConfig.relaxedTimers ? 'btn-primary' : 'btn-secondary'}"
+              data-testid="config-relaxed-timers"
+              on:click={() => updateConfig({ relaxedTimers: !state.gameConfig.relaxedTimers })}
+            >
+              {state.gameConfig.relaxedTimers ? "On (1.5×)" : "Off"}
+            </button>
+          </div>
+
           <button
             type="button"
             class="btn btn-lg btn-block {canStart ? 'btn-primary' : 'btn-secondary'}"

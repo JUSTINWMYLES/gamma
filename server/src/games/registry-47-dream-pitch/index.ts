@@ -348,7 +348,8 @@ export default class DreamPitchGame extends BaseGame {
     const suggestionsSeed = stringSeed(`${this.seedPrefix}:${roundSeedKey}:suggestions`);
     this.categorySuggestions = pickCategorySuggestions(8, suggestionsSeed, this.usedCategories);
 
-    this._setStage("category", CATEGORY_PHASE_MS);
+    const categoryDurationMs = this.scaleTimerMs(CATEGORY_PHASE_MS);
+    this._setStage("category", categoryDurationMs);
     this.broadcast("dp_category_start", {
       round,
       totalRounds,
@@ -357,11 +358,11 @@ export default class DreamPitchGame extends BaseGame {
       chooserId: this.chooserId,
       chooserName: this.playerNames.get(this.chooserId) ?? "Player",
       suggestions: this.categorySuggestions,
-      durationMs: CATEGORY_PHASE_MS,
+      durationMs: categoryDurationMs,
       elapsedMs: 0,
     });
 
-    await this._waitForStage(CATEGORY_PHASE_MS, () => {
+    await this._waitForStage(categoryDurationMs, () => {
       if (this.category.length > 0) return true;
       // If chooser permanently dropped or stopped blocking, auto-pick
       const chooser = this.room.state.players.get(this.chooserId);
@@ -398,7 +399,7 @@ export default class DreamPitchGame extends BaseGame {
 
     // ── STAGE 2: BUILD 3-PART PITCH (LOCATION + ACTIVITY GIF + OUTFIT) ───────
     const buildSecs = clampBuildSecs(this.room.state.gameConfig.timeLimitSecs);
-    const buildMs = buildSecs * 1000;
+    const buildMs = this.scaleTimerMs(buildSecs * 1000);
     const mapillaryToken = this.getMapillaryToken();
     const stockLocations = buildStockLocationsPayload();
     const stockClips = stockMediaCatalogue();
@@ -496,7 +497,8 @@ export default class DreamPitchGame extends BaseGame {
     const eligibleVoters = [...this.room.state.players.values()].filter((p) => this.isPlayerActive(p));
     const totalVoters = eligibleVoters.length;
 
-    this._setStage("voting", VOTING_DURATION_MS);
+    const votingDurationMs = this.scaleTimerMs(VOTING_DURATION_MS);
+    this._setStage("voting", votingDurationMs);
     this.broadcast("dp_voting_start", {
       round,
       totalRounds,
@@ -504,7 +506,7 @@ export default class DreamPitchGame extends BaseGame {
       roundToken: this.roundToken,
       category: this.category,
       pitches: orderedPitches,
-      durationMs: VOTING_DURATION_MS,
+      durationMs: votingDurationMs,
       elapsedMs: 0,
       votedCount: 0,
       totalVoters,
@@ -512,7 +514,7 @@ export default class DreamPitchGame extends BaseGame {
       stockLocations,
     });
 
-    await this._waitForStage(VOTING_DURATION_MS, () => {
+    await this._waitForStage(votingDurationMs, () => {
       const blockers = this.getWaitBlockingPlayers();
       if (blockers.length === 0) return false;
       // A voter can only vote if there is at least one pitch other than their own

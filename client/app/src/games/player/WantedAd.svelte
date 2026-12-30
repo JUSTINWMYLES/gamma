@@ -48,6 +48,8 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
+  $: tvConnected = !!state?.viewScreenConnected;
+
   type SubPhase = "waiting" | "character_creation" | "character_submitted" | "submission" | "submitted" | "sitting_out" | "reveal" | "voting" | "result";
   type PosterData = WantedPosterViewData & { submittedAt: number };
   type CharacterData = {
@@ -633,17 +635,17 @@
   {:else if subPhase === "waiting"}
     <div class="text-center space-y-4 mt-8">
       <h2 class="display-title">Wanted <span class="pop">Ad</span></h2>
-      <p class="text-app-secondary">Waiting for the sheriff to hand out the next assignment…</p>
+      <p class="text-app-secondary">Waiting for assignment…</p>
       <span class="dots-loader" aria-hidden="true"><span></span><span></span><span></span></span>
     </div>
 
   {:else if subPhase === "sitting_out"}
     <section class="wa-phase tone-amber text-center space-y-3" data-testid="wanted-ad-sitting-out">
       <p class="wa-eyebrow justify-center"><Icon name="timer" /> Sitting this one out</p>
-      <h2 class="wa-title">No poster for you this round</h2>
-      <p class="text-app-secondary">{sittingOutReason || "You didn't turn in an outlaw in time. Sit tight for the reveal and the vote."}</p>
+      <h2 class="wa-title">No poster this round</h2>
+      <p class="text-app-secondary">{sittingOutReason || "No outlaw filed — vote opens soon."}</p>
       {#if totalPlayers > 0}
-        <p class="text-sm text-app-muted">Posters turned in: {submittedCount} / {totalPlayers}</p>
+        <p class="text-sm text-app-muted">Posters in: {submittedCount} / {totalPlayers}</p>
       {/if}
     </section>
 
@@ -661,7 +663,7 @@
     </section>
 
     {#if !characterSubmitted}
-      <p class="text-sm text-app-secondary -mt-1">Somebody else writes this outlaw's wanted poster, so give them something to work with. You'll keep this outlaw all game.</p>
+      <p class="text-sm text-app-secondary -mt-1">Draw an outlaw for another player.</p>
 
       <label class="block">
         <span class="field-label">Outlaw name</span>
@@ -706,7 +708,7 @@
       </div>
       {#if acceptedCharacter}
         <p class="text-sm text-app-secondary text-center">
-          <span class="font-black text-app-primary">{acceptedCharacter.name}</span> is on file. The sheriff will hand them to another deputy.
+          <span class="font-black text-app-primary">{acceptedCharacter.name}</span> filed.
         </p>
       {/if}
       <div class="wa-waiting" aria-live="polite">
@@ -714,7 +716,7 @@
           <span class="dots-loader" aria-hidden="true"><span></span><span></span><span></span></span>
           <span>Waiting for {stillWorking} more {stillWorking === 1 ? "deputy" : "deputies"}…</span>
         {:else}
-          <span>Everyone's in — shuffling the outlaws…</span>
+          <span>Shuffling outlaws…</span>
         {/if}
       </div>
     {/if}
@@ -745,7 +747,7 @@
           </div>
         </div>
       {/if}
-      <p class="text-sm text-app-secondary -mt-1">Every line is optional — fill in at least one. Keep it funny; the town votes.</p>
+      <p class="text-sm text-app-secondary -mt-1">Fill in at least one line.</p>
 
       <label class="block">
         <span class="field-label">Condition</span>
@@ -755,7 +757,6 @@
       <label class="block">
         <span class="field-label">Bounty</span>
         <input bind:value={bountyInput} maxlength={maxBountyLength} class="field" placeholder="Three horses, $4,500, and a warm pie" />
-        <span class="mt-1 block text-xs text-app-muted">Money, trade goods, threats — whatever the town would pay.</span>
       </label>
 
       <label class="block">
@@ -791,7 +792,7 @@
           <span class="dots-loader" aria-hidden="true"><span></span><span></span><span></span></span>
           <span>Waiting for {stillWorking} more {stillWorking === 1 ? "deputy" : "deputies"}…</span>
         {:else}
-          <span>Every poster's in — to the wanted wall!</span>
+          <span>All posters in!</span>
         {/if}
       </div>
     {/if}
@@ -808,19 +809,32 @@
       <div class="wa-bar wa-bar-thin" aria-hidden="true"><span class="drain" style="transform:scaleX({timeShare})"></span></div>
     </section>
 
-    {#if revealIsMine}
-      <p class="chip chip-accent self-center">Your poster — keep a straight face</p>
-    {:else if revealIsMyOutlaw}
-      <p class="chip chip-accent self-center">Your outlaw!</p>
-    {/if}
+    {#if tvConnected}
+      <div class="panel p-6 flex-1 flex flex-col items-center justify-center text-center gap-3">
+        <Icon name="tv" size="2.5rem" />
+        <p class="eyebrow">Eyes on the TV</p>
+        <p class="text-2xl font-black text-app-primary">Poster #{revealNumber}</p>
+        {#if revealIsMine}
+          <p class="chip chip-accent">Your poster</p>
+        {:else if revealIsMyOutlaw}
+          <p class="chip chip-accent">Your outlaw</p>
+        {/if}
+      </div>
+    {:else}
+      {#if revealIsMine}
+        <p class="chip chip-accent self-center">Your poster</p>
+      {:else if revealIsMyOutlaw}
+        <p class="chip chip-accent self-center">Your outlaw</p>
+      {/if}
 
-    {#if revealPoster}
-      {#key revealIndex}
-        <div class="pin-drop" data-testid="wa-reveal-poster">
-          <span class="tack" aria-hidden="true"></span>
-          <WantedPosterCard poster={revealPoster} featuredLabel={`#${revealNumber}`} emphasis="showcase" />
-        </div>
-      {/key}
+      {#if revealPoster}
+        {#key revealIndex}
+          <div class="pin-drop" data-testid="wa-reveal-poster">
+            <span class="tack" aria-hidden="true"></span>
+            <WantedPosterCard poster={revealPoster} featuredLabel={`#${revealNumber}`} emphasis="showcase" />
+          </div>
+        {/key}
+      {/if}
     {/if}
 
   {:else if subPhase === "voting"}
@@ -842,8 +856,8 @@
     {/if}
 
     <p class="text-sm text-app-secondary -mt-1">
-      {voteSubmitted ? "Vote locked in." : "Tap a poster to read it, then vote."}
-      {#if myPosterNumber !== null}Yours (#{myPosterNumber}) isn't on your ballot.{/if}
+      {voteSubmitted ? "Vote locked in." : "Tap a poster to vote."}
+      {#if myPosterNumber !== null}(Yours is #{myPosterNumber}){/if}
     </p>
 
     <div class="grid grid-cols-2 gap-3 pt-1" data-testid="wa-vote-grid">
@@ -890,10 +904,10 @@
         </p>
       {/if}
       {#if practice}
-        <p class="text-sm text-app-muted" data-testid="wa-my-points">Practice round — points don't count.</p>
+        <p class="text-sm text-app-muted" data-testid="wa-my-points">Practice — no points.</p>
       {:else}
         <p class="text-app-secondary" data-testid="wa-my-points">
-          You earned <span class="font-black text-app-primary tabular-nums">{myPoints.total}</span> points this round.
+          You earned <span class="font-black text-app-primary tabular-nums">+{myPoints.total} pts</span>
         </p>
         {#if myPoints.poster > 0 || myPoints.outlaw > 0}
           <div class="flex flex-wrap gap-2">
@@ -906,44 +920,46 @@
           </div>
         {/if}
       {/if}
-      <p class="text-xs text-app-muted">Total votes cast: {totalVotes}</p>
+      <p class="text-xs text-app-muted">Total votes: {totalVotes}</p>
     </section>
 
-    {#if topPoster}
-      <div class="wa-filed relative flex justify-center" data-testid="wa-result-winner">
-        <WantedPosterCard
-          poster={topPoster}
-          compact
-          showAuthor
-          authorName={nameOf(topPoster.authorId)}
-          showCreator
-          creatorName={nameOf(topPoster.characterCreatorId)}
-          showVoteCount
-          showWinnerStamp={!capturedWin}
-          featuredLabel={`#${topNumber}`}
-        />
-        {#if capturedWin}
-          <WantedStamp text="CAPTURED" size="2.4rem" testId="wa-stamp-captured" />
-        {/if}
-      </div>
-    {/if}
+    {#if !tvConnected}
+      {#if topPoster}
+        <div class="wa-filed relative flex justify-center" data-testid="wa-result-winner">
+          <WantedPosterCard
+            poster={topPoster}
+            compact
+            showAuthor
+            authorName={nameOf(topPoster.authorId)}
+            showCreator
+            creatorName={nameOf(topPoster.characterCreatorId)}
+            showVoteCount
+            showWinnerStamp={!capturedWin}
+            featuredLabel={`#${topNumber}`}
+          />
+          {#if capturedWin}
+            <WantedStamp text="CAPTURED" size="2.4rem" testId="wa-stamp-captured" />
+          {/if}
+        </div>
+      {/if}
 
-    {#if otherResults.length > 0}
-      <ul class="space-y-2 pb-4" data-testid="wa-result-list">
-        {#each otherResults as entry, i (entry.poster.authorId)}
-          <li class="wa-result-row animate-rise-in" style="animation-delay:{Math.min(i, 10) * 60}ms">
-            <span class="wa-num">{entry.number}</span>
-            <PlayerIcon player={outlawPortrait(entry.poster.characterName, entry.poster.characterCreatorId, entry.poster.portraitDesign)} size={40} />
-            <div class="min-w-0 flex-1">
-              <p class="truncate font-black uppercase tracking-wide text-app-primary">{entry.poster.characterName || "Unknown Outlaw"}</p>
-              <p class="truncate text-xs text-app-muted">Poster by {nameOf(entry.poster.authorId)} · Outlaw by {nameOf(entry.poster.characterCreatorId)}</p>
-            </div>
-            <span class="chip tabular-nums shrink-0" class:chip-success={entry.poster.isWinner}>
-              {entry.poster.voteCount ?? 0} vote{(entry.poster.voteCount ?? 0) === 1 ? "" : "s"}
-            </span>
-          </li>
-        {/each}
-      </ul>
+      {#if otherResults.length > 0}
+        <ul class="space-y-2 pb-4" data-testid="wa-result-list">
+          {#each otherResults as entry, i (entry.poster.authorId)}
+            <li class="wa-result-row animate-rise-in" style="animation-delay:{Math.min(i, 10) * 60}ms">
+              <span class="wa-num">{entry.number}</span>
+              <PlayerIcon player={outlawPortrait(entry.poster.characterName, entry.poster.characterCreatorId, entry.poster.portraitDesign)} size={40} />
+              <div class="min-w-0 flex-1">
+                <p class="truncate font-black uppercase tracking-wide text-app-primary">{entry.poster.characterName || "Unknown Outlaw"}</p>
+                <p class="truncate text-xs text-app-muted">Poster by {nameOf(entry.poster.authorId)} · Outlaw by {nameOf(entry.poster.characterCreatorId)}</p>
+              </div>
+              <span class="chip tabular-nums shrink-0" class:chip-success={entry.poster.isWinner}>
+                {entry.poster.voteCount ?? 0} vote{(entry.poster.voteCount ?? 0) === 1 ? "" : "s"}
+              </span>
+            </li>
+          {/each}
+        </ul>
+      {/if}
     {/if}
   {/if}
 </div>

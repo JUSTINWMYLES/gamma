@@ -21,8 +21,16 @@ interface InstructionSlideSet {
   modes: InstructionSlideModes;
 }
 
-export const SLIDE_DURATION_MS = 4_000;
+export const SLIDE_DURATION_MS = 7_500;
 export const SLIDE_TRANSITION_MS = 400;
+
+export function getSlideDurationMs(
+  slide: Pick<InstructionSlide, "heading" | "body"> | undefined,
+): number {
+  if (!slide) return SLIDE_DURATION_MS;
+  const words = `${slide?.heading ?? ""} ${slide?.body ?? ""}`.trim().split(/\s+/).filter(Boolean).length;
+  return Math.max(6_500, Math.min(11_000, 4_500 + words * 180));
+}
 
 const instructionModules = import.meta.glob(
   "../app/src/games/player/*.instructions.json",

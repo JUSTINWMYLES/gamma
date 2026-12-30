@@ -562,7 +562,6 @@
     !!stageResult && !!cursor && cursor.sinceStepMs >= stampDelayMs(stageResult.tier, cursor.stepMs);
   $: stageOutcome = stageResult ? itemOutcome(stageResult, myId) : null;
   $: outcomes = result ? result.finalTiers.map((r) => ({ r, o: itemOutcome(r, myId) })) : [];
-  $: landedOutcomes = following && cursor ? outcomes.slice(0, cursor.landed).reverse() : [];
   /** Points revealed so far (the follow-mode counter), or the round total. */
   $: runningPoints = following && cursor
     ? outcomes.slice(0, cursor.landed).reduce((s, x) => s + x.o.points, 0) + (stamped && stageOutcome ? stageOutcome.points : 0)
@@ -587,9 +586,9 @@
   }
 
   function verdictText(o: ItemOutcome): string {
-    if (o.status === "match") return `Matched the room! +${o.points}`;
-    if (o.status === "miss") return "Not the room's pick";
-    return "You didn't rank this one";
+    if (o.status === "match") return `Matched! +${o.points}`;
+    if (o.status === "miss") return "Missed";
+    return "Not ranked";
   }
 
 </script>
@@ -609,7 +608,7 @@
   {:else if subPhase === "waiting"}
     <div class="m-auto text-center space-y-4">
       <h2 class="display-title"><span class="pop">S-Tier</span> Ranking</h2>
-      <p class="text-app-secondary">Predict the room's tier list to score.</p>
+      <p class="text-app-secondary">Match the room's tier list.</p>
       <div class="dots-loader justify-center" aria-label="Waiting for the round"><span></span><span></span><span></span></div>
     </div>
 
@@ -671,7 +670,7 @@
       </div>
       <div>
         <p class="text-xl font-black text-app-primary">{chooserName}</p>
-        <p class="text-app-muted text-sm">is choosing the category…</p>
+        <p class="text-app-muted text-sm">picking a category…</p>
       </div>
       <p class="tr-timer mx-auto" class:urgent data-testid="tr-timer">{timerDisplay}</p>
     </div>
@@ -681,7 +680,7 @@
     <div class="space-y-4" data-testid="tr-entry">
       <div class="flex items-start justify-between gap-3">
         <div class="min-w-0">
-          <p class="eyebrow">Submit your entry{categoryAuto ? " · auto-picked" : ""}</p>
+          <p class="eyebrow">Add an entry{categoryAuto ? " · auto" : ""}</p>
           {#key category}
             <h2 class="tr-category-slam text-2xl font-black text-app-primary break-words">{category}</h2>
           {/key}
@@ -700,7 +699,7 @@
         <form class="space-y-3" on:submit|preventDefault={submitEntry}>
           <input
             type="text"
-            placeholder="Your entry for this category..."
+            placeholder="Add something to rank..."
             bind:value={entryInput}
             maxlength={60}
             disabled={entrySubmitted}
@@ -768,7 +767,7 @@
             <Icon name="check" size={24} /> Rankings locked in
           </p>
           <p class="text-sm text-app-muted">
-            {waitingOn > 0 ? `Waiting for ${waitingOn} more…` : "Everyone's in. Here comes the reveal!"}
+            {waitingOn > 0 ? `Waiting on ${waitingOn}…` : "Everyone's in!"}
           </p>
           {#if rankRoster.length > 0}
             <TierDoneRow players={rankRoster} doneIds={rankSubmittedIds} size={30} />
@@ -785,7 +784,7 @@
                 in:fly={{ y: reducedMotion ? 0 : 16, duration: reducedMotion ? 0 : 240, delay: reducedMotion ? 0 : 80 }}
                 out:fade={{ duration: reducedMotion ? 0 : 140 }}
               >
-                <p class="eyebrow">Item {currentIndex + 1} of {rankingItems.length}{currentPick ? " · moving it" : ""}</p>
+                <p class="eyebrow">Item {currentIndex + 1} of {rankingItems.length}{currentPick ? " · moving" : ""}</p>
                 <p class="tr-item-name" bind:this={nameEl}>{currentItem}</p>
                 <div class="grid grid-cols-5 gap-2" role="group" aria-label="Pick a tier">
                   {#each TIERS as t}
@@ -806,16 +805,16 @@
                   {/each}
                 </div>
                 {#if currentPick}
-                  <button type="button" class="btn btn-ghost btn-sm" on:click={keepItem} data-testid="tr-keep">Keep it in {currentPick}</button>
+                  <button type="button" class="btn btn-ghost btn-sm" on:click={keepItem} data-testid="tr-keep">Keep in {currentPick}</button>
                 {:else if rankingItems.length - rankedCount > 1}
-                  <button type="button" class="btn btn-ghost btn-sm" on:click={skipItem} data-testid="tr-skip">Skip for now</button>
+                  <button type="button" class="btn btn-ghost btn-sm" on:click={skipItem} data-testid="tr-skip">Skip</button>
                 {/if}
               </section>
             {/key}
           {:else}
             <section class="panel tr-card text-center" data-testid="tr-all-ranked" in:fly={{ y: reducedMotion ? 0 : 16, duration: reducedMotion ? 0 : 240 }}>
               <p class="text-lg font-black text-app-primary">All {rankingItems.length} ranked!</p>
-              <p class="text-sm text-app-muted">Tap any item below to move it, then lock it in.</p>
+              <p class="text-sm text-app-muted">Tap any item below to edit.</p>
             </section>
           {/if}
         </div>
@@ -857,7 +856,7 @@
           </div>
         {/each}
         {#if rankingItems.length - rankedCount > 0}
-          <p class="mt-1 text-xs text-app-faint">{rankingItems.length - rankedCount} still to place · placed items count even if time runs out</p>
+          <p class="mt-1 text-xs text-app-faint">{rankingItems.length - rankedCount} left · drafts auto-save</p>
         {/if}
       </section>
     </div>
@@ -865,11 +864,11 @@
   {:else if subPhase === "result" && result}
     <!-- ── Results ────────────────────────────────────────────── -->
     {#if following && cursor}
-      <!-- P3: a TV is revealing — follow it, one item at a time -->
+      <!-- P3: a TV is revealing — crisp personal card, full breakdown on TV -->
       <div class="space-y-4" data-testid="tr-follow">
         <div class="flex items-end justify-between gap-3">
           <div class="min-w-0">
-            <p class="eyebrow">The room's verdict</p>
+            <p class="eyebrow">Your round</p>
             <p class="truncate text-lg font-black text-app-primary">{result.category}</p>
           </div>
           <div class="text-right">
@@ -883,43 +882,38 @@
             <div class="text-center space-y-3 py-4" in:fade={{ duration: reducedMotion ? 0 : 200 }}>
               <IconTile name="tv" size="4rem" />
               <p class="text-2xl font-black text-app-primary">{result.endedEarly ? (result.missingCount ? "Let's see it!" : "Everyone's in!") : "Time's up!"}</p>
-              <p class="text-sm text-app-muted">Eyes on the TV. Your verdicts land here.</p>
+              <p class="text-sm text-app-muted">Eyes on the TV!</p>
             </div>
           {:else}
             {#key cursor.index}
-              <div class="space-y-3" in:fly={{ y: reducedMotion ? 0 : 24, duration: reducedMotion ? 0 : 280 }}>
+              <div class="space-y-4 text-center" in:fly={{ y: reducedMotion ? 0 : 24, duration: reducedMotion ? 0 : 280 }}>
                 <p class="eyebrow">Item {cursor.index + 1} of {result.finalTiers.length}</p>
                 <p class="tr-item-name">{stageResult.item}</p>
-                <div class="grid grid-cols-2 gap-3">
-                  <div class="tr-side">
-                    <p class="eyebrow">The room</p>
+                <div class="tr-compare">
+                  <span class="tr-compare-side">
+                    <span class="text-xs font-bold text-app-muted">You said</span>
+                    {#if stageOutcome?.pick}
+                      <span class="tr-stamp" style={tierVars(stageOutcome.pick)}>{stageOutcome.pick}</span>
+                    {:else}
+                      <span class="tr-stamp none">–</span>
+                    {/if}
+                  </span>
+                  <span class="text-app-faint font-black" aria-hidden="true">·</span>
+                  <span class="tr-compare-side">
+                    <span class="text-xs font-bold text-app-muted">Room said</span>
                     {#if stamped}
-                      <div class="tr-stamps animate-pop-in" data-testid="tr-room-tier">
+                      <span class="tr-stamps animate-pop-in" data-testid="tr-room-tier">
                         {#if stageResult.tiers.length === 0}
                           <span class="tr-stamp none">?</span>
                         {:else}
                           {#each stageResult.tiers as t}<span class="tr-stamp" style={tierVars(t)}>{t}</span>{/each}
                         {/if}
-                      </div>
-                      <p class="text-xs font-bold text-app-secondary">{consensusLabel(stageResult)}</p>
+                      </span>
                     {:else}
-                      <div class="tr-stamps"><span class="tr-stamp pending" class:drumroll={stageResult.tier === "S"}>…</span></div>
-                      <p class="text-xs font-bold text-app-faint">counting…</p>
+                      <span class="tr-stamps"><span class="tr-stamp pending" class:drumroll={stageResult.tier === "S"}>…</span></span>
                     {/if}
-                  </div>
-                  <div class="tr-side">
-                    <p class="eyebrow">You said</p>
-                    <div class="tr-stamps">
-                      {#if stageOutcome?.pick}
-                        <span class="tr-stamp" style={tierVars(stageOutcome.pick)}>{stageOutcome.pick}</span>
-                      {:else}
-                        <span class="tr-stamp none">–</span>
-                      {/if}
-                    </div>
-                    <p class="text-xs font-bold text-app-secondary">{stageOutcome?.pick ? `${TIER_POINTS[stageOutcome.pick]} pts if it matches` : "not ranked"}</p>
-                  </div>
+                  </span>
                 </div>
-                <div class="tr-bars"><TierVoteBars counts={stageResult.voteCounts} highlight={stamped ? stageResult.tiers : []} /></div>
                 {#if stamped && stageOutcome}
                   <p
                     class="tr-verdict animate-pop-in"
@@ -936,66 +930,89 @@
           {/if}
         </section>
 
-        {#if landedOutcomes.length > 0}
-          <ul class="space-y-1.5" aria-label="Revealed so far">
-            {#each landedOutcomes as { r, o } (r.item)}
-              <li class="tr-mini" in:fly={{ y: reducedMotion ? 0 : -10, duration: reducedMotion ? 0 : 220 }}>
-                <span class="tr-mini-tile" style={r.tier ? tierVars(r.tier) : ""} class:none={!r.tier}>{r.tiers.length ? r.tiers.join("/") : "?"}</span>
-                <span class="min-w-0 flex-1 truncate text-sm font-bold text-app-primary">{r.item}</span>
-                {#if o.status === "match"}<span class="text-xs font-black text-app-primary">+{o.points}</span><Icon name="check" size={18} />
-                {:else if o.status === "miss"}<Icon name="close" size={18} />
-                {:else}<span class="text-xs text-app-faint">–</span>{/if}
-              </li>
-            {/each}
-          </ul>
-        {/if}
+        <p class="eyebrow text-center inline-flex items-center justify-center gap-1.5 w-full">
+          <Icon name="tv" /> Full breakdown on the TV
+        </p>
       </div>
     {:else}
-      <!-- Summary: no TV, or the TV has revealed everything -->
+      <!-- Summary: compact personal card when TV is connected; full breakdown without TV -->
       <div class="space-y-4" data-testid="tr-results-summary">
         <div class="text-center space-y-1">
-          <p class="eyebrow">{result.practice ? "Practice round · points don't count" : "Your score this round"}</p>
+          <p class="eyebrow">{result.practice ? "Practice · no points" : "Your score"}</p>
           <p class="tr-big-score" class:zero={runningPoints === 0} data-testid="tr-my-score">+{Math.round($shownPoints)}</p>
           <p class="text-sm font-bold text-app-secondary">{result.category} · matched {matchCount} of {result.finalTiers.length}</p>
           {#if !myFinished}
             <p class="text-xs text-app-muted" data-testid="tr-unfinished-note">
               {myRanked > 0
-                ? `Time ran out before you submitted. The ${myRanked} of ${result.itemCount} you placed still counted.`
-                : "You didn't place any items this round."}
+                ? `Time's up — your ${myRanked}/${result.itemCount} placed items counted.`
+                : "No items ranked this round."}
             </p>
           {/if}
-          {#if unfinishedOthers > 0}
-            <p class="text-xs text-app-faint">{unfinishedOthers} other player{unfinishedOthers === 1 ? "" : "s"} ran out of time.</p>
+          {#if !tvConnected && unfinishedOthers > 0}
+            <p class="text-xs text-app-faint">{unfinishedOthers} ran out of time.</p>
           {/if}
         </div>
 
-        <ul class="space-y-2">
-          {#each summaryOutcomes as { r, o }, i (r.item)}
-            <li
-              class="tr-result-row"
-              class:match={o.status === "match"}
-              style="animation-delay: {tvConnected ? 0 : i * 60}ms"
-              data-testid="tr-result-row"
-              data-item={r.item}
-              data-status={o.status}
-            >
-              <span class="tr-mini-tile" style={r.tier ? tierVars(r.tier) : ""} class:none={!r.tier}>{r.tiers.length ? r.tiers.join("/") : "?"}</span>
-              <div class="min-w-0 flex-1">
-                <p class="truncate text-sm font-bold text-app-primary">{r.item}</p>
-                <p class="text-xs text-app-muted">
-                  Room: {consensusLabel(r)} ·
-                  {#if o.pick}you: {o.pick}{:else}you didn't rank it{/if}
-                </p>
-              </div>
-              <div class="tr-row-bars"><TierVoteBars counts={r.voteCounts} highlight={r.tiers} stagger={0} /></div>
-              <span class="w-12 flex items-center justify-end gap-1 text-sm font-black text-app-primary">
-                {#if o.status === "match"}+{o.points}<Icon name="check" size={18} />
-                {:else if o.status === "miss"}<Icon name="close" size={18} />
-                {:else}<span class="text-app-faint">–</span>{/if}
-              </span>
-            </li>
-          {/each}
-        </ul>
+        {#if tvConnected}
+          <p class="eyebrow text-center inline-flex items-center justify-center gap-1.5 w-full">
+            <Icon name="tv" /> Full breakdown on the TV
+          </p>
+          <details class="tr-tv-recap">
+            <summary class="tr-tv-recap-toggle">Your picks ({summaryOutcomes.length})</summary>
+            <ul class="mt-2 space-y-1.5">
+              {#each summaryOutcomes as { r, o } (r.item)}
+                <li
+                  class="tr-result-row"
+                  class:match={o.status === "match"}
+                  data-testid="tr-result-row"
+                  data-item={r.item}
+                  data-status={o.status}
+                >
+                  <div class="min-w-0 flex-1">
+                    <p class="truncate text-sm font-bold text-app-primary">{r.item}</p>
+                    <p class="text-xs text-app-muted">
+                      Room: {consensusLabel(r)} ·
+                      {#if o.pick}you: {o.pick}{:else}not ranked{/if}
+                    </p>
+                  </div>
+                  <span class="w-12 flex items-center justify-end gap-1 text-sm font-black text-app-primary">
+                    {#if o.status === "match"}+{o.points}<Icon name="check" size={18} />
+                    {:else if o.status === "miss"}<Icon name="close" size={18} />
+                    {:else}<span class="text-app-faint">–</span>{/if}
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          </details>
+        {:else}
+          <ul class="space-y-2">
+            {#each summaryOutcomes as { r, o }, i (r.item)}
+              <li
+                class="tr-result-row"
+                class:match={o.status === "match"}
+                style="animation-delay: {i * 60}ms"
+                data-testid="tr-result-row"
+                data-item={r.item}
+                data-status={o.status}
+              >
+                <span class="tr-mini-tile" style={r.tier ? tierVars(r.tier) : ""} class:none={!r.tier}>{r.tiers.length ? r.tiers.join("/") : "?"}</span>
+                <div class="min-w-0 flex-1">
+                  <p class="truncate text-sm font-bold text-app-primary">{r.item}</p>
+                  <p class="text-xs text-app-muted">
+                    Room: {consensusLabel(r)} ·
+                    {#if o.pick}you: {o.pick}{:else}not ranked{/if}
+                  </p>
+                </div>
+                <div class="tr-row-bars"><TierVoteBars counts={r.voteCounts} highlight={r.tiers} stagger={0} /></div>
+                <span class="w-12 flex items-center justify-end gap-1 text-sm font-black text-app-primary">
+                  {#if o.status === "match"}+{o.points}<Icon name="check" size={18} />
+                  {:else if o.status === "miss"}<Icon name="close" size={18} />
+                  {:else}<span class="text-app-faint">–</span>{/if}
+                </span>
+              </li>
+            {/each}
+          </ul>
+        {/if}
       </div>
     {/if}
   {/if}
@@ -1182,27 +1199,33 @@
   .tr-chip:disabled { opacity: 1; }
 
   /* Results */
-  .tr-follow-card { padding: 1rem; min-height: 20rem; }
-  .tr-side {
+  .tr-follow-card { padding: 1.15rem 1rem; min-height: 15rem; }
+  .tr-compare {
     display: flex;
-    flex-direction: column;
     align-items: center;
-    gap: 0.35rem;
-    padding: 0.6rem;
+    justify-content: center;
+    gap: 0.9rem;
+    padding: 0.75rem;
     border-radius: 14px;
     background: var(--bg-surface-alt);
   }
-  .tr-stamps { display: flex; gap: 0.3rem; }
+  .tr-compare-side {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.35rem;
+  }
+  .tr-stamps { display: inline-flex; gap: 0.3rem; }
   .tr-stamp {
-    width: 3.4rem;
-    height: 3.4rem;
+    width: 3.1rem;
+    height: 3.1rem;
     display: grid;
     place-items: center;
-    border-radius: 14px;
+    border-radius: 12px;
     background: linear-gradient(180deg, var(--tf), var(--tf2));
     box-shadow: 0 4px 0 var(--te);
     color: var(--ti);
-    font-size: 1.9rem;
+    font-size: 1.75rem;
     font-weight: 900;
   }
   .tr-stamp.none,
@@ -1212,7 +1235,6 @@
     color: var(--text-muted);
   }
   .tr-stamp.drumroll { animation: tr-throb 0.5s ease-in-out infinite; }
-  .tr-bars { height: 4.2rem; font-size: 0.85rem; }
   .tr-verdict {
     display: flex;
     align-items: center;
@@ -1229,14 +1251,6 @@
     color: var(--text-primary);
   }
 
-  .tr-mini {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.35rem 0.5rem;
-    border-radius: 12px;
-    background: var(--bg-surface-alt);
-  }
   .tr-mini-tile {
     flex: none;
     min-width: 2rem;
@@ -1260,6 +1274,24 @@
     font-variant-numeric: tabular-nums;
   }
   .tr-big-score.zero { color: var(--text-muted); }
+  .tr-tv-recap {
+    border-radius: 14px;
+    border: 1px solid var(--border-default);
+    background: var(--bg-surface-alt);
+    padding: 0.5rem 0.75rem;
+  }
+  .tr-tv-recap-toggle {
+    cursor: pointer;
+    min-height: 2.25rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.8rem;
+    font-weight: 800;
+    color: var(--text-secondary);
+    list-style: none;
+  }
+  .tr-tv-recap-toggle::-webkit-details-marker { display: none; }
   .tr-result-row {
     display: flex;
     align-items: center;

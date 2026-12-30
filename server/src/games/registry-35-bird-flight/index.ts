@@ -59,7 +59,7 @@ const BROADCAST_EVERY = 2;
 /** Clients mount the game component before the naming broadcast. */
 const MOUNT_GRACE_MS = 800;
 /** Naming time limit, and how long the final names stay up. */
-export const NAMING_MS = 45_000;
+export const NAMING_MS = 60_000;
 export const NAMED_MS = 3_000;
 /** Pre-flight beat (wings out, wings already respond). */
 export const PREFLIGHT_MS = 3_000;
@@ -424,15 +424,16 @@ export default class BirdFlightGame extends BaseGame {
   // ── Naming ─────────────────────────────────────────────────────────────────
 
   private async _runNaming(): Promise<void> {
+    const namingMs = this.scaleTimerMs(NAMING_MS);
     this.room.state.currentRound = 0;
     this.room.state.isPracticeRound = false;
-    this.room.state.roundDurationSecs = Math.round(NAMING_MS / 1000);
+    this.room.state.roundDurationSecs = Math.round(namingMs / 1000);
     this.setPhase("in_round");
-    this._setSub("naming", NAMING_MS + MOUNT_GRACE_MS);
+    this._setSub("naming", namingMs + MOUNT_GRACE_MS);
     await this.delay(MOUNT_GRACE_MS);
     if (this.isCancelled()) return;
 
-    this._setSub("naming", NAMING_MS);
+    this._setSub("naming", namingMs);
     this.broadcast("bird_teams", this._teamsPayload());
     this.broadcast("bird_phase", this._phasePayload());
     for (const team of this.teams) {

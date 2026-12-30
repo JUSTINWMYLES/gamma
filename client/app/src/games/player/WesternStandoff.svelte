@@ -1190,10 +1190,10 @@
       <section class="ws-card ws-card-lose ws-center animate-rise-in" data-testid="standoff-result" data-outcome="out">
         <IconTile name="strike" size="4rem" />
         <h2 class="ws-title">Out of the bracket</h2>
-        <p class="ws-text">{resultText || "Your duel is over. Watch the rest on the TV."}</p>
+        <p class="ws-text">{resultText || "Eyes on the TV."}</p>
         {#if resultReason}<span class="ws-chip">{reasonLabel(resultReason, resultFoulIds)}</span>{/if}
         {#if !isPractice && totalBracketRounds > 0 && bracketRound < totalBracketRounds}
-          <p class="ws-muted">Stick around: call the winners of the next duels for points.</p>
+          <p class="ws-muted">Call the next winners for bonus points.</p>
         {/if}
       </section>
 
@@ -1203,19 +1203,22 @@
         <IconTile name="trophy" size="5rem" />
         <p class="ws-eyebrow">Champion</p>
         <h2 class="ws-title ws-title-xl">{championName}</h2>
-        <p class="ws-text">Fastest draw in the territory.</p>
-        {#if championBonus > 0}<span class="ws-chip ws-chip-gold">+{championBonus} champion bonus</span>{/if}
-        {#if runnerUpName}<p class="ws-muted">Final duel versus {runnerUpName}</p>{/if}
+        {#if championBonus > 0}<span class="ws-chip ws-chip-gold">+{championBonus} bonus</span>{/if}
+        {#if !state.viewScreenConnected && runnerUpName}<p class="ws-muted">vs {runnerUpName}</p>{/if}
       </section>
 
     {:else if subPhase === "tournament_over"}
       <section class="ws-card ws-center animate-rise-in" data-testid="standoff-tournament-over">
         <IconTile name={runnerUpId === myId ? "medal-2" : "crown"} size="4rem" />
         <p class="ws-eyebrow">Tournament complete</p>
-        <h2 class="ws-title ws-title-xl">{championName}</h2>
-        <p class="ws-text">{resultText}</p>
-        {#if runnerUpId === myId && runnerUpBonus > 0}<span class="ws-chip ws-chip-gold">+{runnerUpBonus} runner-up bonus</span>{/if}
-        {#if runnerUpName && runnerUpId !== myId}<p class="ws-muted">Runner-up: {runnerUpName}</p>{/if}
+        <h2 class="ws-title ws-title-xl">{championName} wins</h2>
+        {#if runnerUpId === myId && runnerUpBonus > 0}<span class="ws-chip ws-chip-gold">+{runnerUpBonus} runner-up</span>{/if}
+        {#if !state.viewScreenConnected}
+          <p class="ws-text">{resultText}</p>
+          {#if runnerUpName && runnerUpId !== myId}<p class="ws-muted">Runner-up: {runnerUpName}</p>{/if}
+        {:else}
+          <p class="ws-muted">Full bracket on the TV</p>
+        {/if}
       </section>
 
     {:else if subPhase === "skipped"}
@@ -1236,13 +1239,13 @@
       {:else if subPhase === "calibrating" && calibrationReady}
         <p class="ws-note" aria-live="polite">
           {noMotionMode
-            ? `Locked in without motion: FIRE unlocks ${Math.round(handicapMs / 1000)} s after the draw. Ready ${readyCount}/${totalReady}`
-            : `Locked in — keep facing away until the draw. Ready ${readyCount}/${totalReady}`}
+            ? `No-motion mode (+${Math.round(handicapMs / 1000)}s draw delay) · ${readyCount}/${totalReady}`
+            : `Locked in — stay turned away · ${readyCount}/${totalReady}`}
         </p>
       {:else if subPhase === "calibrating" && motionDenied}
-        <p class="ws-note">Motion access was blocked. Allow Motion &amp; Orientation for this site in Settings, or lock in without it.</p>
+        <p class="ws-note">Motion blocked — enable in Settings or lock in without it.</p>
       {:else if subPhase === "calibrating" && sensorMissing}
-        <p class="ws-note">No motion sensor reading. {canPromptMotion ? "Tap Enable motion, or lock" : "You can lock"} in without it — FIRE then unlocks 2 s after the draw.</p>
+        <p class="ws-note">No sensor — {canPromptMotion ? "tap Enable motion or lock" : "lock"} in without it (+2s delay).</p>
       {:else if subPhase === "calibrating"}
         <p class="ws-note">Ready {readyCount}/{totalReady}</p>
       {/if}

@@ -741,7 +741,7 @@ describe("WordBuildGame round flow", () => {
     expect(broadcastsOf(room, "wb_round_reveal")).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(200);
     expect(broadcastsOf(room, "wb_round_reveal")).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(15_000 + 5_000);
+    await vi.advanceTimersByTimeAsync(CONFIRM_DURATION_MS + RESULTS_DISPLAY_MS);
     await r2;
     expect(broadcastsOf(room, "wb_round_result")).toHaveLength(1);
     game.teardown();
@@ -980,7 +980,7 @@ describe("WordBuildGame round flow", () => {
     expect(sentTypes(tv)).toEqual(["wb_round_go", "wb_team_done", "wb_round_reveal", "wb_judging"]);
     expect(sentTypes(tv)).not.toContain("wb_round_setup");
 
-    await vi.advanceTimersByTimeAsync(15_000 + 5_000);
+    await vi.advanceTimersByTimeAsync(CONFIRM_DURATION_MS + RESULTS_DISPLAY_MS);
     await r;
     game.teardown();
   });

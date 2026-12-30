@@ -68,7 +68,7 @@ import { seededRng, stringSeed } from "../../utils/rng";
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 /** Default mixing time (s); the host's timeLimitSecs (10–300) overrides it. */
-const DEFAULT_TIME_LIMIT_SECS = 45;
+const DEFAULT_TIME_LIMIT_SECS = 60;
 
 /**
  * Time to display results between rounds (ms): the TV reveals the cards
@@ -160,7 +160,9 @@ export default class PaintMatchGame extends BaseGame {
     this.previousTargets.push(targetRGB);
 
     // 2. Initialise round data
-    const roundDurationMs = (this.room.state.gameConfig.timeLimitSecs || DEFAULT_TIME_LIMIT_SECS) * 1000;
+    const roundDurationMs = this.scaleTimerMs(
+      (this.room.state.gameConfig.timeLimitSecs || DEFAULT_TIME_LIMIT_SECS) * 1000,
+    );
     this.roundData = {
       targetRGB,
       currentMixes: new Map(),

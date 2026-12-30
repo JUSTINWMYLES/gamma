@@ -1221,7 +1221,7 @@ describe("Stock clips: playable with no GIF service", () => {
       expect(voting.entries.every((e: { audioDurationMs: number }) => e.audioDurationMs === 2_000)).toBe(true);
       expect(voting.reelStartDelayMs).toBeGreaterThan(0);
       expect(voting.reelGapMs).toBeGreaterThan(0);
-      expect(voting.durationMs).toBe(30_000);
+      expect(voting.durationMs).toBe(35_000);
 
       // Votes by number: dub #1 wins two votes to one.
       const byNumber = (n: number) => voting.entries.find((e: { entryNumber: number }) => e.entryNumber === n).playerId;
@@ -1325,18 +1325,20 @@ describe("Stock clips: playable with no GIF service", () => {
 });
 
 describe("Pacing follows the room", () => {
-  it("the recording turn follows the lobby time limit, clamped to 20–90 s", () => {
+  it("the recording turn follows the lobby time limit, clamped to 20–120 s", () => {
     const room = createRoomStub(["p1", "p2"]);
     const game = new AudioOverlayGame(room) as any;
-    expect((AudioOverlayGame as unknown as { defaultTimeLimitSecs: number }).defaultTimeLimitSecs).toBe(40);
+    expect((AudioOverlayGame as unknown as { defaultTimeLimitSecs: number }).defaultTimeLimitSecs).toBe(55);
     room.state.gameConfig.timeLimitSecs = 60;
     expect(game.recordingTurnMs()).toBe(60_000);
     room.state.gameConfig.timeLimitSecs = 10;
     expect(game.recordingTurnMs()).toBe(20_000);
     room.state.gameConfig.timeLimitSecs = 300;
-    expect(game.recordingTurnMs()).toBe(90_000);
+    expect(game.recordingTurnMs()).toBe(120_000);
     room.state.gameConfig.timeLimitSecs = Number.NaN;
-    expect(game.recordingTurnMs()).toBe(40_000);
+    expect(game.recordingTurnMs()).toBe(55_000);
+    room.state.gameConfig.relaxedTimers = true;
+    expect(game.recordingTurnMs()).toBe(82_500);
   });
 
   it("the vote lasts the replay reel plus time to decide", () => {
@@ -1344,10 +1346,12 @@ describe("Pacing follows the room", () => {
     const game = new AudioOverlayGame(room) as any;
     const entries = (n: number, secs: number) =>
       Array.from({ length: n }, (_, i) => createAssignment(`p${i}`, `P${i}`, { audioDurationSecs: secs, hasAudio: true }));
-    expect(game._votingDurationMs(entries(2, 1))).toBe(30_000);
-    expect(game._votingDurationMs(entries(6, 8))).toBe(1_500 + 6 * (8_000 + 1_500) + 10_000);
-    expect(game._votingDurationMs(entries(12, 10))).toBe(1_500 + 12 * (10_000 + 1_500) + 10_000);
-    expect(game._votingDurationMs(entries(20, 10))).toBe(150_000);
+    expect(game._votingDurationMs(entries(2, 1))).toBe(35_000);
+    expect(game._votingDurationMs(entries(6, 8))).toBe(1_500 + 6 * (8_000 + 1_500) + 15_000);
+    expect(game._votingDurationMs(entries(12, 10))).toBe(1_500 + 12 * (10_000 + 1_500) + 15_000);
+    expect(game._votingDurationMs(entries(20, 10))).toBe(180_000);
+    room.state.gameConfig.relaxedTimers = true;
+    expect(game._votingDurationMs(entries(2, 1))).toBe(52_500);
   });
 
   it("seeds the round from the game run and round, not the clock", () => {

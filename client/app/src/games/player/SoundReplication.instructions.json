@@ -13,7 +13,7 @@
       },
       {
         "heading": "Listen Up!",
-        "body": "Each round has a new sound: a clap, a shout, a whoosh, a whip crack. It plays 2 or 3 times on the TV, or on your phones if there is no TV.",
+        "body": "Each round plays a new sound—a clap, shout, or whoosh—2 or 3 times on TV (or phones).",
         "bgClass": "bg-gradient-to-br from-cyan-900 via-teal-900 to-blue-900",
         "headingColor": "text-cyan-300",
         "bodyColor": "text-cyan-100",
@@ -22,7 +22,7 @@
       },
       {
         "heading": "Your Turn to Record",
-        "body": "Take turns: 3, 2, 1, GO! Make the sound into your phone. The meter shows the mic hears you. Listen back, then Submit, or Retry once.",
+        "body": "On 3-2-1-GO, make the sound into your phone! Play it back, then Submit or Retry once.",
         "bgClass": "bg-gradient-to-br from-red-900 via-rose-900 to-pink-900",
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",
@@ -31,7 +31,7 @@
       },
       {
         "heading": "Match the Shape",
-        "body": "Your take is scored on how its loudness rises and falls compared with the sound. A little faster or slower is fine. Silence or extra noise costs points.",
+        "body": "You're scored on matching how the sound's volume rises and falls. Extra noise or silence costs points.",
         "bgClass": "bg-gradient-to-br from-emerald-900 via-green-900 to-teal-900",
         "headingColor": "text-emerald-300",
         "bodyColor": "text-emerald-100",

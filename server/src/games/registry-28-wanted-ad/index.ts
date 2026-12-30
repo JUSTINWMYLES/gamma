@@ -243,7 +243,7 @@ export default class WantedAdGame extends BaseGame {
       // turned away, and one who dropped would hold the vote open.
       const voterPool = this.activePlayers().map((player) => player.id);
       const eligibleVoterIds = voterPool.filter((playerId) => posters.some((poster) => poster.authorId !== playerId));
-      const votingMs = votingWindowSecs(posters.length) * 1000;
+      const votingMs = this.scaleTimerMs(votingWindowSecs(posters.length) * 1000);
 
       this.round.phase = "voting";
       this.round.phaseEndsAt = Date.now() + votingMs;
@@ -625,7 +625,7 @@ export default class WantedAdGame extends BaseGame {
   }
 
   private async runCharacterCreationPhase(playerIds: string[]) {
-    const durationMs = characterWindowSecs(this.room.state.gameConfig.timeLimitSecs) * 1000;
+    const durationMs = this.scaleTimerMs(characterWindowSecs(this.room.state.gameConfig.timeLimitSecs) * 1000);
     const serverTimestamp = Date.now();
 
     if (this.round) {
@@ -644,7 +644,7 @@ export default class WantedAdGame extends BaseGame {
   }
 
   private async runPosterCreationPhase(playerIds: string[]) {
-    const durationMs = posterWindowSecs(this.room.state.gameConfig.timeLimitSecs) * 1000;
+    const durationMs = this.scaleTimerMs(posterWindowSecs(this.room.state.gameConfig.timeLimitSecs) * 1000);
     const serverTimestamp = Date.now();
 
     if (this.round) {

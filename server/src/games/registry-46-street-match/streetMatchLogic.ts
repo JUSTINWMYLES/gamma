@@ -14,14 +14,20 @@ export const PROMPT_MIN_LEN = 3;
 export const PROMPT_MAX_LEN = 90;
 export const PLACE_LABEL_MAX_LEN = 120;
 
-export const PROMPT_PHASE_MS = 45_000;
+export const PROMPT_PHASE_MS = 65_000;
 export const HUNT_MIN_SECS = 60;
-export const HUNT_MAX_SECS = 180;
-export const HUNT_DEFAULT_SECS = 120;
+export const HUNT_MAX_SECS = 240;
+export const HUNT_DEFAULT_SECS = 150;
 export const FLY_IN_MS = 3_800;
-export const GUESS_PHASE_MS = 25_000;
+export const GUESS_PHASE_MS = 30_000;
 export const REVEAL_PER_SPOT_MS = 6_500;
 export const ROUND_SUMMARY_MS = 6_000;
+
+/** Guess window scaled by prompt choice count: clamp(30s, 15s + promptCount * 3s, 60s). */
+export function guessPhaseMsFor(promptCount: number): number {
+  const count = Number.isFinite(promptCount) ? Math.max(0, Math.floor(promptCount)) : 0;
+  return Math.min(60, Math.max(30, 15 + count * 3)) * 1000;
+}
 
 export const POINTS_CORRECT_GUESS = 100;
 export const POINTS_PER_CORRECT_GUESSER = 50;

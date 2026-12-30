@@ -81,6 +81,8 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
+  $: tvConnected = !!state.viewScreenConnected;
+
   interface Unsubscribe { (): void; }
   let unsubs: Unsubscribe[] = [];
 
@@ -509,22 +511,26 @@
       {#if totalPlayers > 0}
         <span class="chip">{totalPlayers} players &bull; {totalWaves} {totalWaves === 1 ? "round" : "rounds"}{heatSecs ? ` • ${heatSecs}s heats` : ""}</span>
       {/if}
-      <p class="text-app-muted text-sm max-w-xs">Fill each hot dog to the line, let go, and grab the next one. More dogs and neater dogs score more.</p>
       <div class="dots-loader" aria-hidden="true"><span></span><span></span><span></span></div>
     </div>
 
   {:else if phase === "sloppiest" && slopDog}
     <div class="center-stack" data-testid="hds-sloppiest" data-mine={slopMine ? "true" : "false"}>
       <span class="eyebrow"><Icon name="boom" size="1.2em" /> {sloppiest?.practice ? "Warm-up's" : "This round's"} sloppiest dog</span>
-      <div class="slop-dog" class:shake={!reducedMotion}>
-        <HotDogSvg ketchup={sauceRatio(slopDog, "ketchup")} mustard={sauceRatio(slopDog, "mustard")} mess={slopDog.mess} seed={slopDog.dogIndex} animate={!reducedMotion} />
-      </div>
-      <div class="slop-who">
-        <PlayerIcon player={state.players.get(slopDog.playerId)} size={44} />
-        <span class="slop-name">{slopMine ? "Yours!" : slopDog.name}</span>
-      </div>
-      <p class="slop-caption">{SIZE_LABEL[slopDog.size]} dog &middot; {messCaption(slopDog.mess)}</p>
-      <span class="chip">Still scored {slopDog.points} pts</span>
+      {#if tvConnected}
+        <h2 class="screen-title">{slopMine ? "It's yours!" : `${slopDog.name}'s dog`}</h2>
+        <p class="text-sm font-semibold text-app-muted">Eyes on the TV</p>
+      {:else}
+        <div class="slop-dog" class:shake={!reducedMotion}>
+          <HotDogSvg ketchup={sauceRatio(slopDog, "ketchup")} mustard={sauceRatio(slopDog, "mustard")} mess={slopDog.mess} seed={slopDog.dogIndex} animate={!reducedMotion} />
+        </div>
+        <div class="slop-who">
+          <PlayerIcon player={state.players.get(slopDog.playerId)} size={44} />
+          <span class="slop-name">{slopMine ? "Yours!" : slopDog.name}</span>
+        </div>
+        <p class="slop-caption">{SIZE_LABEL[slopDog.size]} dog &middot; {messCaption(slopDog.mess)}</p>
+        <span class="chip">Still scored {slopDog.points} pts</span>
+      {/if}
     </div>
 
   {:else if phase === "wave" && wave && role === "entrant" && myHeat}
@@ -532,19 +538,19 @@
       <div class="result-card panel" data-testid="hds-result" data-outcome={outcome}>
         {#if outcome === "practice"}
           <h2 class="screen-title">Warm-up done</h2>
-          <p class="text-app-secondary text-sm">Nobody goes out in practice &mdash; the real bracket is next.</p>
+          <p class="text-app-secondary text-sm">Real bracket starts next.</p>
         {:else if outcome === "through"}
           <div class="result-icon pop-in-anim"><Icon name={myResult.isFinal ? "crown" : "check"} size="3rem" /></div>
           <h2 class="screen-title t-good">
             {#if myResult.walkover}You go through{:else if myResult.isFinal}You win the final!{:else}You're through!{/if}
           </h2>
           <p class="text-app-secondary text-sm">
-            {#if myResult.walkover}Your opponent left.{:else if myResult.advancerCount > 1}{ordinal(myPlace)} &mdash; {advanceRule(myResult.advancerCount).toLowerCase()}.{:else}Best hot dog stand in the heat.{/if}
+            {#if myResult.walkover}Opponent left.{:else if myResult.advancerCount > 1}{ordinal(myPlace)} &mdash; {advanceRule(myResult.advancerCount).toLowerCase()}.{:else}Heat winner!{/if}
           </p>
         {:else}
           <div class="result-icon"><Icon name="close" size="3rem" /></div>
           <h2 class="screen-title t-bad">Knocked out</h2>
-          <p class="text-app-secondary text-sm">{winnerName || "Your rival"} served up more. Cheer on the rest!</p>
+          <p class="text-app-secondary text-sm">{winnerName || "Your rival"} took this heat.</p>
         {/if}
 
         <ol class="standings">
@@ -578,7 +584,7 @@
           {/each}
         </ol>
         <p class="text-xs text-app-faint">
-          {#if myResult.walkover}Walkover{:else if myResult.standings.some((s) => s.forfeited)}Decided by a forfeit{:else}{Math.round(myResult.durationMs / 1000)}s heat &middot; most points goes through{/if}
+          {#if myResult.walkover}Walkover{:else if myResult.standings.some((s) => s.forfeited)}Decided by forfeit{:else}{Math.round(myResult.durationMs / 1000)}s heat{/if}
         </p>
       </div>
       {#if outcome === "through"}
@@ -669,38 +675,33 @@
           {/key}
           <p class="text-app-muted text-sm">Bottles ready&hellip;</p>
         {:else}
-          <span class="chip">{wave.practice ? "Just for fun — nobody goes out" : advanceRule(myHeat.advancerCount)}</span>
+          <span class="chip">{wave.practice ? "Practice — nobody goes out" : advanceRule(myHeat.advancerCount)}</span>
           <p class="text-app-muted text-sm">vs {opponentNames(myHeat.playerIds, myHeat.playerNames)} &middot; {wave.heatSecs}s</p>
-          <div class="how panel">
-            <p><b>Check each customer's order</b> &mdash; Ketchup, Mustard, or Both.</p>
-            <p><b>Drag across the dog</b> to squeeze. Faster drag, bigger squirt.</p>
-            <p><b>Fill to their moving line, then let go</b> to serve. Wrong sauce or overflow costs points.</p>
-          </div>
         {/if}
       </div>
     {/if}
 
   {:else if phase === "wave" && wave}
-    <!-- Bye / knocked out / watching: every live heat. -->
+    <!-- Bye / knocked out / watching: every live heat (TV-only when TV connected). -->
     <div class="spectate" data-testid="hds-spectate" data-role={role}>
       <div class="role-card panel">
         {#if role === "out"}
           <Icon name="close" size="2rem" />
           <div>
             <p class="role-title">Knocked out{knockedOut ? ` in round ${knockedOut}` : ""}</p>
-            <p class="role-sub">Cheer on the rest &middot; your score {me?.score ?? 0}</p>
+            <p class="role-sub">{tvConnected ? "Watch the TV" : "Cheer on the rest"} &middot; score {me?.score ?? 0}</p>
           </div>
         {:else if role === "bye"}
           <Icon name="check" size="2rem" />
           <div>
-            <p class="role-title">Bye &mdash; you go straight through</p>
-            <p class="role-sub">{nextLabel}. Watch your next rivals!</p>
+            <p class="role-title">Bye &mdash; straight through</p>
+            <p class="role-sub">{nextLabel}{tvConnected ? " · Watch the TV" : ""}</p>
           </div>
         {:else}
           <Icon name="eye" size="2rem" />
           <div>
             <p class="role-title">Watching</p>
-            <p class="role-sub">{wave.heats.length} {wave.heats.length === 1 ? "heat" : "heats"} at once</p>
+            <p class="role-sub">{tvConnected ? "Watch the heats on the TV" : `${wave.heats.length} ${wave.heats.length === 1 ? "heat" : "heats"} live`}</p>
           </div>
         {/if}
       </div>
@@ -715,33 +716,35 @@
         </div>
       {/if}
 
-      <div class="mini-heats">
-        {#each wave.heats as heat (heat.matchId)}
-          {@const res = results[heat.matchId]}
-          <div class="mini-heat" class:decided={!!res} data-testid="hds-mini-heat" data-match-id={heat.matchId}>
-            {#each heat.playerIds as pid, lane (pid)}
-              {@const row = live[heat.matchId]?.[pid]}
-              <div class="mini-row" class:out={!!res && !res.practice && !res.advancingIds.includes(pid)}>
-                <PlayerIcon player={state.players.get(pid)} size={22} />
-                <span class="mini-name">{heat.playerNames[lane] ?? "Player"}</span>
-                <span class="mini-meter" aria-hidden="true"><span class="mini-fill lane-{lane}" style="transform: scaleX({meterFrac(row?.fill ?? 0)})"></span><span class="mini-line"></span></span>
-                <span class="mini-dogs">{row?.served ?? 0}<small>dogs</small></span>
-                <span class="mini-score">{row?.score ?? 0}</span>
-              </div>
-            {/each}
-            {#if res}
-              <p class="mini-result"><Icon name="check" size="1.1em" />{describeHeatResult(res)}</p>
-            {/if}
-          </div>
-        {/each}
-      </div>
+      {#if !tvConnected}
+        <div class="mini-heats">
+          {#each wave.heats as heat (heat.matchId)}
+            {@const res = results[heat.matchId]}
+            <div class="mini-heat" class:decided={!!res} data-testid="hds-mini-heat" data-match-id={heat.matchId}>
+              {#each heat.playerIds as pid, lane (pid)}
+                {@const row = live[heat.matchId]?.[pid]}
+                <div class="mini-row" class:out={!!res && !res.practice && !res.advancingIds.includes(pid)}>
+                  <PlayerIcon player={state.players.get(pid)} size={22} />
+                  <span class="mini-name">{heat.playerNames[lane] ?? "Player"}</span>
+                  <span class="mini-meter" aria-hidden="true"><span class="mini-fill lane-{lane}" style="transform: scaleX({meterFrac(row?.fill ?? 0)})"></span><span class="mini-line"></span></span>
+                  <span class="mini-dogs">{row?.served ?? 0}<small>dogs</small></span>
+                  <span class="mini-score">{row?.score ?? 0}</span>
+                </div>
+              {/each}
+              {#if res}
+                <p class="mini-result"><Icon name="check" size="1.1em" />{describeHeatResult(res)}</p>
+              {/if}
+            </div>
+          {/each}
+        </div>
 
-      {#if splatToast}
-        {#key splatToast.key}
-          <p class="toast toast-splat" role="status" data-testid="hds-splat-toast">
-            <Icon name="boom" size="1.1em" />{splatToast.name} made a mess &mdash; {Math.round(splatToast.mess)}% over!
-          </p>
-        {/key}
+        {#if splatToast}
+          {#key splatToast.key}
+            <p class="toast toast-splat" role="status" data-testid="hds-splat-toast">
+              <Icon name="boom" size="1.1em" />{splatToast.name} made a mess &mdash; {Math.round(splatToast.mess)}% over!
+            </p>
+          {/key}
+        {/if}
       {/if}
     </div>
 
@@ -750,7 +753,7 @@
       {#if knockedOut > 0 || me?.isEliminated}
         <IconTile name="close" size="4rem" />
         <h2 class="screen-title">Knocked out{knockedOut ? ` in round ${knockedOut}` : ""}</h2>
-        <p class="text-app-secondary">Cheer on the rest!</p>
+        <p class="text-app-secondary">{tvConnected ? "Eyes on the TV" : "Cheer on the rest!"}</p>
         <span class="chip">Your score: {me?.score ?? 0}</span>
       {:else if inBracket}
         <IconTile name="check" size="4rem" />
@@ -773,17 +776,19 @@
       {#if isChampion}
         <p class="that-you">That's you!</p>
       {/if}
-      {#if champion.runnerUpName}
-        <p class="text-app-muted">Runner-up: {champion.runnerUpName}</p>
+      {#if !tvConnected}
+        {#if champion.runnerUpName}
+          <p class="text-app-muted">Runner-up: {champion.runnerUpName}</p>
+        {/if}
+        <div class="awards">
+          {#if champion.topServer}
+            <span class="chip"><Icon name="flame" size="1.1em" /> Most dogs: {champion.topServer.playerId === meId ? "You" : champion.topServer.name} ({champion.topServer.dogs})</span>
+          {/if}
+          {#if champion.sloppiest}
+            <span class="chip"><Icon name="boom" size="1.1em" /> Sloppiest: {champion.sloppiest.playerId === meId ? "You" : champion.sloppiest.name} ({Math.round(champion.sloppiest.mess)}% over)</span>
+          {/if}
+        </div>
       {/if}
-      <div class="awards">
-        {#if champion.topServer}
-          <span class="chip"><Icon name="flame" size="1.1em" /> Most dogs: {champion.topServer.playerId === meId ? "You" : champion.topServer.name} ({champion.topServer.dogs})</span>
-        {/if}
-        {#if champion.sloppiest}
-          <span class="chip"><Icon name="boom" size="1.1em" /> Sloppiest: {champion.sloppiest.playerId === meId ? "You" : champion.sloppiest.name} ({Math.round(champion.sloppiest.mess)}% over)</span>
-        {/if}
-      </div>
       <span class="chip">Your final score: {me?.score ?? 0}</span>
     </div>
     {#if isChampion}
@@ -867,16 +872,6 @@
     animation: pop-in 300ms cubic-bezier(0.2, 0.9, 0.3, 1.3) 150ms both;
   }
   .versus.small { transform: scale(0.85); }
-  .how {
-    text-align: left;
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-    padding: 0.8rem 1rem;
-    font-size: 0.9rem;
-    color: var(--text-secondary);
-  }
-  .how b { color: var(--text-primary); }
   .count-num {
     font-family: var(--font-display);
     font-size: 6rem;

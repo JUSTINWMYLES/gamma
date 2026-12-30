@@ -70,10 +70,10 @@ export const WINDOW_DURATION_MS = 10_000;
 export const INTER_WINDOW_PAUSE_MS = 3_000;
 
 /** Time allowed for the final "last chance" vote (ms). */
-export const VOTING_DURATION_MS = 20_000;
+export const VOTING_DURATION_MS = 30_000;
 
 /** Time players get to peek at their card and tap "Got it" (ms). */
-export const PROMPT_ACK_TIMEOUT_MS = 15_000;
+export const PROMPT_ACK_TIMEOUT_MS = 20_000;
 
 /** Voting opens once this many observation windows have finished (E). */
 export const VOTING_OPENS_AFTER_WINDOW = 1;
@@ -341,7 +341,7 @@ export default class OddOneOutGame extends BaseGame {
 
     // 4. Wait for everyone to peek and acknowledge (with timeout)
     this.broadcast("phase_info", { subPhase: "prompt_acknowledge" });
-    await this.waitForAllReady(PROMPT_ACK_TIMEOUT_MS);
+    await this.waitForAllReady(this.scaleTimerMs(PROMPT_ACK_TIMEOUT_MS));
     if (this.isCancelled() || this.roundData !== rd) return;
 
     // 5. Observation windows. Voting opens after window 1 and stays open.
@@ -393,11 +393,12 @@ export default class OddOneOutGame extends BaseGame {
     // 6. Final voting window — "last chance" for anyone who hasn't voted
     if (!rd.votingOpen) this._openVoting(rd);
     if (!this._allVotesIn()) {
+      const votingDurationMs = this.scaleTimerMs(VOTING_DURATION_MS);
       this.subPhase = "voting_final";
-      this.subPhaseEndsAt = Date.now() + VOTING_DURATION_MS;
+      this.subPhaseEndsAt = Date.now() + votingDurationMs;
       this.broadcast("voting_final", {
-        durationMs: VOTING_DURATION_MS,
-        totalMs: VOTING_DURATION_MS,
+        durationMs: votingDurationMs,
+        totalMs: votingDurationMs,
         serverTimestamp: Date.now(),
         playerIds: rd.voteTargets,
       });
@@ -422,7 +423,7 @@ export default class OddOneOutGame extends BaseGame {
         }, 200);
         this._extraIntervals.push(checkVotes);
 
-        votingTimeout = setTimeout(finish, VOTING_DURATION_MS);
+        votingTimeout = setTimeout(finish, votingDurationMs);
         this._extraTimeouts.push(votingTimeout);
       });
       if (this.isCancelled() || this.roundData !== rd) return;
@@ -629,7 +630,7 @@ export default class OddOneOutGame extends BaseGame {
     } else if (this.subPhase === "voting_final") {
       client.send("voting_final", {
         durationMs: remainingMs,
-        totalMs: VOTING_DURATION_MS,
+        totalMs: this.scaleTimerMs(VOTING_DURATION_MS),
         serverTimestamp: now,
         playerIds: rd.voteTargets,
       });

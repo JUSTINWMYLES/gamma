@@ -13,7 +13,7 @@
       },
       {
         "heading": "Bracket Heats",
-        "body": "Everyone is drawn into a bracket. Every heat in a round plays at the same time. Most are 1v1; a 3-player heat sends its top 2 through.",
+        "body": "Everyone enters a simultaneous bracket. Most heats are 1v1; 3-player heats send their top 2 through.",
         "bgClass": "bg-gradient-to-br from-blue-900 via-indigo-900 to-violet-900",
         "headingColor": "text-blue-300",
         "bodyColor": "text-blue-100",
@@ -22,7 +22,7 @@
       },
       {
         "heading": "Tap Tap Tap!",
-        "body": "When GO! flashes, hammer the big button. The timer is a surprise: anywhere from 5 to 20 seconds. Most taps wins the heat.",
+        "body": "When GO! flashes, hammer the big button for a surprise 5–20 seconds. Most taps wins!",
         "bgClass": "bg-gradient-to-br from-green-900 via-emerald-900 to-teal-900",
         "headingColor": "text-green-300",
         "bodyColor": "text-green-100",
@@ -31,7 +31,7 @@
       },
       {
         "heading": "Last One Standing",
-        "body": "Win heats to reach the final. Knocked out? Cheer on the rest live on your phone. Points come from wins and tap speed.",
+        "body": "Win heats to reach the final—or cheer live if knocked out. Score from wins and tap speed!",
         "bgClass": "bg-gradient-to-br from-rose-900 via-red-900 to-orange-900",
         "headingColor": "text-rose-300",
         "bodyColor": "text-rose-100",

@@ -591,7 +591,7 @@
     fmVoteSending = false;
     fmVotedFor = null;
     fmSelected = null;
-    fmVoteError = "That message can't take votes any more — pick another one.";
+    fmVoteError = "Unavailable — pick another message.";
     errorHaptic();
   }
 
@@ -716,9 +716,9 @@
           <span class="chip lb-timer" class:urgent={biddingUrgent} data-testid="lb-timer" role="timer">
             <span class="chip-icon"><Icon name="timer" /></span>{biddingSecs}s
           </span>
-          <span class="text-xs font-semibold text-app-faint">
-            {bidsIn > 0 ? `${bidsIn}/${totalBidders} offers in` : "Make your lowball offer!"}
-          </span>
+          {#if bidsIn > 0}
+            <span class="text-xs font-semibold text-app-faint">{bidsIn}/{totalBidders} in</span>
+          {/if}
         </div>
 
         <div class="lb-offer panel-solid">
@@ -771,14 +771,14 @@
           data-testid="lb-place-bid"
         >Offer {formatPrice(offer)}</button>
 
-        <p class="text-center text-xs text-app-faint">Bid low… but not TOO low, or the seller rejects it.</p>
+        <p class="text-center text-xs text-app-faint">Lowest accepted offer wins.</p>
       </section>
     {:else}
       <section class="lb-col items-center text-center" data-testid="lb-bid-placed">
         <div class="lb-locked panel-solid animate-pop-in">
           <span class="lb-sent-chip"><Icon name="check" /> Offer sent</span>
           <p class="lb-big-amount">{formatPrice(confirmedBidAmount)}</p>
-          <p class="text-sm text-app-muted">for {item.name} · asking {formatPrice(askingPrice)}</p>
+          <p class="text-sm text-app-muted">{item.name} · asking {formatPrice(askingPrice)}</p>
         </div>
         {#if totalBidders > 0}
           <div class="lb-progress" aria-label="Offers in">
@@ -788,7 +788,7 @@
             <div class="lb-bar"><span style="transform: scaleX({Math.min(1, bidsIn / totalBidders)})"></span></div>
           </div>
         {/if}
-        <p class="text-sm text-app-muted">Waiting for the other offers… {biddingSecs}s</p>
+        <p class="text-sm text-app-muted">Waiting for others… {biddingSecs}s</p>
       </section>
     {/if}
 
@@ -802,7 +802,7 @@
           <p class="lb-big-amount" class:muted={!myRevealBid}>{myRevealBid ? formatPrice(myRevealBid.amount) : "No offer"}</p>
           {#if !reserveShown}
             <span class="dots-loader" aria-hidden="true"><span></span><span></span><span></span></span>
-            <p class="text-sm text-app-muted">The seller is deciding… ({shownCount}/{reveal.bids.length} offers shown)</p>
+            <p class="text-sm text-app-muted">Showing offers ({shownCount}/{reveal.bids.length})…</p>
           {:else}
             <p class="text-sm text-app-secondary">Seller's minimum <b class="lb-gold-text">{formatPrice(reveal.reserve)}</b></p>
           {/if}
@@ -835,7 +835,7 @@
         {/if}
 
         {#if reveal.bids.length === 0}
-          <p class="panel-solid p-4 text-center text-app-secondary">No offers this round — the seller keeps the junk.</p>
+          <p class="panel-solid p-4 text-center text-app-secondary">No offers this round.</p>
         {/if}
 
         <ol class="lb-bid-list" data-testid="lb-reveal-list">
@@ -869,7 +869,7 @@
           {/if}
         </ol>
         {#if reserveShown && reveal.bids.length > 0 && firstAcceptedIndex === -1}
-          <p class="text-center text-sm font-semibold lb-bad-text">Every offer was too low — no sale!</p>
+          <p class="text-center text-sm font-semibold lb-bad-text">All offers too low — no sale.</p>
         {/if}
       </section>
     {/if}
@@ -896,7 +896,7 @@
           {:else if resultVerdict.kind === "rejected"}
             <IconTile name="close" size="3.25rem" />
             <p class="lb-headline-title">Too low!</p>
-            <p class="text-sm text-app-secondary">The seller wanted at least {formatPrice(results.reserve)}</p>
+            <p class="text-sm text-app-secondary">Seller minimum: {formatPrice(results.reserve)}</p>
           {:else}
             <IconTile name="timer" size="3.25rem" />
             <p class="lb-headline-title">No offer</p>
@@ -917,43 +917,47 @@
         </div>
       {/if}
 
-      <article class="lb-ad panel-solid">
-        <span class="lb-photo sm" aria-hidden="true">{emojiFor(results.item.imageHint)}</span>
-        <div class="min-w-0 flex-1">
-          <p class="truncate font-black text-app-primary">{results.item.name}</p>
-          <p class="text-xs text-app-muted">
-            Asking <b class="text-app-primary">{formatPrice(results.item.askingPrice)}</b> ·
-            Minimum <b class="lb-gold-text">{formatPrice(results.reserve)}</b>
-          </p>
-        </div>
-      </article>
-
-      {#if results.rankings.length > 0}
-        <ol class="lb-bid-list" aria-label="All offers">
-          {#each resultAccepted as r, i (r.playerId)}
-            <li class="lb-bid-row lb-row-in" class:mine={r.playerId === me?.id} class:winner={r.rank === 1} style="animation-delay: {i * 50}ms">
-              <span class="lb-rank">#{r.rank}</span>
-              <PlayerIcon player={playerFor(r.playerId)} size={26} />
-              <span class="min-w-0 flex-1 truncate font-semibold text-app-primary">{r.playerName}</span>
-              {#if r.rank === 1}<Icon name="crown" label="Best deal" />{/if}
-              {#if r.closeShave}<Icon name="target" label="Close shave" />{/if}
-              <span class="lb-bid-amount">{formatPrice(r.amount)}</span>
-              <span class="lb-row-pts">+{r.pointsEarned}</span>
-            </li>
-          {/each}
-          <li class="lb-reserve-line"><span>Seller's minimum {formatPrice(results.reserve)}</span></li>
-          {#each resultRejected as r, i (r.playerId)}
-            <li class="lb-bid-row lb-row-in rejected" class:mine={r.playerId === me?.id} style="animation-delay: {(resultAccepted.length + i) * 50}ms">
-              <span class="lb-rank"><Icon name="close" label="Rejected" /></span>
-              <PlayerIcon player={playerFor(r.playerId)} size={26} />
-              <span class="min-w-0 flex-1 truncate text-app-secondary">{r.playerName}</span>
-              <span class="lb-bid-amount">{formatPrice(r.amount)}</span>
-              <span class="lb-row-pts zero">+0</span>
-            </li>
-          {/each}
-        </ol>
+      {#if tvConnected}
+        <p class="eyebrow lb-eyebrow-icon self-center"><Icon name="tv" /> Full offers on the TV</p>
       {:else}
-        <p class="text-center text-sm text-app-muted">Nobody made an offer this round.</p>
+        <article class="lb-ad panel-solid">
+          <span class="lb-photo sm" aria-hidden="true">{emojiFor(results.item.imageHint)}</span>
+          <div class="min-w-0 flex-1">
+            <p class="truncate font-black text-app-primary">{results.item.name}</p>
+            <p class="text-xs text-app-muted">
+              Asking <b class="text-app-primary">{formatPrice(results.item.askingPrice)}</b> ·
+              Minimum <b class="lb-gold-text">{formatPrice(results.reserve)}</b>
+            </p>
+          </div>
+        </article>
+
+        {#if results.rankings.length > 0}
+          <ol class="lb-bid-list" aria-label="All offers">
+            {#each resultAccepted as r, i (r.playerId)}
+              <li class="lb-bid-row lb-row-in" class:mine={r.playerId === me?.id} class:winner={r.rank === 1} style="animation-delay: {i * 50}ms">
+                <span class="lb-rank">#{r.rank}</span>
+                <PlayerIcon player={playerFor(r.playerId)} size={26} />
+                <span class="min-w-0 flex-1 truncate font-semibold text-app-primary">{r.playerName}</span>
+                {#if r.rank === 1}<Icon name="crown" label="Best deal" />{/if}
+                {#if r.closeShave}<Icon name="target" label="Close shave" />{/if}
+                <span class="lb-bid-amount">{formatPrice(r.amount)}</span>
+                <span class="lb-row-pts">+{r.pointsEarned}</span>
+              </li>
+            {/each}
+            <li class="lb-reserve-line"><span>Seller's minimum {formatPrice(results.reserve)}</span></li>
+            {#each resultRejected as r, i (r.playerId)}
+              <li class="lb-bid-row lb-row-in rejected" class:mine={r.playerId === me?.id} style="animation-delay: {(resultAccepted.length + i) * 50}ms">
+                <span class="lb-rank"><Icon name="close" label="Rejected" /></span>
+                <PlayerIcon player={playerFor(r.playerId)} size={26} />
+                <span class="min-w-0 flex-1 truncate text-app-secondary">{r.playerName}</span>
+                <span class="lb-bid-amount">{formatPrice(r.amount)}</span>
+                <span class="lb-row-pts zero">+0</span>
+              </li>
+            {/each}
+          </ol>
+        {:else}
+          <p class="text-center text-sm text-app-muted">No offers this round.</p>
+        {/if}
       {/if}
     </section>
     {#if resultVerdict?.kind === "best" && !practice}<Confetti count={50} />{/if}
@@ -972,9 +976,9 @@
           </span>
         </div>
         {#if fmRushed}
-          <p class="lb-rush" data-testid="lb-fm-rush"><Icon name="bolt" /> Most messages are in — finish up!</p>
-        {:else}
-          <p class="text-xs text-app-faint">Then write the seller your funniest lowball message.{fmTotalPickers > 0 ? ` ${fmPicksIn}/${fmTotalPickers} picked.` : ""}</p>
+          <p class="lb-rush" data-testid="lb-fm-rush"><Icon name="bolt" /> Hurry — finish up!</p>
+        {:else if fmTotalPickers > 0}
+          <p class="text-xs text-app-faint">{fmPicksIn}/{fmTotalPickers} picked</p>
         {/if}
       </header>
 
@@ -1045,7 +1049,7 @@
         </span>
       </div>
       {#if fmRushed}
-        <p class="lb-rush" data-testid="lb-fm-rush"><Icon name="bolt" /> Most messages are in — finish up!</p>
+        <p class="lb-rush" data-testid="lb-fm-rush"><Icon name="bolt" /> Hurry — finish up!</p>
       {/if}
 
       {#if fmWriteItem}
@@ -1100,8 +1104,8 @@
           <div class="lb-bar"><span style="transform: scaleX({Math.min(1, fmWrittenIn / fmTotalWriters)})"></span></div>
         </div>
       {/if}
-      {#if fmRushed}<p class="lb-rush"><Icon name="bolt" /> The stragglers have {fmSecs}s left</p>
-      {:else}<p class="text-sm text-app-muted">Waiting for the others… {fmSecs}s</p>{/if}
+      {#if fmRushed}<p class="lb-rush"><Icon name="bolt" /> {fmSecs}s left</p>
+      {:else}<p class="text-sm text-app-muted">Waiting for others… {fmSecs}s</p>{/if}
     </section>
 
   {:else if subPhase === "fm_reveal" && fmReveal}
@@ -1112,9 +1116,9 @@
           <p class="eyebrow">Message {fmReveal.index + 1} of {fmReveal.total}</p>
           <p class="lb-headline-title">Buyer #{fmReveal.buyerNo}</p>
           {#if fmRevealIsMine}
-            <p class="lb-mine-note animate-pop-in"><Icon name="eye" /> That one's yours — keep a straight face!</p>
+            <p class="lb-mine-note animate-pop-in"><Icon name="eye" /> Yours — keep a straight face!</p>
           {:else}
-            <p class="text-sm text-app-muted">Who wrote it? The vote comes first.</p>
+            <p class="text-sm text-app-muted">Vote comes next.</p>
           {/if}
         </div>
         {#if fmSentText}
@@ -1170,7 +1174,7 @@
       {#if fmRevealIsMine}
         <p class="lb-react-mine panel-solid" data-testid="lb-fm-react-mine">
           <Icon name="party" size="1.4rem" />
-          <span>No reacting to your own message — {tvConnected ? "watch the TV" : "watch them roll in"}.</span>
+          <span>Your message — {tvConnected ? "eyes on the TV" : "watch reactions roll in"}.</span>
         </p>
       {:else}
         <div class="lb-react-row">
@@ -1194,8 +1198,8 @@
       <div class="lb-react-meta">
         <p class="min-w-0 flex-1 text-xs font-semibold text-app-muted" data-testid="lb-fm-react-hint">
           {#if fmRevealIsMine}Reactions so far
-          {:else if !fmMessageShown}Reactions open when the message lands
-          {:else if fmReactLeft === 0}That's your {FM_REACTION_CAP_PER_ENTRY} — save some for the next one
+          {:else if !fmMessageShown}Wait for the message…
+          {:else if fmReactLeft === 0}All {FM_REACTION_CAP_PER_ENTRY} used
           {:else}Tap to react · {fmReactLeft} left{/if}
         </p>
         {#if fmReactTotal > 0}
@@ -1226,7 +1230,7 @@
           <span class="chip-icon"><Icon name="timer" /></span>{Math.ceil(fmVotingLeftMs / 1000)}s
         </span>
       </div>
-      <p class="text-xs text-app-faint">Anonymous until the results.{fmVotesIn > 0 ? ` ${fmVotesIn}/${fmTotalVoters} voted.` : ""}</p>
+      <p class="text-xs text-app-faint">{fmVotesIn > 0 ? `${fmVotesIn}/${fmTotalVoters} voted` : "Anonymous vote"}</p>
 
       {#if fmVotedFor}
         <div class="lb-voted panel-solid animate-pop-in" data-testid="lb-fm-vote-locked">
@@ -1292,27 +1296,38 @@
           <p class="lb-headline-title">
             {#if fmWinnerEntries.length > 1}<Icon name="tie" /> It's a tie!{:else}<Icon name="trophy" /> Funniest message{/if}
           </p>
-          {#each fmWinnerEntries as w (w.playerId)}
-            <div class="lb-winner-row">
-              <PlayerIcon player={playerFor(w.playerId)} size={34} />
-              <div class="min-w-0 flex-1 text-left">
-                <p class="truncate font-black text-app-primary">{w.playerName} <span class="text-xs font-semibold text-app-muted">was Buyer #{w.buyerNo}</span></p>
-                <p class="text-sm italic text-app-secondary">“{w.message}”</p>
-                <p class="text-xs font-bold lb-gold-text">{w.voteCount} vote{w.voteCount === 1 ? "" : "s"} · re: {w.itemName}</p>
-                {#if fmCrowdIds.includes(w.playerId)}
-                  <span class="chip lb-crowd-chip mt-1" data-testid="lb-fm-crowd-badge">
-                    <span class="chip-icon"><Icon name="party" /></span>Crowd favourite · {w.reactions} reaction{w.reactions === 1 ? "" : "s"}
-                  </span>
-                {/if}
-              </div>
+          {#if tvConnected}
+            <div class="flex flex-wrap items-center justify-center gap-2">
+              {#each fmWinnerEntries as w (w.playerId)}
+                <span class="chip">
+                  <PlayerIcon player={playerFor(w.playerId)} size={22} />
+                  <span class="font-bold text-app-primary">{w.playerName}</span>
+                </span>
+              {/each}
             </div>
-          {/each}
+          {:else}
+            {#each fmWinnerEntries as w (w.playerId)}
+              <div class="lb-winner-row">
+                <PlayerIcon player={playerFor(w.playerId)} size={34} />
+                <div class="min-w-0 flex-1 text-left">
+                  <p class="truncate font-black text-app-primary">{w.playerName} <span class="text-xs font-semibold text-app-muted">was Buyer #{w.buyerNo}</span></p>
+                  <p class="text-sm italic text-app-secondary">“{w.message}”</p>
+                  <p class="text-xs font-bold lb-gold-text">{w.voteCount} vote{w.voteCount === 1 ? "" : "s"} · re: {w.itemName}</p>
+                  {#if fmCrowdIds.includes(w.playerId)}
+                    <span class="chip lb-crowd-chip mt-1" data-testid="lb-fm-crowd-badge">
+                      <span class="chip-icon"><Icon name="party" /></span>Crowd favourite · {w.reactions} reaction{w.reactions === 1 ? "" : "s"}
+                    </span>
+                  {/if}
+                </div>
+              </div>
+            {/each}
+          {/if}
         </div>
       {:else if !fmSkipCopy && fmResults.entries.length > 0}
-        <p class="lb-note panel-solid text-sm text-app-secondary">No votes landed this round — everyone keeps their participation points.</p>
+        <p class="lb-note panel-solid text-sm text-app-secondary">No votes this round.</p>
       {/if}
 
-      {#if fmCrowdOnly.length > 0}
+      {#if !tvConnected && fmCrowdOnly.length > 0}
         <div class="lb-crowd panel-solid animate-pop-in" data-testid="lb-fm-crowd">
           <p class="lb-crowd-title"><Icon name="party" /> Crowd favourite{fmCrowdOnly.length > 1 ? "s" : ""}</p>
           {#each fmCrowdOnly as c (c.playerId)}
@@ -1325,13 +1340,17 @@
               </div>
             </div>
           {/each}
-          <p class="text-xs text-app-faint">The most reactions during the reveal. Bragging rights only — no points.</p>
+          <p class="text-xs text-app-faint">Most reactions · bragging rights only.</p>
         </div>
       {/if}
 
       {#if fmMine}
         <div class="lb-headline panel-solid {fmMine.kind}" data-testid="lb-fm-my-score">
-          <p class="eyebrow">Your score</p>
+          <p class="eyebrow">
+            {#if fmMine.kind === "won"}You won!
+            {:else if fmMine.kind === "tied"}Tied for funniest!
+            {:else}Your score{/if}
+          </p>
           <p class="lb-points" class:zero={fmMine.points === 0}>+{fmMine.points}</p>
           {#if fmMine.entry}
             <div class="flex flex-wrap justify-center gap-1.5">
@@ -1354,7 +1373,9 @@
         </div>
       {/if}
 
-      {#if fmResults.entries.length > 0}
+      {#if tvConnected}
+        <p class="eyebrow lb-eyebrow-icon self-center"><Icon name="tv" /> Full messages on the TV</p>
+      {:else if fmResults.entries.length > 0}
         <ol class="space-y-2" aria-label="All messages">
           {#each fmResults.entries as entry, i (entry.playerId)}
             <li class="lb-msg-row lb-row-in" class:mine={entry.playerId === me?.id} style="animation-delay: {i * 60}ms">
@@ -1747,18 +1768,6 @@
   .lb-fact { padding: 0.5rem; border-radius: var(--radius-sm); background: var(--bg-surface-alt); }
   .lb-fact p { font-size: 0.65rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-faint); }
   .lb-fact b { display: block; margin-top: 0.1rem; color: var(--text-secondary); }
-  .lb-seller-avatar {
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 2.4rem;
-    height: 2.4rem;
-    border-radius: 9999px;
-    font-weight: 900;
-    color: var(--text-secondary);
-    background: var(--bg-surface-dim);
-    border: 1px solid var(--border-default);
-  }
   .lb-stars { display: flex; align-items: center; gap: 0.05rem; }
   .lb-stars .dim { opacity: 0.3; filter: grayscale(1); }
 

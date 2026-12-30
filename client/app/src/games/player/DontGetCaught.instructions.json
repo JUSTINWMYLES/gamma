@@ -4,7 +4,7 @@
     "default": [
       {
         "heading": "Don't Get Caught",
-        "body": "A night heist on the TV. You're one of the coloured dots — your phone tells you which colour.",
+        "body": "A night heist on the TV. Find your coloured dot—your phone shows which colour is yours.",
         "bgClass": "bg-gradient-to-br from-gray-950 via-slate-900 to-zinc-900",
         "headingColor": "text-red-400",
         "bodyColor": "text-gray-200",
@@ -13,7 +13,7 @@
       },
       {
         "heading": "Sneak",
-        "body": "Touch anywhere low on your phone and drag to move, or pick Tilt. The little map on your phone shows what's right around you.",
+        "body": "Drag low on your phone to move, or switch to Tilt. Your mini-map shows what's nearby.",
         "bgClass": "bg-gradient-to-br from-indigo-900 via-blue-900 to-sky-900",
         "headingColor": "text-indigo-300",
         "bodyColor": "text-indigo-100",
@@ -22,7 +22,7 @@
       },
       {
         "heading": "Stay Out of the Light",
-        "body": "Guards carry torches. In a beam your eye meter fills, fastest in the bright middle. Fill it and a guard runs at you: break line of sight and they give up.",
+        "body": "Torch beams fill your eye meter. Fill it and guards chase—break line of sight to escape!",
         "bgClass": "bg-gradient-to-br from-yellow-900 via-amber-900 to-orange-900",
         "headingColor": "text-yellow-300",
         "bodyColor": "text-yellow-100",
@@ -31,7 +31,7 @@
       },
       {
         "heading": "Grab the Coins",
-        "body": "Every coin is +10, and they sit where the guards walk. Dash in while the beam looks away.",
+        "body": "Each coin scores +10, right along guard patrols. Dash in while their beams look away!",
         "bgClass": "bg-gradient-to-br from-amber-900 via-yellow-900 to-orange-900",
         "headingColor": "text-amber-300",
         "bodyColor": "text-amber-100",
@@ -40,7 +40,7 @@
       },
       {
         "heading": "3 Catches = Out This Round",
-        "body": "A catch costs points and sends you back to a safe spot. Caught 3 times? Sit out the rest of the round. Survive for points, and never get caught for a +50 clean escape.",
+        "body": "Getting caught costs points; 3 catches puts you out this round. Survive cleanly for a +50 bonus!",
         "bgClass": "bg-gradient-to-br from-red-950 via-red-900 to-rose-900",
         "headingColor": "text-red-300",
         "bodyColor": "text-red-100",

@@ -121,7 +121,7 @@ import {
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 /** Time for the chosen player to pick a category (ms). */
-const CATEGORY_SELECTION_DURATION_MS = 30_000;
+const CATEGORY_SELECTION_DURATION_MS = 45_000;
 /** Reveal animation delay after category chosen (ms). */
 const CATEGORY_REVEAL_DELAY_MS = 3_000;
 /** Time for all players to browse and select a GIF (ms). */
@@ -132,12 +132,12 @@ const GIF_INITIAL_SEARCH_RETRY_DELAY_MS = 1_000;
 /**
  * Recording turn per player (ms) when the host left the time limit alone.
  * The lobby's "Time limit" sets it, clamped to [MIN, MAX]: a take is at most
- * 10 s, so 40 s leaves room for a few retries without a 12-player room
- * waiting 15 minutes.
+ * 10 s, so 55 s leaves room for a few retries without a 12-player room
+ * waiting too long.
  */
-const DEFAULT_RECORDING_TURN_SECS = 40;
+const DEFAULT_RECORDING_TURN_SECS = 55;
 const MIN_RECORDING_TURN_SECS = 20;
-const MAX_RECORDING_TURN_SECS = 90;
+const MAX_RECORDING_TURN_SECS = 120;
 /** Warning before a player's recording turn starts: the mic warms up and
  *  everyone else is told to cover their ears (ms). */
 const RECORDING_PREPARE_MS = 5_000;
@@ -152,13 +152,13 @@ const MAX_RECORDING_CLIP_MS = 10_000;
 const PLAYBACK_INTRO_MS = 4_500;
 /** Pause after each playback entry finishes (ms). */
 const PLAYBACK_POST_ENTRY_MS = 3_500;
-/** Minimum / maximum voting time (ms). The vote lasts the replay reel + 10 s. */
-const MIN_VOTING_DURATION_MS = 30_000;
-const MAX_VOTING_DURATION_MS = 150_000;
+/** Minimum / maximum voting time (ms). The vote lasts the replay reel + 15 s. */
+const MIN_VOTING_DURATION_MS = 35_000;
+const MAX_VOTING_DURATION_MS = 180_000;
 /** Replay reel during the vote: lead-in and gap between dubs (ms). */
 const VOTING_REEL_START_DELAY_MS = 1_500;
 const VOTING_REEL_GAP_MS = 1_500;
-const VOTING_AFTER_REEL_MS = 10_000;
+const VOTING_AFTER_REEL_MS = 15_000;
 /** Results display (ms) — long enough for the TV to replay the winning dub. */
 const RESULTS_DISPLAY_MS = 12_000;
 /** Final standings after the last of several rounds (ms). */
@@ -646,7 +646,9 @@ export default class AudioOverlayGame extends BaseGame {
   private recordingTurnMs(): number {
     const raw = Number(this.room.state.gameConfig.timeLimitSecs);
     const secs = Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_RECORDING_TURN_SECS;
-    return Math.round(Math.min(MAX_RECORDING_TURN_SECS, Math.max(MIN_RECORDING_TURN_SECS, secs)) * 1000);
+    return this.scaleTimerMs(
+      Math.round(Math.min(MAX_RECORDING_TURN_SECS, Math.max(MIN_RECORDING_TURN_SECS, secs)) * 1000),
+    );
   }
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
@@ -729,16 +731,17 @@ export default class AudioOverlayGame extends BaseGame {
     // ── Phase 0: Category Selection ─────────────────────────────────────
     // M21: cache every one-shot phase broadcast so a mid-phase refresh gets a
     // re-send instead of sitting on "waiting".
+    const categoryDurationMs = this.scaleTimerMs(CATEGORY_SELECTION_DURATION_MS);
     this._broadcastPhase("category_selection_start", {
       chooserId: chooser.id,
       chooserName: chooser.name,
       categories: this._categoryChoices(),
-      durationMs: CATEGORY_SELECTION_DURATION_MS,
+      durationMs: categoryDurationMs,
       serverTimestamp: Date.now(),
       ...roundInfo,
     });
 
-    await this._waitForCategoryOrTimeout(CATEGORY_SELECTION_DURATION_MS);
+    await this._waitForCategoryOrTimeout(categoryDurationMs);
     if (!isLive()) return; // Room disposed during wait
 
     // Auto-pick if the chooser didn't: a themed category not played yet
@@ -800,12 +803,13 @@ export default class AudioOverlayGame extends BaseGame {
     }
 
     session.stage = "gif_selection";
+    const gifSelectionDurationMs = this.scaleTimerMs(GIF_SELECTION_DURATION_MS);
     this._broadcastPhase("gif_selection_start", {
       gifs: initialGifs,
       category: chosenCategoryInfo,
       // Pre-fills the phone's search box — only meaningful for Klipy.
       searchTerm: session.searchMode === "klipy" ? searchTerm : "",
-      durationMs: GIF_SELECTION_DURATION_MS,
+      durationMs: gifSelectionDurationMs,
       serverTimestamp: Date.now(),
       totalSelectors: players.length,
       selectorIds: players.map((p) => p.id),
@@ -816,7 +820,7 @@ export default class AudioOverlayGame extends BaseGame {
       taken: [],
     });
 
-    await this._waitForAllSelectionsOrTimeout(GIF_SELECTION_DURATION_MS);
+    await this._waitForAllSelectionsOrTimeout(gifSelectionDurationMs);
     if (!isLive()) return; // Room disposed during wait
 
     // G26-3: searching / picking is over — stop answering (and paying for)
@@ -2415,9 +2419,11 @@ export default class AudioOverlayGame extends BaseGame {
     const reelMs =
       VOTING_REEL_START_DELAY_MS +
       entries.reduce((sum, entry) => sum + this._entryAudioDurationMs(entry) + VOTING_REEL_GAP_MS, 0);
-    return Math.min(
-      MAX_VOTING_DURATION_MS,
-      Math.max(MIN_VOTING_DURATION_MS, reelMs + VOTING_AFTER_REEL_MS),
+    return this.scaleTimerMs(
+      Math.min(
+        MAX_VOTING_DURATION_MS,
+        Math.max(MIN_VOTING_DURATION_MS, reelMs + VOTING_AFTER_REEL_MS),
+      ),
     );
   }
 

@@ -220,13 +220,28 @@ export abstract class BaseGame {
     const ctor = this.constructor as typeof BaseGame;
     if (ctor.hasInstructionsPhase) {
       this.setPhase("instructions");
-      await this.waitForAllReady();
+      // Instructions slides auto-advance at ~6.5–11 s per slide across 4–7 slides.
+      // A 90 s ceiling gives every room time to read all cards without stalling forever.
+      await this.waitForAllReady(Math.max(90_000, ACTIVE_WAIT_TOLERANCE_MS));
       if (this.isCancelled()) return;
     }
 
     await this.runRounds();
     if (this.isCancelled()) return;
     this.setPhase("game_over");
+  }
+
+  /** Multiplier applied to submission/creative/voting timers when relaxedTimers is enabled. */
+  protected getTimerMultiplier(): number {
+    return this.room.state.gameConfig.relaxedTimers ? 1.5 : 1;
+  }
+
+  protected scaleTimerMs(ms: number): number {
+    return Math.round(ms * this.getTimerMultiplier());
+  }
+
+  protected scaleTimerSecs(secs: number): number {
+    return Math.round(secs * this.getTimerMultiplier());
   }
 
   // ── Overridable hooks ─────────────────────────────────────────────────────

@@ -64,6 +64,8 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
+  $: tvConnected = !!state.viewScreenConnected;
+
   /** C9: per-handler unsubscribe fns so onDestroy deregisters every handler. */
   let unsubs: Array<() => void> = [];
 
@@ -542,23 +544,27 @@
         </div>
       {/if}
 
-      <WordBuildWord word={correctWord} animate={false} />
-      {#if alsoCounts}
-        <p class="wb-also" data-testid="wb-result-also-counts">{alsoCounts}</p>
-      {/if}
+      {#if tvConnected}
+        <p class="text-sm font-semibold text-app-muted">Word &amp; team breakdown on the TV</p>
+      {:else}
+        <WordBuildWord word={correctWord} animate={false} />
+        {#if alsoCounts}
+          <p class="wb-also" data-testid="wb-result-also-counts">{alsoCounts}</p>
+        {/if}
 
-      <ul class="wb-rows">
-        {#each result.teamResults as tr (tr.teamId)}
-          {@const vs = verdictSummary(tr)}
-          <li class="wb-row" class:team-a={tr.teamId === "team-a"} class:team-b={tr.teamId === "team-b"} class:mine={tr.teamId === myTeamId} data-testid="wb-result-row">
-            <span class="wb-row-team"><span class="wb-dot"></span>{teamLabel(tr.teamId)}</span>
-            <span class="wb-row-verdict"><Icon name={vs.icon} size="1.15em" /> {vs.text}</span>
-            <span class="wb-row-pts">{practice ? "—" : `+${tr.points}`}</span>
-          </li>
-        {/each}
-      </ul>
-      {#if resultTotals}
-        <p class="wb-totals" data-testid="wb-team-totals"><Icon name="trophy" size="1.15em" /> Game so far: {resultTotals}</p>
+        <ul class="wb-rows">
+          {#each result.teamResults as tr (tr.teamId)}
+            {@const vs = verdictSummary(tr)}
+            <li class="wb-row" class:team-a={tr.teamId === "team-a"} class:team-b={tr.teamId === "team-b"} class:mine={tr.teamId === myTeamId} data-testid="wb-result-row">
+              <span class="wb-row-team"><span class="wb-dot"></span>{teamLabel(tr.teamId)}</span>
+              <span class="wb-row-verdict"><Icon name={vs.icon} size="1.15em" /> {vs.text}</span>
+              <span class="wb-row-pts">{practice ? "—" : `+${tr.points}`}</span>
+            </li>
+          {/each}
+        </ul>
+        {#if resultTotals}
+          <p class="wb-totals" data-testid="wb-team-totals"><Icon name="trophy" size="1.15em" /> Game so far: {resultTotals}</p>
+        {/if}
       {/if}
     </div>
   {/if}

@@ -78,7 +78,7 @@
 
   $: micGranted = me?.micPermission === "granted";
   $: roomState = state ?? (room?.state as RoomState | undefined);
-  $: hasTV = !!roomState?.viewScreenConnected;
+  $: tvConnected = !!roomState?.viewScreenConnected;
   $: roundLabel = roomState ? getRoundProgressLabel(roomState) : "";
 
   /** C9: per-handler unsubscribe fns so onDestroy deregisters every handler. */
@@ -496,7 +496,7 @@
     unlockAudio();
     micError = "";
     if ((await requestMic(true)) !== "ok") {
-      micError = "Still no microphone. Check the browser's mic permission for this site.";
+      micError = "No mic access — check browser permissions.";
       errorHaptic();
       return;
     }
@@ -679,7 +679,7 @@
     totalTurns = turnOrder.length;
     completedIds = [];
     // G06-4: no TV to play it — the phone is the speaker.
-    if (!hasTV) playTargetLocally(plays, data.leadInMs ?? 0);
+    if (!tvConnected) playTargetLocally(plays, data.leadInMs ?? 0);
   }
 
   interface TurnStartData {
@@ -1032,6 +1032,8 @@
   $: deadlineFraction = reviewWindowMs > 0 ? Math.min(1, turnTimeLeft / (reviewWindowMs / 1000)) : 0;
   $: revealPlayer = reveal ? roomState?.players?.get(reveal.playerId) : undefined;
   $: revealIsMe = !!reveal && reveal.playerId === me?.id;
+  $: firstTurn = turnOrder[0] ?? null;
+  $: myLeaderRow = leaderboard.find((e) => e.playerId === me?.id) ?? null;
 </script>
 
 <div class="sr-root flex-1 flex flex-col items-center justify-center gap-5 p-5" style="--game-accent: #8b5cf6; --game-accent-strong: #7c3aed;" data-testid="sound-replication">
@@ -1050,7 +1052,7 @@
       <IconTile name="mic" size="4rem" />
       <h2 class="text-xl font-black text-yellow-400">Round skipped</h2>
       <p class="text-app-secondary">{skipReason}</p>
-      <p class="text-sm text-app-muted">Turn on the microphone in the lobby before the next game.</p>
+      <p class="text-sm text-app-muted">Enable your mic in the lobby next time.</p>
     </div>
 
   {:else if subPhase === "waiting"}
@@ -1070,8 +1072,8 @@
       <p class="text-sm text-app-muted" aria-live="polite">
         {#if targetPlaying}
           Playing on your phone · {targetPlayIndex + 1}/{plays}
-        {:else if hasTV}
-          It's playing on the TV
+        {:else if tvConnected}
+          Playing on the TV
         {:else}
           Plays {plays} times
         {/if}
@@ -1086,28 +1088,35 @@
         data-testid="sound-play-target"
       >
         <Icon name="speaker" mono />
-        {targetPlaying ? "Playing..." : targetAudioIssue === "blocked" ? "Tap to hear the sound" : "Hear it on my phone"}
+        {targetPlaying ? "Playing..." : targetAudioIssue === "blocked" ? "Tap to listen" : "Hear on phone"}
       </button>
       {#if targetAudioIssue === "unavailable"}
-        <p class="text-xs text-app-muted">This phone can't play the sound{hasTV ? " — listen to the TV" : ""}.</p>
+        <p class="text-xs text-app-muted">Can't play audio here{tvConnected ? " — listen to the TV" : ""}.</p>
       {/if}
 
-      <div>
-        <p class="eyebrow mb-2">Turn order</p>
-        <div class="flex gap-2 justify-center flex-wrap">
-          {#each turnOrder as t, i}
-            <span class="chip {t.id === me?.id ? 'chip-accent' : ''}">{i + 1}. {t.id === me?.id ? "You" : t.name}</span>
-          {/each}
+      {#if tvConnected}
+        {#if firstTurn}
+          <p class="text-sm font-semibold text-app-secondary">
+            Up now: <span class="text-app-primary">{firstTurn.id === me?.id ? "You" : firstTurn.name}</span>
+          </p>
+        {/if}
+      {:else}
+        <div>
+          <p class="eyebrow mb-2">Turn order</p>
+          <div class="flex gap-2 justify-center flex-wrap">
+            {#each turnOrder as t, i}
+              <span class="chip {t.id === me?.id ? 'chip-accent' : ''}">{i + 1}. {t.id === me?.id ? "You" : t.name}</span>
+            {/each}
+          </div>
         </div>
-      </div>
+      {/if}
 
       {#if micGranted}
         <span class="chip chip-success"><Icon name="mic" class="chip-icon" />Mic ready{myTurnIndex >= 0 ? ` · you go ${ordinal(myTurnIndex + 1)}` : ""}</span>
       {:else}
-        <div class="bg-red-950/60 border border-red-700 rounded-xl p-4 space-y-1">
-          <p class="text-red-200 font-semibold text-sm">Microphone not on</p>
-          <p class="text-red-300/90 text-sm">You'll sit this one out. Turn the mic on in the lobby before the next game.</p>
-        </div>
+        <p class="text-xs font-semibold text-red-300 bg-red-950/60 border border-red-700 rounded-xl px-3 py-2">
+          Mic off — sitting out this round.
+        </p>
       {/if}
     </div>
 
@@ -1126,35 +1135,33 @@
         {/key}
       {:else if othersStage === "recording"}
         <p class="text-app-secondary font-semibold flex items-center justify-center gap-2">
-          <span class="rec-dot" aria-hidden="true"></span> is recording...
+          <span class="rec-dot" aria-hidden="true"></span> Recording…
         </p>
         <SoundWave bars={liveTrace} tone="live" fromBottom height="3.5rem" testid="sr-live-trace" />
       {:else if othersStage === "reviewing"}
-        <p class="text-app-secondary">is listening back...</p>
+        <p class="text-app-secondary">Listening back…</p>
       {:else if othersStage === "submitted"}
-        <p class="text-green-400 font-semibold">Take submitted!</p>
+        <p class="text-green-400 font-semibold">Submitted!</p>
       {:else if othersStage === "done"}
         <p class="text-app-muted">Turn over</p>
       {:else}
-        <p class="text-app-secondary">is getting ready...</p>
+        <p class="text-app-secondary">Getting ready…</p>
       {/if}
 
       {#if micGranted && myTurnIndex >= 0 && !myTurnDone}
         {#if nextPlayerId === me?.id}
-          <p class="chip chip-accent mx-auto animate-pop-in" data-testid="sr-up-next-you">You're up next — get ready!</p>
+          <p class="chip chip-accent mx-auto animate-pop-in" data-testid="sr-up-next-you">You're up next!</p>
         {:else}
-          <p class="text-sm text-app-muted">You go {ordinal(myTurnIndex + 1)}{nextPlayerName ? ` · up next: ${nextPlayerName}` : ""}</p>
+          <p class="text-sm text-app-muted">You go {ordinal(myTurnIndex + 1)}{nextPlayerName ? ` · next: ${nextPlayerName}` : ""}</p>
         {/if}
       {:else if nextPlayerName}
         <p class="text-sm text-app-muted">Up next: {nextPlayerName}</p>
       {/if}
-      {#if hasTV}<p class="text-xs text-app-faint">Watch the TV!</p>{/if}
 
       {#if !micGranted}
-        <div class="bg-red-950/60 border border-red-700 rounded-xl p-4 space-y-1">
-          <p class="text-red-200 font-semibold text-sm">No turn without the microphone</p>
-          <p class="text-red-300/90 text-sm">Turn the mic on in the lobby before the next game.</p>
-        </div>
+        <p class="text-xs font-semibold text-red-300 bg-red-950/60 border border-red-700 rounded-xl px-3 py-2">
+          Mic off — spectating.
+        </p>
       {/if}
     </div>
 
@@ -1162,7 +1169,7 @@
     <div class="w-full max-w-sm text-center space-y-4" data-testid="sr-preparing">
       <div class="animate-pop-in inline-block"><IconTile name="mic" size="5rem" /></div>
       <h2 class="display-title">Your <span class="pop">turn!</span></h2>
-      <p class="text-app-secondary">Get ready to make the <strong class="text-app-primary">{target?.label ?? "target"}</strong> sound.</p>
+      <p class="text-app-secondary">Copy: <strong class="text-app-primary">{target?.label ?? "target"}</strong></p>
       {#if target}
         <SoundWave bars={target.waveform} progress={targetProgress} height="3.5rem" />
       {/if}
@@ -1227,7 +1234,7 @@
           <Icon name="check" mono /> Done
         </button>
       {:else}
-        <p class="text-app-muted flex items-center justify-center gap-2"><span class="spinner" aria-hidden="true"></span> Starting the mic...</p>
+        <p class="text-app-muted flex items-center justify-center gap-2"><span class="spinner" aria-hidden="true"></span> Starting mic…</p>
       {/if}
     </div>
 
@@ -1235,19 +1242,19 @@
     <div class="w-full max-w-sm text-center space-y-4" data-testid="sr-mic-error">
       <IconTile name="mic" size="4rem" />
       {#if micNeedsTap && !micError}
-        <h2 class="text-xl font-black text-app-primary">Your mic went to sleep</h2>
-        <p class="text-app-muted text-sm">The phone turned it off while you were away.</p>
+        <h2 class="text-xl font-black text-app-primary">Mic went to sleep</h2>
+        <p class="text-app-muted text-sm">Tap below to reconnect it.</p>
         <button type="button" class="btn btn-primary btn-lg btn-block" on:click={retryMic} data-testid="sr-mic-retry">
-          <Icon name="mic" mono /> Tap to turn the mic back on
+          <Icon name="mic" mono /> Turn mic back on
         </button>
       {:else}
-        <h2 class="text-xl font-black text-red-400">Couldn't open the microphone</h2>
-        <p class="text-app-muted text-sm">{micError || "Allow the microphone for this site, then try again."}</p>
+        <h2 class="text-xl font-black text-red-400">Couldn't open the mic</h2>
+        <p class="text-app-muted text-sm">{micError || "Allow mic access and retry."}</p>
         <button type="button" class="btn btn-primary btn-lg btn-block" on:click={retryMic} data-testid="sr-mic-retry">
-          <Icon name="refresh" mono /> Try the mic again
+          <Icon name="refresh" mono /> Try mic again
         </button>
       {/if}
-      <p class="text-xs text-app-faint">{Math.ceil(turnTimeLeft)}s left in your turn</p>
+      <p class="text-xs text-app-faint">{Math.ceil(turnTimeLeft)}s left</p>
     </div>
 
   {:else if subPhase === "review"}
@@ -1258,11 +1265,11 @@
         <h2 class="text-2xl font-black text-app-primary animate-pop-in">Got it!</h2>
         <SoundWave bars={takeCurve} progress={takeProgress} tone="live" height="4rem" testid="sr-take-wave" label="Your take" />
         {#if quality === "silent"}
-          <p class="form-error justify-center" role="alert">We couldn't hear anything — retry louder.</p>
+          <p class="form-error justify-center" role="alert">Too quiet — retry louder.</p>
         {:else if quality === "flat"}
-          <p class="form-error justify-center" role="alert">That's just steady noise — make the sound, then stop.</p>
+          <p class="form-error justify-center" role="alert">Steady noise — make the sound, then stop.</p>
         {:else if quality === "quiet"}
-          <p class="text-sm text-yellow-400">A bit quiet — get closer for a cleaner take.</p>
+          <p class="text-sm text-yellow-400">A bit quiet — move closer.</p>
         {/if}
 
         <button
@@ -1311,7 +1318,7 @@
     <div class="w-full max-w-sm text-center space-y-4" data-testid="sr-timeout">
       <IconTile name="timer" size="4rem" />
       <h2 class="text-2xl font-black text-red-400">Time's up!</h2>
-      <p class="text-app-muted">Your take wasn't submitted in time.</p>
+      <p class="text-app-muted">Missed the deadline.</p>
       {#if nextPlayerName}<p class="text-sm text-app-faint">Up next: {nextPlayerName}</p>{/if}
     </div>
 
@@ -1320,7 +1327,7 @@
       <div class="animate-pop-in inline-block"><IconTile name="check" size="5rem" /></div>
       <h2 class="display-title">Submitted!</h2>
       <p class="text-app-muted">
-        {nextPlayerName ? `Up next: ${nextPlayerName}` : "That was the last take — results soon."}
+        {nextPlayerName ? `Up next: ${nextPlayerName}` : "Results up next."}
       </p>
     </div>
 
@@ -1336,47 +1343,83 @@
         {#if revealIsMe && reveal.isLast && reveal.similarityScore > 0 && verdictShown}
           <Confetti count={50} />
         {/if}
-        <p class="eyebrow">{reveal.isLast ? "Best match!" : `Rank ${reveal.rank} of ${reveal.totalPlayers}`}</p>
-        <div class="flex items-center justify-center gap-3">
-          <PlayerIcon player={revealPlayer} size={44} />
-          <h2 class="text-2xl font-black text-app-primary truncate">{reveal.playerName}</h2>
-          {#if revealIsMe}<span class="chip chip-accent">You</span>{/if}
-        </div>
-        {#if (reveal.targetCurve?.length ?? 0) > 0}
-          <SoundCompare target={reveal.targetCurve ?? []} take={reveal.takeCurve ?? []} height="5.5rem" testid="sr-result-compare" />
-          <div class="flex justify-center gap-4 text-xs text-app-muted">
-            <span class="flex items-center gap-1"><span class="key key-target"></span>{reveal.targetLabel ?? "Target"}</span>
-            <span class="flex items-center gap-1"><span class="key key-take"></span>{revealIsMe ? "You" : reveal.playerName}</span>
+
+        {#if tvConnected}
+          <p class="eyebrow inline-flex items-center justify-center gap-1.5"><Icon name="tv" /> Eyes on the TV</p>
+          {#if revealIsMe}
+            <h2 class="display-title"><span class="pop">Your take is up!</span></h2>
+            <div class="panel p-4 space-y-1">
+              <p class="text-5xl font-black tabular-nums {scoreTone(reveal.similarityScore)}" data-testid="sr-result-score">{Math.round($shownScore)}%</p>
+              {#if verdictShown}
+                <p class="text-sm font-bold text-app-secondary">
+                  Rank #{reveal.rank} · +{reveal.points} pts{practice ? " (practice)" : ""}
+                </p>
+              {/if}
+            </div>
+          {:else}
+            <div class="panel p-5 space-y-2">
+              <IconTile name="tv" size="3.5rem" />
+              <p class="text-xl font-black text-app-primary truncate">{reveal.playerName}'s take</p>
+              <p class="text-xs text-app-muted">Rank {reveal.rank} of {reveal.totalPlayers}</p>
+            </div>
+          {/if}
+        {:else}
+          <p class="eyebrow">{reveal.isLast ? "Best match!" : `Rank ${reveal.rank} of ${reveal.totalPlayers}`}</p>
+          <div class="flex items-center justify-center gap-3">
+            <PlayerIcon player={revealPlayer} size={44} />
+            <h2 class="text-2xl font-black text-app-primary truncate">{reveal.playerName}</h2>
+            {#if revealIsMe}<span class="chip chip-accent">You</span>{/if}
+          </div>
+          {#if (reveal.targetCurve?.length ?? 0) > 0}
+            <SoundCompare target={reveal.targetCurve ?? []} take={reveal.takeCurve ?? []} height="5.5rem" testid="sr-result-compare" />
+            <div class="flex justify-center gap-4 text-xs text-app-muted">
+              <span class="flex items-center gap-1"><span class="key key-target"></span>{reveal.targetLabel ?? "Target"}</span>
+              <span class="flex items-center gap-1"><span class="key key-take"></span>{revealIsMe ? "You" : reveal.playerName}</span>
+            </div>
+          {/if}
+          <div class="panel p-4 space-y-1">
+            <p class="text-5xl font-black tabular-nums {scoreTone(reveal.similarityScore)}" data-testid="sr-result-score">{Math.round($shownScore)}%</p>
+            {#if verdictShown}
+              <p class="text-lg font-bold text-app-primary animate-pop-in">{verdictFor(reveal.similarityScore)}</p>
+              {#if hintText(reveal.hint)}<p class="text-sm text-app-muted">{hintText(reveal.hint)}</p>{/if}
+              <p class="text-sm text-app-secondary">+{reveal.points} points{practice ? " (practice)" : ""}</p>
+            {/if}
           </div>
         {/if}
-        <div class="panel p-4 space-y-1">
-          <p class="text-5xl font-black tabular-nums {scoreTone(reveal.similarityScore)}" data-testid="sr-result-score">{Math.round($shownScore)}%</p>
-          {#if verdictShown}
-            <p class="text-lg font-bold text-app-primary animate-pop-in">{verdictFor(reveal.similarityScore)}</p>
-            {#if hintText(reveal.hint)}<p class="text-sm text-app-muted">{hintText(reveal.hint)}</p>{/if}
-            <p class="text-sm text-app-secondary">+{reveal.points} points{practice ? " (practice)" : ""}</p>
-          {/if}
-        </div>
       </div>
     {/key}
 
   {:else if subPhase === "leaderboard"}
     <div class="w-full max-w-sm space-y-3" data-testid="sr-leaderboard">
-      <h2 class="text-xl font-black text-center text-game-accent">Round results</h2>
-      <ol class="space-y-2">
-        {#each leaderboard as entry, i (entry.playerId)}
-          <li
-            class="flex items-center gap-3 bg-app-surface-alt rounded-xl px-4 py-2 animate-rise-in {entry.playerId === me?.id ? 'ring-2 ring-game-accent' : ''}"
-            style="animation-delay: {Math.min(i, 8) * 60}ms"
-          >
-            <span class="w-6 text-center font-mono text-app-faint">{entry.rank}</span>
-            <PlayerIcon player={roomState?.players?.get(entry.playerId)} size={28} />
-            <span class="flex-1 font-semibold text-app-primary truncate">{entry.playerName}</span>
-            <span class="text-sm font-bold {scoreTone(entry.similarityScore)}">{entry.similarityScore}%</span>
-            <span class="text-xs text-app-muted w-12 text-right">+{entry.points}</span>
-          </li>
-        {/each}
-      </ol>
+      {#if tvConnected}
+        <div class="panel p-5 text-center space-y-2 animate-pop-in">
+          <p class="eyebrow">Your round</p>
+          {#if myLeaderRow}
+            <p class="text-5xl font-black tabular-nums {scoreTone(myLeaderRow.similarityScore)}">{myLeaderRow.similarityScore}%</p>
+            <p class="text-base font-bold text-app-primary">Rank #{myLeaderRow.rank} of {leaderboard.length}</p>
+            <p class="text-sm font-semibold text-app-secondary">+{myLeaderRow.points} pts{practice ? " (practice)" : ""}</p>
+          {:else}
+            <p class="text-sm text-app-muted">You sat this round out.</p>
+          {/if}
+        </div>
+        <p class="eyebrow text-center inline-flex items-center justify-center gap-1.5 w-full"><Icon name="tv" /> Full board on the TV</p>
+      {:else}
+        <h2 class="text-xl font-black text-center text-game-accent">Round results</h2>
+        <ol class="space-y-2">
+          {#each leaderboard as entry, i (entry.playerId)}
+            <li
+              class="flex items-center gap-3 bg-app-surface-alt rounded-xl px-4 py-2 animate-rise-in {entry.playerId === me?.id ? 'ring-2 ring-game-accent' : ''}"
+              style="animation-delay: {Math.min(i, 8) * 60}ms"
+            >
+              <span class="w-6 text-center font-mono text-app-faint">{entry.rank}</span>
+              <PlayerIcon player={roomState?.players?.get(entry.playerId)} size={28} />
+              <span class="flex-1 font-semibold text-app-primary truncate">{entry.playerName}</span>
+              <span class="text-sm font-bold {scoreTone(entry.similarityScore)}">{entry.similarityScore}%</span>
+              <span class="text-xs text-app-muted w-12 text-right">+{entry.points}</span>
+            </li>
+          {/each}
+        </ol>
+      {/if}
     </div>
   {/if}
 </div>

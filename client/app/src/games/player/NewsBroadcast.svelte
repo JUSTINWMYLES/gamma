@@ -56,6 +56,8 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
+  $: tvConnected = !!state?.viewScreenConnected;
+
   type SubPhase =
     | "waiting"
     | "headline_submission"
@@ -1150,20 +1152,20 @@
 
   const AUTOFILE_COPY: Record<SegmentPart | "headline", { draft: string; stand_in: string }> = {
     headline: {
-      draft: "Time ran out, so the newsroom filed the headline you were typing.",
-      stand_in: "You didn't pitch a headline, so one came off the newsroom wire.",
+      draft: "Time's up — draft headline filed.",
+      stand_in: "No headline sent — wire headline used.",
     },
     script: {
-      draft: "Time ran out, so the newsroom filed the script you were typing.",
-      stand_in: "No script came in, so the anchor reads a newsroom stand-in.",
+      draft: "Time's up — draft script filed.",
+      stand_in: "No script sent — stand-in used.",
     },
     visual: {
-      draft: "Time ran out, so the newsroom used the visual you tapped.",
-      stand_in: "No visual picked, so your segment airs the stock frame.",
+      draft: "Time's up — tapped visual used.",
+      stand_in: "No visual picked — stock frame used.",
     },
     logo: {
-      draft: "Time ran out, so the newsroom filed your logo as it was.",
-      stand_in: "No logo drawn, so your station airs with the plain newsroom bug.",
+      draft: "Time's up — draft logo filed.",
+      stand_in: "No logo drawn — default bug used.",
     },
   };
 
@@ -1177,9 +1179,9 @@
   $: header = ((): HeaderMeta | null => {
     switch (subPhase) {
       case "headline_submission":
-        return { eyebrow: "Newsroom pitch", icon: "pencil", title: "Write a ridiculous breaking headline", progressLabel: "Headlines in" };
+        return { eyebrow: "Newsroom pitch", icon: "pencil", title: "Write a breaking headline", progressLabel: "Headlines in" };
       case "script_voice_submission":
-        return { eyebrow: "Script desk", icon: "mic", title: ttsEnabled ? "Write the script, pick a voice" : "Write the anchor script", progressLabel: "Scripts in" };
+        return { eyebrow: "Script desk", icon: "mic", title: ttsEnabled ? "Write script & pick voice" : "Write the anchor script", progressLabel: "Scripts in" };
       case "gif_selection":
         return { eyebrow: "Visual desk", icon: "film", title: "Pick the footage", progressLabel: "Visuals in" };
       case "logo_creation":
@@ -1232,7 +1234,7 @@
       <div class="w-full max-w-sm p-6 text-center space-y-4">
         <div class="animate-pop-in"><IconTile name="mark-news-broadcast" size="4.5rem" /></div>
         <h2 class="text-2xl font-black text-app-primary">News Broadcast</h2>
-        <p class="text-sm text-app-secondary">The control room is warming up. Keep your phone ready.</p>
+        <p class="text-sm text-app-secondary">Control room warming up…</p>
       </div>
     </div>
 
@@ -1250,7 +1252,7 @@
         {/key}
       </header>
       {#if lastCall && !myStageDone}
-        <p class="nb-last-call w-full max-w-md rounded-2xl px-4 py-3 text-sm font-bold" role="status" data-testid="nb-last-call">Last call! Everyone else is in. Whatever you have gets filed when the clock runs out.</p>
+        <p class="nb-last-call w-full max-w-md rounded-2xl px-4 py-3 text-sm font-bold" role="status" data-testid="nb-last-call">Last call — drafts auto-file at 0s.</p>
       {/if}
       {#if header.progressLabel}
         <div class="w-full max-w-md flex items-center gap-3 text-sm text-app-secondary" data-testid="nb-progress">
@@ -1281,7 +1283,7 @@
           <div class="flex items-center justify-between gap-3 text-xs">
             <span class="flex items-center gap-1.5 {headlineValid ? 'nb-ok-text font-semibold' : 'text-app-muted'}">
               {#if headlineValid}<Icon name="check" />{/if}
-              At least {MIN_HEADLINE_LENGTH} characters and two words
+              {MIN_HEADLINE_LENGTH}+ chars, 2+ words
             </span>
             <span class={headlineValid ? "nb-ok-text font-semibold" : "text-app-faint"}>{headlineInput.length}/{MAX_HEADLINE_LENGTH}</span>
           </div>
@@ -1291,7 +1293,7 @@
         </div>
         {#if headlineSubmitted}
           <div class="nb-ok animate-pop-in flex items-center gap-3 rounded-2xl px-4 py-3 text-sm text-app-primary" data-testid="nb-headline-filed">
-            <Icon name="check" size="1.5em" /> Headline filed. It goes to another producer's desk.
+            <Icon name="check" size="1.5em" /> Headline filed.
           </div>
         {/if}
       </div>
@@ -1300,14 +1302,14 @@
       <div class="w-full max-w-md flex-1 flex flex-col justify-center space-y-4 py-4">
         <div class="text-center space-y-2">
           <div class="flex justify-center"><IconTile name="swap" size="3.25rem" /></div>
-          <p class="eyebrow">Assignment incoming</p>
-          <h2 class="text-2xl font-black leading-tight text-app-primary">You're producing someone else's story</h2>
+          <p class="eyebrow">Assignment</p>
+          <h2 class="text-2xl font-black leading-tight text-app-primary">Your assigned story</h2>
         </div>
         <div class="nb-flip nb-story panel p-5 space-y-2 text-center" data-testid="nb-assigned-card">
-          <p class="eyebrow">Your breaking story</p>
-          <p class="text-xl font-black leading-snug text-app-primary">{assignedHeadline || "Checking the newsroom feed…"}</p>
+          <p class="eyebrow">Breaking story</p>
+          <p class="text-xl font-black leading-snug text-app-primary">{assignedHeadline || "Checking feed…"}</p>
         </div>
-        <p class="text-sm text-center text-app-secondary">Next: write the anchor script{ttsEnabled ? " and pick a voice" : ""}, then a visual, then your station logo.</p>
+        <p class="text-sm text-center text-app-secondary">{ttsEnabled ? "Script & voice up next." : "Script up next."}</p>
         {#if autoFiled?.part === "headline"}
           <p class="nb-note rounded-2xl px-4 py-3 text-sm text-app-secondary" data-testid="nb-autofiled">{AUTOFILE_COPY.headline[autoFiled.used]}</p>
         {/if}
@@ -1337,14 +1339,14 @@
             placeholder="Good evening. Witnesses say the raccoon accepted the award before anyone realized it was not an employee…"
             data-testid="nb-script-input"
           ></textarea>
-          <p class="text-xs text-app-muted">The anchor reads your headline first, then this. What you type is saved as you go.</p>
+          <p class="text-xs text-app-muted">Read after headline · auto-saved.</p>
         </div>
 
         {#if ttsEnabled && availableVoices.length > 0}
           <div class="panel p-4 space-y-2" data-testid="nb-voice-picker">
             <div class="flex items-baseline justify-between gap-3">
               <p class="field-label">Anchor voice</p>
-              <p class="text-xs text-app-muted">Tap a speaker to hear it</p>
+              <p class="text-xs text-app-muted">Tap speaker to preview</p>
             </div>
             <div class="grid gap-2" role="radiogroup" aria-label="Anchor voice">
               {#each availableVoices as voice (voice.id)}
@@ -1405,7 +1407,7 @@
         {#if scriptVoiceSubmitted}
           <div class="nb-ok animate-pop-in flex items-center gap-3 rounded-2xl px-4 py-3 text-sm text-app-primary" data-testid="nb-script-filed">
             <Icon name="check" size="1.5em" />
-            <span>Script filed.{#if scriptVoiceEstimatedSpeechMs > 0} The anchor reads it in about {Math.max(1, Math.round(scriptVoiceEstimatedSpeechMs / 1000))} s.{/if}</span>
+            <span>Script filed{#if scriptVoiceEstimatedSpeechMs > 0} (~{Math.max(1, Math.round(scriptVoiceEstimatedSpeechMs / 1000))}s read){/if}.</span>
           </div>
         {/if}
         {#if scriptVoiceError}
@@ -1417,14 +1419,14 @@
       <div class="w-full max-w-md space-y-3">
         <div class="nb-story panel px-4 py-3">
           <p class="eyebrow">Your headline</p>
-          <p class="font-black leading-snug text-app-primary">{assignedHeadline || "Waiting for your headline…"}</p>
+          <p class="font-black leading-snug text-app-primary">{assignedHeadline || "Waiting for headline…"}</p>
         </div>
         {#if autoFiled?.part === "script"}
           <p class="nb-note rounded-2xl px-4 py-3 text-sm text-app-secondary" data-testid="nb-autofiled">{AUTOFILE_COPY.script[autoFiled.used]}</p>
         {/if}
 
         <div class="panel p-3 space-y-2">
-          <label class="field-label" for="nb-search">{searchProvider === "klipy" ? "Search GIFs" : "Search the studio's stock clips"}</label>
+          <label class="field-label" for="nb-search">{searchProvider === "klipy" ? "Search GIFs" : "Search stock clips"}</label>
           <div class="flex gap-2">
             <input
               id="nb-search"
@@ -1443,7 +1445,7 @@
             </button>
           </div>
           {#if searchFallback && lastSearchedQuery}
-            <p class="text-xs text-app-muted" role="status">Nothing for “{lastSearchedQuery}”. Here are the studio's stock clips instead.</p>
+            <p class="text-xs text-app-muted" role="status">No matches for “{lastSearchedQuery}” — showing stock clips.</p>
           {/if}
         </div>
 
@@ -1504,7 +1506,7 @@
           <p class="nb-note rounded-2xl px-4 py-3 text-sm text-app-secondary" data-testid="nb-autofiled">{AUTOFILE_COPY.visual[autoFiled.used]}</p>
         {/if}
         <div class="panel p-4 space-y-2">
-          <p class="text-sm text-app-secondary">Your logo sits on the anchor desk and in the corner of the screen while your segment airs. Your drawing is saved as you go.</p>
+          <p class="text-xs text-app-muted">Shown on-air · auto-saved.</p>
           <div class="rounded-2xl border border-app bg-app-surface p-3">
             <IconDesignEditor
               bind:design={logoDesign}
@@ -1516,7 +1518,7 @@
         </div>
         {#if logoSubmitted}
           <div class="nb-ok animate-pop-in flex items-center gap-3 rounded-2xl px-4 py-3 text-sm text-app-primary" data-testid="nb-logo-filed">
-            <Icon name="check" size="1.5em" /> Logo filed. Eyes on the TV soon.
+            <Icon name="check" size="1.5em" /> Logo filed.
           </div>
         {/if}
         {#if logoError}
@@ -1531,7 +1533,7 @@
           <IconTile name="broadcast" size="4rem" />
         </div>
         <h2 class="text-2xl font-black text-app-primary">Cueing the control room</h2>
-        <p class="text-sm text-app-secondary">Tonight's segments are lining up. Eyes on the TV.</p>
+        <p class="text-sm text-app-secondary">{tvConnected ? "Eyes on the TV." : "Lining up segments…"}</p>
         {#if autoFiled?.part === "logo"}
           <p class="nb-note rounded-2xl px-4 py-3 text-sm text-app-secondary" data-testid="nb-autofiled">{AUTOFILE_COPY.logo[autoFiled.used]}</p>
         {/if}
@@ -1547,19 +1549,19 @@
               <div class="nb-ok animate-pop-in w-full rounded-3xl px-5 py-5 space-y-2" data-testid="nb-your-segment">
                 <div class="flex justify-center"><IconTile name="tv" size="3.5rem" /></div>
                 <p class="text-xl font-black text-app-primary">Your segment is live!</p>
-                <p class="text-sm text-app-secondary">Look up: your sticker is behind the anchor desk.</p>
+                <p class="text-sm text-app-secondary">{tvConnected ? "Eyes on the TV!" : "Now airing!"}</p>
               </div>
             {/key}
           {:else}
             <IconTile name="tv" size="4rem" />
             <h2 class="text-2xl font-black text-app-primary">Watch the TV</h2>
-            <p class="text-sm text-app-secondary">{currentPresentation.entry.playerName}'s segment is on air.</p>
+            <p class="text-sm text-app-secondary">{currentPresentation.entry.playerName} is live.</p>
           {/if}
         {:else if prepareState}
           <p class="eyebrow">Story {prepareState.index + 1} of {prepareState.total}</p>
           <IconTile name="tv" size="4rem" />
           <h2 class="text-2xl font-black text-app-primary">{upNextMine ? "You're up next!" : "Up next"}</h2>
-          <p class="text-sm text-app-secondary">{upNextMine ? "Your segment is about to air." : `${prepareState.upNext.playerName}'s story is about to air.`}</p>
+          <p class="text-sm text-app-secondary">{upNextMine ? "Get ready!" : `${prepareState.upNext.playerName} next`}</p>
         {:else}
           <IconTile name="tv" size="4rem" />
           <h2 class="text-2xl font-black text-app-primary">Watch the TV</h2>
@@ -1578,16 +1580,14 @@
 
         {#if voteConfirmed}
           <div class="nb-ok animate-pop-in flex items-center gap-3 rounded-2xl px-4 py-3 text-sm text-app-primary" data-testid="nb-vote-locked">
-            <Icon name="check" size="1.5em" /> <span>Vote locked in for <span class="font-bold">{getPlayerName(myVote)}</span>.</span>
+            <Icon name="check" size="1.5em" /> <span>Voted for <span class="font-bold">{getPlayerName(myVote)}</span>.</span>
           </div>
         {:else if voteRejected}
           <p class="form-error" role="alert">{voteRejected}</p>
         {/if}
 
         {#if votingEntries.length === 0}
-          <div class="panel p-5 text-center text-sm text-app-muted">
-            Nothing to vote on from this phone. Sit tight while the newsroom tallies.
-          </div>
+          <div class="panel p-5 text-center text-sm text-app-muted">No entries to vote on.</div>
         {:else}
           {#each votingEntries as entry (entry.playerId)}
             <button
@@ -1626,40 +1626,44 @@
           {#if winningEntries.length > 0}
             <p class="text-sm text-app-secondary">Winner{winningEntries.length === 1 ? "" : "s"}: {winningEntries.map((entry) => entry.playerName).join(", ")}</p>
           {:else}
-            <p class="text-sm text-app-muted">No audience favorite this time.</p>
+            <p class="text-sm text-app-muted">No winner this time.</p>
           {/if}
         </div>
 
         {#if myResult}
           <div class="panel p-5 space-y-2 text-center {myResult.isWinner ? 'nb-win' : ''}" data-testid="nb-my-result">
             <p class="text-4xl font-black text-app-primary tabular-nums" data-testid="nb-my-votes">{shownVotes}</p>
-            <p class="text-sm font-semibold text-app-secondary">vote{myResult.voteCount === 1 ? "" : "s"} for your segment · +{results?.scores[myResult.playerId] ?? 0} pts</p>
-            <p class="text-sm text-app-muted">“{myResult.assignedHeadline}”{#if myResult.headlineAuthorName} · headline by {myResult.headlineAuthorName}{/if}</p>
+            <p class="text-sm font-semibold text-app-secondary">vote{myResult.voteCount === 1 ? "" : "s"} · +{results?.scores[myResult.playerId] ?? 0} pts</p>
+            <p class="text-sm text-app-muted">“{myResult.assignedHeadline}”{#if myResult.headlineAuthorName} · by {myResult.headlineAuthorName}{/if}</p>
             {#if myResult.standIns && myResult.standIns.length > 0}
-              <p class="text-xs text-app-muted">The newsroom stood in for your {describeParts(myResult.standIns)}.</p>
+              <p class="text-xs text-app-muted">Stand-in used for {describeParts(myResult.standIns)}.</p>
             {/if}
           </div>
         {/if}
 
-        <ul class="space-y-2">
-          {#each results?.entries ?? [] as entry, index (entry.playerId)}
-            <li class="nb-row relative overflow-hidden rounded-2xl border px-4 py-3 {entry.isWinner ? 'nb-row-win' : 'border-app bg-app-surface'}">
-              <span class="nb-row-bar absolute inset-y-0 left-0 w-full" style="transform: scaleX({entry.voteCount / maxVotes}); animation-delay: {index * 120}ms" aria-hidden="true"></span>
-              <span class="relative flex items-start justify-between gap-3">
-                <span class="min-w-0">
-                  <span class="block text-xs font-semibold text-app-muted">#{index + 1}{#if entry.isWinner} · winner{/if}</span>
-                  <span class="block font-black text-app-primary break-words">{entry.playerName}</span>
-                  <span class="block text-sm text-app-secondary break-words">{entry.assignedHeadline}</span>
-                  {#if entry.headlineAuthorName}<span class="block text-xs text-app-muted">Headline by {entry.headlineAuthorName}</span>{/if}
+        {#if tvConnected}
+          <p class="text-xs text-center text-app-muted">Full rankings on TV</p>
+        {:else}
+          <ul class="space-y-2">
+            {#each results?.entries ?? [] as entry, index (entry.playerId)}
+              <li class="nb-row relative overflow-hidden rounded-2xl border px-4 py-3 {entry.isWinner ? 'nb-row-win' : 'border-app bg-app-surface'}">
+                <span class="nb-row-bar absolute inset-y-0 left-0 w-full" style="transform: scaleX({entry.voteCount / maxVotes}); animation-delay: {index * 120}ms" aria-hidden="true"></span>
+                <span class="relative flex items-start justify-between gap-3">
+                  <span class="min-w-0">
+                    <span class="block text-xs font-semibold text-app-muted">#{index + 1}{#if entry.isWinner} · winner{/if}</span>
+                    <span class="block font-black text-app-primary break-words">{entry.playerName}</span>
+                    <span class="block text-sm text-app-secondary break-words">{entry.assignedHeadline}</span>
+                    {#if entry.headlineAuthorName}<span class="block text-xs text-app-muted">Headline by {entry.headlineAuthorName}</span>{/if}
+                  </span>
+                  <span class="flex-none text-right text-sm">
+                    <span class="flex items-center justify-end gap-1 font-bold text-app-primary"><Icon name="vote" /> {entry.voteCount}</span>
+                    <span class="nb-ok-text block font-semibold">+{results?.scores[entry.playerId] ?? 0}</span>
+                  </span>
                 </span>
-                <span class="flex-none text-right text-sm">
-                  <span class="flex items-center justify-end gap-1 font-bold text-app-primary"><Icon name="vote" /> {entry.voteCount}</span>
-                  <span class="nb-ok-text block font-semibold">+{results?.scores[entry.playerId] ?? 0}</span>
-                </span>
-              </span>
-            </li>
-          {/each}
-        </ul>
+              </li>
+            {/each}
+          </ul>
+        {/if}
       </div>
     {/if}
 
@@ -1674,7 +1678,7 @@
           data-testid={action.testid}
         >
           {#if action.busy}
-            <span class="spinner !h-5 !w-5 !border-2" aria-hidden="true"></span> Sending to the newsroom…
+            <span class="spinner !h-5 !w-5 !border-2" aria-hidden="true"></span> Sending…
           {:else if action.done}
             <Icon name="check" mono size="1.3em" /> {action.doneLabel}
           {:else}

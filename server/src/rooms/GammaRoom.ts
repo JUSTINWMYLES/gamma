@@ -1490,6 +1490,9 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
       if (data.practiceRoundEnabled !== undefined) {
         this.state.gameConfig.practiceRoundEnabled = !!data.practiceRoundEnabled;
       }
+      if (data.relaxedTimers !== undefined) {
+        this.state.gameConfig.relaxedTimers = !!data.relaxedTimers;
+      }
       if (data.timeLimitSecs !== undefined) {
         const n = clampInt(data.timeLimitSecs, 10, 300);
         if (n !== null) {

@@ -64,6 +64,8 @@
   export let state: RoomState;
   export let me: PlayerState | undefined;
 
+  $: tvConnected = !!state.viewScreenConnected;
+
   /** C9: per-handler unsubscribe fns so onDestroy deregisters every handler. */
   interface Unsubscribe {
     (): void;
@@ -600,26 +602,26 @@
     {/if}
 
   {:else if phase === "wave" && wave}
-    <!-- Bye / knocked out / watching: every live heat, never "You Lost". -->
+    <!-- Bye / knocked out / watching: live heats on phone only when no TV is connected. -->
     <div class="spectate" data-testid="tap-speed-spectate" data-role={role}>
       <div class="role-card panel">
         {#if role === "out"}
           <Icon name="close" size="2rem" />
           <div>
             <p class="role-title">Knocked out{knockedOut ? ` in round ${knockedOut}` : ""}</p>
-            <p class="role-sub">Cheer on the rest &middot; your score {me?.score ?? 0}</p>
+            <p class="role-sub">{tvConnected ? "Watch the TV" : "Cheer on the rest"} &middot; score {me?.score ?? 0}</p>
           </div>
         {:else if role === "bye"}
           <Icon name="check" size="2rem" />
           <div>
-            <p class="role-title">Bye &mdash; you go straight through</p>
-            <p class="role-sub">{nextLabel}. Watch your next rivals!</p>
+            <p class="role-title">Bye &mdash; straight through</p>
+            <p class="role-sub">{nextLabel}{tvConnected ? " · Watch the TV" : ""}</p>
           </div>
         {:else}
           <Icon name="eye" size="2rem" />
           <div>
             <p class="role-title">Watching</p>
-            <p class="role-sub">{wave.heats.length} {wave.heats.length === 1 ? "heat" : "heats"} at once</p>
+            <p class="role-sub">{tvConnected ? "Watch the heats on the TV" : `${wave.heats.length} ${wave.heats.length === 1 ? "heat" : "heats"} live`}</p>
           </div>
         {/if}
       </div>
@@ -634,24 +636,26 @@
         </div>
       {/if}
 
-      <div class="mini-heats">
-        {#each wave.heats as heat (heat.matchId)}
-          {@const res = results[heat.matchId]}
-          <div class="mini-heat" class:decided={!!res}>
-            {#each heatLeaderboard(heat, counts[heat.matchId]) as r (r.playerId)}
-              <div class="mini-row" class:out={!!res && !res.practice && !res.advancingIds.includes(r.playerId)} animate:flip={{ duration: 220 }}>
-                <PlayerIcon player={state.players.get(r.playerId)} size={22} />
-                <span class="mini-name">{r.name}</span>
-                <span class="mini-bar"><span class="mini-fill lane-{r.lane}" style="transform: scaleX({r.taps / maxTaps})"></span></span>
-                <span class="mini-count">{r.taps}</span>
-              </div>
-            {/each}
-            {#if res}
-              <p class="mini-result"><Icon name="check" size="1.1em" />{describeHeatResult(res)}</p>
-            {/if}
-          </div>
-        {/each}
-      </div>
+      {#if !tvConnected}
+        <div class="mini-heats">
+          {#each wave.heats as heat (heat.matchId)}
+            {@const res = results[heat.matchId]}
+            <div class="mini-heat" class:decided={!!res}>
+              {#each heatLeaderboard(heat, counts[heat.matchId]) as r (r.playerId)}
+                <div class="mini-row" class:out={!!res && !res.practice && !res.advancingIds.includes(r.playerId)} animate:flip={{ duration: 220 }}>
+                  <PlayerIcon player={state.players.get(r.playerId)} size={22} />
+                  <span class="mini-name">{r.name}</span>
+                  <span class="mini-bar"><span class="mini-fill lane-{r.lane}" style="transform: scaleX({r.taps / maxTaps})"></span></span>
+                  <span class="mini-count">{r.taps}</span>
+                </div>
+              {/each}
+              {#if res}
+                <p class="mini-result"><Icon name="check" size="1.1em" />{describeHeatResult(res)}</p>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
     </div>
 
   {:else if phase === "advance"}
@@ -659,7 +663,7 @@
       {#if knockedOut > 0 || me?.isEliminated}
         <IconTile name="close" size="4rem" />
         <h2 class="screen-title">Knocked out{knockedOut ? ` in round ${knockedOut}` : ""}</h2>
-        <p class="text-app-secondary">Cheer on the rest!</p>
+        <p class="text-app-secondary">{tvConnected ? "Eyes on the TV" : "Cheer on the rest!"}</p>
         <span class="chip">Your score: {me?.score ?? 0}</span>
       {:else if inBracket}
         <IconTile name="check" size="4rem" />
@@ -682,7 +686,7 @@
       {#if isChampion}
         <p class="that-you">That's you!</p>
       {/if}
-      {#if champion.runnerUpName}
+      {#if !tvConnected && champion.runnerUpName}
         <p class="text-app-muted">Runner-up: {champion.runnerUpName}</p>
       {/if}
       <span class="chip">Your final score: {me?.score ?? 0}</span>

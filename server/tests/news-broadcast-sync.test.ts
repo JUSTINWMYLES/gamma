@@ -142,8 +142,8 @@ describe("NewsBroadcastGame round-state sync (GX-02 / G45-4)", () => {
 
     expect(sentTypes(tv)).toEqual(["headline_submission_start"]);
     const payload = sentPayload(tv, "headline_submission_start");
-    expect(payload.durationMs).toBeGreaterThan(49_000);
-    expect(payload.durationMs).toBeLessThanOrEqual(50_000);
+    expect(payload.durationMs).toBeGreaterThan(64_000);
+    expect(payload.durationMs).toBeLessThanOrEqual(65_000);
     expect(payload.totalPlayers).toBe(2);
     game.teardown();
   });
@@ -561,7 +561,7 @@ describe("NewsBroadcastGame visual stage without a GIF service", () => {
 });
 
 describe("NewsBroadcastGame last call", () => {
-  it("cuts the clock to 20 s once all but one producer has turned in (3+ players)", async () => {
+  it("cuts the clock to 30 s once all but one producer has turned in (3+ players)", async () => {
     vi.useFakeTimers();
     const room = createRoomStub(["p1", "p2", "p3"], ["tv"]);
     const game = new NewsBroadcastGame(room) as any;
@@ -571,15 +571,15 @@ describe("NewsBroadcastGame last call", () => {
     await vi.advanceTimersByTimeAsync(500);
 
     const call = broadcasts(room, "stage_last_call")[0];
-    expect(call).toMatchObject({ stage: "headline_submission", durationMs: 20_000 });
+    expect(call).toMatchObject({ stage: "headline_submission", durationMs: 30_000 });
     // A refresh sees the cut clock too.
     const tv = client(room, "tv");
     game.requestRoundStateSync(tv);
     const replay = sentPayload(tv, "headline_submission_start");
     expect(replay.lastCall).toBe(true);
-    expect(replay.durationMs).toBeLessThanOrEqual(20_000);
+    expect(replay.durationMs).toBeLessThanOrEqual(30_000);
 
-    await vi.advanceTimersByTimeAsync(20_500);
+    await vi.advanceTimersByTimeAsync(30_500);
     expect(game.session.stage).toBe("assignment_reveal");
     // p3's empty headline came off the wire, and they were told.
     expect(game.session.headlineSubmissions.get("p3").source).toBe("wire");

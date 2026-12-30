@@ -410,6 +410,7 @@
 
   // ── Derived ───────────────────────────────────────────────────────
 
+  $: tvConnected = !!state?.viewScreenConnected;
   $: roundLabel = getRoundProgressLabel(state);
   $: windowNumbers = Array.from({ length: Math.max(0, totalWindows) }, (_, i) => i + 1);
   $: timeLeftMs = Math.max(0, phaseEndAt - now);
@@ -439,7 +440,7 @@
   $: readyCount = [...state.players.values()].filter((p) => p.isConnected && p.isReady).length;
   $: connectedCount = [...state.players.values()].filter((p) => p.isConnected).length;
   $: roleWord = myRole === "odd" ? "Odd one out" : "Normal";
-  $: roleHint = myRole === "odd" ? "Blend in — and vote too, to hide." : "Spot who does something different.";
+  $: roleHint = myRole === "odd" ? "Blend in — vote to stay hidden." : "Spot the odd action.";
 
   $: statusEyebrow =
     subPhase === "observing"
@@ -450,8 +451,8 @@
   $: statusTitle =
     subPhase === "observing"
       ? votingOpen
-        ? "Do it again · vote when sure"
-        : "Do your action & look up!"
+        ? "Act & vote when ready"
+        : "Act & watch the room!"
       : subPhase === "paused"
         ? "Next window…"
         : "Last chance to vote!";
@@ -481,23 +482,23 @@
   function breakdownRows(o: PlayerOutcome | undefined, r: OooRoundResults | null): BreakdownRow[] {
     if (!o || !r) return [];
     const windows = Math.max(1, r.windowsPlayed);
-    const rows: BreakdownRow[] = [{ label: `Did your action · ${o.windowsDone}/${windows} windows`, points: o.actionPoints }];
+    const rows: BreakdownRow[] = [{ label: `Action · ${o.windowsDone}/${windows} windows`, points: o.actionPoints }];
     if (o.role === "odd") {
       const fooled = Math.max(0, r.normalVoterCount - o.spottedBy);
       rows.push({
-        label: r.normalVoterCount > 0 ? `Fooled ${fooled} of ${r.normalVoterCount} voters` : "Nobody accused anyone",
+        label: r.normalVoterCount > 0 ? `Fooled ${fooled}/${r.normalVoterCount} voters` : "No accusations",
         points: o.survivePoints,
       });
     } else if (o.correct) {
       rows.push({ label: "Correct vote", points: o.votePoints });
-      if (o.speedRank > 0) rows.push({ label: `Speed bonus · ${ordinal(o.speedRank)} to spot`, points: o.speedPoints });
+      if (o.speedRank > 0) rows.push({ label: `Speed bonus (${ordinal(o.speedRank)})`, points: o.speedPoints });
     } else if (o.votedFor) {
       rows.push({ label: "Wrong vote", points: 0 });
     }
     if (o.passed) {
       rows.push({ label: "Passed", points: o.passPoints });
     } else if (!o.votedFor && (o.passPoints !== 0 || o.role === "normal")) {
-      rows.push({ label: o.passPoints !== 0 ? "No vote · counts as a pass" : "No vote", points: o.passPoints });
+      rows.push({ label: o.passPoints !== 0 ? "No vote (pass)" : "No vote", points: o.passPoints });
     }
     return rows;
   }
@@ -525,7 +526,7 @@
       <div>
         <p class="eyebrow">{roundLabel}</p>
         <h2 class="display-title mt-1">Your secret card</h2>
-        <p class="text-sm font-semibold text-app-muted mt-2">Hold the card to peek. Keep it hidden!</p>
+        <p class="text-sm font-semibold text-app-muted mt-2">Keep your screen hidden.</p>
       </div>
 
       <button
@@ -549,12 +550,12 @@
           <span class="ooo-face ooo-front" aria-hidden={peeking}>
             <IconTile name="mark-odd-one-out" size="5.5rem" />
             <span class="ooo-front-title">Hold to peek</span>
-            <span class="ooo-front-sub"><Icon name="eye" /> Only you can see this</span>
+            <span class="ooo-front-sub"><Icon name="eye" /> Private</span>
           </span>
           <span class="ooo-face ooo-back" aria-hidden={!peeking}>
             <span class="eyebrow">You are</span>
             <span class="ooo-role">{roleWord}</span>
-            <span class="ooo-action-label">Once in every window:</span>
+            <span class="ooo-action-label">Once per window:</span>
             <span class="ooo-action" data-testid="ooo-secret-action">{peeking ? myPrompt : ""}</span>
             <span class="ooo-hint">{roleHint}</span>
           </span>
@@ -562,7 +563,7 @@
       </button>
 
       <p class="text-xs font-semibold text-app-faint">
-        {totalWindows} windows of 10 s · voting opens after window {votingOpensAfterWindow}
+        {totalWindows}×10s windows · vote after #{votingOpensAfterWindow}
       </p>
 
       {#if acknowledged}
@@ -679,7 +680,7 @@
 
         {#if !votingOpen}
           <p class="ooo-lookup" data-testid="ooo-vote-locked-hint">
-            <span class="ooo-eye"><Icon name="eye" /></span> Look up! Voting opens after window {votingOpensAfterWindow}
+            <span class="ooo-eye"><Icon name="eye" /></span> Eyes up — voting opens after window {votingOpensAfterWindow}
           </p>
         {/if}
 
@@ -770,27 +771,29 @@
           <p class="text-sm font-semibold text-app-secondary">{outcome.detail}</p>
         </div>
 
-        <div class="panel-solid p-4 space-y-3 animate-rise-in" style="animation-delay: 120ms">
-          <p class="eyebrow">{oddNames.length > 1 ? "The odd ones out" : "The odd one out"}</p>
-          <div class="flex flex-wrap justify-center gap-2">
-            {#each oddNames as o (o.id)}
-              <span class="ooo-odd-chip">
-                <PlayerIcon player={state.players.get(o.id)} size={26} />
-                <span class="truncate">{o.name}</span>
-              </span>
-            {/each}
-          </div>
-          <div class="grid grid-cols-2 gap-2 text-left">
-            <div class="ooo-reveal-card">
-              <p class="eyebrow">Everyone else</p>
-              <p class="font-bold text-app-primary">{results.promptPair.normal}</p>
+        {#if !tvConnected}
+          <div class="panel-solid p-4 space-y-3 animate-rise-in" style="animation-delay: 120ms">
+            <p class="eyebrow">{oddNames.length > 1 ? "The odd ones out" : "The odd one out"}</p>
+            <div class="flex flex-wrap justify-center gap-2">
+              {#each oddNames as o (o.id)}
+                <span class="ooo-odd-chip">
+                  <PlayerIcon player={state.players.get(o.id)} size={26} />
+                  <span class="truncate">{o.name}</span>
+                </span>
+              {/each}
             </div>
-            <div class="ooo-reveal-card odd">
-              <p class="eyebrow">Odd one</p>
-              <p class="font-bold text-app-primary">{results.promptPair.odd}</p>
+            <div class="grid grid-cols-2 gap-2 text-left">
+              <div class="ooo-reveal-card">
+                <p class="eyebrow">Everyone else</p>
+                <p class="font-bold text-app-primary">{results.promptPair.normal}</p>
+              </div>
+              <div class="ooo-reveal-card odd">
+                <p class="eyebrow">Odd one</p>
+                <p class="font-bold text-app-primary">{results.promptPair.odd}</p>
+              </div>
             </div>
           </div>
-        </div>
+        {/if}
 
         {#if breakdown.length}
           <ul class="panel-solid ooo-breakdown animate-rise-in" style="animation-delay: 220ms" data-testid="ooo-breakdown">
@@ -801,6 +804,10 @@
               </li>
             {/each}
           </ul>
+        {/if}
+
+        {#if tvConnected}
+          <p class="eyebrow inline-flex items-center justify-center gap-1.5"><Icon name="tv" /> Full reveal on the TV</p>
         {/if}
       {/if}
     </div>
@@ -813,9 +820,7 @@
     <Modal title="Replay · window {shownReplay.window}" testId="ooo-replay-sheet" on:close={closeReplay}>
       <!-- Portaled to <body>: the game's colours are re-declared on .ooo-rp. -->
       <div class="ooo-rp" data-window={shownReplay.window} data-done={replayDone}>
-        <p class="text-sm font-semibold text-app-muted">
-          When each player tapped “I did it”. What did you see them do right then?
-        </p>
+        <p class="text-sm font-semibold text-app-muted">When everyone tapped “I did it”:</p>
 
         {#if replays.length > 1}
           <div class="ooo-rp-tabs" role="group" aria-label="Choose a window">
