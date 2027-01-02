@@ -54,7 +54,7 @@ USER root
 
 # CI-01: apply Alpine security fixes the pinned base has not picked up yet, so
 # the CI Trivy gate (fixable HIGH/CRITICAL) holds between digest refreshes.
-RUN apk upgrade --no-cache && apk add --no-cache gettext
+RUN apk update && apk upgrade && apk add gettext && rm -rf /var/cache/apk/*
 
 COPY client/app/docker/config.js.template /etc/gamma/config.js.template
 COPY client/app/docker/40-gamma-runtime-config.sh /docker-entrypoint.d/40-gamma-runtime-config.sh
