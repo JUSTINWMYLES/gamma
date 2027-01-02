@@ -12,7 +12,7 @@ cluster's footprint, and it served one game.
 
 Goals for production:
 
-- Low cost and a small footprint (a two-node cluster; see the hosting plan).
+- Low cost and a small footprint (a two-node cluster; see [`docs/deployment-architecture.md`](../deployment-architecture.md)).
 - Speech that sounds good, with all eight voice presets usable (the local
   model shipped two).
 - No new always-on services, and keys never in the app.

@@ -10,11 +10,16 @@ here; everything game-specific lives in the game plugins (`../games`).
 - `roomHandoff.ts` — the snapshot a room moves with (format, parsing, keys)
 - `playerNameUtils.ts` — `sanitizePlayerName` (NFKC, invisible-char stripping,
   20 code points) + comparison helpers
+- `../config.ts` — origin allowlist (`isAllowedOrigin`) and runtime env parsing
 - `../drain.ts` — SIGTERM drain, room placement across processes (incl. the
   per-process room cap), per-pod public address
+- `../redisPresence.ts` — Redis presence extensions for multi-pod hand-off and
+  per-address room-creation counters
 - `../matchmakeGuards.ts` — checks on every `/matchmake/*` request (minimum
   app version, optional Cloudflare Turnstile on room creation, per-address
   room-creation limit); see "Launch guards" below
+- `../clientVersion.ts` — semver parsing and `MIN_CLIENT_VERSION` / store URL config
+- `../roomCreationLimit.ts` — sliding-window per-address room creation limiter
 - `../turnstile.ts` — optional Cloudflare Turnstile `siteverify` client & token helpers
 - `../clientAddress.ts` — real client address behind trusted proxies, CIDR
   matcher
@@ -31,22 +36,26 @@ clients join (onAuth → onJoin) → host runs setup + selects game →
 ```
 A game that throws is torn down and the room returns to the lobby with an
 error message (scores kept). `onUncaughtException` catches handler/clock
-errors so one bad message never crashes the process.
+errors so one bad message never crashes the process. Room discovery uses
+`GET /api/rooms/:code` (and `/ws/api/rooms/:code`) in `server/src/index.ts`;
+Colyseus's `getAvailableRooms` is disabled (`[]`).
 
 ### Message handlers
-All handlers are registered through `this._on(type, handler)`, which
-normalises the payload to a plain object (junk → `{}`) and applies the
-per-client control-message rate limit.
+All lobby/control handlers are registered through `this._on(type, handler)`,
+which normalises the payload to a plain object (junk → `{}`) and applies the
+per-client control-message rate limit (`20 msg/s`). `game_input` is registered
+directly with `this.onMessage("game_input", ...)` so it uses its own gameplay
+rate limit (`60 msg/s`) and `request_round_state` cooldown (`1000 ms`).
 
 | Message | Who | Notes |
 |---------|-----|-------|
 | `player_ready` / `player_unready` | player | lobby + instructions |
-| `customize_player` | player | icon design stored compact (32 KB cap, strict hex colours) |
+| `customize_player` | player | icon design stored compact (32 KB cap, strict hex colours, 500 ms cooldown) |
 | `update_permissions` | player | mic/motion flags |
 | `kick_player` | host | closes with 4010; name + reclaim key banned |
-| `update_setup` | host | lobby setup wizard |
-| `select_game` / `set_queue` / `clear_queue` | host | all go through `_applyGameSelection` (defaults, round bounds, bracket support) |
-| `update_config` | host | clamps to the selected game's bounds |
+| `update_setup` | host | 4-step lobby setup wizard (`setupStep` 0–5, incl. `colorBlindFilter`) |
+| `select_game` / `set_queue` / `clear_queue` | host | all go through `_applyGameSelection` (defaults, round bounds, bracket support); unavailable game sends `error` code `4005` |
+| `update_config` | host | clamps to the selected game's bounds (`roundCount`, `timeLimitSecs` 10–300, `matchMode`, `gameMode`, `practiceRoundEnabled`, `relaxedTimers`) |
 | `start_game` | host | min/max players enforced |
 | `play_again` | host | advance playlist or reset to lobby |
 | `end_game_to_lobby` | host | abort the running game |
@@ -56,17 +65,21 @@ per-client control-message rate limit.
 Displays (TVs) never send messages. When a display joins mid-round the room
 pushes `game.requestRoundStateSync(tv)` at +1.5 s and +4 s.
 
-### Join roles and close codes
-- `role: "player"` → `state.players`; first player becomes host.
+### Join roles, limits, and close codes
+- `role: "player"` → `state.players` (`MAX_LOBBY_PLAYERS = 16`); first player becomes host.
 - `role: "view_screen"` (alias `"viewer"`) → display; tracked in
-  `viewScreenSessionIds` (capped).
-- Close / ServerError codes: 4001 origin rejected, 4002 name taken, 4004 game in
-  progress, 4006 bad role, 4008 session replaced (opened elsewhere), 4009 room
-  full, 4010 kicked, 4011 too many displays, 4012 room moved to another server,
-  4013 app update required, 4014 too many rooms created from this address,
-  4015 servers busy (every process at its room cap), 4016 Turnstile
-  verification failed or unavailable. 4013–4016 come from the
-  launch guards (below); the client treats them as final, never retried.
+  `viewScreenSessionIds` (`MAX_VIEW_SCREENS = 4`).
+- Other room limits: `MAX_PARKED_PLAYERS = 32` (`PARKED_PLAYER_TTL_MS = 1 h`),
+  `MAX_QUEUE_LENGTH = 50`, `HANDOFF_CLOSE_DELAY_MS = 3000`.
+- Close / ServerError codes: `4000` invalid/missing hand-off snapshot, `4001`
+  origin rejected, `4002` name taken, `4004` game in progress, `4005` game
+  unavailable (`error` message on `select_game`), `4006` bad role, `4008`
+  session replaced (opened elsewhere), `4009` room full, `4010` kicked, `4011`
+  too many displays, `4012` room moved to another server, `4013` app update
+  required, `4014` too many rooms created from this address, `4015` servers
+  busy (every process at its room cap), `4016` Turnstile verification failed
+  or unavailable. `4013–4016` come from the launch guards (below); the client
+  treats them as final, never retried.
 - `onAuth` also stores the client's real address in `client.userData.address`
   (server-only) and refuses a player build below `MIN_CLIENT_VERSION` (4013).
 
@@ -130,7 +143,7 @@ All off unless configured; env contract in README / `.env.example`.
 | Per-address creation limit | `ROOM_CREATE_PER_ADDRESS_LIMIT`, `ROOM_CREATE_WINDOW_SECONDS` | `matchmakeGuards.ts` `guardMatchmakeRequest` (`create`, `joinOrCreate`) | 4014 |
 | Room cap per process | `MAX_ROOMS_PER_PROCESS` | `drain.ts` `pickProcess` / `selectProcessIdToCreateRoom` | 4015 |
 | Minimum app version | `MIN_CLIENT_VERSION` (+ `APP_STORE_URL`, `PLAY_STORE_URL` at `GET /api/client-config`) | `matchmakeGuards.ts` (every method, incl. `reconnect`) and `onAuth` | 4013 |
-| Cloudflare Turnstile | `TURNSTILE_SECRET_KEY`, `TURNSTILE_EXPECTED_HOSTNAME`, `TURNSTILE_VERIFY_TIMEOUT_MS` | `matchmakeGuards.ts` `guardMatchmakeRequest` (`create`, `joinOrCreate`, before per-address limit) | 4016 |
+| Cloudflare Turnstile | `TURNSTILE_SECRET_KEY`, `TURNSTILE_EXPECTED_HOSTNAME`, `TURNSTILE_VERIFY_TIMEOUT_MS` | `matchmakeGuards.ts` `guardMatchmakeRequest` (`create`, `joinOrCreate`, before per-address limit; note: `server/src/index.ts` does not yet pass `turnstile: turnstileConfigFromEnv()` when constructing `guards`) | 4016 |
 
 - Colyseus answers `/matchmake/*` before Express, so the guards wrap
   `matchMaker.controller.invokeMethod` — the one call that sees the method,

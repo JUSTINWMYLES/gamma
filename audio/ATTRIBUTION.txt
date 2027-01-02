@@ -94,10 +94,12 @@ pinball_spring_160.mp3
 Licensed under Creative Commons: By Attribution 4.0 License
 https://creativecommons.org/licenses/by/4.0/
 
+hyperfun.mp3
 "Hyperfun" Kevin MacLeod (incompetech.com)
 Licensed under Creative Commons: By Attribution 4.0 License
-http://creativecommons.org/licenses/by/4.0/
+https://creativecommons.org/licenses/by/4.0/
 
+celebration.mp3
 "Celebration" Kevin MacLeod (incompetech.com)
 Licensed under Creative Commons: By Attribution 4.0 License
-http://creativecommons.org/licenses/by/4.0/
+https://creativecommons.org/licenses/by/4.0/

@@ -1,6 +1,6 @@
 # Third-Party Attributions
 
-This project uses third-party audio licensed under Creative Commons Attribution 4.0 International (CC BY 4.0) or Creative Commons Zero (CC0).
+This project uses third-party audio licensed under Creative Commons Attribution 4.0 International (CC BY 4.0) or Creative Commons Zero (CC0), plus third-party 3D models.
 
 License CC BY 4.0: https://creativecommons.org/licenses/by/4.0/
 License CC0: https://creativecommons.org/publicdomain/zero/1.0/
@@ -8,6 +8,8 @@ License CC0: https://creativecommons.org/publicdomain/zero/1.0/
 ## Audio
 
 ### Music
+
+Game music tracks play on the TV viewer during `instructions`, `countdown`, and `in_round` (with sub-phase overrides where noted).
 
 - "Cloud Dancer" — Kevin MacLeod (incompetech.com)
   - License: CC BY 4.0
@@ -24,67 +26,79 @@ License CC0: https://creativecommons.org/publicdomain/zero/1.0/
 - "Farting Around" — Kevin MacLeod (incompetech.com)
   - License: CC BY 4.0
   - License URL: https://creativecommons.org/licenses/by/4.0/
-  - Used in: TV viewer during `registry-19-shave-the-yak` active round gameplay
+  - Used in: TV viewer during `registry-19-shave-the-yak`
   - Changes: none
 
 - "Newer Wave" — Kevin MacLeod (incompetech.com)
   - License: CC BY 4.0
   - License URL: https://creativecommons.org/licenses/by/4.0/
-  - Used in: TV viewer during `registry-11-tier-ranking` instructions, countdown, and active round gameplay
+  - Used in: TV viewer during `registry-11-tier-ranking`
   - Changes: none
 
 - "Zazie" — Kevin MacLeod (incompetech.com)
   - License: CC BY 4.0
   - License URL: https://creativecommons.org/licenses/by/4.0/
-  - Used in: TV viewer during `registry-25-lowball-marketplace` active round gameplay
+  - Used in: TV viewer during `registry-25-lowball-marketplace`
   - Changes: none
 
 - "Pixelland" — Kevin MacLeod (incompetech.com)
   - License: CC BY 4.0
   - License URL: https://creativecommons.org/licenses/by/4.0/
-  - Used in: TV viewer during `registry-04-escape-maze` active round gameplay
+  - Used in: TV viewer during `registry-04-escape-maze`
   - Changes: none
 
 - "Vivacity" — Kevin MacLeod (incompetech.com)
   - License: CC BY 4.0
   - License URL: https://creativecommons.org/licenses/by/4.0/
-  - Used in: TV viewer during `registry-17-fire-match-blow-shake` and `registry-27-word-build` active round gameplay
+  - Used in: TV viewer during `registry-17-fire-match-blow-shake` and `registry-27-word-build`
   - Changes: none
 
 - "Le Grand Chase" — Kevin MacLeod (incompetech.com)
   - License: CC BY 4.0
   - License URL: https://creativecommons.org/licenses/by/4.0/
-  - Used in: TV viewer during `registry-14-dont-get-caught` active round gameplay
+  - Used in: TV viewer during `registry-14-dont-get-caught` and `registry-44-western-standoff`
   - Changes: none
 
 - "Thinking Music" — Kevin MacLeod (incompetech.com)
   - License: CC BY 4.0
   - License URL: https://creativecommons.org/licenses/by/4.0/
-  - Used in: TV viewer during `registry-20-odd-one-out` and `registry-40-paint-match` active round gameplay
+  - Used in: TV viewer during `registry-20-odd-one-out`, `registry-40-paint-match`, and `registry-46-street-match`
   - Changes: none
 
 - "The Entertainer" — Kevin MacLeod (incompetech.com)
   - License: CC BY 4.0
   - License URL: https://creativecommons.org/licenses/by/4.0/
-  - Used in: TV viewer throughout `registry-43-medical-story` once the game begins
+  - Used in: TV viewer during `registry-41-hot-dog-shop` and `registry-43-medical-story`
   - Changes: none
 
 - "Ouroboros" — Kevin MacLeod (incompetech.com)
   - License: CC BY 4.0
   - License URL: https://creativecommons.org/licenses/by/4.0/
-  - Used in: TV viewer during `registry-10-grid-tap-colors` active round gameplay
+  - Used in: TV viewer during `registry-10-grid-tap-colors`
   - Changes: none
 
 - "Two Finger Johnny" — Kevin MacLeod (incompetech.com)
   - License: CC BY 4.0
   - License URL: https://creativecommons.org/licenses/by/4.0/
-  - Used in: TV viewer during `registry-26-audio-overlay` while players are browsing / selecting GIFs
+  - Used in: TV viewer during `registry-26-audio-overlay` (instructions/countdown and GIF selection)
   - Changes: none
 
 - "Pinball Spring 160" — Kevin MacLeod (incompetech.com)
   - License: CC BY 4.0
   - License URL: https://creativecommons.org/licenses/by/4.0/
-  - Used in: TV viewer during `registry-03-tap-speed` instructions, countdown, and active round gameplay
+  - Used in: TV viewer during `registry-03-tap-speed`
+  - Changes: none
+
+- "Hyperfun" — Kevin MacLeod (incompetech.com)
+  - License: CC BY 4.0
+  - License URL: https://creativecommons.org/licenses/by/4.0/
+  - Used in: TV viewer during `registry-28-wanted-ad`, `registry-35-bird-flight`, and `registry-47-dream-pitch`
+  - Changes: none
+
+- "Celebration" — Kevin MacLeod (incompetech.com)
+  - License: CC BY 4.0
+  - License URL: https://creativecommons.org/licenses/by/4.0/
+  - Used in: TV viewer during `registry-45-news-broadcast` (instructions/countdown and pre-broadcast creation phases)
   - Changes: none
 
 ### Sound Effects
@@ -93,7 +107,7 @@ License CC0: https://creativecommons.org/publicdomain/zero/1.0/
   - Source: https://freesound.org/s/201159/
   - License: CC BY 4.0
   - License URL: https://creativecommons.org/licenses/by/4.0/
-  - Used in: staged asset (not yet wired to a game)
+  - Used in: TV viewer during `registry-25-lowball-marketplace` (Classic Bidding accepted-bid results)
   - Changes: none
 
 - Whip Crack 01.wav — CGEffex
@@ -114,14 +128,14 @@ License CC0: https://creativecommons.org/publicdomain/zero/1.0/
   - Source: https://freesound.org/s/169085/
   - License: CC0
   - License URL: https://creativecommons.org/publicdomain/zero/1.0/
-  - Used in: TV viewer during `registry-25-lowball-marketplace` Funny Messages sub-phase (plays on each player submission); `registry-06-sound-replication` target sound (phone + TV)
+  - Used in: TV viewer during `registry-25-lowball-marketplace` Funny Messages submissions and winner reveal; TV viewer during `registry-40-paint-match` winner reveal; `registry-06-sound-replication` target sound (phone + TV)
   - Changes: none
 
 - Car Crash — squareal
   - Source: https://freesound.org/s/237375/
   - License: CC0
   - License URL: https://creativecommons.org/publicdomain/zero/1.0/
-  - Used in: staged asset (not yet wired to a game)
+  - Used in: staged asset (unused, excluded from production builds)
   - Changes: none
 
 - Whoosh — qubodup
@@ -133,12 +147,18 @@ License CC0: https://creativecommons.org/publicdomain/zero/1.0/
 
 ## Models
 
-- "Human Dude Guy" — hat_my_guy
+- "Human Dude Guy" (`models/human_dude_guy.glb`) — hat_my_guy
   - Source: https://poly.pizza/m/83DpVkzvWk
   - License: Poly Pizza standard attribution request
-  - Used in: `registry-43-medical-story` phone body-part selector and TV winner display
+  - Used in: `registry-43-medical-story` phone body-part selector and TV winner display (`MedicalStoryBodyModel.svelte`)
+  - Changes: none
+
+- "Revolver" (`models/revolver.glb`) — Quaternius
+  - Source: https://poly.pizza/m/E7IaG9TptR
+  - License: Poly Pizza / CC0 (attribution provided)
+  - Used in: `registry-44-western-standoff` (`RevolverModel.svelte`)
   - Changes: none
 
 ## Short-form in-app attribution
 
-A shortened attribution line is displayed in the TV UI while each CC BY track is actively playing, with a link to the CC BY 4.0 license and this file for full details.
+A shortened plain-text attribution line (track title, author, source site, and CC BY 4.0) is displayed in the TV UI while each CC BY track is actively playing; full license URLs and details live in this file.

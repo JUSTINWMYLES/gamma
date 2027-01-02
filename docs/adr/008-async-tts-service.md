@@ -128,8 +128,7 @@ All managed by the Gamma operator when `spec.tts.enabled: true`.
 
 ## Related Documents
 
-- `docs/registry-45-news-broadcast-design.md` — full game design including TTS integration
-- `docs/registry/registry-45-news-broadcast.md` — registry entry
+- [ADR-010](010-in-server-tts.md) — in-server cloud TTS that superseded this ADR (removed `tts/api-go/`, `tts/worker/`, and `docs/registry-45-news-broadcast-design.md`)
+- `docs/registry/registry-45-news-broadcast.md` — current News Broadcast registry entry
 - `server/src/games/registry-45-news-broadcast/` — game plugin implementation
-- `tts/api-go/` — Go TTS API source
-- `tts/worker/` — Python TTS worker source
+- `server/src/tts/` — current in-server TTS implementation

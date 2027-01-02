@@ -18,7 +18,7 @@ Teams race to physically arrange their phones — each showing letter fragments 
 
 Word Build is a same-room team game for 6–16 players split into 2 teams. The teams are drawn on the first round (the practice round, when there is one) and stay together for the whole game; the Done button moves to a random phone each round. At the start of each round the system selects a target word (5–10 letters) and divides its consecutive letters across each team's phones so that every device displays 1 or 2 letters. A phone shows its letters, its team and teammates, and how many pieces the word has ("One of 4 pieces") — never where its piece goes, so working out the order is the puzzle. Players physically move and arrange their phones to reconstruct the word. Each player may only move their own device.
 
-One randomly chosen phone per team holds the big "Done" button, and any teammate can also tap "We got it", so a quiet holder can't strand the team. Locking in records the team's completion time; the other team keeps playing until it locks in too or the build timer (the lobby "Time limit", 60 s by default) runs out. Then the word is revealed letter by letter, together with any other real word that team's pieces can spell (for example OCEAN on five one-letter phones can also read CANOE). Every listed word counts as correct; a word is only dealt if each team's pieces allow at most 3 real words. Each team that locked in is judged by the **other** team: its phones ask "Did Team A spell it?" and anyone on the judging team taps Correct or Wrong after walking over to look. The judging card lists the words that count; anything else is the judges' call. If the other team has nobody connected, the team confirms itself and the TV shows its claim ("Team A says CORRECT"). A claim nobody rules on within 15 s stands. The first team with a correct word scores 100 points per player; a correct second team scores 50. Team points add up over the game, and the result screens show the running team totals.
+One randomly chosen phone per team holds the big "Done" button, and any teammate can also tap "We got it", so a quiet holder can't strand the team. Locking in records the team's completion time; the other team keeps playing until it locks in too or the build timer (the lobby "Time limit", 60 s by default, scaled `1.5×` by `relaxedTimers`) runs out. Then the word is revealed letter by letter, together with any other real word that team's pieces can spell (for example OCEAN on five one-letter phones can also read CANOE). Every listed word counts as correct; a word is only dealt if each team's pieces allow at most 3 real words. Each team that locked in is judged by the **other** team: its phones ask "Did Team A spell it?" and anyone on the judging team taps Correct or Wrong after walking over to look. The judging card lists the words that count; anything else is the judges' call. If the other team has nobody connected, the team confirms itself and the TV shows its claim ("Team A says CORRECT"). A claim nobody rules on within 25 s (scaled `1.5×` by `relaxedTimers`) stands. The first team with a correct word scores 100 points per player; a correct second team scores 50. Team points add up over the game, and the result screens show the running team totals.
 
 ## Target Platforms
 
@@ -32,7 +32,7 @@ One randomly chosen phone per team holds the big "Done" button, and any teammate
 - Fixed teams: drawn once, kept all game; late joiners go to the smaller team; if players leave and the teams end up more than one apart, a random player moves across to even them up
 - Letter-fragment distribution across team devices (1 or 2 consecutive letters per phone, adjusted for team size); phones never learn their position
 - Physical phone arrangement in the real world
-- Timed competition between two teams (build time = the lobby "Time limit", default 60 s)
+- Timed competition between two teams (build time = the lobby "Time limit", default 60 s, scaled `1.5×` by `relaxedTimers`)
 - "Done" button on one randomly selected phone per team; any teammate can lock in too
 - Post-round word reveal (with the other words that count), then cross-judging: each team that locked in is judged by the other team
 
@@ -66,7 +66,7 @@ One randomly chosen phone per team holds the big "Done" button, and any teammate
 ## TV Requirement
 
 - `requiresTV`: false
-- A TV/secondary display is optional. When connected, it shows a draining timer bar and one lane per team with a blank tile per phone (count only, never letters) that flips face-up when the team locks in; then the word flipping in letter by letter with the other words that count, each claim and its verdict; then the round winner, +100 / +50 chips, each team's game total and confetti. From round 2 the lanes show each team's points so far. The game is fully playable on phones alone: phones list teammates and who holds Done, and run the judging.
+- A TV/secondary display is optional. When connected, it shows a draining timer bar and one lane per team with a blank tile per phone (count only, never letters) that flips face-up when the team locks in; then the word flipping in letter by letter with the other words that count, each claim and its verdict; then the round winner, +100 / +50 chips, each team's game total and confetti. From round 2 the lanes show each team's points so far, and passive phone result views collapse to a compact view pointing to the TV (`viewScreenConnected`). The game is fully playable on phones alone: phones list teammates and who holds Done, and run the judging.
 
 ## Round Configuration
 
@@ -74,7 +74,7 @@ One randomly chosen phone per team holds the big "Done" button, and any teammate
 - `minRounds`: 1
 - `maxRounds`: 10
 - `supportsBracket`: false
-- `defaultTimeLimitSecs`: 60 — the lobby "Time limit" (10–300 s) sets the build stage. Judging (15 s) and the in-game result (5 s) are fixed.
+- `defaultTimeLimitSecs`: 60 — the lobby "Time limit" (10–300 s) sets the build stage (scaled `1.5×` by `relaxedTimers`). Judging (25 s, also scaled by `relaxedTimers`) and the in-game result (5 s) are server-controlled.
 
 ## Instructions Phase
 
@@ -90,7 +90,7 @@ One randomly chosen phone per team holds the big "Done" button, and any teammate
 4. **In-play** — Each phone is one big letter tile, with its team, "One of N pieces", the teammates and who holds Done. On the first round the phone says "Your team for the whole game"; a phone added to a team later says "You've joined Team B" or "You've moved to Team A to even up the teams". The holder has a big "Done — we got it!" button; everyone else has a smaller "We got it".
 5. **Team lock-in** — Any teammate presses it; completion time recorded and a "LOCKED" stamp lands on the team's phones. The other team sees "Team A locked in — hurry!" and keeps playing until it locks in too or time expires.
 6. **Word reveal** — All phones (and the TV) flip the word in letter by letter, with "Also counts: …" when the pieces make other real words (team-specific when the teams' pieces differ: "Team A could also spell CANOE").
-7. **Judging** — Each team that locked in is judged by the other team ("Did Team A spell it?" → Correct / Wrong; the card adds "OCEAN or CANOE — both count" when there is more than one). With nobody connected on the other team, the team confirms itself and the TV shows that claim. No answer within 15 s: the claim stands.
+7. **Judging** — Each team that locked in is judged by the other team ("Did Team A spell it?" → Correct / Wrong; the card adds "OCEAN or CANOE — both count" when there is more than one). With nobody connected on the other team, the team confirms itself and the TV shows that claim. No answer within 25 s (scaled by `relaxedTimers`): the claim stands.
 8. **Result** — Winner headline, points per team and the running team totals (practice: "no points"), then the shared round-end and scoreboard screens.
 
 ## State Machine
@@ -102,7 +102,7 @@ One randomly chosen phone per team holds the big "Done" button, and any teammate
   - `instructions` → `countdown` — all players tap "Got it"
   - `countdown` → `in_round` (`build`) — countdown reaches 0; teams drawn (first round) or kept and evened up, Done holder picked, letters dealt
   - `build` → `confirm` — every team that still has players has locked in, or the build timer expires
-  - `confirm` → `results` — every claim has a verdict, or 15 s pass (unanswered claims stand); immediate if nobody locked in
+  - `confirm` → `results` — every claim has a verdict, or 25 s pass (scaled by `relaxedTimers`; unanswered claims stand); immediate if nobody locked in
   - `results` → `round_end` — after 5 s
   - `round_end` → `countdown` — next round; after the last round → `scoreboard` → `game_over`
 
@@ -127,7 +127,7 @@ One randomly chosen phone per team holds the big "Done" button, and any teammate
 - "Done" button (prominent, success green) and a smaller "We got it" for teammates
 - Correct / Wrong judging buttons and verdict stamps
 - Word reveal: letter tiles flipping in one by one (phone and TV)
-- Win / lose animations (pop / shake, LOCKED stamp, TV crown + confetti) and haptics; no sound effects yet
+- Win / lose animations (pop / shake, LOCKED stamp, TV crown + confetti), haptics, TV background music (`vivacity`), and synthesized Web Audio SFX (`games/shared/wordBuildFx.ts`)
 - Team colours: Team A teal, Team B orange
 
 ## Performance & Constraints
@@ -143,7 +143,7 @@ One randomly chosen phone per team holds the big "Done" button, and any teammate
 - **Player drops during the build stage** — their letters are split between the teammates either side of them in the word (first half to the phone before, the rest to the phone after) so the word stays spellable; phones that got letters are re-dealt and the team sees "Mia left — their letters moved…"
 - **"Done" holder drops** — the button moves to a connected teammate. Until then (or if the holder is just quiet) any teammate can tap "We got it"
 - **A whole team drops** — the round no longer waits for it; the remaining team's claim is self-confirmed
-- **Quiet judges** — any member of the judging team can answer; a claim nobody rules on within 15 s stands
+- **Quiet judges** — any member of the judging team can answer; a claim nobody rules on within 25 s (scaled by `relaxedTimers`) stands
 - **Refresh / late join** — the server replays the current stage; a refresh keeps the player on their team; a phone with no letters this round sits it out and joins the smaller team next round
 - **Teams uneven after players leave** — at the next round a random player moves from the bigger team until the teams are within one of each other
 - **Player back after a drop** (away past the reconnect grace, then rejoins mid-game) — they watch the rest of that round, then play again from the next one on the team they were on (the teams are still evened up to within one). One who dropped before the teams were drawn joins the smaller team. Points their team scored before they dropped still reach them

@@ -18,7 +18,7 @@ Needed a real-time WebSocket framework that handles room management, Schema-base
 - Colyseus handles room lifecycle, matchmaking, Schema delta sync, and reconnect tokens out of the box.
 - Svelte's reactive declarations (`$:`) map naturally onto the Colyseus live-state proxy — a state change on the server causes a re-render automatically.
 - Tailwind keeps styling colocated and avoids a separate CSS build pipeline.
-- npm workspaces allow `server`, `client/tv`, and `client/phone` to share types without a separate npm package.
+- npm workspaces (`server`, `client/app`, `mobile`) share code and types cleanly (`client/shared/` is compiled directly into `client/app` after the early `client/tv` and `client/phone` packages were consolidated into one unified SPA).
 
 ## Consequences
 

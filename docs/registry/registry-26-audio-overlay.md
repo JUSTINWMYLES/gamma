@@ -6,10 +6,6 @@ Audio Overlay
 
 registry-26-audio-overlay
 
-> This file keeps its old `registry-22` name; the game, its plugin folder,
-> GameMeta and instructions are all `registry-26-audio-overlay`
-> (see `docs/docs-vs-implementation-diff.md` §3.2).
-
 ## One-line Summary
 
 Dub a looping clip in secret, watch every dub on the TV, and vote for the funniest.
@@ -63,15 +59,16 @@ winning dub once more.
   A one-round game ends on its results, as before.
 
 **Time limit.** The lobby's time setting is the recording turn ("Recording
-turn" on the lobby stepper). The original design gives each player "60
-seconds for their turn entirely". The server clamps it to 20–90 s (default
-40 s). The other steps are fixed: they are short, end early when everyone is
-done, and make no sense as one shared number.
+turn" on the lobby stepper). The server clamps it to 20–120 s (default 55 s,
+scaled `1.5×` by `relaxedTimers`). The other steps end early when everyone is
+done (and category / clip pick / voting are also scaled `1.5×` by
+`relaxedTimers`).
 
 ## Target Platforms
 
 - Phones (controllers, recording) plus a required TV / shared display (all
-  audio plays there).
+  audio plays there; phones show a compact "Watch the TV" card during playback
+  and results).
 
 ## Core Mechanics
 
@@ -117,14 +114,14 @@ done, and make no sense as one shared number.
 
 ## UI Flow / Timing
 
-1. Category — 30 s (auto-pick if the chooser idles), 3 s reveal.
-2. Clip pick — up to 120 s; ends when every mic-ready player has picked;
+1. Category — 45 s (scaled `1.5×` by `relaxedTimers`; auto-pick if the chooser idles), 3 s reveal.
+2. Clip pick — up to 120 s (scaled by `relaxedTimers`); ends when every mic-ready player has picked;
    idle players get a random clip from the category.
-3. Recording — per dubber: 5 s prepare + the lobby time limit (default 40 s,
-   clamped 20–90 s; the turn ends early on send) + 2.5 s break.
+3. Recording — per dubber: 5 s prepare + the lobby time limit (default 55 s,
+   clamped 20–120 s, scaled by `relaxedTimers`; the turn ends early on send) + 2.5 s break.
 4. Playback — per dub: 4.5 s intro (3 · 2 · 1 · DUB! over the last 3 s) + the
    dub (≤ 10 s) + 3.5 s.
-5. Vote — the replay reel plus 10 s to decide, between 30 s and 150 s; ends
+5. Vote — the replay reel plus 15 s to decide, clamped to 35–180 s (scaled by `relaxedTimers`); ends
    early when everyone has voted. Only with 2+ dubs.
 6. Results — 12 s, then the next round (BaseGame round-end + countdown).
 7. Final standings — 10 s, after the last round of a game of 2+ rounds

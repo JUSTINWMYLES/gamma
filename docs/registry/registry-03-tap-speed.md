@@ -1,6 +1,6 @@
 ## Title
 
-Tap Speed Count
+Tap Speed
 
 ## ID
 
@@ -8,26 +8,27 @@ registry-03-tap-speed
 
 ## One-line Summary
 
-Players tap the screen as fast as possible during a short window; counts determine scores.
+Players race in concurrent fixed-tree bracket waves, tapping their phones as fast as possible during a seeded 5–20 s window per wave.
 
 ## Long Description
 
-Each round gives players a fixed time window to tap the screen. The app counts taps, debounces accidental multi-touch if needed, and reports counts. Variants include per-finger counts or alternating taps. If there are enough players, make a bracket for 1v1 competitions
+Tap Speed is a rapid-tapping elimination tournament. Players are seeded into a fixed left/right bracket tree with a centred grand final, and every heat in a wave runs at the same time on a shared seeded tapping window (5–20 s). Most heats are 1v1, with 3-player opening heats (and one round-2 3-player heat for 9–11 players) where the player count needs it. Winners advance until a champion is crowned; everyone in a heat also earns tap-rate points so standings stay live.
 
 ## Target Platforms
 
-- Primary: mobile (touch)
+- Primary: mobile (touch); TV optional (shows the live bracket tree, heat mosaic, and champion reveal; when connected, spectators and bye/champion screens on phones collapse to compact "Eyes on the TV" views)
 
 ## Core Mechanics
 
-- Tap detection and counting
-- Time-limited rounds
-- Anti-cheat debouncing and multi-touch handling
+- Fixed-tree elimination bracket (`buildFixedBracket` / `resolveHeatFixed` / `advanceWave`) with concurrent waves
+- Seeded random tapping window (5–20 s) shared across every heat in a wave
+- Server-authoritative tap counting with 25 ms debounce (up to 40 taps/s)
+- Tap-rate scoring (10 pts per tap/s) plus heat win (+100), champion (+500), and runner-up (+200) bonuses
 
 ## Player Interactions
 
-- Controls: rapid touch input
-- Feedback: per-tap sound, combo visual, final count animation
+- Controls: rapid touch input on the tap pad
+- Feedback: press pulse, touch ripples, count pop, combo meter (`HOT!` at 8 taps/s, `ON FIRE!` at 12 taps/s), haptics, WebAudio rising click (per-device Sound on/off), countdown beeps, final count-up, confetti for advancing
 
 ## Required Inputs / Sensors
 
@@ -35,46 +36,48 @@ Each round gives players a fixed time window to tap the screen. The app counts t
 
 ## Outputs / Network
 
-- Send {playerId, taps, duration} to scoreboard aggregator when round ends
+- Server-authoritative bracket and live tap count messages (`tap_bracket_init`, `tap_wave_start`, `tap_countdown`, `tap_go`, `tap_timer_start`, `tap_confirmed`, `tap_counts`, `tap_heat_result`, `tap_bracket_round_advance`, `tap_tournament_complete`, `round_skipped`); phones send `game_input { action: "tap" }` (see Messages below)
 
 ## UI Flow
 
-1. Ready screen -> countdown -> tapping window -> results
+1. Bracket init (3 s) → wave preview (2.5 s) → shared 3-2-1 countdown → tapping window (5–20 s) → heat results (4.5 s) → bracket tree advance (4 s) → next wave → champion reveal (6 s) → shared scoreboard
 
 ## State Machine
 
-- `idle`->`countdown`->`active`->`reporting`
+- Room phases: `lobby` → `game_loading` → `instructions` → `countdown` → `in_round` (stays in `in_round` across all waves) → `scoreboard` → `game_over`
 
 ## Data Structures
 
-- Player: {id, name, tapCount}
-- Round: {id, timeLimit, startTime}
+- Bracket tree: `FixedBracket` (`server/src/utils/bracket.ts`) with heats, sides, advancer counts, and bye tracking
+- Heat state: `{ matchId, heatId, wave, playerIds, counts, durationMs, endsAt }`
 
 ## Assets
 
-- Tap sound, progress bar, animated counter
+- No audio/image files — WebAudio sounds (`games/shared/tapSpeedFx.ts`), player stickers, and SVG/CSS bracket tree (`games/shared/TapSpeedBracketTree.svelte`)
 
 ## Performance & Constraints
 
-- Must reliably count high-frequency taps (200+ taps/min) without missing events
+- Must reliably count rapid taps (up to 40 taps/s within the 25 ms server debounce) without dropping events
+- Live counts broadcast at ≤ 10/s (`LIVE_COUNT_BROADCAST_INTERVAL_MS = 100`)
 
 ## Failure Modes & Recovery
 
-- Touch event flood -> throttle with high-resolution timestamp checks
-
-## AI Integration Guide
-
-- Purpose: analyze tap patterns, suggest fairness thresholds, or generate variations
+- Touch event flood → 25 ms per-player server debounce; taps after window close ignored
+- Disconnect mid-heat → 5 s forfeit grace (`DISCONNECT_FORFEIT_MS = 5_000`); rivals leaving yields a walkover
+- Rejoin before a future heat → player keeps their bracket slot for unplayed waves
 
 ## Test Cases / Acceptance Criteria
 
-- Accurate counting across iOS/Android devices for 30s window
+- Fixed-tree seeding, 3-player heats, concurrent wave execution, and seeded coin-flip tiebreaks
+- 25 ms server debounce and late-tap rejection
+- Disconnect forfeit (5 s) and walkover resolution
+- Live tap-rate scoring, champion/runner-up bonuses, and unscored practice wave
 
 ## Implementation Tasks
 
-1. ~~Implement touch listener and debouncing~~ ✅
-2. ~~Add visual/audio feedback~~ ✅
-3. ~~Integrate scoreboard~~ ✅
+1. ~~Implement touch listener, 25 ms server debounce, and live count sync~~ ✅
+2. ~~Add visual/haptic/WebAudio feedback and animated TV bracket tree~~ ✅
+3. ~~Integrate fixed-tree concurrent bracket waves and scoreboard~~ ✅
 
 ## Implementation Notes
 

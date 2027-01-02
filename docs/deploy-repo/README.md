@@ -37,14 +37,15 @@ keychain** (where `make ios-build` signs) and never enter CI.
 
 ## Trigger flow (manual, recommended)
 
-1. Public repo: merge the release-please release PR. `release.yml` runs
-   `mobile-release.yml` for the new tag, which attaches an **unsigned**
-   `gamma-<version>.aab` (+ `-mapping.txt`, + `.sha256`) to the release
-   (`docs/developers/releasing.md`). To rebuild one, run *Mobile Release* by
-   hand with the tag.
+1. Public repo: merge the release-please release PR. `release.yml` publishes
+   the GitHub Release and calls `mobile-release.yml` for the new tag, which
+   attaches an **unsigned** `gamma-<version>.aab` (+ `-mapping.txt` when
+   generated, + `.sha256`) to the release (`docs/developers/releasing.md`; the
+   release goes public without waiting for the AAB job to finish). To rebuild
+   one, run *Mobile Release* by hand with the tag.
 2. Mac: `make ios-build VERSION=vX.Y.Z` → produces the **signed** `App.ipa`
-   (+ `.sha256`), which the runbook says to upload to the **deploy repo's own**
-   GitHub Release.
+   (+ `.sha256`), which you upload to the **deploy repo's own** GitHub Release
+   (`docs/mobile/README.md`, `docs/mobile-app-design.md` §14.3).
 3. Deploy repo: run `deploy-android.yml` (enters the version tag + track) and
    `deploy-ios.yml` (enters the version tag).
 

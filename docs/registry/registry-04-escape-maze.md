@@ -58,7 +58,7 @@ The variants are built as a **fog round ("lights out")** that rotates in as the 
 
 ## State Machine
 
-- `lobby`->`in_round`->`escaped`/`failed`
+- Room phases: `lobby` → `game_loading` → `instructions` → `countdown` → `in_round` (racing → 3.5 s recap) → `round_end` → `scoreboard` → `game_over`
 
 ## Data Structures
 

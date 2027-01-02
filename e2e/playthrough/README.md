@@ -22,24 +22,26 @@ shows the game, and socket bots fill out bigger rooms. One test per game:
 | `wanted-ad` | 3 + 3 | drawn outlaws, posters, votes |
 | `bird-flight` | 4 + 1 | naming, flapping by motion and by taps, a pair and a trio |
 | `paint-match` / `paint-match-8p` | 3 / 3 + 5 | slider mixes; the 8-player reveal |
-| `hot-dog-shop` | 3 + 2 | squeezing by key and by drag, sloppy dogs, a bracket |
+| `hot-dog-shop` | 3 + 2 | squeezing by key and by drag, alternating ketchup/mustard customer orders, sloppy dogs, a bracket |
 | `medical-story` | 3 | role votes, writing every phase (3D body tap), votes |
 | `western-standoff` | 3 | lock-in, a false start, a fumbled shot, a bracket |
 | `news-broadcast` | 3 | headlines, scripts, visuals, logos, a draft the server files |
+| `street-match` | 4 | prompts, map search / stock locations fallback without `MAPILLARY_TOKEN`, street-view walk, lock-in, TV fly-in & guessing |
+| `dream-pitch` | 3 | rotating category chooser, 3-part builder (location, GIF/stock clip, outfit drawing), live presenter clicker + reactions, voting |
 
 A test fails if:
 
 - the room never reaches `game_over` within the driver's `timeoutSec`;
 - any page throws (`pageerror`) or logs a console error, except known noise:
-  favicons, DevTools, 404s for optional services (no GIF or TTS service runs
-  here), and Chromium's `ERR_INSUFFICIENT_RESOURCES` on small machines; these
-  are attached to the test as warnings;
+  favicons, DevTools, 404s for optional external services (no GIF, TTS, or
+  Mapillary service runs here), and Chromium's `ERR_INSUFFICIENT_RESOURCES` on
+  small machines; these are attached to the test as warnings;
 - a player who joined is no longer in the room at `game_over`.
 
 ## Running
 
 ```bash
-npm run test:playthrough                              # all of them (~90 min, one at a time)
+npm run test:playthrough                              # all 22 games / 25 tests (~90 min, one at a time)
 npm run test:playthrough -- -g "tap-speed$"           # one game
 npm run test:playthrough -- -g "hot-potato"           # both Hot Potato tests
 npm run test:playthrough -- --workers=2               # two at a time, if the machine can take it
@@ -55,6 +57,8 @@ Like the other e2e specs, the run builds the client and starts the server and
 | `PLAYTHROUGH_SHOTS=1` | Screenshot the TV and phones on every phase change, and film the busy parts. Slower: a set of shots takes ~3 s under software WebGL. |
 | `PLAYTHROUGH_THEME=light` | Play in light mode (dark is the default). |
 | `PLAYTHROUGH_VERBOSE=1` | Echo the timeline to the console. |
+| `PLAYTHROUGH_APP_URL` / `PLAYTHROUGH_SERVER_URL` | Point playthroughs at an already-running client/server instead of the local preview ports. |
+| `E2E_CLIENT_PORT` / `E2E_SERVER_PORT` / `E2E_SERVER_START_TIMEOUT_MS` | Override local test ports and server boot timeout. |
 | `SR_ROUNDS=n` | Sound Replication only: play n rounds. |
 
 Each test writes `test-results/playthrough/<test>/`:
@@ -75,9 +79,10 @@ shard uploads its `test-results/playthrough` folder.
 ## Writing a driver
 
 A driver (`drivers/<game>.ts`) says who plays and how. The harness does the
-rest: it hosts the room on phone 1, joins the other phones, the TV and the bots,
-picks the game, taps "Got it" on the instructions (and readies the bots), and
-then calls the driver every tick until `game_over`.
+rest: it hosts the room on phone 1, walks the 4-step host setup wizard, joins
+the other phones (with up to 3 lobby join retries), the TV and the bots, picks
+the game, taps "Got it" on the instructions (and readies the bots), and then
+calls the driver every tick until `game_over`.
 
 ```ts
 import { clickIf, latest, visible } from "../helpers";
@@ -88,6 +93,10 @@ export const myGame: Driver = {
   phones: 3,                      // browser phones; phone 1 hosts
   bots: 2,                        // socket players, for bigger rooms
   timeoutSec: 300,
+  // Optional overrides:
+  // activity: "full" | "some" | "none" (default "full"), phoneScale (default 2),
+  // tickMs (default 250), botEveryMs (default 300), shootPhones (default 3),
+  // filmPhones: true, lobbyPhone(p, i, c)
   async afterSelect(host) { /* lobby settings, e.g. setRounds(host, 2) */ },
   async phone(p, i, c) {
     if (c.state.phase !== "in_round") return;
@@ -108,6 +117,7 @@ Then add it to `DRIVERS` in `drivers/index.ts`.
 
 What the callbacks get:
 
+- `c.code`: the 4-character room code.
 - `c.state`: the room state as JSON (`phase`, `currentRound`, `players`, game fields).
 - `c.msgs[type]`: the last broadcast of each type the TV received, with `at`
   (ms since the run started). `latest(c.msgs, [...])` finds which of several

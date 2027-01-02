@@ -25,5 +25,5 @@ All game logic executes on the server (Node.js + Colyseus). Clients send *intent
 
 ## Consequences
 
-- Latency on device controls (round-trip to server before position updates). Mitigated by running the server locally on LAN for in-room play.
-- Network bandwidth for Schema diffs on every tick (50ms). Colyseus delta-encodes, so only changed fields travel over the wire.
+- Latency on device controls (round-trip to server before position updates). Mitigated by the games being designed around phase-based, tolerant-of-latency interactions (and by running the server close to players, locally or on a nearby region).
+- Network bandwidth for Schema diffs on every patch (Colyseus default patch rate, 50 ms). Colyseus delta-encodes, so only changed fields travel over the wire.

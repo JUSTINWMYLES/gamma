@@ -88,8 +88,8 @@ A phone or TV that refreshes mid-round gets the current phase re-sent, plus prog
 
 ## TV Requirement
 
-- `requiresTV`: false. The phones carry the whole game, including the story so far.
-- The TV adds the shared moments: the ambulance intro, the cast reveal, the story sidebar, who's in, the drumroll and winner flip, the recap and the leaderboard. It is display-only.
+- `requiresTV`: false. Without a TV, the phones carry the whole game, including the story so far, phase reveals, and the recap.
+- The TV adds the shared moments: the ambulance intro, the cast reveal, the story sidebar, who's in, the drumroll and winner flip, the recap and the leaderboard. It is display-only. When a TV is connected (`viewScreenConnected`), phones collapse passive beats (intro, drumroll, full reveal/recap) to compact "Eyes on the TV" views.
 
 ## Round Configuration
 
@@ -98,19 +98,21 @@ A phone or TV that refreshes mid-round gets the current phase re-sent, plus prog
 - `maxRounds`: 6
 - `minPlayers`: 3, `maxPlayers`: 12. A round with fewer than 3 connected players is skipped, and "Round skipped" is held for 4 s.
 - `supportsBracket`: false
-- `defaultTimeLimitSecs`: 45. The lobby time limit sets the writing window.
+- `defaultTimeLimitSecs`: 65 (scaled `1.5×` with `relaxedTimers`). The lobby time limit sets the writing window.
 - Lobby estimate: about 15 minutes.
 
 ## Timing
 
+Role vote, writing, and voting windows are multiplied by `1.5×` when the lobby's `relaxedTimers` option is enabled.
+
 | Beat | Length |
 |---|---|
 | Ambulance intro | 3 s |
-| Role vote | 30 s, ends early when everyone has voted |
+| Role vote | 35 s (`1.5×` with `relaxedTimers`), ends early when everyone has voted |
 | Roles reveal | 5 s |
 | Phase preview (think time, prompt shown) | 5 s |
-| Writing | the lobby time limit, clamped to 20–90 s (default 45 s); ends early when everyone is in |
-| Voting | about half the writing window, at least 20 s (25 s by default); ends early when everyone has voted |
+| Writing | the lobby time limit, clamped to 20–120 s (default 65 s; `1.5×` with `relaxedTimers`); ends early when everyone is in |
+| Voting | `clamp(30, 15 + entries × 4, 65)` s (`1.5×` with `relaxedTimers`); ends early when everyone has voted |
 | Drumroll | 3 s |
 | Phase result | 7 s |
 | Recap | 12 s (a line every 2 s) |

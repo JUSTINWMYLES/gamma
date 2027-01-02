@@ -62,7 +62,7 @@ The server mixes a secret target colour from the same five paints the players ha
 - `defaultRoundCount`: 5
 - `minRounds`: 1
 - `maxRounds`: 10
-- `defaultTimeLimitSecs`: 45 (host range 10–300)
+- `defaultTimeLimitSecs`: 60 (host range 10–300; ×1.5 with `relaxedTimers`)
 - Results stay up for 8 s per round
 - `supportsBracket`: false (free-for-all only)
 - Players: 2–16
@@ -85,9 +85,8 @@ The server mixes a secret target colour from the same five paints the players ha
 
 ## State Machine
 
-- States: `idle`, `lobby`, `game_loading`, `instructions`, `countdown`, `in_round`, `round_end`, `scoreboard`, `game_over`
+- States: `lobby`, `game_loading`, `instructions`, `countdown`, `in_round`, `round_end`, `scoreboard`, `game_over`
 - Transitions:
-  - `idle` → `lobby`: host creates room
   - `lobby` → `game_loading`: host starts game
   - `game_loading` → `instructions`: assets ready
   - `instructions` → `countdown`: all players confirmed "Got it"
@@ -101,14 +100,14 @@ The server mixes a secret target colour from the same five paints the players ha
 
 - Player object: `{ id, name, deviceId, score, rank, currentMix: { red, yellow, blue, white, black }, submittedMix, colorDistance }`
 - Round object: `{ id, targetRGB: [r,g,b], startTime, endTime, submissions: [{ playerId, mixRGB, distance, rank }] }`
-- Game config: `{ roundCount, timeLimitSecs }` (scoring is always CIE76 ΔE)
+- Game config: `{ roundCount, timeLimitSecs, relaxedTimers }` (scoring is always CIE76 ΔE)
 
 ## Assets
 
 - Paint pots and sliders drawn in CSS (each tinted with the colour that paint mixes to)
 - Paint-pot preview with drop / splash / squash animations
 - Target colour swatch on the TV (drip-in animation)
-- Winner reveal clap on the TV (`disco_clap.wav`, already shipped for Lowball)
+- Winner reveal clap on the TV (`disco_clap.wav`) plus synthesised Web Audio SFX (`client/app/src/games/shared/paintMatchFx.ts`)
 - Round results cards with colour swatches and "% match" bars
 
 ## Performance & Constraints

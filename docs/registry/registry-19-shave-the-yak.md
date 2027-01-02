@@ -18,7 +18,8 @@ Players are ranked by how much of the yak they shaved (% of the visible fur), wi
 
 ## Target Platforms
 
-- Primary: mobile, web (phone controller); TV shows the live race
+- Primary: mobile, web (phone controller); TV optional (shows the live race and photo finish)
+- Configuration: 1–16 players, 1–3 rounds (default 1), default 20 s timer; supports fixed-tree bracket mode (`supportsBracket = true`, `bracketCapable = true` via `BaseGame.runBracketWaves`)
 
 ## Core Mechanics
 
@@ -102,5 +103,4 @@ Players are ranked by how much of the yak they shaved (% of the visible fur), wi
 
 ## Not built
 
-- Bracket (1v1) mode exists on the server (only each wave's heat players shave; the champion gets +200) but no lobby control turns it on.
-- Camera proof. The first draft only said to avoid the camera by default and that any camera-based proof must be opt-in with local-only processing; it never described a mechanic. (Its "proof fails validation → retry or manual review", "rewards persist across sessions" and "task queue and validation pipeline" lines don't belong to this game: there is no proof step, no reward store and no database here.) A camera photo kept on the phone, as that rule requires, proves nothing to anyone else; there is nothing real-world to prove (the yak is virtual and the server already holds the shaved masks); and a 20-second round with a 3.5-second reveal leaves no time to take one. What keeps the intent instead is the photo finish: the proof of each shave is a picture of the shaved yak itself, rendered on the phone (no camera, no permission, nothing personal), shown to the room on the TV.
+- Camera proof. The first draft only said to avoid the camera by default and that any camera-based proof must be opt-in with local-only processing; it never described a mechanic. (Its "proof fails validation → retry or manual review", "rewards persist across sessions" and "task queue and validation pipeline" lines don't belong to this game: there is no proof step, no reward store and no database here.) A camera photo kept on the phone, as that rule requires, proves nothing to anyone else; there is nothing real-world to prove (the yak is virtual and the server already holds the shaved masks); and a 20-second round with a 5-second reveal leaves no time to take one. What keeps the intent instead is the photo finish: the proof of each shave is a picture of the shaved yak itself, rendered on the phone (no camera, no permission, nothing personal), shown to the room on the TV.

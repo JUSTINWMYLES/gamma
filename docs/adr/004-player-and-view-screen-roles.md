@@ -1,7 +1,11 @@
 # ADR-004: Player and View-Screen Roles
 
-**Date:** 2025-01
-**Status:** Active
+**Date:** 2025-01 (amended 2026)
+**Status:** Active (amended — view screens are now strictly display-only and served from one unified SPA)
+
+> **Amendment (current implementation):** Two parts of the original decision below changed as the platform matured:
+> 1. **View screens are strictly display-only and never become host:** `GammaRoom.ts` keeps `hostSessionId` on a `"player"` phone; viewer components never call `room.send()`, and the 4-step setup wizard always runs on the host player's phone.
+> 2. **Single unified SPA:** `client/tv` and `client/phone` were consolidated into one Vite app (`client/app`, port `5173`). `colyseusClient.ts` exports `createRoom(name)` (`role: "player"`) and `joinAsViewer(code)` (`role: "view_screen"`); `hostRoom()` was removed.
 
 ## Context
 
@@ -10,22 +14,20 @@ Two distinct client roles are needed: a shared display and individual device con
 ## Decision
 
 Two role values in `JoinOptions.role`:
-- `"player"` — a controlling device (phone, tablet, laptop). Creates a `PlayerState` entry. The first player to join without a view screen present becomes the host/admin.
-- `"view_screen"` — a shared display (TV, laptop browser, projector). Does not create a `PlayerState`; sets `viewScreenConnected = true` and takes the host role.
+- `"player"` — a controlling device (phone, tablet, laptop). Creates a `PlayerState` entry. The first player to join becomes the host/admin (`hostSessionId`).
+- `"view_screen"` (alias `"viewer"`) — a shared display (TV, laptop browser, projector). Does not create a `PlayerState`; sets `viewScreenConnected = true` and remains strictly display-only.
 
-Two separate Vite apps exist (`client/tv` port 5173, `client/phone` port 5174) but either can connect as either role — the role is passed at join time, not baked into the build.
+A single unified Vite app (`client/app`, port 5173) serves both roles — the role is chosen at join time ("I'm playing" vs. "Big screen"), not baked into separate builds.
 
 ## Rationale
 
-- Removing the "TV" / "phone" language makes it clear that any device can fill either role.
-- A player who creates a room (no view screen present) becomes the admin and drives the setup wizard from their phone.
-- If a view screen joins later, it takes over the admin/host display role naturally.
-- The `hostSessionId` on `RoomState` always points to whoever is currently the admin, regardless of device type.
+- Removing the "TV" / "phone" build split avoids maintaining two client apps and lets any device fill either role.
+- Keeping host controls on the phone ensures TVs/projectors never require remote-control text entry or cursor navigation.
+- Games that declare `requiresTV = true` still gate launch on `state.viewScreenConnected`.
 
 ## Consequences
 
-- `GammaRoom` checks `options.role === "view_screen"` (previously `"tv"`) on join.
-- `RoomState.tvConnected` renamed to `viewScreenConnected` for clarity.
-- `colyseusClient.ts` exports `hostRoom()` (joins as `"view_screen"`) and `createRoom(name)` (joins as `"player"` and becomes host).
-- The setup wizard (3-step flow) runs on whichever client holds `hostSessionId` — TV screen if present, otherwise the creating player's phone.
-- Games that `requiresTV` still gate on `state.viewScreenConnected`.
+- `GammaRoom` checks `options.role === "view_screen"` (or `"viewer"`) on join and caps displays (`MAX_VIEW_SCREENS = 4`).
+- `RoomState.viewScreenConnected` tracks whether at least one display is attached (and drives TV-only phone views when `true`).
+- `colyseusClient.ts` exports `createRoom(name)` / `joinRoom(code, name)` (`role: "player"`) and `joinAsViewer(code)` (`role: "view_screen"`).
+- The 4-step lobby setup wizard runs on the host player's phone (`hostSessionId`).

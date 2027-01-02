@@ -5,19 +5,21 @@
 - **Feature area:** generic tournament brackets, TV bracket rendering, and bracket-level scheduling
 - **Document purpose:** canonical design for reusable March Madness-style brackets across compatible games
 - **Document location:** `docs/tournament-bracket-design.md`
-- **Status:** accepted (canonical) — supersedes the legacy round-by-round reshuffle in `server/src/utils/bracket.ts`
-- **Implementation plan:** see `docs/bug-gap-audit-and-tts-migration.md` › Part 3
+- **Status:** implemented (`server/src/utils/bracket.ts` `buildFixedBracket` / `resolveHeatFixed` / `advanceWave`, `BaseGame.runBracketWaves`, `BracketState.ts`, `TapSpeedBracketTree.svelte`, `BracketTV.svelte`)
+
+> **Implementation notes:**
+> - **Implemented games (`bracketCapable = true`):** `Tap Speed`, `Don't Get Caught`, `Camp Fire`, `Shave The Yak`, and `Hot Dog Shop` use this fixed-tree bracket (`Tap Speed` and `Hot Dog Shop` render the full left/right tree via `TapSpeedBracketTree.svelte`; the other three render the active wave sidebar via `BracketTV.svelte`). `Western Standoff` (`supportsBracket = true`, `bracketCapable = false`) still uses the simpler round-by-round 1v1 reshuffle helper (`buildBracket`/`advanceBracket`).
+> - **Player cap:** `buildFixedBracket()` supports 2–20 players, while `GammaRoom.MAX_LOBBY_PLAYERS` caps live rooms at **16** (12 for Don't Get Caught).
+> - **Schema details:** `GameConfig.matchMode` remains `"ffa" | "1v1_bracket"`; `BracketState.seed` (server-only) drives deterministic tiebreaks; `Heat.displayOrder` was not needed; parked/returning players are remapped into unplayed heats (`_remapBracketIds` / `_readmitHeatEntrants`).
 
 ## Summary
 
-Gamma already has a heat-based bracket model, but the current implementation is optimized for advancing round-to-round rather than rendering a fixed March Madness tree.
-
-This design defines a reusable bracket system for **2-20 players** that:
+This design defines a reusable fixed-tree March Madness bracket system for **2–20 players** (up to 16 in live lobbies) that:
 
 - always renders as explicit **left** and **right** sides converging into a **center grand final**
-- allows every heat at the same bracket level to run as one **synchronous wave**
-- keeps total event length broadly similar for **4-8 players**, and again for **9-20 players**
-- stays generic enough for bracket-friendly games such as `Tap Speed`, `Shave the Yak`, and `Fire Match Blow Shake`
+- allows every heat at the same bracket level to run as one **synchronous wave** (`BaseGame.runBracketWaves`)
+- keeps total event length broadly similar for **4–8 players**, and again for **9–16 players**
+- works across bracket-capable games (`Tap Speed`, `Don't Get Caught`, `Camp Fire`, `Shave The Yak`, `Hot Dog Shop`)
 
 The core recommendation is:
 

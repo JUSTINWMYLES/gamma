@@ -37,14 +37,18 @@ results screen) instead of migrating running games.
 ### Routing (operator)
 
 When `spec.server.replicas > 1` (or the HPA can scale past 1), Redis is
-enabled, and there is a public server URL (`networking.ingress.host` or
+enabled, and there is a public server URL (`networking.host` in tunnel/gateway
+mode, `networking.ingress.host` in deprecated ingress mode, or
 `client.serverUrl`), the operator runs the server as a **StatefulSet**
 (`<name>-server-0`, `-1`, …) instead of a Deployment:
 
 - One Service per pod, `<name>-server-<n>`, selecting
   `statefulset.kubernetes.io/pod-name` and with `publishNotReadyAddresses: true`,
   so a terminating pod stays reachable for the games it is finishing.
-- One Ingress path per pod, `/ws/p/<n>` → `<name>-server-<n>`, ahead of `/ws`.
+- One per-pod route `/ws/p/<n>` → `<name>-server-<n>`, ahead of `/ws`
+  (a cloudflared config rule in `tunnel` mode, a per-pod `HTTPRoute`
+  `<name>-server-<n>` in `gateway` mode, or an Ingress path in deprecated
+  `ingress` mode).
 - `GAMMA_PUBLIC_ADDRESS=<host>/ws/p/{ordinal}` and `POD_NAME`: the server fills
   in its ordinal and advertises that address in every seat reservation.
 - A PDB with `maxUnavailable: 1` (evictions take one pod at a time), and at
@@ -99,7 +103,7 @@ minus the preStop wait.
   refuses the hand-off, and the room stays on its pod. Clients from before
   this change follow a moved room through their ordinary reconnect (close
   4012 → reconnect by code).
-- **Custom edges:** with an explicit `client.serverUrl` and no operator
-  Ingress, route `<server URL path>/p/<n>` to `<name>-server-<n>` yourself.
+- **Custom edges:** with an explicit `client.serverUrl` and `networking.mode: none`,
+  route `<server URL path>/p/<n>` to `<name>-server-<n>` yourself.
 - The `gamma.io/colyseus-proxy` annotation still selects the Deployment for
   anyone running their own proxy.

@@ -1,6 +1,6 @@
 ## Title
 
-Phone Hot Potato
+Hot Potato
 
 ## ID
 
@@ -18,7 +18,7 @@ The BOOM is held on screen for about three seconds: the potato phone goes full-s
 
 ## Target Platforms
 
-- Primary: mobile (one phone is passed around); TV optional (shows the chase, the boom, the vote and the standings)
+- Primary: mobile (one phone is passed around); TV optional (shows the chase, the boom, the vote and the standings; when connected, non-potato bystander/result views on phones collapse to compact "Eyes on the TV" cards)
 
 ## Core Mechanics
 
@@ -73,7 +73,7 @@ Phone → server (`game_input`): `potato_accept {passNumber}`, `potato_not_me`, 
 1. Instructions → countdown → potato phone picked (vibrates) → passes (TV: holder → target with a slide-over hand-off animation, pass counter pop, hand-off time)
 2. Heat 1 → 2 → 3 (faster wobble, halo, fuse spark, ticking; TV edges glow)
 3. BOOM, held about 3 s (phone takeover; TV flash, burst, shake, scorched holder with smoke)
-4. Vote, up to 15 s (skipped when there is no jury) — accused phones show "you're on trial"; the potato phone asks for its owner
+4. Vote, up to 20 s (scaled `1.5×` by `relaxedTimers`; skipped when there is no jury) — accused phones show "you're on trial"; the potato phone asks for its owner
 5. Results, 5 s: the burned player's card slams in, fastest hands, standings re-sort with this round included
 6. Round end; 5 rounds by default (3–10), then the scoreboard
 

@@ -42,10 +42,10 @@ Everyone then votes for the poster they liked most, by number. Authors cannot vo
 
 | Step | Length |
 |---|---|
-| Outlaw creation (round 1 only) | host time limit × 4⁄3, clamped 45–240 s (default 120 s); ends early when everyone has turned in |
-| Poster writing | host time limit, clamped 30–180 s (default 90 s, `defaultTimeLimitSecs`); ends early when every author has turned in |
+| Outlaw creation (round 1 only) | host time limit × 15⁄11, clamped 45–300 s (default 150 s; scaled `1.5×` by `relaxedTimers`); ends early when everyone has turned in |
+| Poster writing | host time limit, clamped 30–240 s (default 110 s, `defaultTimeLimitSecs`; scaled `1.5×` by `relaxedTimers`); ends early when every author has turned in |
 | Reveal | 10 s per poster |
-| Vote | clamp(20 s, 4 s × posters, 45 s); ends early when everyone has voted |
+| Vote | `clamp(25 s, 5 s × posters, 60 s)` (scaled `1.5×` by `relaxedTimers`); ends early when everyone has voted |
 | Results | 15 s |
 
 ## Scoring
@@ -68,7 +68,7 @@ Everyone then votes for the poster they liked most, by number. Authors cannot vo
 
 ## Outputs / Network
 
-- Local display: outlaw editor (drawing first), poster editor with preview sheet, reveal view, two-column vote tiles, round results with a points breakdown
+- Local display: outlaw editor (drawing first), poster editor with preview sheet, reveal view (compact "Watch the TV" card when a TV is connected), two-column vote tiles, round results with a points breakdown
 - Shared display: who has turned in (or is sitting out), the wanted wall (each poster pinned on with a thumbtack), a numbered grid of mini posters during the vote with a highlight that visits every poster, and results (winning poster large with a "CAPTURED" stamp, the rest as rows ending in "+N more", a scoreboard)
 - Network messages (server → clients):
   - `wa_character_creation_start` — `{totalPlayers, expectedIds, durationMs, serverTimestamp}` (round 1, or whenever the pool has fewer than two outlaws)
@@ -92,14 +92,14 @@ Everyone then votes for the poster they liked most, by number. Authors cannot vo
 ## TV Requirement
 
 - `requiresTV`: false
-- A TV is optional but recommended: it turns the reveal into a shared show. Phones show every poster too.
+- A TV is optional but recommended: it turns the reveal into a shared show (and phones collapse the reveal to a compact "Watch the TV" view). Without a TV, phones show every poster.
 
 ## Round Configuration
 
 - `defaultRoundCount`: 3
 - `minRounds`: 1
 - `maxRounds`: 6
-- `defaultTimeLimitSecs`: 90
+- `defaultTimeLimitSecs`: 110
 - `supportsBracket`: false
 - Players: 2–12
 
@@ -123,7 +123,7 @@ Everyone then votes for the poster they liked most, by number. Authors cannot vo
 
 ## State Machine
 
-- **States:** `idle`, `lobby`, `instructions`, `countdown`, `in_round` (sub-phases: `character` (round 1) → `poster` → `reveal` → `voting` → `result`), `round_end`, `scoreboard`, `game_over`
+- **States:** `lobby`, `game_loading`, `instructions`, `countdown`, `in_round` (sub-phases: `character` (round 1) → `poster` → `reveal` → `voting` → `result`), `round_end`, `scoreboard`, `game_over`
 - **Transitions:**
   - `countdown` → `in_round/character` — first round, or the pool has fewer than two outlaws
   - `countdown` → `in_round/poster` — later rounds (re-deal)
@@ -217,7 +217,7 @@ Return: {"conditionSuggestions":["..."],"reasonSuggestions":["...","..."]}
 - Nobody writes up their own outlaw; repeats are avoided while fresh outlaws remain.
 - Poster submissions normalise condition, bounty and reason; an all-blank poster is rejected.
 - Each poster is revealed for exactly 10 s, numbered in wall order; the ballot uses the same numbers.
-- The vote lasts clamp(20 s, 4 s × posters, 45 s).
+- The vote lasts `clamp(25 s, 5 s × posters, 60 s)` (scaled `1.5×` by `relaxedTimers`).
 - Players cannot vote for their own poster.
 - Vote tally handles ties; winner bonus and inventor points are correct.
 - Round skips cleanly with fewer than 2 players, fewer than 2 outlaws, or no posters.

@@ -18,11 +18,11 @@ Head-to-head knockout heats: squeeze ketchup and mustard onto as many hot dogs a
 
 Everyone is drawn into a knockout bracket (the shared fixed tree Tap Speed uses). Every heat of a round plays at the same time on a shared 30–45 second clock. Most heats are 1v1. Where the player count needs it, an opening heat has 3 players and sends 2 through (or 1 in the smallest brackets), and side finalists wait out a round as a bye.
 
-In a heat, each phone is a hot dog counter. A 3D hot dog slides in from the left. The player picks up the ketchup or mustard (tap a bottle, or press on it and drag straight onto the dog) and drags a finger across the dog to squeeze. The stream lands where the finger is, and the faster the drag, the harder the bottle squirts (speed against precision). A meter shows how much sauce is on the dog, with a marked fill line. Once the meter reaches the line and the player lets go, the dog slides off to the right and the next one slides in from the left. The player can keep squeezing past the line: the meter runs into the striped overflow zone, sauce drips off the bun onto the counter, and the dog scores less. Sauce that misses the dog splats on the counter and also counts as mess.
+In a heat, each phone is a hot dog counter. A 3D hot dog slides in from the left with a customer condiment order (**ketchup**, **mustard**, or **both**) and a fill line. The player picks up the ketchup or mustard (tap a bottle, or press on it and drag straight onto the dog) and drags a finger across the dog to squeeze. The stream lands where the finger is, and the faster the drag, the harder the bottle squirts (speed against precision). A fixed-scale meter (`90 ml` capacity) shows how much ordered sauce is on the dog, with each customer's fill line visibly shifting across the meter. Once the ordered sauce reaches the line (and for a **both** order, each sauce supplies at least 25% of the line) and the player lets go, the dog slides off to the right and the next one slides in from the left. The player can keep squeezing past the line: the meter runs into the striped overflow zone, sauce drips off the bun onto the counter, and the dog scores less. Sauce that misses the dog splats on the counter — and unrequested condiment poured on a single-sauce order also counts as mess.
 
-Dogs come in three sizes (mini, classic, footlong), each with its own line. Both players in a heat get the same seeded queue of dogs, so the heat is fair.
+Dogs come in three sizes (mini, classic, footlong), each with its own fill-line range and condiment order. Both players in a heat get the same seeded queue of dogs (same sizes, orders, and fill lines), so the heat is fair.
 
-**Scoring (count + neatness).** Every dog served scores. Its *mess* is the overflow past the line plus everything that missed the dog, as a % of the line:
+**Scoring (count + neatness).** Every dog served scores. Its *mess* is the overflow past the line plus everything that missed the dog plus any unrequested condiment on the dog, as a % of the line:
 
 | Mess | Points | Grade |
 |---|---|---|
@@ -37,7 +37,7 @@ The heat score is the sum of the dogs' points. The higher heat score goes throug
 - After every round, the **sloppiest dog** of that round is shown on every screen: the dog itself (ketchup, mustard, drips and a puddle), who made it, how far over the line it went, and what it still scored.
 - The champion screen also gives the night's awards: most dogs served and the sloppiest dog overall.
 
-Players who are knocked out, on a bye, or joined late watch every live heat on their phones (dogs, points, meters, results), get splat toasts, and see the sloppiest dog.
+Players who are knocked out, on a bye, or joined late watch every live heat on their phones when no TV is connected (or see compact "Eyes on the TV" / "Watch the TV" views when a TV is connected), get splat toasts, and see the sloppiest dog.
 
 ## Target Platforms
 
@@ -46,12 +46,12 @@ Players who are knocked out, on a bye, or joined late watch every live heat on t
 
 ## Core Mechanics
 
-- A seeded queue of 60 dogs per heat (`buildDogQueue`). The first dog is always a 48 ml classic. After that, mini 36 / classic 48 / footlong 62 ml (each ±4) are drawn with weights 30 / 50 / 20.
+- A seeded queue of 60 dogs per heat (`buildDogQueue`). The first dog is always a classic; after that, sizes draw with weights 30 / 48 / 22: `mini` (24–42 ml, centre 32), `classic` (28–58 ml, centre 44), `footlong` (42–68 ml, centre 56), with consecutive targets shifted by at least 6 ml so each customer visibly asks for a different amount. Each dog also draws an equal-probability condiment order (`ketchup`, `mustard`, or `both`).
 - Squeeze physics (phone):
   - Flow is 12 ml/s with the bottle held still, rising to 60 ml/s at a drag of 1.3 stage widths per second.
   - Each squeeze ramps up over 140 ms.
   - The stream takes 110 ms to reach the dog, so a dog is reported 160 ms after release.
-- The meter runs 0–150% of the line, with the line two thirds along. The phone serves a dog once it is at 98.5% or more of the line and the player lets go.
+- The meter uses a fixed `90 ml` scale (`METER_SCALE_ML`) so the fill line visibly shifts per customer. The phone serves a dog once the ordered sauce reaches ≥ 98.5% of the line (with ≥ 25% from each condiment on a `both` order) and the player lets go.
 - The server validates every dog and scores it. Phones never score themselves.
 - Bracket: concurrent heats per round, byes, walkovers, a 10 s disconnect forfeit, and a champion.
 
@@ -96,7 +96,7 @@ Server → clients:
 | `hds_bracket_init` | all | `{totalPlayers, totalWaves, heatSecs}` |
 | `hds_wave_start` | all | `{wave, totalWaves, practice, heatSecs, heats:[{matchId, heatId, side, playerIds, playerNames, advancerCount, isFinal}], byeIds}` |
 | `hds_countdown` | all | `{seconds: 3}` |
-| `hds_go` | each entrant | `{matchId, practice, durationMs, endsAt, remainingMs, dogs:[{size, target}]×60, served, score}` |
+| `hds_go` | each entrant | `{matchId, practice, durationMs, endsAt, remainingMs, dogs:[{size, target, order}]×60, served, score}` |
 | `hds_timer_start` | all | `{durationMs, endsAt, remainingMs, matchIds}` |
 | `hds_dog_ok` | the entrant | `{matchId, dogIndex, points, grade, mess, served, score}` |
 | `hds_dog_rejected` | the entrant | `{matchId, dogIndex, reason, served}` |
@@ -117,7 +117,8 @@ Server validation of `dog_done`:
 - `dogIndex` equals the dogs already served (else `out_of_order`)
 - amounts are finite and ≥ 0 (`bad_amount`)
 - each amount and the on-dog total are ≤ 4× the line (`too_much`)
-- on-dog ≥ 98% of the line (`under_line`)
+- ordered condiment(s) on-dog ≥ 98% of the line (`under_line`)
+- for a `both` order, both ketchup and mustard ≥ 25% × 98% of the line (`wrong_order`)
 - at least 1 s since the previous accepted dog on the server's clock (`too_fast`)
 - on-dog + spill ≤ 75 ml/s × elapsed + 20 ml (`implausible_flow`)
 - at most 40 rejects per entrant per heat; after that, reports are ignored
@@ -128,7 +129,7 @@ Latency: the clock is skew-safe because phones count down from `remainingMs`. Do
 
 ## TV Requirement
 
-- `requiresTV`: **false**. Every phone shows its own heat, its rivals' dogs, points and meters, and a full spectate view when not playing. The sloppiest-dog moment and the champion are on every phone.
+- `requiresTV`: **false**. Without a TV, every phone shows its own heat, its rivals' dogs, points and meters, a full spectate view when not playing, the sloppiest-dog moment, and the champion. When a TV is connected (`viewScreenConnected`), passive phone screens (spectating, bye, bracket advance, sloppiest spotlight, champion) collapse to compact "Eyes on the TV" views.
 - The TV is recommended. It shows the whole bracket (tree, and a replay between rounds), every live heat side by side, splat toasts, the sloppiest-dog spotlight and the champion with the night's awards. It never sends.
 
 ## Round Configuration
@@ -192,14 +193,14 @@ Latency: the clock is skew-safe because phones count down from `remainingMs`. Do
 
 - Entrant (server, per live heat): `{id, served, score, messSum, perfects, fill, lastDogAt, lastFillAt, disconnectedAt, rejects}`
 - Live heat: `{heatId, matchId, practice, advancerCount, isFinal, players: Entrant[], dogs: DogSpec[60], startedAt, durationMs, endsAt, ended}`
-- DogSpec: `{size: "mini"|"classic"|"footlong", target: ml}`
+- DogSpec: `{size: "mini"|"classic"|"footlong", target: ml, order: "ketchup"|"mustard"|"both"}`
 - Dog report: `{ketchup, mustard, spill}` (ml)
 - Seeds: `${seedPrefix}:${matchId}:dogs` for the dog queue; tie-breaks are seeded per heat. No `Math.random()` on the server.
 
 Example `hds_go`:
 ```json
 {"matchId":"left-w0-s0","practice":false,"durationMs":40000,"endsAt":1765300000000,"remainingMs":40000,
- "dogs":[{"size":"classic","target":48},{"size":"mini","target":34.6},{"size":"footlong","target":65.1}],
+ "dogs":[{"size":"classic","target":44,"order":"ketchup"},{"size":"mini","target":32,"order":"mustard"},{"size":"footlong","target":56,"order":"both"}],
  "served":0,"score":0}
 ```
 

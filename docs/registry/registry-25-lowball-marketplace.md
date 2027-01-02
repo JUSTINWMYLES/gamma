@@ -14,15 +14,15 @@ A fake online marketplace: lowball the seller just enough to get accepted (class
 
 | Mode | Lobby id | Rounds (min / max / default) | Round timer |
 |------|----------|------------------------------|-------------|
-| Classic bidding (default) | `classic` | 3 / 10 / 5 | Bidding = the lobby time limit, clamped to 10–60 s (default 20 s) |
-| Funny Messages | `funny_messages` | 1 / 3 / 2 | Fixed: 90 s writing (cut to 20 s once 75% have sent), not set in the lobby |
+| Classic bidding (default) | `classic` | 3 / 10 / 5 | Bidding = the lobby time limit, clamped to 10–90 s (default 30 s; scaled `1.5×` by `relaxedTimers`) |
+| Funny Messages | `funny_messages` | 1 / 3 / 2 | Fixed: 120 s writing (cut to 30 s once 75% have sent; scaled `1.5×` by `relaxedTimers`), not set in the lobby |
 
-`requiresTV: false`. Each phone plays the reveal itself when no TV is connected (`state.viewScreenConnected` false). With a TV, the phones show a compact "your offer / your message" card that follows the TV's pace.
+`requiresTV: false`. Each phone plays the reveal itself when no TV is connected (`state.viewScreenConnected` false). With a TV, the phones show a compact "Watch the TV" / reaction card that follows the TV's pace.
 
 ## Classic bidding
 
 1. **Listing:** one item from the catalogue (`ITEM_CATALOGUE`), with its asking price and 2–3 clue chips. The clues come from the item's hidden reserve fraction and hint at the seller's minimum.
-2. **Bidding:** each player sends one secret offer: a whole number of dollars from 1 up to the asking price. A phone can only offer 5–95% of asking. The window is the lobby time limit (10–60 s) plus 1.5 s of network grace. It closes early once every active player has bid.
+2. **Bidding:** each player sends one secret offer: a whole number of dollars from 1 up to the asking price. A phone can only offer 5–95% of asking. The window is the lobby time limit (10–90 s, default 30 s, scaled `1.5×` by `relaxedTimers`) plus 1.5 s of network grace. It closes early once every active player has bid.
 3. **Reveal:** the offers drop onto a $0 → asking price line, cheapest first, one every 800 ms. Then the seller's minimum sweeps in, rejected offers sink and the best deal pops. The reveal lasts between 8 and 25 s.
 4. **Results:** the frozen scores below, with a 15 s hold.
 
@@ -43,10 +43,10 @@ Equal offers rank in arrival order.
 ## Funny Messages
 
 1. **Browse:** the round shows 16 listings, without prices in play. A player opens one, picks it, and can re-pick until they send.
-2. **Write:** a message of 200 characters at most, with 90 s on the clock. Once 75% of active players have sent, everyone still writing is cut to 20 s. The server broadcasts the new deadline (`fm_deadline`), and phones and the TV show a "most messages are in" banner.
+2. **Write:** a message of 200 characters at most, with 120 s on the clock (scaled `1.5×` by `relaxedTimers`). Once 75% of active players have sent, everyone still writing is cut to 30 s (also scaled by `relaxedTimers`). The server broadcasts the new deadline (`fm_deadline`), and phones and the TV show a "most messages are in" banner.
 3. **Reveal:** each message is shown for 9.5 s, as a DM thread: the ad, "Buyer #n is typing…", the message at 2.5 s, then the seller's reply sticker. Authors are anonymous here (no `playerName` in `fm_reveal_entry`), and the buyer number is the submission order.
    - **Reactions ("Ha!"):** while a message is up, every phone except its author's shows three buttons: **Ha!** (`party` icon), **Savage** (`flame`) and **Cheap!** (`price-down`). See [Reactions](#reactions-ha) below.
-4. **Vote (20 s):** the ballot is anonymous ("Buyer #n"). Each phone selects a message, then locks it in. Nobody can vote for their own message.
+4. **Vote (`clamp(30, 15 + count × 3, 60)` s, scaled `1.5×` by `relaxedTimers`):** the ballot is anonymous ("Buyer #n"). Each phone selects a message, then locks it in. Nobody can vote for their own message.
    - **No vote** when there are no messages, only one message, or only 2 active players, because each of two players could only vote for the other. Results then say why (`votingSkipped`), and everyone who sent keeps the participation points.
 5. **Results (15 s):** every author is unmasked. A tie is shown as a tie, and every tied player gets the bonus.
 

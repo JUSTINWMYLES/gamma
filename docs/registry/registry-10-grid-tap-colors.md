@@ -31,7 +31,7 @@ wrong-cell buzz, 3·2·1·GO beeps and a prize chime.
 
 ## Target Platforms
 
-- Primary: mobile, local network discovery
+- Primary: mobile + TV (`requiresTV = true`; phones show compact "Watch the TV" views during announcements, turn results, and awards when connected)
 
 ## Core Mechanics
 
