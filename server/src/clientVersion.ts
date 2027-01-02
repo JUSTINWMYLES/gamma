@@ -70,6 +70,13 @@ export interface ClientConfig {
   minClientVersion: string | null;
   appStoreUrl: string | null;
   playStoreUrl: string | null;
+  /** When true, web browsers show TV/Big Screen viewer mode + app store links only. */
+  webViewerOnly: boolean;
+}
+
+function parseBoolEnv(raw: string | undefined): boolean {
+  const value = (raw ?? "").trim().toLowerCase();
+  return value === "true" || value === "1";
 }
 
 /** Store links must be https (or the stores' own schemes); anything else is dropped. */
@@ -87,9 +94,9 @@ function storeUrl(raw: string | undefined, name: string, warn: (m: string) => vo
 }
 
 /**
- * MIN_CLIENT_VERSION, APP_STORE_URL, PLAY_STORE_URL. A minimum that is not a
- * version is ignored with a warning rather than crashing the pod: the safe
- * failure is "nobody is turned away".
+ * MIN_CLIENT_VERSION, APP_STORE_URL, PLAY_STORE_URL, WEB_VIEWER_ONLY. A
+ * minimum that is not a version is ignored with a warning rather than crashing
+ * the pod: the safe failure is "nobody is turned away".
  */
 export function clientConfigFromEnv(
   env: NodeJS.ProcessEnv = process.env,
@@ -105,6 +112,7 @@ export function clientConfigFromEnv(
     minClientVersion,
     appStoreUrl: storeUrl(env.APP_STORE_URL, "APP_STORE_URL", warn),
     playStoreUrl: storeUrl(env.PLAY_STORE_URL, "PLAY_STORE_URL", warn),
+    webViewerOnly: parseBoolEnv(env.WEB_VIEWER_ONLY),
   };
 }
 

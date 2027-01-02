@@ -65,9 +65,25 @@ if [ -n "$(json_strings "$android_fingerprints")" ]; then
 fi
 
 # Only the join link opens the app: path "/" with a non-empty ?join=. The
-# web app's other pages (the TV's own screen, privacy.html) stay in Safari.
+# web app's other pages (the TV's own screen, privacy.html, support.html) stay in Safari.
 if [ -n "$(json_strings "$ios_app_ids")" ]; then
   mkdir -p "$well_known"
   printf '{"applinks":{"details":[{"appIDs":[%s],"components":[{"/":"/","?":{"join":"?*"}}]}]}}\n' \
     "$(json_strings "$ios_app_ids")" > "$well_known/apple-app-site-association"
+fi
+
+# Optional support/privacy contact email (GAMMA_SUPPORT_EMAIL). Strictly
+# validated to a safe email address before replacing the placeholder in
+# privacy.html and support.html so store pages never require an image rebuild.
+support_email=$(printf '%s' "${GAMMA_SUPPORT_EMAIL:-}" | tr -d ' \t\r\n')
+if [ -n "$support_email" ]; then
+  if ! printf '%s\n' "$support_email" | grep -Eq '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'; then
+    echo "$0: GAMMA_SUPPORT_EMAIL is not a valid email address: $support_email" >&2
+    exit 1
+  fi
+  for page in "$html/privacy.html" "$html/support.html"; do
+    if [ -f "$page" ]; then
+      sed -i "s|<strong>\[add a contact email\]</strong>|<a href=\"mailto:${support_email}\">${support_email}</a>|g" "$page"
+    fi
+  done
 fi

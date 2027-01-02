@@ -6,7 +6,15 @@
  * @vitest-environment jsdom
  */
 import { describe, expect, it } from "vitest";
-import { dispatchBackButton, extractJoinCode, isNativeApp, pushBackHandler, sanitizeRoomCode, shareInvite } from "./native";
+import {
+  dispatchBackButton,
+  extractJoinCode,
+  getAppCheckToken,
+  isNativeApp,
+  pushBackHandler,
+  sanitizeRoomCode,
+  shareInvite,
+} from "./native";
 
 describe("extractJoinCode", () => {
   it("reads the custom scheme in both shapes", () => {
@@ -70,5 +78,12 @@ describe("shareInvite on the web", () => {
     const result = await shareInvite({ title: "Join", text: "Join my room", url: "https://gammagames.xyz/?join=ABCD" });
     expect(result).toBe("copied");
     expect(copied).toBe("https://gammagames.xyz/?join=ABCD");
+  });
+});
+
+describe("getAppCheckToken on the web", () => {
+  it("returns null without throwing when not running in native shell", async () => {
+    expect(await getAppCheckToken()).toBeNull();
+    expect(await getAppCheckToken({ forceRefresh: true })).toBeNull();
   });
 });

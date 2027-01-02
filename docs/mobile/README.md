@@ -152,6 +152,23 @@ client container. Apple's CDN caches the file, so a change can take a day to
 reach phones. The app already handles the incoming URL (`onJoinLink` in
 `lib/native.ts`).
 
+## Firebase App Check (App Attest / Play Integrity)
+
+The native shell includes `@capacitor-firebase/app-check` (8.x) and attaches an
+`X-Firebase-AppCheck` header on room create, player join, and reconnect requests
+(`client/app/src/lib/native.ts` + `client/shared/colyseusClient.ts`). Both
+platforms **no-op gracefully** when Firebase config files are absent so local
+and unsigned CI builds work without a Firebase project.
+
+- **iOS (App Attest):**
+  1. Register `com.gamma.party` in Firebase Console → App Check → Apple App Attest (upload your Apple `.p8` key with DeviceCheck enabled) and download `GoogleService-Info.plist`.
+  2. Place `GoogleService-Info.plist` in `mobile/ios/App/App/` (gitignored) and add it to the `App` target's Copy Bundle Resources before running `make ios-build`.
+  3. `mobile/ios/App/App/App.entitlements` (used by the **Release** build configuration) already declares `com.apple.developer.devicecheck.appattest-environment = production`. Debug builds omit the entitlements file so free Apple IDs continue working, and `AppDelegate.swift` records whether `GoogleService-Info.plist` is bundled so JS never calls into an unconfigured Firebase SDK.
+- **Android (Play Integrity):**
+  1. Link the Play Integrity API and register your Play App Signing SHA-256 fingerprint in Firebase Console → App Check, then download `google-services.json`.
+  2. Place `google-services.json` at `mobile/android/app/google-services.json` (gitignored) for local builds, or set the optional `GOOGLE_SERVICES_JSON_B64` (base64-encoded) secret for `.github/workflows/mobile-release.yml`. `mobile/android/app/build.gradle` applies `com.google.gms.google-services` only when the file is present.
+- **Server enforcement:** Set `APP_CHECK_REQUIRED=true`, `FIREBASE_PROJECT_NUMBER=<numeric project number>`, and optionally `WEB_VIEWER_ONLY=true` on the game server once attested builds are live.
+
 ## Icons and splash screens
 
 All app art is generated from code in `mobile/resources/icon-layers.mjs`: the

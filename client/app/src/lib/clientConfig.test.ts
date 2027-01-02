@@ -80,6 +80,8 @@ describe("fetchClientConfig", () => {
       minClientVersion: "1.2.0",
       appStoreUrl: "https://apps.apple.com/app/id1",
       playStoreUrl: null,
+      webViewerOnly: false,
+      appCheckRequired: false,
     });
     expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toMatch(/\/api\/client-config$/);
   });
@@ -94,7 +96,13 @@ describe("fetchClientConfig", () => {
   });
 
   it("ignores fields of the wrong type", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ minClientVersion: 5, appStoreUrl: "", playStoreUrl: ["x"] })));
-    await expect(fetchClientConfig()).resolves.toEqual({ minClientVersion: null, appStoreUrl: null, playStoreUrl: null });
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ minClientVersion: 5, appStoreUrl: "", playStoreUrl: ["x"], webViewerOnly: "yes", appCheckRequired: 1 })));
+    await expect(fetchClientConfig()).resolves.toEqual({
+      minClientVersion: null,
+      appStoreUrl: null,
+      playStoreUrl: null,
+      webViewerOnly: false,
+      appCheckRequired: false,
+    });
   });
 });

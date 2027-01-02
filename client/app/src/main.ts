@@ -3,7 +3,8 @@
  */
 import "./global.css";
 import { installDeviceLockdown, teardownDeviceLockdown } from "./lib/deviceLockdown";
-import { hideSplash, installNativeShell, isNativeApp } from "./lib/native";
+import { getAppCheckToken, hideSplash, installNativeShell, isNativeApp } from "./lib/native";
+import { setAppCheckTokenProvider } from "../../shared/colyseusClient";
 import { tapHaptic } from "./lib/haptics";
 import App from "./App.svelte";
 
@@ -11,6 +12,8 @@ import App from "./App.svelte";
 installDeviceLockdown();
 // Native shell (no-op on the web): Android back button, platform classes.
 installNativeShell();
+// Native Firebase App Check attestation provider (no-op on web / unconfigured builds).
+setAppCheckTokenProvider(getAppCheckToken);
 
 /**
  * Native: a light Taptic tick on every button press, so the app's controls

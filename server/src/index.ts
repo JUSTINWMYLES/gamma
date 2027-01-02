@@ -36,6 +36,7 @@ import { isOriginAllowed, isProduction, WS_PING_INTERVAL_MS, WS_PING_MAX_RETRIES
 import { GammaRedisPresence } from "./redisPresence";
 import { clientAddressConfigFromEnv } from "./clientAddress";
 import { clientConfigFromEnv } from "./clientVersion";
+import { appCheckConfigFromEnv } from "./appCheck";
 import { createLimiterFromEnv, installMatchmakeGuards, type MatchmakeGuardOptions } from "./matchmakeGuards";
 import { turnstileConfigFromEnv } from "./turnstile";
 import { SERVER_VERSION } from "./version";
@@ -79,7 +80,7 @@ export function redactUrl(raw: string): string {
 const ROOM_CODE_PATTERN = /^[A-Z0-9]{4,8}$/;
 
 /** One boot line per launch guard, so a misconfigured pod is easy to spot. */
-function logLaunchGuards(guards: MatchmakeGuardOptions): void {
+function logLaunchGuards(guards: MatchmakeGuardOptions, webViewerOnly: boolean): void {
   const header = guards.addressConfig.header;
   console.log(`[gamma] client address: ${header ? `${header} from trusted proxies` : "socket address"}`);
   const limiter = guards.createLimiter;
@@ -104,6 +105,18 @@ function logLaunchGuards(guards: MatchmakeGuardOptions): void {
       : "any hostname";
     console.log(`[gamma] turnstile: enabled (${hostInfo}, timeout=${guards.turnstile.timeoutMs}ms)`);
   }
+  if (guards.appCheck) {
+    const scope = guards.appCheck.enforcePlayerJoins
+      ? "create + player joins/reconnects (view_screen exempt)"
+      : "create only";
+    const appIds = guards.appCheck.allowedAppIds
+      ? `, appIds=${guards.appCheck.allowedAppIds.length}`
+      : "";
+    console.log(`[gamma] app check: enabled (project=${guards.appCheck.projectNumber}, ${scope}${appIds})`);
+  }
+  if (webViewerOnly) {
+    console.log("[gamma] web viewer only: enabled (web UI shows TV display + store links)");
+  }
 }
 
 async function main() {
@@ -111,9 +124,11 @@ async function main() {
   await initTelemetry();
 
   // LAUNCH-01/04: read once, shared by the HTTP routes, the matchmaking
-  // guards and GammaRoom. A proxy-header setting it cannot use stops the boot.
+  // guards and GammaRoom. A proxy-header or App Check setting it cannot use
+  // stops the boot.
   const clientConfig = clientConfigFromEnv();
   const addressConfig = clientAddressConfigFromEnv();
+  const appCheckConfig = appCheckConfigFromEnv();
 
   // ── HTTP layer ──────────────────────────────────────────────────────────────
   const app = express();
@@ -131,9 +146,9 @@ async function main() {
 
   /**
    * LAUNCH-04: what the app reads before it joins — the oldest build allowed
-   * in (MIN_CLIENT_VERSION, null = none) and where to update. Same CORS
-   * policy as every other route; never cached, so a raised minimum applies
-   * at once.
+   * in (MIN_CLIENT_VERSION, null = none), store links, and optional TV-only
+   * web mode. Same CORS policy as every other route; never cached, so a
+   * raised minimum or policy toggle applies at once.
    */
   app.get(["/api/client-config", "/ws/api/client-config"], (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -141,6 +156,8 @@ async function main() {
       minClientVersion: clientConfig.minClientVersion,
       appStoreUrl: clientConfig.appStoreUrl,
       playStoreUrl: clientConfig.playStoreUrl,
+      webViewerOnly: clientConfig.webViewerOnly,
+      appCheckRequired: !!appCheckConfig,
       serverVersion: SERVER_VERSION,
     });
   });
@@ -290,13 +307,18 @@ async function main() {
     return {
       "Access-Control-Allow-Origin": origin,
       "Access-Control-Allow-Credentials": "true",
+      "Access-Control-Allow-Headers":
+        "Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Firebase-AppCheck",
       Vary: "Origin",
     };
   };
   // SRV-06: Colyseus merges DEFAULT_CORS_HEADERS under ours, and the default
   // carries `Access-Control-Allow-Origin: *` — which made the "no headers"
-  // fail-closed branch above fall back to a wildcard. Remove it.
+  // fail-closed branch above fall back to a wildcard. Remove it, and add
+  // `X-Firebase-AppCheck` so native WebView preflight OPTIONS requests pass.
   delete (matchMaker.controller.DEFAULT_CORS_HEADERS as Record<string, string>)["Access-Control-Allow-Origin"];
+  (matchMaker.controller.DEFAULT_CORS_HEADERS as Record<string, string>)["Access-Control-Allow-Headers"] =
+    "Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Firebase-AppCheck";
   // SRV-06 / CLI-32: never publish the list of live rooms (and their codes).
   matchMaker.controller.getAvailableRooms = async () => [];
 
@@ -309,10 +331,11 @@ async function main() {
     addressConfig,
     createLimiter: createLimiterFromEnv(serverOpts.presence),
     turnstile: turnstileConfigFromEnv(),
+    appCheck: appCheckConfig,
   };
   installMatchmakeGuards(guards);
   GammaRoom.clientAccess = guards;
-  logLaunchGuards(guards);
+  logLaunchGuards(guards, clientConfig.webViewerOnly);
 
   // ── Boot ───────────────────────────────────────────────────────────────────
   // SRV-10: `gameServer.listen` (not `httpServer.listen`) so the matchmaker's

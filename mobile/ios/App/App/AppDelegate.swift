@@ -7,7 +7,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+        // Record whether GoogleService-Info.plist is bundled so the web layer
+        // only calls FirebaseAppCheck when Firebase is configured (avoids an
+        // ObjC exception in local/unsigned dev builds without Firebase).
+        let hasGoogleServicePlist = Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist") != nil
+        UserDefaults.standard.set(
+            hasGoogleServicePlist ? "true" : "false",
+            forKey: "CapacitorStorage.gamma-ios-firebase-configured"
+        )
         return true
     }
 

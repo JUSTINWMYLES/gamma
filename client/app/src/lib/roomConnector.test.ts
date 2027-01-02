@@ -23,6 +23,8 @@ import {
   ERROR_CODE_UPDATE_REQUIRED,
   ERROR_CODE_ROOM_CREATE_LIMITED,
   ERROR_CODE_SERVERS_BUSY,
+  ERROR_CODE_APP_CHECK_FAILED,
+  APP_CHECK_FAILED_WEB_MESSAGE,
   ROOM_CREATE_LIMITED_MESSAGE,
   SERVERS_BUSY_MESSAGE,
   UPDATE_REQUIRED_MESSAGE,
@@ -211,11 +213,18 @@ describe("launch refusals (LAUNCH-02/03/04)", () => {
   const refusal = (code: number, message = "server wording") => Object.assign(new Error(message), { code });
 
   it("mirrors the server's codes", () => {
-    expect([ERROR_CODE_UPDATE_REQUIRED, ERROR_CODE_ROOM_CREATE_LIMITED, ERROR_CODE_SERVERS_BUSY]).toEqual([4013, 4014, 4015]);
+    expect([
+      ERROR_CODE_UPDATE_REQUIRED,
+      ERROR_CODE_ROOM_CREATE_LIMITED,
+      ERROR_CODE_SERVERS_BUSY,
+      ERROR_CODE_APP_CHECK_FAILED,
+    ]).toEqual([4013, 4014, 4015, 4017]);
   });
 
-  it("treats all three as final, so the reconnect loop never retries them", () => {
-    for (const code of [4013, 4014, 4015]) expect(isFatalJoinError(refusal(code)), String(code)).toBe(true);
+  it("treats all launch refusal codes as final, so the reconnect loop never retries them", () => {
+    for (const code of [4013, 4014, 4015, 4016, 4017]) {
+      expect(isFatalJoinError(refusal(code)), String(code)).toBe(true);
+    }
     // A plain network failure is still retried.
     expect(isFatalJoinError(new Error("Could not reach the game server."))).toBe(false);
     expect(isFatalJoinError(new JoinAbortedError("Timed out connecting to the room."))).toBe(false);
@@ -225,6 +234,9 @@ describe("launch refusals (LAUNCH-02/03/04)", () => {
     expect(describeError(refusal(4014))).toBe(ROOM_CREATE_LIMITED_MESSAGE);
     expect(describeError(refusal(4015))).toBe(SERVERS_BUSY_MESSAGE);
     expect(describeError(refusal(4013))).toBe(UPDATE_REQUIRED_MESSAGE);
+    expect(describeError(refusal(4017))).toBe(APP_CHECK_FAILED_WEB_MESSAGE);
+    expect(describeError(refusal(4017, "App verification is temporarily unavailable — please try again shortly.")))
+      .toBe("App verification is temporarily unavailable — please try again shortly.");
     expect(ROOM_CREATE_LIMITED_MESSAGE).toBe("You've started a lot of rooms — try again in a few minutes.");
     expect(SERVERS_BUSY_MESSAGE).toBe("Servers are busy — try again shortly.");
     // Other errors keep their own message.

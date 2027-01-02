@@ -167,6 +167,7 @@
   let savedPlayerDrawing = "";
   let cachedPlayerRoomCode = "";
   let joinRoomCodePrefill = "";
+  let webJoinHintCode = "";
   // §6.2: advanced server-address settings (native + web dev).
   let showServerSettings = false;
   let cleanupRoomListeners: (() => void) | null = null;
@@ -352,6 +353,10 @@
   }
 
   function selectPlayer() {
+    if (webViewerOnly) {
+      selectViewer();
+      return;
+    }
     refreshSavedPlayerProfile();
     role = "player";
     playerView = "landing";
@@ -398,11 +403,22 @@
     }
   }
 
-  /** On start-up: is this build older than the server's minimum? */
+  /** On start-up: check minimum client version and optional TV-only web mode. */
   async function checkClientVersionAtStart() {
     const cfg = await fetchClientConfig();
     if (!cfg) return;
     clientConfig = cfg;
+    if (!isNativeApp && cfg.webViewerOnly === true) {
+      if (role !== "viewer" && !inRoom) {
+        cancelPendingConnection();
+        error = "";
+        joinError = "";
+        hostError = "";
+        role = "viewer";
+        viewerView = "join_code";
+      }
+      return;
+    }
     // Already in a room: the server let this build in, so don't cover it.
     if (!updatePrompt && !room && isClientUpdateRequired(cfg.minClientVersion)) showUpdatePrompt();
   }
@@ -542,7 +558,7 @@
   function resetToRoleSelect() {
     reconnectFailed = "";
     cleanupConnectedRoom();
-    role = "none";
+    role = webViewerOnly ? "viewer" : "none";
     playerView = "landing";
     viewerView = "join_code";
     void clearSession();
@@ -781,6 +797,7 @@
     }
     if (role === "viewer") {
       if (inViewerRoom) { showLeaveConfirm = true; return true; }
+      if (webViewerOnly) return false;
       resetToRoleSelect();
       return true;
     }
@@ -797,6 +814,12 @@
     cancelPendingConnection();
     error = "";
     joinError = "";
+    if (webViewerOnly) {
+      webJoinHintCode = code;
+      role = "viewer";
+      viewerView = "join_code";
+      return;
+    }
     role = "player";
     playerView = "join";
     joinRoomCodePrefill = code;
@@ -877,6 +900,9 @@
     refreshSavedPlayerProfile();
 
     const deepLinkCode = readJoinDeepLink();
+    if (!isNativeApp && deepLinkCode) {
+      webJoinHintCode = deepLinkCode;
+    }
     const saved = await loadSession();
     if (saved?.role === "player" && saved.roomCode && saved.name && (!deepLinkCode || deepLinkCode === saved.roomCode.toUpperCase())) {
       cachedPlayerRoomCode = saved.roomCode.toUpperCase();
@@ -952,6 +978,7 @@
     if (state?.hostSessionId === myId) showToast("You're the host now.", "info", 3500);
     else showToast(`${hostName} is the host now.`, "info", 3500);
   }
+  $: webViewerOnly = !isNativeApp && clientConfig?.webViewerOnly === true;
   $: showHostEndToLobby = isPlayerHost && phase !== "lobby";
   $: inRoom = !!room && !!state && !error && !reconnecting && !reconnectFailed;
   $: inViewerRoom = role === "viewer" && viewerView === "room" && inRoom;
@@ -1235,6 +1262,9 @@
   <!-- ── Role selection ────────────────────────────────────────────── -->
   {:else if role === "none"}
     <RoleSelectScreen
+      {webViewerOnly}
+      appStoreUrl={clientConfig?.appStoreUrl ?? null}
+      playStoreUrl={clientConfig?.playStoreUrl ?? null}
       on:selectViewer={selectViewer}
       on:selectPlayer={selectPlayer}
     />
@@ -1254,6 +1284,10 @@
         <ViewerJoinCode
           error={viewerJoinError}
           busy={connecting}
+          {webViewerOnly}
+          appStoreUrl={clientConfig?.appStoreUrl ?? null}
+          playStoreUrl={clientConfig?.playStoreUrl ?? null}
+          joinHintCode={webJoinHintCode}
           on:join={(e) => viewerJoinRoom(e.detail.roomCode)}
           on:back={resetToRoleSelect}
         />

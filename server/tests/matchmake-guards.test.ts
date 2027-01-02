@@ -6,9 +6,17 @@
  * that a failed creation gives its count back. The real-server path is in
  * launch-guards.test.ts.
  */
+import { createSign, generateKeyPairSync } from "crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { matchMaker } from "@colyseus/core";
 import type { IncomingMessage } from "http";
+import {
+  APP_CHECK_HEADER,
+  APP_CHECK_ISSUER_PREFIX,
+  APP_CHECK_JWKS_URL,
+  AppCheckVerifier,
+  type AppCheckConfig,
+} from "../src/appCheck";
 import { createCidrMatcher, DEFAULT_TRUSTED_PROXY_CIDRS } from "../src/clientAddress";
 import {
   createLimiterFromEnv,
@@ -18,6 +26,9 @@ import {
   type MatchmakeGuardOptions,
 } from "../src/matchmakeGuards";
 import {
+  APP_CHECK_FAILED_MESSAGE,
+  APP_CHECK_UNAVAILABLE_MESSAGE,
+  ERROR_CODE_APP_CHECK_FAILED,
   ERROR_CODE_ROOM_CREATE_LIMITED,
   ERROR_CODE_TURNSTILE_FAILED,
   ERROR_CODE_UPDATE_REQUIRED,
@@ -271,6 +282,187 @@ describe("guardMatchmakeRequest", () => {
       }
     });
   });
+
+  describe("Firebase App Check verification", () => {
+    const PROJECT_NUMBER = "424242424242";
+    const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const jwk = {
+      ...(publicKey.export({ format: "jwk" }) as Record<string, unknown>),
+      kid: "guard-kid-1",
+      use: "sig",
+      alg: "RS256",
+    };
+
+    function makeValidToken(): string {
+      const now = Math.floor(Date.now() / 1000);
+      const headerB64 = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT", kid: "guard-kid-1" })).toString("base64url");
+      const payloadB64 = Buffer.from(JSON.stringify({
+        iss: `${APP_CHECK_ISSUER_PREFIX}${PROJECT_NUMBER}`,
+        aud: [`projects/${PROJECT_NUMBER}`],
+        sub: "1:424242424242:ios:app1",
+        iat: now - 30,
+        exp: now + 3600,
+      })).toString("base64url");
+      const input = `${headerB64}.${payloadB64}`;
+      const signer = createSign("RSA-SHA256");
+      signer.update(input);
+      signer.end();
+      return `${input}.${signer.sign(privateKey).toString("base64url")}`;
+    }
+
+    function appCheckConfig(overrides: Partial<AppCheckConfig> = {}): AppCheckConfig {
+      return {
+        projectNumber: PROJECT_NUMBER,
+        enforcePlayerJoins: true,
+        allowedAppIds: null,
+        jwksUrl: APP_CHECK_JWKS_URL,
+        jwksTimeoutMs: 200,
+        jwksRefreshCooldownMs: 60_000,
+        ...overrides,
+      };
+    }
+
+    function jwksFetch() {
+      return vi.fn(async () => jsonResponse({ keys: [jwk] }));
+    }
+
+    it("is completely disabled when appCheck config is null/undefined", async () => {
+      const fetchMock = jwksFetch();
+      const opts = options(0, null, { appCheck: null, appCheckFetch: fetchMock as unknown as typeof fetch });
+      expect(await guardMatchmakeRequest("create", { role: "player" }, request("198.51.100.1"), opts)).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("rejects create and joinOrCreate without a valid token (4017) before burning a limiter ticket", async () => {
+      const fetchMock = jwksFetch();
+      const cfg = appCheckConfig();
+      const verifier = new AppCheckVerifier(cfg, fetchMock as unknown as typeof fetch);
+      const opts = options(1, null, { appCheck: cfg, appCheckVerifier: verifier });
+
+      for (const method of ["create", "joinOrCreate"]) {
+        const err = await errorOf(guardMatchmakeRequest(method, { role: "player" }, request("198.51.100.1"), opts));
+        expect(err?.code).toBe(ERROR_CODE_APP_CHECK_FAILED);
+        expect(err?.message).toBe(APP_CHECK_FAILED_MESSAGE);
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // View screens can never invoke creating methods even with a valid token.
+      const valid = makeValidToken();
+      const viewerCreate = await errorOf(
+        guardMatchmakeRequest(
+          "create",
+          { role: "view_screen" },
+          request("198.51.100.1", { [APP_CHECK_HEADER]: valid }),
+          opts,
+        ),
+      );
+      expect(viewerCreate?.code).toBe(ERROR_CODE_APP_CHECK_FAILED);
+
+      // The single room-creation allowance is still intact for a valid player create.
+      const ticket = await guardMatchmakeRequest(
+        "create",
+        { role: "player" },
+        request("198.51.100.1", { [APP_CHECK_HEADER]: valid }),
+        opts,
+      );
+      expect(ticket).not.toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("enforces App Check on player joinById and reconnect, while exempting view_screen joinById", async () => {
+      const fetchMock = jwksFetch();
+      const cfg = appCheckConfig({ enforcePlayerJoins: true });
+      const verifier = new AppCheckVerifier(cfg, fetchMock as unknown as typeof fetch);
+      const opts = options(0, null, { appCheck: cfg, appCheckVerifier: verifier });
+      const valid = makeValidToken();
+
+      // View screens (both canonical and legacy alias) join existing rooms without App Check.
+      expect(await guardMatchmakeRequest("joinById", { role: "view_screen" }, request("198.51.100.1"), opts)).toBeNull();
+      expect(await guardMatchmakeRequest("joinById", { role: "viewer" }, request("198.51.100.1"), opts)).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // Player joins and reconnects require a valid token.
+      expect(await codeOf(guardMatchmakeRequest("joinById", { role: "player" }, request("198.51.100.1"), opts)))
+        .toBe(ERROR_CODE_APP_CHECK_FAILED);
+      expect(await codeOf(guardMatchmakeRequest("reconnect", { reconnectionToken: "t" }, request("198.51.100.1"), opts)))
+        .toBe(ERROR_CODE_APP_CHECK_FAILED);
+
+      // With valid X-Firebase-AppCheck header they succeed.
+      expect(
+        await guardMatchmakeRequest(
+          "joinById",
+          { role: "player" },
+          request("198.51.100.1", { [APP_CHECK_HEADER]: valid }),
+          opts,
+        ),
+      ).toBeNull();
+      expect(
+        await guardMatchmakeRequest(
+          "reconnect",
+          { reconnectionToken: "t" },
+          request("198.51.100.1", { [APP_CHECK_HEADER]: valid }),
+          opts,
+        ),
+      ).toBeNull();
+    });
+
+    it("allows player joins without App Check when enforcePlayerJoins=false", async () => {
+      const cfg = appCheckConfig({ enforcePlayerJoins: false });
+      const verifier = new AppCheckVerifier(cfg, jwksFetch() as unknown as typeof fetch);
+      const opts = options(0, null, { appCheck: cfg, appCheckVerifier: verifier });
+
+      expect(await guardMatchmakeRequest("joinById", { role: "player" }, request("198.51.100.1"), opts)).toBeNull();
+      expect(await codeOf(guardMatchmakeRequest("create", { role: "player" }, request("198.51.100.1"), opts)))
+        .toBe(ERROR_CODE_APP_CHECK_FAILED);
+    });
+
+    it("coexists with Turnstile: valid App Check satisfies bot check without calling siteverify", async () => {
+      const turnstileFetch = vi.fn(async () => jsonResponse({ success: true, hostname: "gammagames.xyz" }));
+      const cfg = appCheckConfig();
+      const verifier = new AppCheckVerifier(cfg, jwksFetch() as unknown as typeof fetch);
+      const opts = options(0, null, {
+        appCheck: cfg,
+        appCheckVerifier: verifier,
+        turnstile: turnstileConfig(),
+        turnstileFetch: turnstileFetch as unknown as typeof fetch,
+      });
+
+      const valid = makeValidToken();
+      expect(
+        await guardMatchmakeRequest(
+          "create",
+          { role: "player" },
+          request("198.51.100.1", { [APP_CHECK_HEADER]: valid }),
+          opts,
+        ),
+      ).toBeNull();
+      expect(turnstileFetch).not.toHaveBeenCalled();
+    });
+
+    it("fails closed with 4017 unavailable message when JWKS fetch fails", async () => {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const cfg = appCheckConfig();
+        const verifier = new AppCheckVerifier(
+          cfg,
+          vi.fn(async () => new Response("err", { status: 503 })) as unknown as typeof fetch,
+        );
+        const opts = options(0, null, { appCheck: cfg, appCheckVerifier: verifier });
+        const err = await errorOf(
+          guardMatchmakeRequest(
+            "create",
+            { role: "player" },
+            request("198.51.100.1", { [APP_CHECK_HEADER]: makeValidToken() }),
+            opts,
+          ),
+        );
+        expect(err?.code).toBe(ERROR_CODE_APP_CHECK_FAILED);
+        expect(err?.message).toBe(APP_CHECK_UNAVAILABLE_MESSAGE);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+  });
 });
 
 describe("installMatchmakeGuards", () => {
@@ -314,7 +506,7 @@ describe("installMatchmakeGuards", () => {
     expect(inner).toHaveBeenCalledTimes(2);
   });
 
-  it("strips turnstileToken before forwarding clientOptions to Colyseus", async () => {
+  it("strips turnstileToken and appCheckToken before forwarding clientOptions to Colyseus", async () => {
     const fetchMock = vi.fn(async () => jsonResponse({ success: true, hostname: "gammagames.xyz" }));
     uninstall = installMatchmakeGuards(
       options(0, null, {
@@ -322,7 +514,12 @@ describe("installMatchmakeGuards", () => {
         turnstileFetch: fetchMock as unknown as typeof fetch,
       }),
     );
-    await call("create", { role: "player", name: "A", turnstileToken: "secret-single-use-token" });
+    await call("create", {
+      role: "player",
+      name: "A",
+      turnstileToken: "secret-single-use-token",
+      appCheckToken: "app-check-jwt",
+    });
     expect(inner).toHaveBeenCalledWith("create", "gamma_room", { role: "player", name: "A" }, expect.anything());
   });
 
@@ -366,6 +563,7 @@ describe("configuration", () => {
     expect(opts.addressConfig.header).toBe("cf-connecting-ip");
     expect(opts.createLimiter).toBeNull();
     expect(opts.turnstile).toBeNull();
+    expect(opts.appCheck).toBeNull();
   });
 
   it("parses Turnstile config and skips loopback origins when deriving expectedHostname", () => {

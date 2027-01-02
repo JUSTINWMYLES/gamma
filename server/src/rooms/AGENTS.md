@@ -21,9 +21,10 @@ here; everything game-specific lives in the game plugins (`../games`).
 - `../clientVersion.ts` — semver parsing and `MIN_CLIENT_VERSION` / store URL config
 - `../roomCreationLimit.ts` — sliding-window per-address room creation limiter
 - `../turnstile.ts` — optional Cloudflare Turnstile `siteverify` client & token helpers
+- `../appCheck.ts` — optional local Firebase App Check RS256 JWKS verifier & token helpers
 - `../clientAddress.ts` — real client address behind trusted proxies, CIDR
   matcher
-- `../matchmakeRefusals.ts` — refusal codes 4013–4016, messages, OTEL counter
+- `../matchmakeRefusals.ts` — refusal codes 4013–4017, messages, OTEL counter
 
 ## GAMMAROOM INTERNALS
 
@@ -142,8 +143,9 @@ All off unless configured; env contract in README / `.env.example`.
 | Real client address | `CLIENT_IP_HEADER`, `TRUSTED_PROXY_CIDRS` | `clientAddress.ts` `resolveClientAddress`, used by the guards and `onAuth` | — (bad config stops the boot) |
 | Per-address creation limit | `ROOM_CREATE_PER_ADDRESS_LIMIT`, `ROOM_CREATE_WINDOW_SECONDS` | `matchmakeGuards.ts` `guardMatchmakeRequest` (`create`, `joinOrCreate`) | 4014 |
 | Room cap per process | `MAX_ROOMS_PER_PROCESS` | `drain.ts` `pickProcess` / `selectProcessIdToCreateRoom` | 4015 |
-| Minimum app version | `MIN_CLIENT_VERSION` (+ `APP_STORE_URL`, `PLAY_STORE_URL` at `GET /api/client-config`) | `matchmakeGuards.ts` (every method, incl. `reconnect`) and `onAuth` | 4013 |
+| Minimum app version | `MIN_CLIENT_VERSION` (+ `APP_STORE_URL`, `PLAY_STORE_URL`, `WEB_VIEWER_ONLY` at `GET /api/client-config`) | `matchmakeGuards.ts` (every method, incl. `reconnect`) and `onAuth` | 4013 |
 | Cloudflare Turnstile | `TURNSTILE_SECRET_KEY`, `TURNSTILE_EXPECTED_HOSTNAME`, `TURNSTILE_VERIFY_TIMEOUT_MS` | `matchmakeGuards.ts` `guardMatchmakeRequest` (`create`, `joinOrCreate`, before per-address limit; wired via `turnstileConfigFromEnv()` in `server/src/index.ts`) | 4016 |
+| Firebase App Check | `APP_CHECK_REQUIRED`, `FIREBASE_PROJECT_NUMBER`, `APP_CHECK_ENFORCE_PLAYER_JOINS`, `APP_CHECK_ALLOWED_APP_IDS` | `matchmakeGuards.ts` `guardMatchmakeRequest` (`create`, `joinOrCreate`, and player `joinById`/`join`/`reconnect`; `view_screen` `joinById` exempt; local RS256 JWKS verification in `appCheck.ts`) | 4017 |
 
 - Colyseus answers `/matchmake/*` before Express, so the guards wrap
   `matchMaker.controller.invokeMethod` — the one call that sees the method,

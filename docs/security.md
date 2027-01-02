@@ -104,7 +104,16 @@ Room creation (`create` and `joinOrCreate` matchmaking requests) supports option
 - **Verification:** Validates token syntax locally, verifies against Cloudflare's `siteverify` endpoint (forwarding the real client address from `resolveClientAddress`), checks `hostname` against `TURNSTILE_EXPECTED_HOSTNAME` (or the first non-loopback `https://` entry in `ALLOWED_ORIGINS`), and strips `turnstileToken` before room creation.
 - **Fail-closed:** Missing/invalid tokens, hostname mismatches, and `siteverify` timeouts or upstream errors refuse room creation with ServerError code `4016`. Neither `TURNSTILE_SECRET_KEY` nor client tokens are logged.
 - **CSP:** The client container's Content-Security-Policy allows `https://challenges.cloudflare.com` in `script-src` and `frame-src`. The Turnstile script is only fetched when `turnstileSiteKey` is configured.
-- **Native builds (Capacitor):** Native WebViews skip the Turnstile widget (`lib/turnstile.ts`). Keep Turnstile disabled on deployments serving native app hosts until native attestation (App Attest / Play Integrity) is added.
+- **Native builds (Capacitor):** Native WebViews skip the Turnstile widget (`lib/turnstile.ts`). Use Firebase App Check (below) for deployments serving native mobile app hosts.
+
+### Firebase App Check Verification & TV-Only Web Mode (Optional)
+
+To restrict room creation (and optionally player joins/reconnects) to genuine, unmodified iOS/Android app installs while keeping the web UI open as a frictionless TV/Big Screen display (`server/src/appCheck.ts`, `server/src/matchmakeGuards.ts`, `client/app/src/lib/native.ts`):
+
+- **Local RS256 JWKS verification:** When `APP_CHECK_REQUIRED=true` and numeric `FIREBASE_PROJECT_NUMBER` is set, the server verifies the `X-Firebase-AppCheck` header (with fallback to `clientOptions.appCheckToken`, stripped before room creation) locally against cached public keys from `https://firebaseappcheck.googleapis.com/v1/jwks` using Node's built-in `node:crypto`. Missing, malformed, expired, or wrong `alg`/`typ`/`iss`/`aud`/`sub` tokens fail closed with ServerError code `4017` before touching the JWKS cache or burning per-address room-creation quotas. Unknown-`kid` refreshes are cooldown-gated to prevent outbound fetch floods, and JWKS outages fail closed (`4017`, `app_check_unavailable`).
+- **Scope & viewer exemption:** Enforced on `create` and `joinOrCreate` (view screens can never invoke creating methods), and by default (`APP_CHECK_ENFORCE_PLAYER_JOINS=true`) on player `joinById`/`join`/`reconnect`. TV/display joins (`joinById` with `role: "view_screen"` or `"viewer"`) are always exempt so browsers can join existing rooms by code.
+- **Coexistence with Turnstile & CORS:** When both App Check and Turnstile are configured, a valid App Check token on `create`/`joinOrCreate` satisfies the bot check without calling Turnstile `siteverify`. Colyseus matchmaking CORS headers include `X-Firebase-AppCheck` in `Access-Control-Allow-Headers` so cross-origin Capacitor WebView preflights succeed.
+- **TV-only web mode (`WEB_VIEWER_ONLY=true`):** Exposed via `GET /api/client-config` (`webViewerOnly: true`). Web browsers route directly to the Big Screen room-code entry screen with App Store / Google Play download links (validated via `isSafeStoreUrl`), while native Capacitor builds keep the full player flow.
 
 ---
 
