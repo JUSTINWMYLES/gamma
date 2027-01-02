@@ -94,6 +94,7 @@ export interface RoomSnapshot {
   gameConfig: {
     roundCount: number;
     practiceRoundEnabled: boolean;
+    relaxedTimers?: boolean;
     timeLimitSecs: number;
     matchMode: GameConfig["matchMode"];
     gameMode: string;
@@ -255,6 +256,7 @@ export function parseRoomSnapshot(raw: unknown): RoomSnapshot | null {
     gameConfig: {
       roundCount: Math.max(1, Math.round(num(config.roundCount, 1))),
       practiceRoundEnabled: bool(config.practiceRoundEnabled),
+      relaxedTimers: bool(config.relaxedTimers),
       timeLimitSecs: Math.max(1, Math.round(num(config.timeLimitSecs, 60))),
       matchMode: oneOf(config.matchMode, MATCH_MODES, "ffa"),
       gameMode: str(config.gameMode, 64) || "default",

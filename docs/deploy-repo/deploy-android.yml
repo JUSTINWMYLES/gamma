@@ -45,30 +45,40 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Download unsigned AAB + checksum from public gamma release
+        id: download
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          VERSION="${{ inputs.version }}"
           BASE="https://github.com/JUSTINWMYLES/gamma/releases/download/$VERSION"
-          curl -fL -o gamma-$VERSION.aab "$BASE/gamma-$VERSION.aab"
-          curl -fL -o gamma-$VERSION.aab.sha256 "$BASE/gamma-$VERSION.aab.sha256"
-          ls -la gamma-$VERSION.*
+          curl -fL -o "gamma-$VERSION.aab" "$BASE/gamma-$VERSION.aab"
+          curl -fL -o "gamma-$VERSION.aab.sha256" "$BASE/gamma-$VERSION.aab.sha256"
+          # mapping.txt is only published when R8/ProGuard minification is enabled.
+          if curl -fsSL -o "gamma-$VERSION-mapping.txt" "$BASE/gamma-$VERSION-mapping.txt"; then
+            echo "mapping_file=gamma-$VERSION-mapping.txt" >> "$GITHUB_OUTPUT"
+          else
+            rm -f "gamma-$VERSION-mapping.txt"
+            echo "mapping_file=" >> "$GITHUB_OUTPUT"
+          fi
+          ls -la "gamma-$VERSION."*
 
       - name: Verify SHA-256 checksum (guards against tampered/corrupt download)
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          VERSION="${{ inputs.version }}"
           # The release publishes "<hash>  gamma-$VERSION.aab".
           shasum -a 256 -c "gamma-$VERSION.aab.sha256"
 
       - name: Sign with upload keystore (Play App Signing upload key)
         env:
+          VERSION: ${{ inputs.version }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          VERSION="${{ inputs.version }}"
           echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > upload.keystore
           chmod 600 upload.keystore
           # An unsigned AAB is signable post-build with jarsigner; no apksigner
@@ -86,7 +96,7 @@ jobs:
           service_account_json: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
           package_name: com.gamma.party
           aab_file: gamma-${{ inputs.version }}.aab
-          mapping_file_path: gamma-${{ inputs.version }}-mapping.txt
+          mapping_file_path: ${{ steps.download.outputs.mapping_file }}
           track: ${{ inputs.track }}
           release_status: completed
         env:

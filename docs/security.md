@@ -98,11 +98,9 @@ Example: `ALLOWED_ORIGINS=http://localhost:5173,capacitor://localhost,https://lo
 
 ### Cloudflare Turnstile Verification (Optional)
 
-Room creation (`create` and `joinOrCreate` matchmaking requests) has optional Cloudflare Turnstile verification implemented in `server/src/turnstile.ts`, `server/src/matchmakeGuards.ts`, `client/app/src/lib/turnstile.ts`, and `operator/internal/controller/{server,client}.go`.
+Room creation (`create` and `joinOrCreate` matchmaking requests) supports optional Cloudflare Turnstile verification (`server/src/turnstile.ts`, `server/src/matchmakeGuards.ts`, wired via `turnstileConfigFromEnv()` in `server/src/index.ts`, plus `client/app/src/lib/turnstile.ts` and `operator/internal/controller/{server,client}.go`):
 
-> **Current wiring note:** `server/src/index.ts` constructs `guards` manually without yet passing `turnstile: turnstileConfigFromEnv()` (unlike `matchmakeGuardOptionsFromEnv()`). Until wired in `server/src/index.ts`, `TURNSTILE_SECRET_KEY` is not enforced by the running server process.
-
-- **Scope (when wired):** Enforced on `create` and `joinOrCreate` requests — never on `join`, `joinById`, `reconnect`, or ADR-009 pod hand-offs. Runs before per-address room-creation quota accounting so rejected or expired tokens do not consume a host's room quota.
+- **Scope:** Enforced on `create` and `joinOrCreate` requests when `TURNSTILE_SECRET_KEY` is set — never on `join`, `joinById`, `reconnect`, or ADR-009 pod hand-offs. Runs before per-address room-creation quota accounting so rejected or expired tokens do not consume a host's room quota.
 - **Verification:** Validates token syntax locally, verifies against Cloudflare's `siteverify` endpoint (forwarding the real client address from `resolveClientAddress`), checks `hostname` against `TURNSTILE_EXPECTED_HOSTNAME` (or the first non-loopback `https://` entry in `ALLOWED_ORIGINS`), and strips `turnstileToken` before room creation.
 - **Fail-closed:** Missing/invalid tokens, hostname mismatches, and `siteverify` timeouts or upstream errors refuse room creation with ServerError code `4016`. Neither `TURNSTILE_SECRET_KEY` nor client tokens are logged.
 - **CSP:** The client container's Content-Security-Policy allows `https://challenges.cloudflare.com` in `script-src` and `frame-src`. The Turnstile script is only fetched when `turnstileSiteKey` is configured.
@@ -199,8 +197,7 @@ Because the server is fully authoritative, common client cheats (speed hacks, wa
 ## Known Gaps
 
 1. No runtime schema validation library (e.g., `zod`) for `game_input` payloads; plugins validate fields manually.
-2. `server/src/index.ts` does not yet pass `turnstile: turnstileConfigFromEnv()` when constructing `MatchmakeGuardOptions` (so `TURNSTILE_SECRET_KEY` is not enforced at runtime until wired).
-3. Room codes have no secondary PIN protection and `GET /api/rooms/:code` has no dedicated per-IP HTTP rate limiter.
-4. Production TLS setup is external to the Helm chart (Cloudflare Universal SSL in tunnel mode, or user-managed cert-manager / Gateway TLS).
-5. No CSRF protection on the HTTP API (low risk — there are no cookie-authenticated mutating HTTP endpoints).
-6. Kubernetes `NetworkPolicy` isolation currently covers only the in-cluster SeaweedFS object store (`object_store.go`); Redis, server, and client pods do not yet have NetworkPolicies.
+2. Room codes have no secondary PIN protection and `GET /api/rooms/:code` has no dedicated per-IP HTTP rate limiter.
+3. Production TLS setup is external to the Helm chart (Cloudflare Universal SSL in tunnel mode, or user-managed cert-manager / Gateway TLS).
+4. No CSRF protection on the HTTP API (low risk — there are no cookie-authenticated mutating HTTP endpoints).
+5. Kubernetes `NetworkPolicy` isolation currently covers only the in-cluster SeaweedFS object store (`object_store.go`); Redis, server, and client pods do not yet have NetworkPolicies.

@@ -346,8 +346,6 @@ Set `spec.turnstile` to configure Cloudflare Turnstile on room
 creation (`create` / `joinOrCreate`). Leave it unset to disable Turnstile
 (default). Joins, reconnects and pod hand-offs are never challenged.
 
-> **Server wiring note:** The operator injects the env vars below and `server/src/matchmakeGuards.ts` implements verification, but `server/src/index.ts` does not yet pass `turnstile: turnstileConfigFromEnv()` when constructing `guards` at startup. Wire it in `server/src/index.ts` before relying on Turnstile enforcement.
-
 | Field | Effect |
 |---|---|
 | `spec.turnstile.siteKey` | Injected as `GAMMA_TURNSTILE_SITE_KEY` on the client container, written to `/config.js` as `window.__GAMMA_CONFIG__.turnstileSiteKey`. |

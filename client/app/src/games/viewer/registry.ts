@@ -3,7 +3,7 @@
  *
  * Lazy component registry for viewer (TV) game screens (CLI-09). Each TV
  * component is its own chunk, loaded when its game starts, so the TV's main
- * bundle no longer carries all 18 game screens.
+ * bundle no longer carries all 22 game screens.
  *
  * Add a new entry here when creating a new game TV component — no changes
  * needed in screens/viewer/GameScreen.svelte. Every TV component receives

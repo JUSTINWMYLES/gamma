@@ -2019,6 +2019,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
       gameConfig: {
         roundCount: st.gameConfig.roundCount,
         practiceRoundEnabled: st.gameConfig.practiceRoundEnabled,
+        relaxedTimers: st.gameConfig.relaxedTimers,
         timeLimitSecs: st.gameConfig.timeLimitSecs,
         matchMode: st.gameConfig.matchMode,
         gameMode: st.gameConfig.gameMode,
@@ -2099,6 +2100,7 @@ export class GammaRoom extends Room<RoomState> implements DrainableRoom {
     st.resolvedGameMode = snapshot.resolvedGameMode;
     st.gameConfig.roundCount = snapshot.gameConfig.roundCount;
     st.gameConfig.practiceRoundEnabled = snapshot.gameConfig.practiceRoundEnabled;
+    st.gameConfig.relaxedTimers = !!snapshot.gameConfig.relaxedTimers;
     st.gameConfig.timeLimitSecs = snapshot.gameConfig.timeLimitSecs;
     st.gameConfig.matchMode = snapshot.gameConfig.matchMode;
     st.gameConfig.gameMode = snapshot.gameConfig.gameMode;

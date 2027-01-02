@@ -261,7 +261,7 @@ describe("hand-off snapshots", () => {
     phase: "game_over",
     selectedGame: "registry-01-tap-speed",
     resolvedGameMode: "",
-    gameConfig: { roundCount: 3, practiceRoundEnabled: true, timeLimitSecs: 45, matchMode: "1v1_bracket", gameMode: "default" },
+    gameConfig: { roundCount: 3, practiceRoundEnabled: true, relaxedTimers: true, timeLimitSecs: 45, matchMode: "1v1_bracket", gameMode: "default" },
     matchModeBeforeGame: "ffa",
     gameQueue: ["registry-01-tap-speed", "registry-06-hot-potato"],
     queueIndex: 0,
@@ -293,13 +293,16 @@ describe("hand-off snapshots", () => {
     expect(parseRoomSnapshot(JSON.stringify({ ...valid, roomCode: "no!" }))).toBeNull();
   });
 
-  it("reads a snapshot from a server without parked players or an owner", () => {
-    const older: Record<string, unknown> = { ...valid };
+  it("reads a snapshot from a server without parked players, owner, or relaxedTimers", () => {
+    const olderConfig: Record<string, unknown> = { ...valid.gameConfig };
+    delete olderConfig.relaxedTimers;
+    const older: Record<string, unknown> = { ...valid, gameConfig: olderConfig };
     delete older.parked;
     delete older.ownerKey;
     const parsed = parseRoomSnapshot(JSON.stringify(older));
     expect(parsed?.parked).toEqual([]);
     expect(parsed?.ownerKey).toBeNull();
+    expect(parsed?.gameConfig.relaxedTimers).toBe(false);
     expect(parsed?.players).toHaveLength(1);
   });
 
