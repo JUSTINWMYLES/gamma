@@ -15,15 +15,27 @@
  *   • Orientation          — players are kept in portrait (tilt games!).
  *   • Share                — native share sheet / Web Share / clipboard.
  */
-import { Capacitor, SystemBars, SystemBarsStyle } from "@capacitor/core";
+import { Capacitor, registerPlugin, SystemBars, SystemBarsStyle } from "@capacitor/core";
 import { App } from "@capacitor/app";
 import { Keyboard, KeyboardStyle } from "@capacitor/keyboard";
+import { Preferences } from "@capacitor/preferences";
 import { SplashScreen } from "@capacitor/splash-screen";
 import { Share } from "@capacitor/share";
 import { ScreenOrientation } from "@capacitor/screen-orientation";
+import type { FirebaseAppCheckPlugin } from "@capacitor-firebase/app-check";
 
 export const isNativeApp: boolean = Capacitor.isNativePlatform();
 export const nativePlatform = Capacitor.getPlatform() as "ios" | "android" | "web";
+
+/**
+ * Native-only proxy to `@capacitor-firebase/app-check`. Registered directly
+ * via `registerPlugin` without a web implementation so Vite never bundles the
+ * web `firebase` SDK (which is an optional peer dependency).
+ */
+const FirebaseAppCheck = registerPlugin<FirebaseAppCheckPlugin>("FirebaseAppCheck");
+
+/** UserDefaults / Preferences key written by iOS AppDelegate when GoogleService-Info.plist is present. */
+const IOS_FIREBASE_CONFIGURED_KEY = "gamma-ios-firebase-configured";
 
 type Unsubscribe = () => void;
 
@@ -260,4 +272,70 @@ export async function copyText(text: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+// ── Firebase App Check (issue #47) ──────────────────────────────────────────
+
+let appCheckInitPromise: Promise<boolean> | null = null;
+
+async function isNativeFirebaseConfigured(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false;
+  if (!Capacitor.isPluginAvailable("FirebaseAppCheck")) return false;
+  if (Capacitor.getPlatform() === "ios") {
+    // On iOS, FirebaseAppCheckPlugin loads even when GoogleService-Info.plist
+    // is omitted (local/unsigned dev builds), and calling AppCheck.appCheck()
+    // without FirebaseApp.configure() throws an uncatchable ObjC exception.
+    // AppDelegate.swift records whether the plist is present in the bundle.
+    try {
+      const { value } = await Preferences.get({ key: IOS_FIREBASE_CONFIGURED_KEY });
+      return value === "true";
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function ensureAppCheckInitialized(): Promise<boolean> {
+  if (appCheckInitPromise) return appCheckInitPromise;
+  appCheckInitPromise = (async () => {
+    if (!(await isNativeFirebaseConfigured())) return false;
+    try {
+      await FirebaseAppCheck.initialize({ isTokenAutoRefreshEnabled: true });
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  return appCheckInitPromise;
+}
+
+/**
+ * Fetch a Firebase App Check attestation token (Apple App Attest on iOS,
+ * Google Play Integrity on Android).
+ *
+ * Returns `null` on the web or whenever Firebase App Check is not configured
+ * in this native build (e.g. local/unsigned builds without Firebase config).
+ * Note: `@capacitor-firebase/app-check` exposes `getToken({ forceRefresh })`
+ * (not `getLimitedUseToken`), so `limitedUse: true` maps to `forceRefresh: true`.
+ */
+export async function getAppCheckToken(options?: {
+  forceRefresh?: boolean;
+  limitedUse?: boolean;
+}): Promise<string | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  if (!(await ensureAppCheckInitialized())) return null;
+  try {
+    const forceRefresh = options?.forceRefresh === true || options?.limitedUse === true;
+    const result = await FirebaseAppCheck.getToken({ forceRefresh });
+    const token = typeof result?.token === "string" ? result.token.trim() : "";
+    return token || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Reset cached App Check init state (unit tests only). */
+export function _resetAppCheckForTests(): void {
+  appCheckInitPromise = null;
 }

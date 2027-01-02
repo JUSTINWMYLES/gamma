@@ -34,7 +34,19 @@ import {
   resolveClientAddress,
   type ClientAddressConfig,
 } from "./clientAddress";
-import { assertClientVersionAllowed, clientConfigFromEnv, type ClientConfig } from "./clientVersion";
+import {
+  assertClientVersionAllowed,
+  clientConfigFromEnv,
+  isViewScreenRequest,
+  type ClientConfig,
+} from "./clientVersion";
+import {
+  AppCheckVerifier,
+  appCheckConfigFromEnv,
+  extractAppCheckToken,
+  stripAppCheckToken,
+  type AppCheckConfig,
+} from "./appCheck";
 import { matchmakeRefusal } from "./matchmakeRefusals";
 import {
   MemoryCreationCountStore,
@@ -55,6 +67,20 @@ import {
 /** Methods that can create a room. */
 const CREATING_METHODS = new Set(["create", "joinOrCreate"]);
 
+const defaultAppCheckVerifiers = new WeakMap<AppCheckConfig, AppCheckVerifier>();
+
+function resolveAppCheckVerifier(opts: MatchmakeGuardOptions): AppCheckVerifier | null {
+  if (!opts.appCheck) return null;
+  if (opts.appCheckVerifier) return opts.appCheckVerifier;
+  if (opts.appCheckFetch) return new AppCheckVerifier(opts.appCheck, opts.appCheckFetch);
+  let verifier = defaultAppCheckVerifiers.get(opts.appCheck);
+  if (!verifier) {
+    verifier = new AppCheckVerifier(opts.appCheck);
+    defaultAppCheckVerifiers.set(opts.appCheck, verifier);
+  }
+  return verifier;
+}
+
 export interface MatchmakeGuardOptions {
   clientConfig: Pick<ClientConfig, "minClientVersion">;
   addressConfig: ClientAddressConfig;
@@ -62,8 +88,14 @@ export interface MatchmakeGuardOptions {
   createLimiter: RoomCreationLimiter | null;
   /** Null/undefined = Cloudflare Turnstile verification is disabled. */
   turnstile?: TurnstileConfig | null;
-  /** Injectable fetch implementation for unit tests. */
+  /** Injectable fetch implementation for Turnstile unit tests. */
   turnstileFetch?: typeof fetch;
+  /** Null/undefined = Firebase App Check verification is disabled. */
+  appCheck?: AppCheckConfig | null;
+  /** Optional shared verifier instance (primarily for tests / custom JWKS cache control). */
+  appCheckVerifier?: AppCheckVerifier | null;
+  /** Injectable fetch implementation for App Check JWKS unit tests. */
+  appCheckFetch?: typeof fetch;
 }
 
 /**
@@ -78,15 +110,46 @@ export async function guardMatchmakeRequest(
   opts: MatchmakeGuardOptions,
 ): Promise<CreationTicket | null> {
   assertClientVersionAllowed(clientOptions, opts.clientConfig);
-  if (!CREATING_METHODS.has(method)) return null;
 
-  const needsTurnstile = !!opts.turnstile;
+  const isCreating = CREATING_METHODS.has(method);
+  const isViewScreen = isViewScreenRequest(clientOptions);
+  let appCheckVerified = false;
+
+  if (opts.appCheck) {
+    if (isCreating) {
+      // View screens only display existing rooms and must never create one.
+      if (isViewScreen) throw matchmakeRefusal("app_check_failed");
+      const verifier = resolveAppCheckVerifier(opts)!;
+      const token = extractAppCheckToken(request, clientOptions);
+      const outcome = await verifier.verify(token);
+      if (outcome === "invalid") throw matchmakeRefusal("app_check_failed");
+      if (outcome === "unavailable") throw matchmakeRefusal("app_check_unavailable");
+      appCheckVerified = true;
+    } else if (opts.appCheck.enforcePlayerJoins) {
+      // Exempt TV/laptop browser display joins (joinById with role view_screen/viewer).
+      const exemptViewerJoin = method === "joinById" && isViewScreen;
+      if (!exemptViewerJoin) {
+        const verifier = resolveAppCheckVerifier(opts)!;
+        const token = extractAppCheckToken(request, clientOptions);
+        const outcome = await verifier.verify(token);
+        if (outcome === "invalid") throw matchmakeRefusal("app_check_failed");
+        if (outcome === "unavailable") throw matchmakeRefusal("app_check_unavailable");
+        appCheckVerified = true;
+      }
+    }
+  }
+
+  if (!isCreating) return null;
+
+  // When App Check already cryptographically attested a native mobile app
+  // request, skip Turnstile (Turnstile cannot run in Capacitor WebViews).
+  const needsTurnstile = !!opts.turnstile && !appCheckVerified;
   const needsLimiter = !!opts.createLimiter?.enabled;
   if (!needsTurnstile && !needsLimiter) return null;
 
   const address = resolveClientAddress(request, opts.addressConfig);
 
-  if (opts.turnstile) {
+  if (needsTurnstile && opts.turnstile) {
     const token = extractTurnstileToken(clientOptions);
     const outcome = await verifyTurnstileToken(token, address, opts.turnstile, opts.turnstileFetch);
     if (outcome === "invalid") throw matchmakeRefusal("turnstile_failed");
@@ -112,7 +175,7 @@ export function installMatchmakeGuards(opts: MatchmakeGuardOptions): () => void 
   originalInvokeMethod = original;
   controller.invokeMethod = async function guardedInvokeMethod(method, roomName, clientOptions = {}, authOptions) {
     const ticket = await guardMatchmakeRequest(method, clientOptions, authOptions?.request, opts);
-    const sanitizedOptions = stripTurnstileToken(clientOptions);
+    const sanitizedOptions = stripAppCheckToken(stripTurnstileToken(clientOptions));
     try {
       return await original.call(controller, method, roomName, sanitizedOptions, authOptions);
     } catch (err) {
@@ -154,5 +217,6 @@ export function matchmakeGuardOptionsFromEnv(
     addressConfig: clientAddressConfigFromEnv(env),
     createLimiter: createLimiterFromEnv(presence, env),
     turnstile: turnstileConfigFromEnv(env),
+    appCheck: appCheckConfigFromEnv(env),
   };
 }

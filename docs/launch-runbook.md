@@ -136,17 +136,10 @@ For a deeper check by hand, after a deploy or when players report trouble:
 `node scripts/uptime-check.mjs https://<your host>`. It loads the web app and
 creates a room over the WebSocket, as a player would, and prints what failed.
 
-## 5. Privacy policy and store forms
+## 5. Privacy policy, support page, and store forms
 
-- The policy is `client/app/public/privacy.html`, published with the web app
-  at `https://<your host>/privacy.html`. Before launch, replace
-  **"[add a contact email]"** with a real address you read, check the
-  "Children" paragraph fits your audience, and keep the list of services in
-  step with your setup (Azure or Google, R2 or not).
-- Use that URL in App Store Connect and Google Play. The App Privacy / Data
-  safety answers are in `docs/mobile-app-design.md` §15.1: audio recordings
-  and user content (News Broadcast text, shared with the speech provider),
-  used for app functionality only; nothing else collected; no accounts.
+- The privacy policy (`client/app/public/privacy.html`) and support page (`client/app/public/support.html`) are published with the web app at `https://<your host>/privacy.html` and `https://<your host>/support.html`. Before launch, set `GAMMA_SUPPORT_EMAIL=<your monitored address>` on the client container (the entrypoint substitutes the placeholder in both pages at startup) or edit the static HTML files directly, check the "Children" paragraph fits your audience, and keep the list of services in step with your setup (Azure or Google, R2 or not, Firebase App Check or not).
+- Use `/privacy.html` in App Store Connect and Google Play, and `/support.html` as the App Store Connect **Support URL** (Apple Guideline 1.5). The App Privacy / Data safety answers are in `docs/mobile-app-design.md` §15.1: audio recordings and user content (News Broadcast text, shared with the speech provider), used for app functionality only; nothing else collected; no accounts.
 
 ## 6. Size the room cap on the real nodes
 
@@ -167,7 +160,8 @@ version you set, with a "Please update" screen linking to
 ## 7. Store links, app links, and mobile builds
 
 - Once the apps are listed, set `spec.server.clientUpdate.appStoreUrl` and
-  `playStoreUrl`, so the "Please update" screen has somewhere to send people.
+  `playStoreUrl`, so the "Please update" screen and TV-only web mode have
+  somewhere to send people.
 - So that scanning the TV's QR code opens the app instead of the browser,
   give the web app the apps' identities: `spec.client.appLinks.androidCertFingerprints`
   (Play Console → Test and release → App integrity → App signing, the SHA-256)
@@ -177,5 +171,13 @@ version you set, with a "Please update" screen linking to
   `curl https://<your host>/.well-known/assetlinks.json` and
   `curl https://<your host>/.well-known/apple-app-site-association`. Details:
   [`docs/mobile/README.md`](mobile/README.md) ("Deep links").
+- **(Optional) Mobile-only room creation + TV-only web mode:** Once signed iOS
+  (with `GoogleService-Info.plist` + App Attest) and Android (with
+  `google-services.json` + Play Integrity) builds are live in the stores, set
+  `APP_CHECK_REQUIRED=true`, `FIREBASE_PROJECT_NUMBER=<numeric project number>`,
+  and `WEB_VIEWER_ONLY=true` in `spec.server.env` (no CRD change needed). Web
+  browsers automatically switch to the Big Screen viewer + store download links
+  while attested mobile builds continue hosting and playing. See
+  [`docs/mobile/README.md`](mobile/README.md#firebase-app-check-app-attest--play-integrity).
 - For building, signing, and uploading the Android `.aab` and iOS `.ipa`, see
   [`docs/mobile/README.md`](mobile/README.md) and [`docs/deploy-repo/README.md`](deploy-repo/README.md).

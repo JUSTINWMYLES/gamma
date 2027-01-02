@@ -85,6 +85,17 @@ jobs:
           VITE_SERVER_URL: wss://gammagames.xyz
           VITE_MOBILE_BUILD: "1"
 
+      - name: Inject optional Firebase google-services.json
+        env:
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_B64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_B64" | base64 -d > mobile/android/app/google-services.json
+            echo "Injected mobile/android/app/google-services.json for Firebase App Check."
+          else
+            echo "GOOGLE_SERVICES_JSON_B64 not set — building without google-services.json."
+          fi
+
       - name: Sync Capacitor Android project
         run: npx cap sync android
         working-directory: mobile

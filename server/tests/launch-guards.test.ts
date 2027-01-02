@@ -18,16 +18,24 @@ vi.hoisted(() => {
   process.env.RECONNECT_GRACE_SECONDS = "1";
 });
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { createSign, generateKeyPairSync } from "crypto";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi as vitestVi } from "vitest";
 import { matchMaker, Server } from "@colyseus/core";
 import { WebSocketTransport } from "@colyseus/ws-transport";
 import { Client, type Room } from "colyseus.js";
 import { GammaRoom } from "../src/rooms/GammaRoom";
 import { selectProcessIdToCreateRoom } from "../src/drain";
 import { createCidrMatcher, DEFAULT_TRUSTED_PROXY_CIDRS } from "../src/clientAddress";
+import {
+  APP_CHECK_ISSUER_PREFIX,
+  APP_CHECK_JWKS_URL,
+  AppCheckVerifier,
+} from "../src/appCheck";
 import { installMatchmakeGuards, type MatchmakeGuardOptions } from "../src/matchmakeGuards";
 import { MemoryCreationCountStore, RoomCreationLimiter } from "../src/roomCreationLimit";
 import {
+  APP_CHECK_FAILED_MESSAGE,
+  ERROR_CODE_APP_CHECK_FAILED,
   ERROR_CODE_ROOM_CREATE_LIMITED,
   ERROR_CODE_SERVERS_BUSY,
   ERROR_CODE_UPDATE_REQUIRED,
@@ -218,6 +226,77 @@ describe("LAUNCH-04 minimum app version", () => {
     const oldReconnect = await refusal(reconnect({ reconnectionToken: token, clientVersion: "1.2.3" }));
     expect(oldReconnect.code).toBe(ERROR_CODE_UPDATE_REQUIRED);
     const back = keep(await reconnect({ reconnectionToken: token, clientVersion: "2.0.0" }));
+    expect(back.roomId).toBe(room.roomId);
+  }, 30_000);
+});
+
+describe("Firebase App Check (issue #47)", () => {
+  it("refuses unattested create/player join/reconnect with 4017 while allowing attested clients and view_screen joins", async () => {
+    const projectNumber = "555000111222";
+    const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const jwk = {
+      ...(publicKey.export({ format: "jwk" }) as Record<string, unknown>),
+      kid: "launch-kid-1",
+      use: "sig",
+      alg: "RS256",
+    };
+    const now = Math.floor(Date.now() / 1000);
+    const headerB64 = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT", kid: "launch-kid-1" })).toString("base64url");
+    const payloadB64 = Buffer.from(JSON.stringify({
+      iss: `${APP_CHECK_ISSUER_PREFIX}${projectNumber}`,
+      aud: [`projects/${projectNumber}`],
+      sub: "1:555000111222:android:abc123",
+      iat: now - 30,
+      exp: now + 3600,
+    })).toString("base64url");
+    const signingInput = `${headerB64}.${payloadB64}`;
+    const signer = createSign("RSA-SHA256");
+    signer.update(signingInput);
+    signer.end();
+    const validJwt = `${signingInput}.${signer.sign(privateKey).toString("base64url")}`;
+
+    const jwksFetch = vitestVi.fn(async () => new Response(JSON.stringify({ keys: [jwk] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }));
+    const appCheck = {
+      projectNumber,
+      enforcePlayerJoins: true,
+      allowedAppIds: null,
+      jwksUrl: APP_CHECK_JWKS_URL,
+      jwksTimeoutMs: 500,
+      jwksRefreshCooldownMs: 60_000,
+    };
+    guard({ appCheck, appCheckVerifier: new AppCheckVerifier(appCheck, jwksFetch as unknown as typeof fetch) });
+
+    const webClient = new Client(URL);
+    const mobileClient = new Client(URL, { headers: { "X-Firebase-AppCheck": validJwt } });
+
+    // Unattested web client cannot create a room (4017) and triggers zero JWKS fetches.
+    const webCreate = await refusal(webClient.create("gamma_room", host("WebHost")));
+    expect(webCreate).toEqual({ code: ERROR_CODE_APP_CHECK_FAILED, message: APP_CHECK_FAILED_MESSAGE });
+    expect(matchMaker.stats.local.roomCount).toBe(0);
+    expect(jwksFetch).not.toHaveBeenCalled();
+
+    // Attested mobile client creates the room.
+    const room = keep(await mobileClient.create("gamma_room", host("MobileHost")));
+    expect(jwksFetch).toHaveBeenCalledTimes(1);
+
+    // Unattested player join is refused with 4017; attested player join succeeds.
+    const webPlayerJoin = await refusal(webClient.joinById(room.roomId, host("WebGuest")));
+    expect(webPlayerJoin.code).toBe(ERROR_CODE_APP_CHECK_FAILED);
+    const guest = keep(await mobileClient.joinById(room.roomId, host("MobileGuest")));
+
+    // Unattested TV/Big Screen view_screen join succeeds!
+    const tv = keep(await webClient.joinById(room.roomId, { role: "view_screen" }));
+    expect(tv.roomId).toBe(room.roomId);
+
+    // Unattested reconnect is refused (4017); attested reconnect succeeds.
+    const token = guest.reconnectionToken;
+    await drop(guest);
+    const webReconnect = await refusal(webClient.reconnect(token));
+    expect(webReconnect.code).toBe(ERROR_CODE_APP_CHECK_FAILED);
+    const back = keep(await mobileClient.reconnect(token));
     expect(back.roomId).toBe(room.roomId);
   }, 30_000);
 });

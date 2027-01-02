@@ -88,3 +88,89 @@ describe("RES-07: a join that succeeds after giving up", () => {
     expect(late.room.leave).toHaveBeenCalledWith(true);
   });
 });
+
+describe("fetchClientConfig (issue #47)", () => {
+  it("parses webViewerOnly and appCheckRequired flags with false defaults", async () => {
+    const { fetchClientConfig } = await import("../../../shared/colyseusClient");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            minClientVersion: "1.5.0",
+            appStoreUrl: "https://apps.apple.com/app/id123",
+            playStoreUrl: "https://play.google.com/store/apps/details?id=com.gamma.party",
+            webViewerOnly: true,
+            appCheckRequired: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            minClientVersion: null,
+            appStoreUrl: null,
+            playStoreUrl: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      expect(await fetchClientConfig()).toEqual({
+        minClientVersion: "1.5.0",
+        appStoreUrl: "https://apps.apple.com/app/id123",
+        playStoreUrl: "https://play.google.com/store/apps/details?id=com.gamma.party",
+        webViewerOnly: true,
+        appCheckRequired: true,
+      });
+      expect(await fetchClientConfig()).toEqual({
+        minClientVersion: null,
+        appStoreUrl: null,
+        playStoreUrl: null,
+        webViewerOnly: false,
+        appCheckRequired: false,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("App Check header attachment (issue #47)", () => {
+  it("attaches X-Firebase-AppCheck header on matchmake POSTs when token provider returns a token", async () => {
+    const mod = await import("../../../shared/colyseusClient");
+    const client = await mod.getClient();
+    const postSpy = vi.spyOn(client.http, "post").mockResolvedValue({
+      data: { room: { roomId: "r1", processId: "p1", name: "gamma_room" }, sessionId: "s1" },
+    } as never);
+    const consumeSpy = vi.spyOn(client, "consumeSeatReservation").mockResolvedValue({ id: "r1" } as never);
+    mod.setAppCheckTokenProvider(async () => "fake-app-check-jwt");
+    try {
+      await mod.createRoom("Alex");
+      expect(postSpy).toHaveBeenCalledWith(
+        "matchmake/create/gamma_room",
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            [mod.APP_CHECK_HEADER]: "fake-app-check-jwt",
+          }),
+        }),
+      );
+
+      await mod.reconnectRoom("r1:tok123");
+      expect(postSpy).toHaveBeenCalledWith(
+        "matchmake/reconnect/r1",
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            [mod.APP_CHECK_HEADER]: "fake-app-check-jwt",
+          }),
+        }),
+      );
+    } finally {
+      mod.setAppCheckTokenProvider(null);
+      postSpy.mockRestore();
+      consumeSpy.mockRestore();
+    }
+  });
+});

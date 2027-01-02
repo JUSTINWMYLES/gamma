@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@capacitor-community/keep-awake": "^8.0.0",
+    "@capacitor-firebase/app-check": "^8.7.0",
     "@capacitor/android": "^8.0.0",
     "@capacitor/app": "^8.1.2",
     "@capacitor/core": "^8.0.0",

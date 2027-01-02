@@ -15,6 +15,11 @@
   import GammaTitle from "../components/GammaTitle.svelte";
   import GameMarquee from "../components/GameMarquee.svelte";
   import { GAME_REGISTRY } from "../../../shared/types";
+  import { isSafeStoreUrl } from "../lib/clientUpdate";
+
+  export let webViewerOnly = false;
+  export let appStoreUrl: string | null = null;
+  export let playStoreUrl: string | null = null;
 
   const dispatch = createEventDispatcher<{
     selectViewer: void;
@@ -22,6 +27,8 @@
   }>();
 
   const gameCount = GAME_REGISTRY.length;
+  $: safeAppStoreUrl = isSafeStoreUrl(appStoreUrl) ? appStoreUrl : null;
+  $: safePlayStoreUrl = isSafeStoreUrl(playStoreUrl) ? playStoreUrl : null;
 </script>
 
 <div class="relative z-10 flex min-h-0 flex-1 flex-col">
@@ -36,35 +43,64 @@
     </div>
 
     <div class="flex w-full max-w-2xl flex-col gap-4 px-5">
-      <p class="eyebrow text-center">How are you using this device?</p>
+      <p class="eyebrow text-center">
+        {webViewerOnly ? "Connect a big screen or get the app" : "How are you using this device?"}
+      </p>
 
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <!-- Player (first on phones) -->
-        <button
-          type="button"
-          class="tile-btn tile-pop role-tile order-1 animate-pop-in sm:order-2"
-          style="animation-delay: 120ms"
-          on:click={() => dispatch("selectPlayer")}
-          data-testid="role-player-btn"
-        >
-          <span class="tile-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="6.5" y="2.5" width="11" height="19" rx="2.5" />
-              <path d="M10.5 18.5h3" />
-            </svg>
-          </span>
-          <span class="min-w-0 flex-1">
-            <span class="tile-title">I'm playing</span>
-            <span class="tile-sub">This phone is my controller — join or host a room.</span>
-          </span>
-          <svg class="tile-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M7.21 14.77a.75.75 0 0 1 .02-1.06L11.17 10 7.23 6.29a.75.75 0 1 1 1.04-1.08l4.5 4.25a.75.75 0 0 1 0 1.08l-4.5 4.25a.75.75 0 0 1-1.06-.02Z" clip-rule="evenodd"/></svg>
-        </button>
+        {#if !webViewerOnly}
+          <!-- Player (first on phones) -->
+          <button
+            type="button"
+            class="tile-btn tile-pop role-tile order-1 animate-pop-in sm:order-2"
+            style="animation-delay: 120ms"
+            on:click={() => dispatch("selectPlayer")}
+            data-testid="role-player-btn"
+          >
+            <span class="tile-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="6.5" y="2.5" width="11" height="19" rx="2.5" />
+                <path d="M10.5 18.5h3" />
+              </svg>
+            </span>
+            <span class="min-w-0 flex-1">
+              <span class="tile-title">I'm playing</span>
+              <span class="tile-sub">This phone is my controller — join or host a room.</span>
+            </span>
+            <svg class="tile-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M7.21 14.77a.75.75 0 0 1 .02-1.06L11.17 10 7.23 6.29a.75.75 0 1 1 1.04-1.08l4.5 4.25a.75.75 0 0 1 0 1.08l-4.5 4.25a.75.75 0 0 1-1.06-.02Z" clip-rule="evenodd"/></svg>
+          </button>
+        {:else}
+          <div
+            class="panel role-tile order-2 flex flex-col justify-between gap-3 p-5 animate-pop-in sm:order-2"
+            style="animation-delay: 180ms"
+            data-testid="web-viewer-only-app-card"
+          >
+            <div>
+              <p class="tile-title">Play on your phone</p>
+              <p class="tile-sub mt-1">Host or join a game with the official Gamma Party mobile app.</p>
+            </div>
+            {#if safeAppStoreUrl || safePlayStoreUrl}
+              <div class="flex flex-wrap gap-2">
+                {#if safeAppStoreUrl}
+                  <a href={safeAppStoreUrl} target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" data-testid="app-store-link">
+                    App Store
+                  </a>
+                {/if}
+                {#if safePlayStoreUrl}
+                  <a href={safePlayStoreUrl} target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" data-testid="play-store-link">
+                    Google Play
+                  </a>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {/if}
 
         <!-- Display / Viewer -->
         <button
           type="button"
-          class="tile-btn tile-teal role-tile order-2 animate-pop-in sm:order-1"
-          style="animation-delay: 180ms"
+          class="tile-btn tile-teal role-tile order-1 animate-pop-in sm:order-1"
+          style="animation-delay: 120ms"
           on:click={() => dispatch("selectViewer")}
           data-testid="role-viewer-btn"
         >

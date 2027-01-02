@@ -21,3 +21,7 @@ build/
 *.dSYM.zip
 *.p12
 *.mobileprovision
+
+# Firebase App Check config (injected locally or in CI, never committed)
+App/App/GoogleService-Info.plist
+GoogleService-Info.plist

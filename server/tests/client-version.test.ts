@@ -46,19 +46,28 @@ describe("semver", () => {
 });
 
 describe("clientConfigFromEnv", () => {
-  it("has no minimum and no store links by default", () => {
-    expect(clientConfigFromEnv({})).toEqual({ minClientVersion: null, appStoreUrl: null, playStoreUrl: null });
+  it("has no minimum, no store links, and webViewerOnly=false by default", () => {
+    expect(clientConfigFromEnv({})).toEqual({
+      minClientVersion: null,
+      appStoreUrl: null,
+      playStoreUrl: null,
+      webViewerOnly: false,
+    });
   });
 
-  it("reads the minimum and the store links", () => {
+  it("reads the minimum, store links, and WEB_VIEWER_ONLY flag", () => {
     const cfg = clientConfigFromEnv({
       MIN_CLIENT_VERSION: " v1.4.0 ",
       APP_STORE_URL: "https://apps.apple.com/app/id123456789",
       PLAY_STORE_URL: "https://play.google.com/store/apps/details?id=com.gamma.party",
+      WEB_VIEWER_ONLY: "true",
     });
     expect(cfg.minClientVersion).toBe("1.4.0");
     expect(cfg.appStoreUrl).toBe("https://apps.apple.com/app/id123456789");
     expect(cfg.playStoreUrl).toBe("https://play.google.com/store/apps/details?id=com.gamma.party");
+    expect(cfg.webViewerOnly).toBe(true);
+    expect(clientConfigFromEnv({ WEB_VIEWER_ONLY: "1" }).webViewerOnly).toBe(true);
+    expect(clientConfigFromEnv({ WEB_VIEWER_ONLY: "false" }).webViewerOnly).toBe(false);
   });
 
   it("ignores (with a warning) a minimum or a link it cannot use, rather than crash", () => {
@@ -67,7 +76,12 @@ describe("clientConfigFromEnv", () => {
       { MIN_CLIENT_VERSION: "latest", APP_STORE_URL: "javascript:alert(1)", PLAY_STORE_URL: "http://example.com" },
       warn,
     );
-    expect(cfg).toEqual({ minClientVersion: null, appStoreUrl: null, playStoreUrl: null });
+    expect(cfg).toEqual({
+      minClientVersion: null,
+      appStoreUrl: null,
+      playStoreUrl: null,
+      webViewerOnly: false,
+    });
     expect(warn).toHaveBeenCalledTimes(3);
   });
 

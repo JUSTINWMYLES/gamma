@@ -64,8 +64,8 @@ keystore.properties
 .externalNativeBuild
 .cxx/
 
-# Google Services (e.g. APIs or Firebase)
-# google-services.json
+# Google Services (e.g. APIs or Firebase — injected locally or in CI)
+google-services.json
 
 # Freeline
 freeline.py

@@ -241,18 +241,85 @@ function resolveServerHttpBaseUrl(serverUrl: string): string {
 
 // ── Async lazy resolution ────────────────────────────────────────────────────
 
+/** HTTP header used for Firebase App Check attestation tokens (issue #47). */
+export const APP_CHECK_HEADER = "X-Firebase-AppCheck";
+
+export type AppCheckTokenProvider = (options?: {
+  forceRefresh?: boolean;
+  limitedUse?: boolean;
+}) => Promise<string | null>;
+
+let _appCheckTokenProvider: AppCheckTokenProvider | null = null;
+
+/**
+ * Register the platform-specific Firebase App Check token provider (wired by
+ * the app shell at startup). On web, or when unset/unconfigured, returns null
+ * and no header is attached.
+ */
+export function setAppCheckTokenProvider(provider: AppCheckTokenProvider | null): void {
+  _appCheckTokenProvider = provider;
+}
+
+async function resolveAppCheckHeaders(options?: {
+  forceRefresh?: boolean;
+  limitedUse?: boolean;
+}): Promise<Record<string, string> | undefined> {
+  if (!_appCheckTokenProvider) return undefined;
+  try {
+    const token = await _appCheckTokenProvider(options);
+    if (typeof token === "string" && token.trim()) {
+      return { [APP_CHECK_HEADER]: token.trim() };
+    }
+  } catch {
+    // Non-fatal: let the server decide whether App Check is required.
+  }
+  return undefined;
+}
+
 /**
  * colyseus.js' `reconnect()` sends only the token; the server also wants this
- * build's version on a reconnect (LAUNCH-04), so the same request is made
- * with extra options.
+ * build's version on a reconnect (LAUNCH-04) and, on native builds, an
+ * optional `X-Firebase-AppCheck` header (issue #47).
  */
 class GammaClient extends Colyseus.Client {
-  reconnectWithOptions(reconnectionToken: string, extra: Record<string, unknown>): Promise<Colyseus.Room> {
+  async matchMakeWithHeaders<T = unknown>(
+    method: string,
+    roomName: string,
+    options: Record<string, unknown> = {},
+    extraHeaders?: Record<string, string>,
+  ): Promise<Colyseus.Room<T>> {
+    if (!extraHeaders || Object.keys(extraHeaders).length === 0) {
+      return this.createMatchMakeRequest<T>(method, roomName, options);
+    }
+    const response = (
+      await this.http.post(`matchmake/${method}/${roomName}`, {
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          ...extraHeaders,
+        },
+        body: JSON.stringify(options),
+      })
+    ).data;
+    if (response?.error) {
+      throw new Colyseus.MatchMakeError(response.error, response.code);
+    }
+    if (method === "reconnect") {
+      response.reconnectionToken = options.reconnectionToken;
+    }
+    return this.consumeSeatReservation<T>(response);
+  }
+
+  reconnectWithOptions(
+    reconnectionToken: string,
+    extra: Record<string, unknown>,
+    extraHeaders?: Record<string, string>,
+  ): Promise<Colyseus.Room> {
     const [roomId, token] = reconnectionToken.split(":");
     if (!roomId || !token) {
       return Promise.reject(new Error("Invalid reconnection token format."));
     }
-    return this.createMatchMakeRequest("reconnect", roomId, { ...extra, reconnectionToken: token });
+    return this.matchMakeWithHeaders("reconnect", roomId, { ...extra, reconnectionToken: token }, extraHeaders);
   }
 }
 
@@ -364,6 +431,10 @@ export interface ClientConfigInfo {
   minClientVersion: string | null;
   appStoreUrl: string | null;
   playStoreUrl: string | null;
+  /** True when web browsers should only show the TV/Big Screen flow + store links. */
+  webViewerOnly?: boolean;
+  /** True when the server enforces Firebase App Check for room creation/player joins. */
+  appCheckRequired?: boolean;
 }
 
 function optionalString(value: unknown): string | null {
@@ -390,6 +461,8 @@ export async function fetchClientConfig(signal?: AbortSignal): Promise<ClientCon
       minClientVersion: optionalString(body.minClientVersion),
       appStoreUrl: optionalString(body.appStoreUrl),
       playStoreUrl: optionalString(body.playStoreUrl),
+      webViewerOnly: body.webViewerOnly === true,
+      appCheckRequired: body.appCheckRequired === true,
     };
   } catch {
     return null;
@@ -606,13 +679,19 @@ export async function createRoom(
   turnstileToken?: string,
 ): Promise<Colyseus.Room> {
   const client = await getClient();
-  const reclaimKey = await getReclaimKey();
+  const [reclaimKey, appCheckHeaders] = await Promise.all([
+    getReclaimKey(),
+    resolveAppCheckHeaders(),
+  ]);
   const options: Record<string, unknown> = { role: ROLE_PLAYER, name, reclaimKey };
   if (turnstileToken) {
     options.turnstileToken = turnstileToken;
   }
+  const versioned = withClientVersion(options);
   return withConnectionTimeout(
-    client.create("gamma_room", withClientVersion(options)),
+    appCheckHeaders
+      ? client.matchMakeWithHeaders("create", "gamma_room", versioned, appCheckHeaders)
+      : client.create("gamma_room", versioned),
     signal,
   );
 }
@@ -626,10 +705,16 @@ export async function createRoom(
  */
 export async function joinRoom(roomCode: string, name: string, signal?: AbortSignal): Promise<Colyseus.Room> {
   const client = await getClient();
-  const reclaimKey = await getReclaimKey();
-  const roomId = await lookupRoomId(roomCode, signal);
+  const [reclaimKey, roomId, appCheckHeaders] = await Promise.all([
+    getReclaimKey(),
+    lookupRoomId(roomCode, signal),
+    resolveAppCheckHeaders(),
+  ]);
+  const versioned = withClientVersion({ role: ROLE_PLAYER, name, reclaimKey });
   return withConnectionTimeout(
-    client.joinById(roomId, withClientVersion({ role: ROLE_PLAYER, name, reclaimKey })),
+    appCheckHeaders
+      ? client.matchMakeWithHeaders("joinById", roomId, versioned, appCheckHeaders)
+      : client.joinById(roomId, versioned),
     signal,
   );
 }
@@ -641,5 +726,9 @@ export async function joinRoom(roomCode: string, name: string, signal?: AbortSig
  */
 export async function reconnectRoom(reconnectionToken: string, signal?: AbortSignal): Promise<Colyseus.Room> {
   const client = await getClient();
-  return withConnectionTimeout(client.reconnectWithOptions(reconnectionToken, withClientVersion({})), signal);
+  const appCheckHeaders = await resolveAppCheckHeaders();
+  return withConnectionTimeout(
+    client.reconnectWithOptions(reconnectionToken, withClientVersion({}), appCheckHeaders),
+    signal,
+  );
 }
