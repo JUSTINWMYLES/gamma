@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.5.1](https://github.com/JUSTINWMYLES/gamma/compare/v1.5.0...v1.5.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **deps:** update ws and transitive deps to resolve Trivy CVE findings ([37b835d](https://github.com/JUSTINWMYLES/gamma/commit/37b835d1411b66e1cc47eae34c7e7d93c3797a79))
+* wire Turnstile guard, preserve relaxedTimers on handoff, and fix deploy templates ([c2d0137](https://github.com/JUSTINWMYLES/gamma/commit/c2d013744fd173abce499cf5897f0bc6d15ef0d8))
+
 ## [1.5.0](https://github.com/JUSTINWMYLES/gamma/compare/v1.4.0...v1.5.0) (2026-12-30)
 
 
