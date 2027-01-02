@@ -10,20 +10,22 @@
  *
  * Round flow (1–3 rounds, default 1; 4–10 players; requires TV):
  * ───────────────────────────────────────────────────────────────────────────
- *   1. PROMPT_WRITING (45s) — Each player writes a short prompt (or taps
- *      "Inspire Me"). Timed-out players receive a fallback prompt.
+ *   1. PROMPT_WRITING (65s; 1.5x with relaxedTimers) — Each player writes a
+ *      short prompt (or taps "Inspire Me"). Timed-out players receive a
+ *      fallback prompt.
  *   2. DEAL — Seeded derangement assigns each player someone else's prompt.
- *   3. HUNT (lobby timeLimitSecs clamped 60–180s, default 120s) — Players roam
- *      the world map (MapLibre GL + OpenFreeMap + Photon search) and walk down
- *      streets (Mapillary when MAPILLARY_TOKEN is set; curated stock locations
- *      otherwise) to frame and lock in a spot.
+ *   3. HUNT (lobby timeLimitSecs clamped 60–240s, default 150s; 1.5x with
+ *      relaxedTimers) — Players roam the world map (MapLibre GL + OpenFreeMap
+ *      + Photon search) and walk down streets (Mapillary when MAPILLARY_TOKEN
+ *      is set; curated stock locations otherwise) to frame and lock in a spot.
  *   4. TOUR & GUESS (per spot, shuffled order):
  *      - FLY_IN (3.8s) — TV starts zoomed way out, smoothly pans and zooms into
  *        the pin while preloading the street view.
- *      - GUESS (25s, ends early once all eligible players guess) — TV shows the
- *        street view big, 2D map box on the side, and the location name. All
- *        players except the picker guess which prompt matches (reusing a prompt
- *        across different spots is allowed).
+ *      - GUESS (clamp(30, 15 + choices * 3, 60)s; 1.5x with relaxedTimers;
+ *        ends early once all eligible players guess) — TV shows the street
+ *        view big, 2D map box on the side, and the location name. All players
+ *        except the picker guess which prompt matches (reusing a prompt across
+ *        different spots is allowed).
  *   5. REVEAL & RESULTS — TV steps through each spot showing the true prompt,
  *      author, picker, and correct guessers (+100 guesser, +50 per correct
  *      guesser for the picker), then shows round standings.

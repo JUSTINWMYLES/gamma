@@ -20,7 +20,6 @@
     host: void;
     rejoin: void;
     saveProfile: { name: string; drawing: string };
-    server: void;
   }>();
 
   let showProfileEditor = false;

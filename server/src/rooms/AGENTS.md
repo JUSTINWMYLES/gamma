@@ -143,7 +143,7 @@ All off unless configured; env contract in README / `.env.example`.
 | Per-address creation limit | `ROOM_CREATE_PER_ADDRESS_LIMIT`, `ROOM_CREATE_WINDOW_SECONDS` | `matchmakeGuards.ts` `guardMatchmakeRequest` (`create`, `joinOrCreate`) | 4014 |
 | Room cap per process | `MAX_ROOMS_PER_PROCESS` | `drain.ts` `pickProcess` / `selectProcessIdToCreateRoom` | 4015 |
 | Minimum app version | `MIN_CLIENT_VERSION` (+ `APP_STORE_URL`, `PLAY_STORE_URL` at `GET /api/client-config`) | `matchmakeGuards.ts` (every method, incl. `reconnect`) and `onAuth` | 4013 |
-| Cloudflare Turnstile | `TURNSTILE_SECRET_KEY`, `TURNSTILE_EXPECTED_HOSTNAME`, `TURNSTILE_VERIFY_TIMEOUT_MS` | `matchmakeGuards.ts` `guardMatchmakeRequest` (`create`, `joinOrCreate`, before per-address limit; note: `server/src/index.ts` does not yet pass `turnstile: turnstileConfigFromEnv()` when constructing `guards`) | 4016 |
+| Cloudflare Turnstile | `TURNSTILE_SECRET_KEY`, `TURNSTILE_EXPECTED_HOSTNAME`, `TURNSTILE_VERIFY_TIMEOUT_MS` | `matchmakeGuards.ts` `guardMatchmakeRequest` (`create`, `joinOrCreate`, before per-address limit; wired via `turnstileConfigFromEnv()` in `server/src/index.ts`) | 4016 |
 
 - Colyseus answers `/matchmake/*` before Express, so the guards wrap
   `matchMaker.controller.invokeMethod` — the one call that sees the method,

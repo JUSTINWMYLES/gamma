@@ -19,7 +19,6 @@
   const dispatch = createEventDispatcher<{
     selectViewer: void;
     selectPlayer: void;
-    server: void;
   }>();
 
   const gameCount = GAME_REGISTRY.length;

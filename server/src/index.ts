@@ -37,6 +37,7 @@ import { GammaRedisPresence } from "./redisPresence";
 import { clientAddressConfigFromEnv } from "./clientAddress";
 import { clientConfigFromEnv } from "./clientVersion";
 import { createLimiterFromEnv, installMatchmakeGuards, type MatchmakeGuardOptions } from "./matchmakeGuards";
+import { turnstileConfigFromEnv } from "./turnstile";
 import { SERVER_VERSION } from "./version";
 import { ttsService } from "./tts";
 import { handleTTSAudio } from "./tts/audioRoute";
@@ -307,6 +308,7 @@ async function main() {
     clientConfig,
     addressConfig,
     createLimiter: createLimiterFromEnv(serverOpts.presence),
+    turnstile: turnstileConfigFromEnv(),
   };
   installMatchmakeGuards(guards);
   GammaRoom.clientAccess = guards;

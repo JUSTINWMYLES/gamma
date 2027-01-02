@@ -42,12 +42,12 @@ jobs:
           node-version: "20"
 
       - name: Download signed IPA + checksum from this repo's release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          VERSION="${{ inputs.version }}"
-          BASE="https://github.com/JUSTINWMYLES/gamma-deploy/releases/download/$VERSION"
-          curl -fL -o App.ipa "$BASE/App.ipa"
-          curl -fL -o App.ipa.sha256 "$BASE/App.ipa.sha256"
+          gh release download "$VERSION" --pattern 'App.ipa' --pattern 'App.ipa.sha256'
           ls -la App.ipa*
 
       - name: Verify SHA-256 checksum

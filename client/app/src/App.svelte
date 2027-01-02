@@ -1237,7 +1237,6 @@
     <RoleSelectScreen
       on:selectViewer={selectViewer}
       on:selectPlayer={selectPlayer}
-      on:server={() => (showServerSettings = true)}
     />
 
   <!-- ═══════════════════════════════════════════════════════════════ -->
@@ -1316,7 +1315,6 @@
         on:host={() => { playerView = "host"; error = ""; hostError = ""; }}
         on:rejoin={() => rejoinSavedPlayerSession()}
         on:saveProfile={(event) => rememberSavedPlayerProfile(event.detail.name, event.detail.drawing)}
-        on:server={() => (showServerSettings = true)}
       />
 
     {:else if playerView === "join"}

@@ -2,45 +2,49 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { getAvailableGames, clearGameCache } from "../src/games/gameLoader";
 import { BaseGame } from "../src/games/BaseGame";
 import TapSpeedGame from "../src/games/registry-03-tap-speed";
-import HotPotatoGame from "../src/games/registry-07-hot-potato";
 import EscapeMazeGame from "../src/games/registry-04-escape-maze";
+import SoundReplicationGame from "../src/games/registry-06-sound-replication";
+import HotPotatoGame from "../src/games/registry-07-hot-potato";
+import GridTapColorsGame from "../src/games/registry-10-grid-tap-colors";
+import TierRankingGame from "../src/games/registry-11-tier-ranking";
 import DontGetCaughtGame from "../src/games/registry-14-dont-get-caught";
+import FireMatchBlowShakeGame from "../src/games/registry-17-fire-match-blow-shake";
 import ShaveYakGame from "../src/games/registry-19-shave-the-yak";
 import OddOneOutGame from "../src/games/registry-20-odd-one-out";
+import LowballMarketplaceGame from "../src/games/registry-25-lowball-marketplace";
 import AudioOverlayGame from "../src/games/registry-26-audio-overlay";
 import WordBuildGame from "../src/games/registry-27-word-build";
 import WantedAdGame from "../src/games/registry-28-wanted-ad";
-import GridTapColorsGame from "../src/games/registry-10-grid-tap-colors";
-import TierRankingGame from "../src/games/registry-11-tier-ranking";
-import FireMatchBlowShakeGame from "../src/games/registry-17-fire-match-blow-shake";
-import LowballMarketplaceGame from "../src/games/registry-25-lowball-marketplace";
+import BirdFlightGame from "../src/games/registry-35-bird-flight";
 import PaintMatchGame from "../src/games/registry-40-paint-match";
+import HotDogShopGame from "../src/games/registry-41-hot-dog-shop";
 import MedicalStoryGame from "../src/games/registry-43-medical-story";
 import WesternStandoffGame from "../src/games/registry-44-western-standoff";
 import NewsBroadcastGame from "../src/games/registry-45-news-broadcast";
-import HotDogShopGame from "../src/games/registry-41-hot-dog-shop";
 import StreetMatchGame from "../src/games/registry-46-street-match";
 import DreamPitchGame from "../src/games/registry-47-dream-pitch";
 
 const ALL_GAMES = [
   TapSpeedGame,
-  HotPotatoGame,
   EscapeMazeGame,
+  SoundReplicationGame,
+  HotPotatoGame,
+  GridTapColorsGame,
+  TierRankingGame,
   DontGetCaughtGame,
+  FireMatchBlowShakeGame,
   ShaveYakGame,
   OddOneOutGame,
+  LowballMarketplaceGame,
   AudioOverlayGame,
   WordBuildGame,
   WantedAdGame,
-  GridTapColorsGame,
-  TierRankingGame,
-  FireMatchBlowShakeGame,
-  LowballMarketplaceGame,
+  BirdFlightGame,
   PaintMatchGame,
+  HotDogShopGame,
   MedicalStoryGame,
   WesternStandoffGame,
   NewsBroadcastGame,
-  HotDogShopGame,
   StreetMatchGame,
   DreamPitchGame,
 ];
@@ -64,7 +68,7 @@ describe("Game plugin auto-discovery", () => {
 
   it("discovers all registered game plugin directories", () => {
     const available = getAvailableGames();
-    expect(available.length).toBeGreaterThanOrEqual(ALL_GAMES.length);
+    expect(available.length).toBe(ALL_GAMES.length);
 
     for (const gameId of available) {
       expect(gameId).toMatch(/^registry-\d{2}-[a-z0-9-]+$/);
