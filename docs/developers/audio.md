@@ -78,49 +78,51 @@ For quickly generating non-retro sound effects from a text prompt. Free tier ava
 
 ---
 
-## File format and placement
+## Synthesized Web Audio SFX (preferred for gameplay effects)
+
+Before adding a static audio file, prefer synthesizing short gameplay SFX in code using `client/app/src/games/shared/webAudioFx.ts`:
+
+- `createFxEngine(storageKey)` manages a shared `AudioContext`, deterministic LCG noise buffers (never `Math.random()`), `tone(...)`, `noiseBurst(...)`, gesture unlock (`installUnlock()` / `unlock()` via `resumeAudioContext`), and persisted per-game mute state (`localStorage["gamma.<game>.sound"]`).
+- All 22 games ship a `<slug>Fx.ts` module in `client/app/src/games/shared/` built on `createFxEngine`.
+- Viewer (TV) game components mount `client/app/src/games/shared/TvSoundToggle.svelte` as a local-only corner mute button (never calls `room.send()`).
+- Synthesized SFX add zero binary weight and work automatically in web and mobile builds without editing `REFERENCED_AUDIO` or `MOBILE_ONLY_AUDIO`.
+
+---
+
+## File format and placement (static assets)
 
 ### Format
 
-- Use **OGG Vorbis** (`.ogg`) for in-game looping music and longer ambient clips — best cross-browser compression.
-- Use **MP3** (`.mp3`) as a fallback alongside OGG for maximum browser compatibility.
-- Use **WAV** only during development; convert before committing.
-
-### Recommended encoding settings
-
-| Use case | Format | Bitrate |
-|----------|--------|---------|
-| UI sound effects | OGG | 64–96 kbps |
-| Ambient loops | OGG | 96–128 kbps |
-| Music | OGG + MP3 | 128 kbps |
+- **Music tracks:** `.mp3` (128 kbps) — supported across every desktop and mobile browser including iOS Safari (all 15 shipped tracks in `audio/` are `.mp3`).
+- **Short static SFX:** `.mp3`, `.wav`, or `.flac` depending on size and fidelity (shipped static SFX are `cash_register.mp3`, `whip_crack.wav`, `disco_clap.wav`, `men_shouting_hey.wav`, and `whoosh.flac`). Keep files small, especially anything shipped in `MOBILE_ONLY_AUDIO`.
 
 ### Where audio lives and how it ships
 
-DOC-05: there is no `client/shared/audio/` tree. Game audio is a single flat
-directory at the **repo root**, `audio/` (e.g. `audio/whip_crack.wav`). The
-`extraStaticDir` plugin in `client/app/vite.config.ts` serves it at the site
-root in dev and copies it into `client/app/dist/` on build, so a file is
-referenced by its bare name from the root:
+Game audio is a single flat directory at the **repo root**, `audio/` (e.g. `audio/whip_crack.wav`). The `extraStaticDir` plugin in `client/app/vite.config.ts` serves it at the site root in dev and copies allowlisted files into `client/app/dist/` on build, so a file is referenced by its bare name from the root:
 
 ```ts
 const sfx = new Audio("/whip_crack.wav");   // audio/whip_crack.wav
 ```
 
-(not `/audio/whip_crack.wav`, and not a Vite `import` — the files are not in
-the module graph).
+(not `/audio/whip_crack.wav`, and not a Vite `import` — the files are not in the module graph).
 
-**Builds only copy allowlisted files.** Adding a file to `audio/` is not
-enough — it plays in `npm run dev` but 404s in every production build until
-you also:
+**Builds only copy allowlisted files.** Adding a file to `audio/` is not enough — it plays in `npm run dev` but 404s in every production build until you also:
 
-1. add the filename to `REFERENCED_AUDIO` in `client/app/vite.config.ts`
-   (web/TV build), and
-2. if it plays on a **phone** (player-side component), also add it to
-   `MOBILE_ONLY_AUDIO` — the native app build (`VITE_MOBILE_BUILD=1`) ships
-   only that set to keep the binary small. Viewer-only music/SFX stay out of it.
+1. add the filename to `REFERENCED_AUDIO` in `client/app/vite.config.ts` (web/TV build — currently 15 MP3 tracks, 5 SFX, and `ATTRIBUTION.txt`), and
+2. if it plays on a **phone** (player-side component), also add it to `MOBILE_ONLY_AUDIO` (currently 4 SFX: `whip_crack.wav`, `whoosh.flac`, `disco_clap.wav`, `men_shouting_hey.wav`) — the native app build (`VITE_MOBILE_BUILD=1`) ships only that set to keep the binary small. Viewer-only music/SFX stay out of it.
 
-Background music tracks additionally need an entry in `TRACK_CONFIG` in
-`client/app/src/lib/musicManager.ts`.
+### Background music (`musicManager.ts`)
+
+Background music is **viewer-only (TV)**. To wire a track:
+
+1. Add the track metadata to `TRACK_CONFIG` in `client/app/src/lib/musicManager.ts`.
+2. Set `musicTrack` on the game's `GameMeta` entry in `client/shared/types.ts` (plays across `instructions`, `countdown`, and `in_round`).
+3. Games that silence or switch music for specific sub-phases (e.g. Audio Overlay during recording, News Broadcast during airing, Western Standoff during duels) dispatch `musictrackchange` (`viewerTrackOverride`).
+
+### Dynamic server audio (non-static)
+
+- **News Broadcast speech (ADR-010):** synthesized in-process by `server/src/tts/` and served from `/api/tts/audio/:jobId`.
+- **Audio Overlay voice clips:** recorded via `lib/recorder.ts` (`audio/webm` or iOS `audio/mp4`) and served inline or via `/api/audio-overlay/clips/:clipId` when S3/SeaweedFS/R2 storage is configured.
 
 ---
 
@@ -147,6 +149,6 @@ CC0 assets do not require attribution but crediting them is appreciated.
 
 - **Normalise levels.** All sound effects should peak at –3 dBFS so nothing clips or sounds quiet relative to others. Use Audacity (free) or `ffmpeg -af loudnorm` to normalise.
 - **Loop music cleanly.** For tension loops, trim the file to a bar boundary. Audacity's "Find Zero Crossings" helps eliminate pops.
-- **Preload on game load.** Fetch audio assets in `onLoad()` (or a Svelte `onMount`) so there is no stutter on first play during a round.
-- **Mobile autoplay policy.** Browsers block audio playback until the user has interacted with the page. On the phone client, trigger audio only from within a user-gesture handler (e.g. `on:pointerdown`), not from a Colyseus state change listener.
+- **Preload on mount.** Preload static `Audio` elements in a Svelte `onMount` (client-side) so there is no stutter on first play during a round.
+- **Mobile autoplay policy.** Browsers block audio until the first user gesture. Unlock your `AudioContext` on the first pointer/key gesture (`installUnlock()` in `webAudioFx.ts` / `resumeAudioContext()` in `lib/mediaResume.ts`) so subsequent state- or message-driven SFX can play cleanly on both phones and TVs.
 - **Keep effects short.** UI hits should be under 500 ms; catchable effects under 1 s. Long effects can pile up if retriggered rapidly.

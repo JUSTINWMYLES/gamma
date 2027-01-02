@@ -10,13 +10,13 @@ the things a browser tab can't do well. The full plan and its rationale are in
 |---|---|
 | App id | `com.gamma.party` (placeholder: it becomes permanent at the first store upload, so confirm it first) |
 | Name | Gamma Party |
-| Default server | `wss://gammagames.xyz`, can be changed in **Server** settings |
+| Default server | `wss://gammagames.xyz` (override via `ServerSettingsScreen`, reachable from "Change server" on connection/version error panels) |
 | Android | min SDK 24 (Android 7), target/compile SDK 36 |
 | iOS | iOS 15+, iPhone and iPad (an iPad can be the big screen), Swift Package Manager (no CocoaPods) |
 
 ## What the native shell adds
 
-All of it lives in `client/app/src/lib/native.ts` and is a no-op on the web.
+Core shell hooks live in `client/app/src/lib/native.ts` (with haptics in `lib/haptics.ts` + `main.ts`, keep-awake in `lib/deviceLockdown.ts`, Preferences in `client/shared/colyseusClient.ts` + `lib/roomConnector.ts`, and Keyboard/SystemBars/Splash config in `mobile/capacitor.config.ts`) and are no-ops on the web.
 
 | Feature | How |
 |---|---|
@@ -31,7 +31,8 @@ All of it lives in `client/app/src/lib/native.ts` and is a no-op on the web.
 | Portrait lock | Locked to portrait while playing; the big-screen (viewer) role can rotate. |
 | Resume | Coming back from the background with a dead socket goes straight to the reconnect flow. |
 | Settings storage | The server address is stored in `@capacitor/preferences`. |
-| App version | Shown at the bottom of **Server** settings. |
+| Version checks & updates | Every join/reconnect sends `clientVersion`; builds below `MIN_CLIENT_VERSION` get close code `4013` and `UpdateRequiredScreen.svelte` with App Store / Google Play links from `GET /api/client-config`. App version is shown at the bottom of `ServerSettingsScreen`. |
+| Turnstile bypass | Cloudflare Turnstile on room creation (`lib/turnstile.ts`) is skipped automatically inside native WebViews. |
 
 ## Prerequisites
 
@@ -42,7 +43,7 @@ All of it lives in `client/app/src/lib/native.ts` and is a no-op on the web.
 ## Everyday commands
 
 ```bash
-make mobile-sync     # build the phone bundle + copy it into both native projects
+make mobile-sync     # build the phone bundle (VITE_MOBILE_BUILD=1) + copy into both native projects
 make android-debug   # mobile-sync, then a debug APK
 make mobile-assets   # regenerate icons + splash screens (see below)
 
@@ -59,10 +60,7 @@ Install a debug APK by hand:
 adb install -r mobile/android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`make mobile-sync` bakes in `wss://gammagames.xyz` unless `VITE_SERVER_URL` is
-set. Without a baked-in URL the app still falls back to the hosted server: a
-WebView's own `localhost` origin is never used as a server
-(`client/shared/colyseusClient.ts`).
+`make mobile-sync` sets `VITE_MOBILE_BUILD=1` (pruning the ~45 MB of viewer-only TV music tracks down to the 4 phone SFX: `whip_crack.wav`, `whoosh.flac`, `disco_clap.wav`, `men_shouting_hey.wav`) and bakes in `wss://gammagames.xyz` unless `VITE_SERVER_URL` is set. Prefer `make mobile-sync` over `npm run sync` inside `mobile/` (which runs a full web build without `VITE_MOBILE_BUILD=1`). Without a baked-in URL the app still falls back to the hosted server: a WebView's own `localhost` origin is never used as a server (`client/shared/colyseusClient.ts`).
 
 **Run `npx cap sync` after adding or upgrading a Capacitor plugin.** It
 rewrites `mobile/android/capacitor.settings.gradle`,
@@ -76,7 +74,7 @@ Capacitor plugins are pinned to the **8.x** line. Their latest majors need
 ## Playing against a local server
 
 1. Start the stack on your laptop (`make dev` or `make compose-up`).
-2. In the app, tap **Server** and enter the laptop's LAN address, e.g. `192.168.1.5:2567`.
+2. Build with `VITE_SERVER_URL=ws://<laptop-lan-ip>:2567 make mobile-sync` (or open **Change server** from a connection error panel to enter `192.168.1.5:2567`).
 
 **iOS** reaches local `ws://` addresses out of the box (`NSAllowsLocalNetworking`
 plus the local-network prompt). **Android** blocks plain `ws://` by default, so
@@ -172,11 +170,9 @@ This writes the following. Commit the PNGs it produces.
 
 ## Releases
 
-The full process is in mobile-app-design §14. In short:
+The full process is in [`../mobile-app-design.md`](../mobile-app-design.md) §14. In short:
 
-- **Android:** run the *Mobile Release* workflow (manual). It builds an
-  **unsigned** AAB and attaches it to a GitHub Release. The private
-  `gamma-deploy` repo signs it and uploads it to Play.
+- **Android:** `release.yml` automatically invokes *Mobile Release* (`mobile-release.yml`) on every release tag (you can also trigger it manually to rebuild a tag). It builds an **unsigned** AAB and attaches it to the GitHub Release. The private `gamma-deploy` repo signs it and uploads it to Play.
 - **iOS:** run `VERSION=v1.2.3 make ios-build` on the Mac. It produces a
   signed `.ipa` for the **private** deploy repo or TestFlight. Never attach a
   signed `.ipa` to the public repo.
@@ -191,11 +187,8 @@ These steps need your accounts and can't be done from the repo:
 - [ ] Confirm the app id (`com.gamma.party`). It can't change after the first upload.
 - [ ] Google Play Console app, upload key, Play App Signing; then set `client.appLinks.androidCertFingerprints` (see [Android App Links](#android-app-links-verify-httpsgammagamesxyz)).
 - [ ] Apple Developer team and bundle id. Open the project in Xcode once and pick your team under *Signing & Capabilities* (automatic signing): `make ios-build` fails until a team is set. Then set `client.appLinks.iosAppIds` (see [iOS Universal Links](#ios-universal-links)).
-- [ ] Privacy policy URL. It should cover:
-  - the microphone (singing and voice games): some games send short recordings to the game server for that round;
-  - motion sensors (shake and tilt games);
-  - what stays on the device: name, drawn icon, theme, server address, and a rejoin key.
-- [ ] Play *Data safety* form and the App Store privacy "nutrition label" (no tracking, no accounts). Declare audio recordings and the News Broadcast text as collected for app functionality, not linked to the user, as `mobile/ios/App/App/PrivacyInfo.xcprivacy` does (mobile-app-design §15.1).
+- [ ] Privacy policy URL: `client/app/public/privacy.html` (served at `/privacy.html`) is written — replace `<strong>[add a contact email]</strong>` with a real contact address and review the "Children" section before launch.
+- [ ] Play *Data safety* form and the App Store privacy "nutrition label" (no tracking, no accounts). Declare audio recordings and the News Broadcast text as collected for app functionality, not linked to the user, as `mobile/ios/App/App/PrivacyInfo.xcprivacy` does (`mobile-app-design.md` §15.1).
 - [ ] Store listing: screenshots (phone + 7"/10" tablet for Play; 6.9" iPhone **and 13" iPad** for the App Store, which requires iPad screenshots because the app runs on iPad), feature graphic, short and long description, content rating questionnaire. Review may test on an iPad, so try the big-screen role on one.
 - [ ] Test on real devices. The game needs a server and at least two phones, so check a full round on both platforms: join by QR code, background and resume, the back button, mic and motion games.
 

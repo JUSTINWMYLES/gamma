@@ -1,8 +1,18 @@
 # Launch runbook
 
 The steps only a person can do (accounts, keys, DNS, store listings) before
-the App Store launch, in order. The code side of each item is done; the
-checklist is "Production launch" in `docs/issues.md`.
+the App Store / Google Play launch, in order. The code side of each item is
+done.
+
+## Pre-launch checklist
+
+- [ ] **1. Cluster, Cloudflare and the tunnel.** Create the DOKS cluster, put the domain on Cloudflare (free plan), `cloudflared tunnel create` + `route dns`, the tunnel Secret, Always Use HTTPS, and the free rate-limiting rule on `/ws/matchmake/` ([`docs/deployment-architecture.md`](deployment-architecture.md#going-live-on-digitalocean-with-cloudflare)).
+- [ ] **2. Choose the speech provider and set its key.** Azure F0 (free) or Google; the key in the `gamma-tts` Secret; `requestsPerMinute: 18` on F0, a budget alert on Google. Audition the eight voices with `npm run tts:audition --workspace=server` and swap any in `server/src/tts/voices.ts`.
+- [ ] **3. (Optional) R2 buckets.** Create `gamma-tts-clips` and `gamma-audio-overlay-clips`, an object read/write token, and 1-day lifecycle rules.
+- [ ] **4. Uptime alerts.** A DigitalOcean Uptime check (one is free) on `https://<host>/ws/health` with an email alert.
+- [ ] **5. Privacy policy contact & store forms.** Replace `[add a contact email]` in `client/app/public/privacy.html`, check the "Children" paragraph, then use `https://<host>/privacy.html` in App Store Connect and Google Play.
+- [ ] **6. Measure the room cap on the real nodes.** Load-test one server pod and set `maxRoomsPerPod` to about 70% of the rooms it carries at one core (40 is the starting guess).
+- [ ] **7. Store links, app links, and mobile builds.** Once the store records exist, set `clientUpdate.appStoreUrl`/`playStoreUrl` and `client.appLinks`, and ship signed mobile builds via [`docs/mobile/README.md`](mobile/README.md) and [`docs/deploy-repo/README.md`](deploy-repo/README.md).
 
 | Step | Where | Time |
 |---|---|---|
@@ -12,7 +22,7 @@ checklist is "Production launch" in `docs/issues.md`.
 | 4. Uptime alerts | below | 10 min |
 | 5. Privacy policy and store forms | below | 30 min |
 | 6. Room cap check on the real nodes | below | 30 min |
-| 7. Store links and app links | below | 10 min |
+| 7. Store links, app links, and mobile builds | below | 10 min |
 
 ## 2. Choose the speech provider and set its key
 
@@ -65,8 +75,9 @@ captions only.
 
 ### Check it, and listen to the voices
 
-- After the rollout the server logs one line, `[gamma] TTS: …`. A refused key
-  shows up right there and speech switches itself off.
+- After the rollout the server logs `[gamma] TTS: …` with the engine/store/limits,
+  followed by an async key probe logging `[tts] <desc>: key accepted` or
+  `[tts] <desc> switched off for 300s — key rejected at startup: …`.
 - Hear all eight News Broadcast voices with your key (about 1,500 characters):
   ```bash
   TTS_ENGINE=azure AZURE_SPEECH_KEY='<key>' AZURE_SPEECH_REGION=eastus \
@@ -75,6 +86,14 @@ captions only.
   ```
   It writes `./voices/<preset>.mp3`. Swap any voice you dislike in
   `server/src/tts/voices.ts` (each preset has an Azure and a Google voice).
+
+### Optional third-party game API keys
+
+Pass optional game API keys to the server via `spec.server.secretEnvVars`
+(games fall back to built-in stock clips/locations when unset):
+
+- `KLIPY_API_KEY` — GIF search in Audio Overlay, News Broadcast, and Dream Pitch
+- `MAPILLARY_TOKEN` — street-level imagery in Street Match and Dream Pitch
 
 ## 3. (Optional) Cloudflare R2 for clips
 
@@ -90,9 +109,11 @@ time to ride out a slow provider) and recordings travel through the bucket.
 2. R2 → Manage API tokens → **Object Read & Write** for those buckets. Note
    the access key ID, the secret, and the S3 endpoint
    `<account-id>.r2.cloudflarestorage.com`.
-3. Each bucket → Settings → **Object lifecycle rules**: delete objects after
-   1 day (a backstop for a crashed pod; normally the server deletes them
-   itself).
+3. Bucket → Settings → **Object lifecycle rules** (backstop for a crashed pod;
+   normally the server deletes clips itself):
+   - `gamma-audio-overlay-clips`: delete objects after 1 day.
+   - `gamma-tts-clips`: delete objects under prefix `tts/rooms/` (i.e. `<prefix>/rooms/`)
+     after 1 day, so cached voice previews under `tts/previews/` are not deleted daily.
 4. Put the keys in the `r2-credentials` Secret and fill in
    `spec.objectStore.external` as in `k8s/examples/production.yaml`. Leave
    out `tts.objectStore` / `audioOverlay.objectStore` (or set `enabled:
@@ -129,21 +150,21 @@ creates a room over the WebSocket, as a player would, and prints what failed.
 
 ## 6. Size the room cap on the real nodes
 
-`spec.server.maxRoomsPerPod` (40 in the production example) keeps a full pod
-from slowing every game on it: once both pods are full, new rooms get
-"Servers are busy". One pod must be able to carry every room on its own
-(a rollout or node drain moves them all to the other pod), so measure one
-pod. Run a load test against the live cluster, watch CPU on one server pod
-(`kubectl top pod`), and set the cap at about 70% of the room count where
-CPU reaches one core. Re-check after big game changes.
+`spec.server.maxRoomsPerPod` (40 in the production example; `0` / uncapped by
+default) keeps a full pod from slowing every game on it: once both pods are
+full, new rooms get "Servers are busy". One pod must be able to carry every
+room on its own (a rollout or node drain moves them all to the other pod), so
+measure one pod. Run a load test against the live cluster, watch CPU on one
+server pod (`kubectl top pod`), and set the cap at about 70% of the room count
+where CPU reaches one core. Re-check after big game changes.
 
-Two related settings: `roomCreateLimit` (10 rooms per address per 10
-minutes) stops one address from filling the servers, and
-`clientUpdate.minVersion` refuses app builds older than the version you set,
-with a "Please update" screen linking to `clientUpdate.appStoreUrl` /
-`playStoreUrl`.
+Two related settings: `roomCreateLimit` (off by default; `k8s/examples/production.yaml`
+sets 10 rooms per address per 10 minutes) stops one address from filling the
+servers, and `clientUpdate.minVersion` refuses app builds older than the
+version you set, with a "Please update" screen linking to
+`clientUpdate.appStoreUrl` / `playStoreUrl`.
 
-## 7. Store links and app links
+## 7. Store links, app links, and mobile builds
 
 - Once the apps are listed, set `spec.server.clientUpdate.appStoreUrl` and
   `playStoreUrl`, so the "Please update" screen has somewhere to send people.
@@ -155,4 +176,6 @@ with a "Please update" screen linking to `clientUpdate.appStoreUrl` /
   listing. Check them with
   `curl https://<your host>/.well-known/assetlinks.json` and
   `curl https://<your host>/.well-known/apple-app-site-association`. Details:
-  `docs/mobile/README.md`, "Deep links".
+  [`docs/mobile/README.md`](mobile/README.md) ("Deep links").
+- For building, signing, and uploading the Android `.aab` and iOS `.ipa`, see
+  [`docs/mobile/README.md`](mobile/README.md) and [`docs/deploy-repo/README.md`](deploy-repo/README.md).

@@ -1,6 +1,6 @@
 ## Title
 
-Sound Replication Turn Match
+Sound Replication
 
 ## ID
 
@@ -34,13 +34,13 @@ Not implemented from the original design: a category pick by a random player, an
 
 ## Target Platforms
 
-- Primary: mobile with microphone; TV optional (plays the target and the takes, shows the reveal)
+- Primary: mobile with microphone; TV optional (plays the target and the takes, shows the reveal; when connected, phones collapse passive listening/reveal views)
 
 ## Core Mechanics
 
 - One target per round (seeded): round 1 is an easy one (clap or "Hey!"), round 2 the whoosh, round 3 the whip crack, round 4 the other easy one. The practice round uses a different easy sound than round 1.
 - Target plays 3 times when ≤ 1 s, otherwise 2 times, 0.75 s apart.
-- Recording window per target: `clamp(duration × 1.6 + 2.5 s, 3.5 s, 6 s)`. Review window: 10 s (one shared deadline for record + review). 1 retry.
+- Recording window per target: `clamp(duration × 1.6 + 2.5 s, 3.5 s, 6 s)`. Review window: 15 s (one shared deadline for record + review; scaled `1.5×` by `relaxedTimers`). 1 retry.
 - Scoring (server, `envelopeScore.ts`), for every offset × stretch (0.67–1.5); the best candidate wins:
   - loudness in dB relative to the take's own peak over a 30 dB range, noise-gated
   - shape = √(Pearson × Ruzicka), calibrated

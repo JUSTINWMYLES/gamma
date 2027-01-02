@@ -16,10 +16,12 @@ Everyone is a coloured dot on one shared map on the TV; each phone says which co
 
 Coins (+10) sit where the guards walk, so grabbing one is a risk. Three catches and you sit out the rest of the round; you're back for the next one. When the clock hits zero the TV holds a "Time!" beat and every phone shows its own breakdown: seconds survived, coins, a clean-escape bonus, catch penalties.
 
-## Target Platforms
+## Target Platforms & Configuration
 
 - TV required (the map lives on the TV; `requiresTV = true`)
 - Phones are controllers with a glance map, the detection meter, lives and coins
+- `minPlayers`: 1, `maxPlayers`: 12; `defaultRoundCount`: 3 (`1–5`); `defaultTimeLimitSecs`: 60 s (`gameConfig.timeLimitSecs`)
+- `supportsBracket = true`, `bracketCapable = true` (fixed-tree bracket via `BaseGame.runBracketWaves`)
 
 ## Core Mechanics
 

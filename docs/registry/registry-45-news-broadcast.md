@@ -28,7 +28,7 @@ Nothing a player types is thrown away: the phone sends drafts as the player work
 - Segment production in three stages: script (+ voice), visual, logo; drafts filed at each deadline
 - Visuals: GIF search (Klipy, when `KLIPY_API_KEY` is set) plus the built-in animated stock clips (always available; the only source without a key) and the "Technical Difficulties" stock frame (always selectable)
 - Optional TTS (ADR-010): a job per segment (headline + script), created as soon as the script is filed and read by the cloud engine `TTS_ENGINE` names (Azure or Google, called from the game server); without one every segment airs in captions-only mode
-- "Last call": in rooms of 3+, when everyone but one player has turned a creative stage in, the remaining time is cut to 20 s
+- "Last call": in rooms of 3+, when everyone but one player has turned a creative stage in, the remaining time is cut to 30 s
 - Newsroom presentation loop per segment: sting, anchor desk, lower third, read-out
 - Peer voting for favorite segment (no self-vote, ties allowed)
 - Participation + vote-based scoring
@@ -81,7 +81,7 @@ Nothing a player types is thrown away: the phone sends drafts as the player work
 ## TV Requirement
 
 - `requiresTV`: true
-- The TV is required because the core payoff is the shared broadcast presentation: the read-out, media playback, anchor avatar and lower third graphics are all designed for a large shared display. Phone-only play would lose the central reveal moment.
+- The TV is required because the core payoff is the shared broadcast presentation: the read-out, media playback, anchor avatar and lower third graphics are all designed for a large shared display. Phone-only play would lose the central reveal moment. When connected (`viewScreenConnected`), passive phone phases (buffering, presentation, results) show compact "Eyes on the TV" / "Watch the TV" views.
 
 ## Round Configuration
 
@@ -99,18 +99,18 @@ Nothing a player types is thrown away: the phone sends drafts as the player work
 
 ## UI Flow
 
-Shipped timings (constants in `newsBroadcastLogic.ts`). Every timed stage ends as soon as every connected player has turned in; a "last call" can cut a creative stage to 20 s (rooms of 3+).
+Shipped timings (constants in `newsBroadcastLogic.ts`). Every timed stage ends as soon as every connected player has turned in; a "last call" can cut a creative stage to 30 s (rooms of 3+). When the lobby's `relaxedTimers` option is enabled, the headline, script+voice, visual, logo, last-call, and voting timers are multiplied by `1.5×`.
 
 1. Lobby / Join: players enter name and wait for host to start
 2. Instructions: TV and phones show the slides; players tap "Got it"
-3. Headline submission: players write a headline on their phones (60 s)
+3. Headline submission: players write a headline on their phones (75 s; `1.5×` with `relaxedTimers`)
 4. Redistribution reveal: TV shows the shuffle; phones privately reveal the assigned headline (5 s)
-5. Script (+ voice): write the anchor script, up to 150 characters; pick a voice when TTS is on (90 s)
-6. Visual: pick a stock clip, a GIF from search, or the stock frame (120 s)
-7. Station logo: draw it in the icon editor (120 s)
+5. Script (+ voice): write the anchor script, up to 150 characters; pick a voice when TTS is on (120 s; `1.5×` with `relaxedTimers`)
+6. Visual: pick a stock clip, a GIF from search, or the stock frame (120 s; `1.5×` with `relaxedTimers`)
+7. Station logo: draw it in the icon editor (135 s; `1.5×` with `relaxedTimers`)
 8. Buffering: TV shows "Cueing the reel" while TTS finishes the first clips (instant without TTS; at most 40 s)
 9. Presentation loop, per segment: 2 s sting (held up to 20 s more, "Stand by", while that segment's audio finishes), then the read-out (the audio's length, 5 to 20 s; captions-only, the estimated read time clamped to 5 to 14 s), then a 4 s hold
-10. Voting: players vote for their favorite segment on phones (30 s)
+10. Voting: players vote for their favorite segment on phones (`clamp(35, 15 + broadcasts × 4, 70)` s; `1.5×` with `relaxedTimers`)
 11. Results: TV shows vote bars, the winner's card, "headline by" credits and points (8 s)
 12. Round end, scoreboard, game over
 
@@ -167,7 +167,7 @@ Shipped timings (constants in `newsBroadcastLogic.ts`). Every timed stage ends a
 ## Failure Modes & Recovery
 
 - Player stops typing or disconnects during a creative stage: their latest draft is filed at the deadline; only a part left empty gets a stand-in, and the phone (`nb_autofiled`) and TV credits ticker say which
-- One player holds up a creative stage: "last call" cuts the time left to 20 s (3+ players)
+- One player holds up a creative stage: "last call" cuts the time left to 30 s (3+ players)
 - No `KLIPY_API_KEY`, a Klipy outage or no results: searches answer with matching stock clips, or the whole stock shelf flagged as a fallback; the stage can always be finished
 - TTS not configured, or a job fails after retries (throttling and outages are retried with backoff, honouring Retry-After, within 2 minutes): the segment airs captions-only
 - A rejected key (or five outages in a row): the engine is switched off for 5 minutes (30 s for outages), queued jobs fail at once and rooms go captions-only instead of waiting; the key is also checked at boot and the result logged
@@ -196,7 +196,7 @@ createTTSJob({ roomId, roundId, playerId, locale: "en", voicePresetId: "anchor_c
 - Headline derangement guarantees no player receives their own headline
 - Unsubmitted drafts (headline, script + voice, tapped visual, drawn logo) are filed at the deadline; stand-ins only for empty parts, reported with `nb_autofiled`
 - Every stock clip and the stock frame can be picked; searches without Klipy answer with stock clips; the server airs its own copy of any pick
-- A last call cuts a creative stage to 20 s once all but one of 3+ players are in; a 2-player stage is never cut
+- A last call cuts a creative stage to 30 s once all but one of 3+ players are in; a 2-player stage is never cut
 - TTS job is created as soon as a script is filed; the spoken text is the headline, a beat, then the script
 - The visual stage starts without waiting for TTS job creation
 - Prebuffer phase waits for first 2 clips or timeout before starting presentation

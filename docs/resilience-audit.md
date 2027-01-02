@@ -1,8 +1,8 @@
 # Rainy-day resilience audit
 
-**Status:** implemented on `worktree-agent-a713a3a6655abcebb` (based on `feature/revamp` at 9ae4819), 2026-12-10. The follow-ups that closed the "Remaining" list (host return, parked players across a room move, input resend, returners in teams and brackets, local drafts, sensors after a resume, the per-game items) landed on `feature/revamp` on 2026-12-11.
+**Status:** implemented and merged to `main` (2026-12-10/11). Serves as the live resilience specification (`RES-01`…`RES-10`) referenced by server/client `AGENTS.md` and tests.
 
-**Scope:** every way a player's phone or a TV having a bad time (poor Wi-Fi, app in the background, tab closed, storage lost) can break a game or stop someone getting back in. The audit covers the room (`server/src/rooms/GammaRoom.ts`), the game base class (`server/src/games/BaseGame.ts`), the client connection layer (`client/app/src/App.svelte`, `client/app/src/lib/roomConnector.ts`, `client/shared/colyseusClient.ts`) and all 21 game plugins.
+**Scope:** every way a player's phone or a TV having a bad time (poor Wi-Fi, app in the background, tab closed, storage lost) can break a game or stop someone getting back in. The audit covers the room (`server/src/rooms/GammaRoom.ts`), the game base class (`server/src/games/BaseGame.ts`), the client connection layer (`client/app/src/App.svelte`, `client/app/src/lib/roomConnector.ts`, `client/shared/colyseusClient.ts`), and the 21 game plugins that existed at audit time (`registry-47-dream-pitch`, added later as game #22, follows the same `BaseGame` resilience helpers and `openDrafts` pattern).
 
 **Labels used below**
 - **works:** the game carries on and the player gets back in without help.

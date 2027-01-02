@@ -12,7 +12,7 @@ Two players stand back-to-back, turn on the draw, and race to land the first val
 
 ## Long Description
 
-Western Standoff is a same-room reaction duel built around phone orientation. The tournament runs as a 1v1 single-elimination bracket shown on the TV. Each duel begins with a 10-second “you’re up next” preview so the selected players can step into position. They stand back-to-back and lock their facing direction with the phone held up in front of them, screen facing them (the one grip, drawn on the calibrate screen). They take three paces apart, then hold “Steady…” for a random 1–3.5 seconds. When the TV flashes DRAW! and cracks the whip, players turn all the way around, keep the phone up facing their rival, and tap FIRE. The server only accepts shots after the draw and only when the device orientation proves the player turned around (≥125° from the locked facing) with the phone raised. First valid shot wins the duel and advances.
+Western Standoff is a same-room reaction duel built around phone orientation. The tournament runs as a 1v1 single-elimination bracket shown on the TV. Each duel begins with a 14-second “you’re up next” preview so the selected players can step into position. They stand back-to-back and lock their facing direction with the phone held up in front of them, screen facing them (the one grip, drawn on the calibrate screen). They take three paces apart, then hold “Steady…” for a random 1–3.5 seconds. When the TV flashes DRAW! and cracks the whip, players turn all the way around, keep the phone up facing their rival, and tap FIRE. The server only accepts shots after the draw and only when the device orientation proves the player turned around (≥125° from the locked facing) with the phone raised. First valid shot wins the duel and advances.
 
 Turning early is a **false start**, enforced by the server: the first one in a duel stops the clock ("False start!" on phone and TV) and restarts the "Steady…" hold; a second one by the same duelist loses the duel. Everyone not in the duel (eliminated players too) picks the winner on their phone before "Steady…" — **"Who wins?"** — and the TV shows the crowd's split live, then who called it.
 
@@ -47,7 +47,7 @@ Turning early is a **false start**, enforced by the server: the first one in a d
 ## Core Mechanics
 
 - 1v1 single-elimination bracket tournament
-- 10-second duel preview before each matchup
+- 14-second duel preview before each matchup
 - Per-player orientation calibration while standing back-to-back
 - Shared three-pace countdown, then a seeded random “Steady…” hold (1–3.5 s), then a synchronized draw signal
 - Server-authoritative shot validation using phone orientation at tap time
@@ -106,7 +106,7 @@ Turning early is a **false start**, enforced by the server: the first one in a d
 ## TV Requirement
 
 - `requiresTV`: true
-- The TV is required because it provides the shared bracket, duel callout, countdown, and draw signal that all duelists must react to together.
+- The TV is required because it provides the shared bracket, duel callout, countdown, and draw signal that all duelists must react to together. When connected (`viewScreenConnected`), passive phone screens (waiting between duels, results, champion) collapse to compact "Eyes on the TV" / "Watch the TV" views.
 
 ## Round Configuration
 
@@ -126,7 +126,7 @@ Turning early is a **false start**, enforced by the server: the first one in a d
 2. Game loading — motion permission must already be enabled in the lobby
 3. Instructions — all players see the western duel rules and confirm readiness
 4. Bracket intro on TV
-5. Duel preview — selected players are announced for 10 seconds; everyone else gets “Who wins?” on their phone
+5. Duel preview — selected players are announced for 14 seconds; everyone else gets “Who wins?” on their phone
 6. Calibration — both duelists lock their “facing away” orientation (phone up, screen facing them); the TV stamps a check on each card
 7. Pace countdown — TV counts three paces, then “Steady…” for a seeded 1–3.5 s (picks lock here). Turning early → “False start!” (3 s), then a fresh “Steady…”; a second false start loses the duel
 8. Draw phase — TV flashes DRAW! and plays the whip-crack (phones crack and buzz too); players turn and fire
@@ -178,7 +178,7 @@ Turning early is a **false start**, enforced by the server: the first one in a d
 - Server uses only small orientation payloads; bandwidth is minimal
 - Duel timeout is 12 seconds after the draw so a match cannot stall indefinitely
 - Calibration timeout is 20 seconds so one missing player cannot hold the bracket forever
-- Preview duration is fixed at 10 seconds for physical setup consistency
+- Preview duration is fixed at 14 seconds for physical setup consistency
 
 ## Failure Modes & Recovery
 

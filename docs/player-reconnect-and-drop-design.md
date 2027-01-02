@@ -3,18 +3,15 @@
 ## Document Status
 
 - **Feature area:** player reconnect, disconnect cleanup, and join gating
-- **Document purpose:** implementation design for dropped-player handling across server and client
+- **Document purpose:** original implementation design for dropped-player handling across server and client (kept for design history; current runtime behavior is tracked in `docs/resilience-audit.md` and `server/src/rooms/AGENTS.md`)
 - **Document location:** `docs/player-reconnect-and-drop-design.md`
-- **Status:** implemented; extended by the rainy-day work in `docs/resilience-audit.md` (RES-01…RES-09, 2026-12-10)
+- **Status:** implemented; extended by `docs/resilience-audit.md` (RES-01…RES-10, 2026-12-10/11)
 
-> **2026-12-10 update.** Decisions 4 and 5 below were softened: a player
-> dropped after a game started is *parked* (name, score, icon, device key)
-> and can come back by name + device key at any later point of the game,
-> sitting out until the next round; fresh joins are also allowed on the
-> results screen; a room whose every player dropped mid-game is kept open
-> for 5 minutes; the client now retries for 3 minutes (TVs until the room is
-> gone), detects dead sockets with a server heartbeat, and keeps the room
-> code when it gives up. See "Rainy-day extensions" at the end.
+> **Current behavior notes (2026-12):** The original proposal sections below (including "Current Behavior Snapshot") are preserved as written. Subsequent changes superseded several early decisions:
+> - **Per-device `reclaimKey` & token-first reconnect:** `roomConnector.ts` tries Colyseus `reconnectionToken` first, then falls back to room code + name + per-device `reclaimKey` (which can also take over a half-open socket, closing the stale one with `4008`). Native builds store session/settings in `@capacitor/preferences`.
+> - **Parked slots & `sittingOut` (RES-01/02):** A player dropped mid-game past the 30 s grace is *parked* (name, score, icon, permissions, key, up to 1 h) and can return at any time with `PlayerState.sittingOut = true` until the next round/wave. Fresh joins are also allowed on `game_over`, and `localStorage["gamma-last-room"]` (3 h) restores the "Back to CODE" CTA (RES-08).
+> - **Owner host return & room hand-off:** The original room creator (`_ownerKey`) regains host when returning (immediately in `lobby`/`game_over`, else at game end), and parked players travel across pod hand-offs (`room_moved` / `4012`). Kicks (`4010`) ban both name and key.
+> - **Empty-room hold, heartbeat & outbox (RES-03…RES-10):** Empty mid-game rooms stay alive 5 min; `"hb"` heartbeat (4 s) + watchdog (~12 s) detect silent drops; sequenced `game_input` outbox replays unapplied inputs; drawings are stored as compact JSON `PlayerIconDesign` (not data URLs). See "Rainy-day extensions" at the end and `docs/resilience-audit.md`.
 
 ## Summary
 

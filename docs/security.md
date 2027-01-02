@@ -57,25 +57,38 @@ Game plugins validate numeric inputs with `typeof x === 'number' && Number.isFin
 - **Western Standoff** (`registry-44-western-standoff`): validates orientation via `normalizeOrientation()`
 - **Fire Match Blow Shake** (`registry-17-fire-match-blow-shake`): validates `amplitude`/`magnitude`
 
-### Rate Limiting
+### Rate Limiting & Matchmaking Guards
 
-`GammaRoom` enforces per-client message rate limiting at 60 messages/second for `game_input` messages. The rate tracker uses a sliding 1-second window. Rate-limited messages are silently dropped. State is cleaned up on player disconnect.
+- **In-room message limits (`GammaRoom.ts`):** `60 msg/s` for `game_input`, `20 msg/s` for lobby/control messages (`MAX_CONTROL_MESSAGES_PER_SECOND`), `1000 ms` minimum interval on `request_round_state`, and `500 ms` minimum interval on `customize_player`. Rate-limited messages are silently dropped and state is cleaned up on disconnect.
+- **Matchmaking limits (`matchmakeGuards.ts` / `drain.ts`):** Optional per-address room creation rate limit (`ROOM_CREATE_PER_ADDRESS_LIMIT`, code `4014`, IPv6 counted per `/64`, shared via Redis across pods), per-process room cap (`MAX_ROOMS_PER_PROCESS`, code `4015`), and minimum app version check (`MIN_CLIENT_VERSION`, code `4013`).
+- **Trusted proxy IP resolution (`clientAddress.ts`):** `CLIENT_IP_HEADER` (`cf-connecting-ip` or `x-forwarded-for`) is only honoured when the socket peer is within `TRUSTED_PROXY_CIDRS`; direct headers from untrusted peers are ignored.
+
+### Session Reclaim & Room Discovery
+
+- **Per-device `reclaimKey`:** Each phone generates a local `reclaimKey` (never replicated in Schema) used to authenticate name-based slot reclaims and parked-player returns, preventing another player from hijacking a disconnected slot by guessing a name.
+- **Room listing disabled:** Colyseus's `matchMaker.controller.getAvailableRooms` is overridden to return `[]`, so live room codes cannot be listed. Clients resolve a specific code via `GET /api/rooms/:code`.
+
+### HTTP Security Headers & Operator Hardening
+
+- **Client container headers (`client/app/docker/security-headers.conf`):** Sets CSP, `X-Frame-Options`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, and `Permissions-Policy`. Express disables `x-powered-by`.
+- **Kubernetes operator & container hardening:** All containers run as non-root (`server`: `node`, `client`: `nginx-unprivileged` UID 101, `operator`: `distroless:nonroot` UID 65532) with SHA256-pinned base images, restricted Pod Security Standards (`operator/internal/controller/security.go`), auto-generated Redis and SeaweedFS auth Secrets, scoped per-namespace operator `RoleBinding`s, label-filtered Secret caching, and an ingress `NetworkPolicy` on in-cluster SeaweedFS.
+- **Mobile signing boundary:** Public `mobile-release.yml` produces an unsigned Android `.aab` + SHA-256; release signing keys and store uploads live in a separate private deploy repo (`docs/deploy-repo/README.md`).
 
 ### CORS Configuration
 
-HTTP CORS is configurable via the `ALLOWED_ORIGINS` environment variable (comma-separated). The policy is **fail-closed**: when `ALLOWED_ORIGINS` is unset or empty, only requests with no `Origin` header (non-browser clients) and same-origin requests are allowed — arbitrary origins are never reflected. Set `ALLOWED_ORIGINS` explicitly in production (e.g. `https://gamma.example.com`) and in browser-based local development (e.g. `http://localhost:5173`).
+HTTP CORS is configurable via the `ALLOWED_ORIGINS` environment variable (comma-separated). In production (`NODE_ENV=production`), the policy is **fail-closed**: when `ALLOWED_ORIGINS` is unset or empty, only requests with no `Origin` header (non-browser clients) and same-origin requests (`originUrl.host === host`) are allowed — arbitrary origins are never reflected. In non-production development (`NODE_ENV !== "production"`), unset `ALLOWED_ORIGINS` also permits loopback origins and `http(s)` origins sharing the request hostname (any port). Set `ALLOWED_ORIGINS` explicitly in production (e.g. `https://gammagames.xyz`).
 
-The `/matchmake/*` endpoints are intercepted by Colyseus core before Express middleware; the controller's `getCorsHeaders` is overridden to apply the same fail-closed policy (mobile-app-design §7.3).
+The `/matchmake/*` endpoints are intercepted by Colyseus core before Express middleware; the controller's `getCorsHeaders` is overridden to apply the same policy (and Colyseus's default wildcard `Access-Control-Allow-Origin: *` is deleted).
 
 ### WebSocket Origin Validation
 
-`onAuth()` in `GammaRoom` applies the same fail-closed policy to the WebSocket upgrade `Origin` header: non-browser clients (no `Origin` header) are always allowed; otherwise the origin must appear in `ALLOWED_ORIGINS`, or — when it is unset — match the request `Host` (same-origin). Connections from disallowed origins are rejected with ServerError 4001.
+`onAuth()` in `GammaRoom` applies the same policy to the WebSocket upgrade `Origin` header: non-browser clients (no `Origin` header) are always allowed; otherwise the origin must satisfy `isAllowedOrigin()`. Connections from disallowed origins are rejected with ServerError `4001`.
 
-The origin is read from the third `onAuth` argument (the HTTP request), not `client.upgradeReq`, which is never populated with the installed `ws-transport@0.15.3` (mobile-app-design §7.1).
+The origin is read from the third `onAuth` argument (the HTTP request), not `client.upgradeReq`, which is never populated with the installed `ws-transport@0.15.3`.
 
 ### Capacitor WebView origins
 
-Native app builds (Capacitor) connect from WebView origins that are not browser origins. To let a native build join a locally-hosted server for testing, include the WebView origins in `ALLOWED_ORIGINS` (mobile-app-design §7.2):
+Native app builds (Capacitor) connect from WebView origins that are not browser origins. To let a native build join a locally-hosted server for testing, include the WebView origins in `ALLOWED_ORIGINS`:
 
 - `capacitor://localhost` (iOS)
 - `https://localhost` (Android default scheme)
@@ -85,31 +98,33 @@ Example: `ALLOWED_ORIGINS=http://localhost:5173,capacitor://localhost,https://lo
 
 ### Cloudflare Turnstile Verification (Optional)
 
-Room creation (`create` and `joinOrCreate` matchmaking requests) can optionally require a Cloudflare Turnstile token to deter automated room flooding alongside per-address rate limiting (`ROOM_CREATE_PER_ADDRESS_LIMIT`) and per-process room caps (`MAX_ROOMS_PER_PROCESS`).
+Room creation (`create` and `joinOrCreate` matchmaking requests) has optional Cloudflare Turnstile verification implemented in `server/src/turnstile.ts`, `server/src/matchmakeGuards.ts`, `client/app/src/lib/turnstile.ts`, and `operator/internal/controller/{server,client}.go`.
 
-- **Opt-in / disabled by default:** Enabled on the server only when `TURNSTILE_SECRET_KEY` is non-empty, and on the web client only when `window.__GAMMA_CONFIG__.turnstileSiteKey` (`GAMMA_TURNSTILE_SITE_KEY` in container deployments) is set.
-- **Scope:** Enforced on **all** `create` and `joinOrCreate` requests when enabled — never on `join`, `joinById`, `reconnect`, or ADR-009 pod hand-offs. Runs before per-address room-creation quota accounting so rejected or expired tokens do not consume a host's room quota.
-- **Verification:** The server validates token syntax locally, verifies it server-side against Cloudflare's `siteverify` endpoint (forwarding the real client address from `resolveClientAddress` when available), checks the returned `hostname` against `TURNSTILE_EXPECTED_HOSTNAME` (or the first non-loopback `https://` entry in `ALLOWED_ORIGINS`), and strips `turnstileToken` before Colyseus room creation.
-- **Fail-closed:** Missing/invalid tokens, hostname mismatches, and `siteverify` timeouts or upstream 5xx/network errors all refuse room creation with ServerError code `4016` and a retryable error message. Neither `TURNSTILE_SECRET_KEY` nor client tokens are ever logged.
+> **Current wiring note:** `server/src/index.ts` constructs `guards` manually without yet passing `turnstile: turnstileConfigFromEnv()` (unlike `matchmakeGuardOptionsFromEnv()`). Until wired in `server/src/index.ts`, `TURNSTILE_SECRET_KEY` is not enforced by the running server process.
+
+- **Scope (when wired):** Enforced on `create` and `joinOrCreate` requests — never on `join`, `joinById`, `reconnect`, or ADR-009 pod hand-offs. Runs before per-address room-creation quota accounting so rejected or expired tokens do not consume a host's room quota.
+- **Verification:** Validates token syntax locally, verifies against Cloudflare's `siteverify` endpoint (forwarding the real client address from `resolveClientAddress`), checks `hostname` against `TURNSTILE_EXPECTED_HOSTNAME` (or the first non-loopback `https://` entry in `ALLOWED_ORIGINS`), and strips `turnstileToken` before room creation.
+- **Fail-closed:** Missing/invalid tokens, hostname mismatches, and `siteverify` timeouts or upstream errors refuse room creation with ServerError code `4016`. Neither `TURNSTILE_SECRET_KEY` nor client tokens are logged.
 - **CSP:** The client container's Content-Security-Policy allows `https://challenges.cloudflare.com` in `script-src` and `frame-src`. The Turnstile script is only fetched when `turnstileSiteKey` is configured.
-- **Native builds (Capacitor):** Because Turnstile is enforced on all room-creation requests without an `Origin`-based bypass, native mobile apps cannot complete a browser Turnstile widget today. Keep Turnstile disabled on deployments serving native app hosts until native attestation (App Attest / Play Integrity) is added.
+- **Native builds (Capacitor):** Native WebViews skip the Turnstile widget (`lib/turnstile.ts`). Keep Turnstile disabled on deployments serving native app hosts until native attestation (App Attest / Play Integrity) is added.
 
 ---
 
 ## Room Code Enumeration
 
-Room codes are 4 uppercase alphanumeric characters (`[A-Z0-9]`), giving a space of 36⁴ = 1,679,616 possible codes. With a default session of ~30 minutes and a small deployment, the probability of guessing an active code by random scanning is low but not negligible.
+Room codes are 4 uppercase characters from a 26-character unambiguous alphabet (`ABCDEFGHJKLMNPQRTUVWXY3469`, giving 26⁴ = 456,976 codes, with a 6-character collision fallback).
 
 ### Mitigations in place
 
-- Room codes are generated with a seeded LCG RNG (`server/src/utils/rng.ts`). The seed is `Date.now()` at room creation, making the code unpredictable from the outside.
-- Players can only join a room that is in the `lobby` phase (joining is rejected once the game starts).
+- Room codes are generated with a CSPRNG (`crypto.randomBytes` in `server/src/utils/rng.ts`), making active codes unpredictable from the outside.
+- Room listing (`getAvailableRooms`) is disabled; codes are resolved individually via `GET /api/rooms/:code`.
+- Fresh players can only join a room in the `lobby` or `game_over` phases (fresh mid-game joins are rejected with `4004`; only reclaims with a matching `reclaimKey`, parked returns, and displays can join mid-game).
 
-### Recommended additions
+### Potential future additions
 
-- Add an optional host-set room PIN (4-digit numeric) that must accompany the room code on join.
-- Implement per-IP rate limiting on the `/join` HTTP endpoint and the `joinRoom` Colyseus match endpoint.
-- Expire rooms that have been in `lobby` for more than N minutes without a game starting.
+- Optional host-set room PIN (4-digit numeric) accompanying the room code on join.
+- Per-IP rate limiting on `GET /api/rooms/:code`.
+- Automatic expiry for rooms idle in `lobby` without starting a game.
 
 ---
 
@@ -132,28 +147,33 @@ Development runs over plain `ws://`. In production you **must** terminate TLS in
 
 ### Data collected
 
-Gamma collects only what is needed to run a session:
+Gamma has no persistent user database and collects only what is needed to run a session (also disclosed in `client/app/public/privacy.html`):
 
-| Data | Stored? | Retention |
-|------|---------|-----------|
-| Player display name | In-memory room state only | Discarded when room closes |
-| Session ID (UUID) | In-memory | Discarded when room closes |
-| Player position (x, y) | In-memory, broadcast to room | Discarded when room closes |
-| IP address | Colyseus access log | Depends on web server log rotation policy |
+| Data | Where handled | Retention |
+|------|---------------|-----------|
+| Player display name, custom icon, scores, gameplay inputs | In-memory room state (and hand-off snapshots across pods) | Discarded when room closes |
+| Session ID (UUID) & per-device `reclaimKey` | In-memory on server; `reclaimKey`, display name, theme, and last room code in browser `localStorage` / native `Preferences` | Server discards on room close; local device until cleared |
+| Microphone audio (Audio Overlay, Sound Replication, Camp Fire) | In-memory, or transiently in SeaweedFS/S3/R2 when object storage is configured | Deleted after round/room (1-day bucket lifecycle backstop) |
+| News Broadcast headlines/scripts | Sent to Azure AI Speech or Google Cloud TTS when `TTS_ENGINE` is configured | Not stored by Gamma past the session (1-day bucket lifecycle backstop if R2 is used) |
+| GIF search terms | Proxied to Klipy when `KLIPY_API_KEY` is configured | Not stored by Gamma |
+| Client IP address | Rate-limit counters (`gamma:roomcreate:<address>` in Redis/memory) and access logs | Counter expires after window (default 10 min); log retention per edge/cluster policy |
 
-No personally identifiable information is persisted to disk or a database by the application itself.
+### Operational practices
 
-### Recommendations
-
-- Set a short log rotation policy (e.g. 7 days) on web server access logs.
-- Avoid logging player names at the server layer — log session IDs only.
-- Add a privacy notice to the join screen informing players that their display name is visible to all other players in the room.
+- Keep a short log rotation policy (e.g. 7 days) on ingress/edge access logs.
+- Metric attributes in OpenTelemetry (`telemetry.ts`) never include room codes or player names.
+- Replace the placeholder contact email in `client/app/public/privacy.html` before public launch (`docs/launch-runbook.md`).
 
 ---
 
 ## Dependency Security
 
-Run `npm audit` regularly to check for known vulnerabilities in dependencies:
+CI (`.github/workflows/ci.yml`) gates pull requests and builds with:
+- `npm audit --audit-level=high`
+- `govulncheck` on the Go operator
+- Blocking Trivy HIGH/CRITICAL vulnerability scans on built container images (with explicit exclusions tracked in `.trivyignore.yaml`)
+
+You can also run `npm audit` locally across workspaces:
 
 ```bash
 npm audit
@@ -161,33 +181,26 @@ npm audit --workspace=server
 npm audit --workspace=client/app
 ```
 
-Pin dependency versions in production builds. Consider integrating `npm audit` into CI.
-
 ---
 
 ## Anti-Cheat
 
-Because the server is fully authoritative, most common cheats (speed hacks, wall hacks, position teleport) are automatically prevented. Remaining vectors:
+Because the server is fully authoritative, common client cheats (speed hacks, wall hacks, position teleport) are prevented server-side:
 
 | Cheat | Status | Notes |
 |-------|--------|-------|
-| Speed hack | Mitigated | Server applies fixed `PLAYER_SPEED` per input event regardless of frequency |
+| Speed hack | Mitigated | Server applies fixed `PLAYER_SPEED` / validated physics per tick regardless of message rate |
 | Wall hack | Mitigated | Server checks `isWalkable()` before moving |
-| Hiding exploit | Partially mitigated | Server validates that the player's current tile is a valid hiding spot before setting `isHiding` |
-| Bot/macro input | Mitigated | Rate limiting caps at 60 messages/second per client |
-| Session spoofing | Mitigated by Colyseus | Session IDs are server-generated UUIDs; clients cannot forge them |
+| Bot/macro input | Mitigated | Sliding-window rate limits (`60 msg/s` gameplay, `20 msg/s` control) |
+| Session spoofing / slot hijack | Mitigated | Server-generated UUID session IDs, Colyseus reconnection tokens, and per-device `reclaimKey` |
 
 ---
 
 ## Known Gaps
 
-1. No input schema validation library (e.g., `zod`); messages are cast directly to their expected types.
-2. Room codes have no secondary PIN protection.
-3. Production TLS setup is not automated in the Helm chart (cert-manager integration is a future task).
-4. No CSRF protection on the HTTP API (low risk — there are no mutating HTTP endpoints, only WebSocket).
-5. Redis deployed without authentication in operator (S1 — requires `requirepass` configuration).
-6. ~~TTS API has no authentication on endpoints (S2)~~ — resolved by removal: speech runs inside the game server (ADR-010). The Azure/Google key is read from the environment (a Kubernetes Secret), never logged and never sent to clients; restrict a Google key to the Text-to-Speech API.
-7. Object store credentials have hardcoded defaults; should require `secretRef` (S3).
-8. Containers run as root; no Kubernetes security contexts defined (S9, S10).
-9. Dockerfile base images not pinned to SHA256 digest (S16).
-10. No NetworkPolicy resources defined for pod-to-pod traffic isolation (S21).
+1. No runtime schema validation library (e.g., `zod`) for `game_input` payloads; plugins validate fields manually.
+2. `server/src/index.ts` does not yet pass `turnstile: turnstileConfigFromEnv()` when constructing `MatchmakeGuardOptions` (so `TURNSTILE_SECRET_KEY` is not enforced at runtime until wired).
+3. Room codes have no secondary PIN protection and `GET /api/rooms/:code` has no dedicated per-IP HTTP rate limiter.
+4. Production TLS setup is external to the Helm chart (Cloudflare Universal SSL in tunnel mode, or user-managed cert-manager / Gateway TLS).
+5. No CSRF protection on the HTTP API (low risk — there are no cookie-authenticated mutating HTTP endpoints).
+6. Kubernetes `NetworkPolicy` isolation currently covers only the in-cluster SeaweedFS object store (`object_store.go`); Redis, server, and client pods do not yet have NetworkPolicies.

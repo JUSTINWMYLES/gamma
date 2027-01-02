@@ -1,7 +1,13 @@
 # ADR-007: Kubernetes Operator Design and Redis Backend
 
-**Date:** 2025-07
-**Status:** Active
+**Date:** 2025-07 (amended 2026-12 by ADR-009 and ADR-010)
+**Status:** Active (amended by [ADR-009](009-multi-pod-handoff.md) and [ADR-010](010-in-server-tts.md))
+
+> **Amendments since 2025-07:**
+> - **Multi-pod hand-off ([ADR-009](009-multi-pod-handoff.md)):** Lifts the single-server-replica cap via a StatefulSet + per-pod Services/routes (`/ws/p/<n>`) and SIGTERM room hand-off (`5s` preStop, `GAMMA_DRAIN_MAX_SECONDS=540`, `575s` terminationGracePeriodSeconds).
+> - **Networking modes:** `spec.networking.mode` supports `tunnel` (Cloudflare Tunnel, recommended) and `gateway` (Gateway API HTTPRoutes), with `sessionAffinity: None`; `ingress` is deprecated.
+> - **TTS queue removed ([ADR-010](010-in-server-tts.md)):** News Broadcast speech runs inside the game server; Redis holds only the Colyseus room directory/presence, draining flags, hand-off snapshots, and per-address rate-limit counters.
+> - **Cleanup & full CRD spec:** Deletion uses finalizer `gamma.io/gammainstance-finalizer` (for Redis PVCs and the non-owner-referenced operator `RoleBinding`). See `operator/AGENTS.md` for the complete current `GammaInstanceSpec` (`tts`, `audioOverlay`, `objectStore`, `turnstile`, `appLinks`, `roomCreateLimit`, `clientUpdate`, etc.).
 
 ## Context
 

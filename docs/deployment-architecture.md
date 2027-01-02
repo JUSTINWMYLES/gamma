@@ -16,23 +16,22 @@ and how the server and client containers relate to each other.
 ### Why a single client image?
 
 `client/app` is the unified SPA for both client types:
-- **TV / Viewer** — when opened on a browser/TV and "Display" is selected, the app
+- **TV / Viewer** — when opened on a browser/TV and **"Big screen"** is selected, the app
   connects to the Colyseus server as `role: "view_screen"` and renders shared game
   state on the big screen.
-- **Phone / Player** — when opened on a mobile browser and "Player" is selected,
+- **Phone / Player** — when opened on a mobile browser and **"I'm playing"** is selected,
   the app connects as `role: "player"` and shows the phone input UI.
 
-There is no need to run separate containers for the TV and phone interfaces.
-`client/phone` and `client/tv` in the repository are legacy packages that are not
-built or deployed; all production traffic goes through `client/app`.
+There is no need to run separate containers for the TV and phone interfaces; all
+production traffic goes through `client/app`.
 
 ### Runtime server URL injection
 
 The client image is a static SPA and must not have a deployment-specific server URL baked into the image.
 
-At deployment time, the public Colyseus URL is provided via runtime config:
-- the client container renders `/config.js` from `GAMMA_SERVER_URL`
-- the SPA reads `window.__GAMMA_CONFIG__.serverUrl` at runtime
+At deployment time, the public Colyseus URL (and optional Turnstile site key) are provided via runtime config:
+- the client container renders `/config.js` from `GAMMA_SERVER_URL` and `GAMMA_TURNSTILE_SITE_KEY`
+- the SPA reads `window.__GAMMA_CONFIG__` at runtime (`docs/k8s-client-runtime-config.md`)
 - when no explicit URL is injected, the SPA derives the server URL from `window.location`
 
 ---
@@ -57,27 +56,32 @@ the same Pod). This separation is intentional:
 ```
 Namespace: <gammainstance-name>
 │
+├── RoleBinding: <name>-operator-rbac   (scoped write RBAC for the operator SA)
+├── Secrets: <name>-redis-auth, <name>-object-store-auth (operator-generated)
+│
 ├── Deployment: <name>-server    (Colyseus, 1 replica)
-│   │  or, with 2+ replicas: StatefulSet <name>-server (pods -0, -1, …)
+│   │  or, with 2+ replicas: StatefulSet <name>-server (pods -0, -1, …) + PDB
 │   └── Pod: gamma-server
 │       └── Container: server   (node server/dist/index.js, port 2567)
 │
-├── Deployment: <name>-client    (nginx SPA, 1+ replicas)
+├── Deployment: <name>-client    (nginx-unprivileged SPA, 1+ replicas)
 │   └── Pod: gamma-client
-│       └── Container: client   (nginx, port 80)
+│       └── Container: client   (nginx-unprivileged, port 8080)
 │
-├── StatefulSet: <name>-redis    (if redis backend is enabled)
+├── StatefulSet: <name>-redis    (if redis backend is enabled) + PDB
 │   └── Pod: gamma-redis
-│       └── Container: redis    (port 6379)
+│       └── Container: redis    (port 6379, --requirepass)
 │
 ├── Deployment: <name>-object-store   (SeaweedFS, only when clip storage is on
 │   │                                  and spec.objectStore.external is unset)
-│   └── PVC: <name>-object-store-data
+│   ├── PVC: <name>-object-store-data
+│   ├── NetworkPolicy: <name>-object-store
+│   └── PDB: <name>-object-store
 │
 ├── Service: <name>-server       (ClusterIP, port 2567)
 ├── Service: <name>-server-<n>   (one per server pod, with 2+ replicas)
-├── Service: <name>-client       (ClusterIP, port 80)
-├── Service: <name>-redis        (ClusterIP + headless, port 6379)
+├── Service: <name>-client       (ClusterIP, port 80 → targetPort 8080)
+├── Service: <name>-redis        (headless, clusterIP: None, port 6379)
 ├── Service: <name>-object-store (ClusterIP, S3 API port 8333, with the store)
 │
 └── Networking (spec.networking.mode, one of):
@@ -239,7 +243,6 @@ spec override them:
 ```yaml
 nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
 nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
-nginx.ingress.kubernetes.io/upstream-hash-by: "$remote_addr"
 nginx.ingress.kubernetes.io/affinity: "cookie"
 nginx.ingress.kubernetes.io/affinity-mode: "persistent"
 nginx.ingress.kubernetes.io/session-cookie-name: "gamma-sticky"
@@ -247,11 +250,11 @@ nginx.ingress.kubernetes.io/session-cookie-max-age: "3600"
 nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
 ```
 
-The cookie and hash affinity predate per-pod routing. Nothing needs them any
-more (next section).
+The cookie affinity annotations predate per-pod routing (`upstream-hash-by` is intentionally omitted). Nothing needs them any more (next section).
 
-The client container also runs nginx, but only to serve the SPA's static
-files, with `index.html` for any other path (SPA fallback).
+The client container also runs nginx-unprivileged (port 8080), serving the SPA's static
+files with `index.html` for any other path (SPA fallback), `/config.js` with `no-cache`,
+and optional `/.well-known/*` files for mobile App/Universal Links.
 
 ### No session affinity needed
 
@@ -307,18 +310,22 @@ node, as no anti-affinity rule forbids sharing a node. Cordoned and tainted
 nodes do not count (`nodeTaintsPolicy: Honor`), so a node drain or a dead
 node never blocks the replacement pod. cloudflared spreads the same way.
 
-### Server settings and client address
+### Server settings, app links, observability & client address
 
-These `spec.server` fields become server variables, each only when set:
+These `spec.server`, `spec.client`, and `spec.observability` fields become container variables when set:
 
 | Field | Variable |
 |---|---|
-| `maxRoomsPerPod` | `MAX_ROOMS_PER_PROCESS` (0 = no cap) |
-| `roomCreateLimit.perAddress` | `ROOM_CREATE_PER_ADDRESS_LIMIT` |
-| `roomCreateLimit.windowSeconds` | `ROOM_CREATE_WINDOW_SECONDS` (at least 1) |
-| `clientUpdate.minVersion` | `MIN_CLIENT_VERSION` (`X.Y.Z`) |
-| `clientUpdate.appStoreUrl` | `APP_STORE_URL` |
-| `clientUpdate.playStoreUrl` | `PLAY_STORE_URL` |
+| `server.maxRoomsPerPod` | `MAX_ROOMS_PER_PROCESS` (0 = no cap) |
+| `server.roomCreateLimit.perAddress` | `ROOM_CREATE_PER_ADDRESS_LIMIT` |
+| `server.roomCreateLimit.windowSeconds` | `ROOM_CREATE_WINDOW_SECONDS` (at least 1) |
+| `server.clientUpdate.minVersion` | `MIN_CLIENT_VERSION` (`X.Y.Z`) |
+| `server.clientUpdate.appStoreUrl` | `APP_STORE_URL` |
+| `server.clientUpdate.playStoreUrl` | `PLAY_STORE_URL` |
+| `client.appLinks.androidPackage` | `GAMMA_ANDROID_PACKAGE` (default `com.gamma.party`) |
+| `client.appLinks.androidCertFingerprints` | `GAMMA_ANDROID_CERT_FINGERPRINTS` → `/.well-known/assetlinks.json` |
+| `client.appLinks.iosAppIds` | `GAMMA_IOS_APP_IDS` → `/.well-known/apple-app-site-association` |
+| `observability.enabled` / `otlpEndpoint` / `serviceName` | `OTEL_ENABLED` / `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` |
 
 The operator also tells the server where each client's real address is,
 for per-address limits:
@@ -335,15 +342,17 @@ private ranges cluster pods connect from. Setting either variable in
 
 ### Optional Cloudflare Turnstile on room creation
 
-Set `spec.turnstile` to require a Cloudflare Turnstile challenge on room
+Set `spec.turnstile` to configure Cloudflare Turnstile on room
 creation (`create` / `joinOrCreate`). Leave it unset to disable Turnstile
 (default). Joins, reconnects and pod hand-offs are never challenged.
+
+> **Server wiring note:** The operator injects the env vars below and `server/src/matchmakeGuards.ts` implements verification, but `server/src/index.ts` does not yet pass `turnstile: turnstileConfigFromEnv()` when constructing `guards` at startup. Wire it in `server/src/index.ts` before relying on Turnstile enforcement.
 
 | Field | Effect |
 |---|---|
 | `spec.turnstile.siteKey` | Injected as `GAMMA_TURNSTILE_SITE_KEY` on the client container, written to `/config.js` as `window.__GAMMA_CONFIG__.turnstileSiteKey`. |
 | `spec.turnstile.secretRef` | Referenced via `secretKeyRef` as `TURNSTILE_SECRET_KEY` on the server pods (default key: `TURNSTILE_SECRET_KEY`). |
-| `spec.turnstile.expectedHostname` | Injected as `TURNSTILE_EXPECTED_HOSTNAME` on the server pods. Defaults to `spec.networking.host` when omitted. |
+| `spec.turnstile.expectedHostname` | Injected as `TURNSTILE_EXPECTED_HOSTNAME` on the server pods. Defaults to `PublicHost()` (`spec.networking.host`, or `spec.networking.ingress.host` in ingress mode) when omitted. |
 
 Create the Secret in the instance's namespace (e.g.
 `kubectl -n gamma create secret generic gamma-turnstile --from-literal=TURNSTILE_SECRET_KEY=<secret>`).
@@ -543,15 +552,15 @@ should not go through Cloudflare's tunnel:
 ## Release Artifacts
 
 Releases are cut by release-please ([`docs/developers/releasing.md`](developers/releasing.md)):
-merging its release PR tags `vX.Y.Z`, and `release.yml` then pushes the images and
-attaches these artifacts to the GitHub release:
+merging its release PR tags `vX.Y.Z`, and `release.yml` pushes container images
+and the Helm OCI chart, and attaches release tarballs to the GitHub release:
 
-| Artifact | Format | Contents |
+| Artifact | Format | Destination / Contents |
 |---|---|---|
-| `gamma-server-<version>.tgz` | npm tarball (`npm pack`) | Compiled server JS + `package.json` |
-| `gamma-client-<version>.tar.gz` | gzip tarball | Compiled SPA static files (`client/app/dist/`) |
-| `gamma-operator-<version>.tgz` | Helm OCI tarball | Helm chart pushed to `oci://ghcr.io/<owner>/helm-charts` |
-| `gamma-v<version>.aab` | Android App Bundle | **Unsigned** AAB (+ mapping, SHA-256) from `mobile-release.yml`; signed in the private deploy repo |
+| `gamma-server-<version>.tgz` | npm tarball (`npm pack`) | Attached to GitHub release — compiled server JS + `package.json` |
+| `gamma-client-<version>.tar.gz` | gzip tarball | Attached to GitHub release — compiled SPA static files (`client/app/dist/`) |
+| `gamma-operator-<version>.tgz` | Helm OCI chart | Pushed to `oci://ghcr.io/<owner>/helm-charts` (not attached to the GitHub release) |
+| `gamma-v<version>.aab` | Android App Bundle | Attached to GitHub release (async) — **unsigned** AAB (+ mapping, SHA-256) from `mobile-release.yml`; signed in the private deploy repo |
 
 Tarballs are used instead of zip files because the target environment is Linux and
 `tar`/`gzip` are universally available without additional tooling.
@@ -569,13 +578,16 @@ the public npm registry.
 
 For local development (`make dev`) neither Kubernetes nor Docker is required:
 
-```
-npm run dev          # starts Colyseus server + client/app Vite dev server concurrently
+```bash
+make dev             # starts Colyseus server + client/app Vite dev server concurrently
+make compose-up      # server + client + SeaweedFS object-store via docker-compose.yml
+make test-multipod   # two server processes + Redis container for hand-off testing
+make test-kind       # full local Kubernetes stack (operator, Envoy Gateway, 2 pods, Redis)
 ```
 
-The server uses an in-memory state backend (`STATE_BACKEND=memory`). Redis is only
-used in Kubernetes deployments where the operator sets `STATE_BACKEND=redis` and
-`REDIS_URL` automatically.
+In `make dev` the server uses an in-memory state backend (`STATE_BACKEND=memory`).
+Redis is used for multi-pod hand-off testing (`make test-multipod`) and Kubernetes
+deployments where the operator sets `STATE_BACKEND=redis` and `REDIS_URL` automatically.
 
-See [k8s-operator-design.md](./k8s-operator-design.md) for full operator design
-details and [architecture.md](./architecture.md) for the application architecture.
+See [`operator/AGENTS.md`](../operator/AGENTS.md) for operator CRD/reconciler details
+and [architecture.md](./architecture.md) for the application architecture.

@@ -1,122 +1,59 @@
 # Game Design Template (Registry Standard)
 
-Use this template for every registry entry. Keep fields concise and complete — AI models will consume these sections to generate code, assets, and tests.
+Use this template for new registry entries. Keep fields concise and aligned with `BaseGame` statics (`server/src/games/BaseGame.ts`) and `GameMeta` (`client/shared/types.ts`).
 
 ---
 
 ## Title
 
-Short human-readable title.
+Short human-readable title (matches `GameMeta.name`).
 
 ## ID
 
-Canonical ID: `registry-XX-short-slug` (use zero-padded index)
+Canonical ID: `registry-XX-short-slug` (zero-padded index; matches `server/src/games/<id>/`).
 
 ## One-line Summary
 
-Single sentence describing core mechanic and goal.
+Single sentence describing the core mechanic and goal.
 
-## Long Description
+## Setup & Metadata
 
-Detailed description of the game, player goals, and context.
+- `requiresTV`: `true` | `false` — set `true` if the game cannot start without a connected view screen
+- `supportsBracket`: `true` | `false` (`bracketCapable: true` for fixed-tree brackets via `BaseGame.runBracketWaves`)
+- `minPlayers` / `maxPlayers`: e.g., `2–16`
+- `defaultRoundCount` (`minRounds`–`maxRounds`): e.g., `3` (`1–5`)
+- `defaultTimeLimitSecs`: (optional) default configurable round timer in seconds
+- `relaxedTimers`: does the game scale creative/submission/voting timers by `1.5×` via `scaleTimerMs` / `scaleTimerSecs`?
+- `activityLevel`: `"none"` | `"some"` | `"full"`
+- `requiresSameRoom`: `true` | `false`
+- `requiresColorVision`: `true` | `false`
+- `hasInstructionsPhase`: `true` | `false`; `instructionsDelivery`: `"broadcast"` | `"staggered"` | `"private"`
+- `musicTrack`: TV background track key in `client/app/src/lib/musicManager.ts` (and any sub-phase overrides)
 
-## Target Platforms
+## Core Mechanics & Round Flow
 
-- Primary: (e.g., mobile iOS/Android)
-- Secondary: (e.g., web)
+- Sub-phases, timers (including `relaxedTimers` `1.5×` scaling where applicable), and win condition.
+- What the **TV (viewer)** renders (display-only; never calls `room.send()`).
+- What **phones (players)** show — including how passive reveal/playback/spectate/results screens collapse when `state.viewScreenConnected` is `true` (TV-only phone views).
 
-## Core Mechanics
+## Player Interactions & Sensors
 
-- List the minimal set of mechanics required to play.
+- Controls: touch, drawing, text, tilt/gyroscope, shake/accelerometer, microphone.
+- Feedback: Web Audio SFX (`games/shared/<slug>Fx.ts` + `TvSoundToggle.svelte`), haptics (`lib/haptics.ts`), visual cues.
 
-## Player Interactions
+## Network & State
 
-- Controls: (touch, tilt, mic, camera, etc.)
-- Feedback: (haptics, audio, visual)
+- Server-authoritative Colyseus room (`"gamma_room"`): list `game_input` actions, server broadcasts, and any `RoomState` fields.
+- Resync & resilience: `sendRoundStateSync`, `onPlayerReconnected` / `onPlayerDropped` / `onPlayerReturned`, and client drafts (`lib/drafts.ts`) if applicable.
 
-## Required Inputs / Sensors
+## Scoring
 
-- e.g., `accelerometer`, `gyroscope`, `camera`, `microphone`, `touch`, `proximity`.
+- Exact point awards, tiebreaks, and bonus awards (credited via `BaseGame.awardPoints()`).
 
-## Outputs / Network
+## Phase Machine
 
-- Local display, sound, and optionally: peer-to-peer networking (describe required message types and latency needs).
-
-## TV Requirement
-
-- `requiresTV`: (true/false) — set to true if the game cannot run without a TV display connected
-- If true, describe what the TV provides that phones cannot (shared hidden state, central visual, etc.)
-
-## Round Configuration
-
-- `defaultRoundCount`: (number) — default rounds when host does not override
-- `minRounds`: (number)
-- `maxRounds`: (number)
-- `supportsBracket`: (true/false) — set to true if the game supports 1v1 bracket matchmaking
-
-## Instructions Phase
-
-- `hasInstructionsPhase`: (true/false) — set to true if the game requires an instructions screen before play
-- `instructionsDelivery`: `broadcast` | `staggered` | `private`
-  - `broadcast` — all players and TV receive instructions simultaneously
-  - `staggered` — instructions are sent to players one by one with random delays
-  - `private` — each player receives a different instruction via private message
-
-## UI Flow
-
-1. Lobby / Join
-2. Game loading (sensor permission prompts, if any)
-3. Instructions — TV + phone show instruction content; player taps "Got it" (if `hasInstructionsPhase: true`)
-4. Countdown (3-2-1)
-5. In-play UI
-6. Round end recap
-7. Scoreboard / final results
-
-## State Machine
-
-- States: `idle`, `lobby`, `game_loading`, `instructions`, `countdown`, `in_round`, `round_end`, `scoreboard`, `game_over`.
-- Transitions: list triggers between states.
-
-## Data Structures
-
-- Player object: {id, name, deviceId, score, state}
-- Round object: {id, seed, startTime, endTime, metadata}
-
-## Assets
-
-- Placeholder art, sound, and UI element list.
-
-## Performance & Constraints
-
-- Target frame-rate, memory limits, network bandwidth constraints, battery considerations.
-
-## Failure Modes & Recovery
-
-- Describe common failures (disconnects, sensor failure) and recovery strategies.
-
-## AI Integration Guide
-
-- Purpose: How AI will be used (generate levels, tune difficulty, create prompts, synthesize audio, etc.)
-- Input to model: structured JSON sample the model should receive.
-- Expected model output: structured JSON example.
-
-### Example prompt skeleton
-```
-Generate game code for: {"id":"registry-01-photo-shape","difficulty":"easy","players":4}
-Return: {"name":"...","ui":...,"logic":...}
-```
+Standard `RoomState.phase` values: `lobby` → `game_loading` → `instructions` (optional) → `countdown` → `in_round` → `round_end` → `scoreboard` → `game_over`.
 
 ## Test Cases / Acceptance Criteria
 
-- List of automated/manual tests that prove the feature works.
-
-## Implementation Tasks
-
-1. Prototype core mechanic (single-device)
-2. Add UI scaffolding and assets
-3. Add network sync (if required)
-4. Add tests
-
----
-
-Fill each field in derived files. Where appropriate, include example JSON payloads for AI consumption.
+- Server unit tests (`server/tests/`), client unit tests (`client/app/src/`), and playthrough driver (`e2e/playthrough/drivers/<slug>.ts`).

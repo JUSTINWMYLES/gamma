@@ -11,13 +11,15 @@ This document walks a new developer through setting up the project locally, runn
 | Node.js | 22.x (LTS — Node 20 is end-of-life; `@capacitor/cli` 8 requires ≥ 22) |
 | npm | 10.x |
 | Docker + Docker Compose | 24.x / 2.x |
+| Go | 1.25+ (for `operator/` development only) |
 | Git | any recent |
 
-### Required secrets / API keys
+### Optional API keys
 
 | Secret | Used by | How to get |
 |--------|---------|-----------|
-| `KLIPY_API_KEY` | Audio Overlay GIF search (optional: without it the game uses built-in stock clips) | https://klipy.com |
+| `KLIPY_API_KEY` | Audio Overlay, News Broadcast, and Dream Pitch GIF search (optional: without it games use built-in stock clips) | https://klipy.com |
+| `MAPILLARY_TOKEN` | Street Match and Dream Pitch street-level imagery (optional: without it games use built-in stock locations) | https://www.mapillary.com |
 | `TTS_ENGINE` + `AZURE_SPEECH_KEY` / `AZURE_SPEECH_REGION`, or `GOOGLE_TTS_API_KEY` | News Broadcast speech (optional: with `TTS_ENGINE` empty the game shows captions only). `TTS_ENGINE` is `azure` or `google`. | Azure: a Speech resource on the F0 (free) tier, 0.5M characters a month. Google: enable the Cloud Text-to-Speech API on a project with billing enabled, then create an API key restricted to it. About 1M characters a month are free for WaveNet/Neural2/Chirp 3 HD voices and 4M for Standard. |
 
 News Broadcast speech runs inside the game server, which calls Azure or Google directly. There is no separate TTS service to run. `TTS_DAILY_CHAR_LIMIT` caps the characters one server process sends per day, which is useful when you test with your own key. On the Azure F0 tier, also set `TTS_REQUESTS_PER_MINUTE=18`: F0 allows 20 requests a minute.
@@ -40,10 +42,13 @@ cp .env.example .env
 
 `.env.example` documents every variable. Two things matter for local development:
 
-- **`ALLOWED_ORIGINS`** — the server fails closed on browser origins: with it
-  unset, every browser join is rejected. The template sets
-  `http://localhost:5173`; to play from phones on your LAN, append the origin
-  they load (e.g. `http://192.168.1.20:5173`).
+- **`ALLOWED_ORIGINS`** — in production (`NODE_ENV=production`) the server fails
+  closed on cross-origin browsers when unset (only same-origin requests pass).
+  In non-production local dev, loopback origins and origins sharing the request
+  hostname are permitted automatically when `ALLOWED_ORIGINS` is unset; the
+  `.env.example` template sets `http://localhost:5173`. To play from phones on
+  your LAN with `ALLOWED_ORIGINS` set, append the origin they load (e.g.
+  `http://192.168.1.20:5173`).
 - **`VITE_SERVER_URL` / `GAMMA_SERVER_URL`** — leave them empty. The client
   discards `localhost`/`127.0.0.1` server URLs (unreachable from a phone) and,
   on port 5173, auto-derives `ws://<page host>:2567`, which works both on this
@@ -82,29 +87,37 @@ npm run dev:client
 
 ## Running tests
 
-### Unit tests (Vitest)
+### Unit tests (Vitest) & typecheck
 
 ```bash
+# All unit tests (server + client)
+npm test
+
+# Server unit tests only (61 test files in server/tests/)
 make test-unit
-# or
-npm run test --workspace=server
+
+# Client unit tests + Svelte typecheck (59 test files in client/app/src/)
+npm run test --workspace=client/app
+npm run check --workspace=client/app
+
+# Watch mode (server)
+npm run test --workspace=server -- --watch
 ```
 
-Tests live in `server/tests/`. They cover:
-
-- `los.test.ts` — DDA ray cast and cone FOV checks
-- `tilemap.test.ts` — walkability, hiding spots, patrol integrity
-- `rng-bracket.test.ts` — seeded RNG, Fisher-Yates shuffle, room code, bracket build/advance
-
-To run in watch mode:
+### Lint, smoke tests & operator tests
 
 ```bash
-npm run test --workspace=server -- --watch
+make lint               # ESLint across server and client
+make smoke              # acceptance-criteria smoke tests
+npm run typecheck:e2e   # typecheck Playwright specs
+make operator-test      # Go unit tests for operator/
 ```
 
 ### Unit tests with coverage
 
 ```bash
+make test-coverage
+# or
 npm run test:coverage --workspace=server
 ```
 
@@ -116,13 +129,20 @@ make test-e2e
 npm run test:e2e
 ```
 
-`e2e/globalSetup.ts` spawns the server and client before the suite runs. Both processes must be able to bind their ports (2567, 5173). To run the suite while `make dev` holds those ports, pick two free ones:
+`e2e/globalSetup.ts` builds the production client into `client/app/dist-e2e` (ignored by git) and starts the server and `vite preview` on ports 2567 and 5173. Set `E2E_REUSE_CLIENT_BUILD=1` to skip rebuilding the client when iterating on tests. To run the suite while `make dev` holds those ports, pick two free ones:
 
 ```bash
 E2E_SERVER_PORT=2667 E2E_CLIENT_PORT=5273 npx playwright test
 ```
 
-The client is then built into `client/app/dist-e2e` (ignored by git), so `client/app/dist` is never pointed at a test server.
+### Full-game playthrough suite
+
+```bash
+make test-playthrough                         # all 22 games (~90 min)
+npm run test:playthrough -- -g "tap-speed$"   # single game
+```
+
+See `e2e/playthrough/README.md` for options and driver authoring.
 
 ### Room hand-off across two servers (Redis)
 
@@ -170,6 +190,8 @@ Outputs:
 - `server/dist/` — compiled TypeScript
 - `client/app/dist/` — bundled unified client SPA
 
+For native iOS/Android Capacitor builds (`make mobile-sync`, `make android-debug`, `make ios-build`), see `docs/mobile/README.md`.
+
 ---
 
 ## Docker
@@ -190,39 +212,37 @@ The compose file runs the server, the client and a SeaweedFS object store (`obje
 
 ```
 gamma/
-├── server/           Colyseus server + game plugins
+├── server/           Colyseus server + 22 game plugins
 │   ├── src/
 │   │   ├── index.ts          Express + Colyseus bootstrap
-│   │   ├── rooms/            GammaRoom (state machine, host logic)
+│   │   ├── rooms/            GammaRoom (state machine, host logic, hand-off)
 │   │   ├── schema/           Colyseus Schema definitions
-│   │   ├── games/            Plugin base class + game implementations
-│   │   └── utils/            LOS, tilemap, RNG, bracket helpers
-│   └── tests/        Vitest unit tests
+│   │   ├── games/            BaseGame + registry-* plugin implementations
+│   │   ├── tts/              In-server News Broadcast speech (Azure/Google)
+│   │   └── utils/            RNG, bracket, LOS, tilemap, ranking, object store
+│   └── tests/        Vitest server unit tests
 ├── client/
-│   └── app/          Unified Svelte SPA (view screen + phone controller)
-├── e2e/              Playwright end-to-end tests
+│   ├── app/          Unified Svelte SPA (view screen + phone controller)
+│   └── shared/       Connection layer, shared TS types, version, icons, slides
+├── mobile/           Capacitor iOS/Android wrapper around client/app/dist
+├── audio/            Static music MP3s and SFX
+├── models/           3D GLB assets
+├── operator/         Go Kubernetes operator (GammaInstance CRD)
+├── e2e/              Playwright end-to-end tests + playthrough suite
 ├── k8s/              Kubernetes CRDs + example GammaInstance manifests
 ├── helm/             Helm chart for the Gamma operator (incl. its RBAC)
+├── scripts/          kind full-stack test harness + uptime-check.mjs
 ├── design/           HTML prototypes and design assets
-└── docs/             Design and onboarding documentation
+└── docs/             Architecture, ADRs, developer guides, game registry
 ```
 
 ---
 
 ## Adding a new game
 
-Games are plugins dropped into `server/src/games/`. Follow these steps:
+Games are auto-discovered plugins in `server/src/games/`. See **`docs/developers/contributing-games.md`** for the complete end-to-end guide and checklist.
 
-### 1. Create the plugin directory
-
-```
-server/src/games/<registry-id>-<slug>/
-└── index.ts
-```
-
-The directory name must match the registry ID format: `registry-<number>-<kebab-slug>`.
-
-### 2. Implement the plugin class
+### 1. Create the server plugin
 
 ```typescript
 // server/src/games/registry-99-example/index.ts
@@ -230,60 +250,45 @@ import { Client } from "@colyseus/core";
 import { BaseGame } from "../BaseGame";
 
 export default class ExampleGame extends BaseGame {
-  // ── Static metadata (required) ──────────────────────────────
   static override requiresTV        = true;   // does the game need a view screen?
   static override supportsBracket   = false;  // use bracket/1v1 matchmaking?
   static override defaultRoundCount = 3;
   static override minRounds         = 1;
   static override maxRounds         = 5;
-  static override hasInstructionsPhase   = true;
-  static override instructionsDelivery   = "broadcast" as const;
+  static override hasInstructionsPhase = true;
+  static override instructionsDelivery = "broadcast" as const;
+  static override minPlayers        = 2;
+  static override maxPlayers        = 16;
+  static override activityLevel: "none" | "some" | "full" = "none";
+  static override requiresSameRoom  = false;
 
-  // ── Lifecycle hooks ──────────────────────────────────────────
-  protected override async onLoad(): Promise<void> {
-    // Called once before round 1. Set up initial state.
-  }
+  protected override async onLoad(): Promise<void> { /* init per-game state */ }
+  protected override async runRound(round: number): Promise<void> { /* round loop */ }
+  protected override scoreRound(round: number): void { /* award points */ }
 
-  protected override async runRound(round: number): Promise<void> {
-    // Implement one round. Return (or resolve) when the round is over.
-    // Use this.room.state to read/write shared state.
-  }
-
-  protected override scoreRound(round: number): void {
-    // Award points after each round.
-  }
-
-  // ── Input handling ───────────────────────────────────────────
   override handleInput(client: Client, data: unknown): void {
-    // Handle messages sent from phone clients via room.send("input", data).
+    // Handle messages sent from phone clients via room.send("game_input", data).
+  }
+
+  override teardown(): void {
+    super.teardown(); // cancels tracked timers
   }
 }
 ```
 
-`BaseGame` provides:
+### 2. Wire client UI, catalog, and tests
 
-| Method | Description |
-|--------|-------------|
-| `onLoad()` | Called before round 1 |
-| `runRound(n)` | Called for each round (1-indexed) |
-| `scoreRound(n)` | Called after each round to update scores |
-| `handleInput(client, data)` | Called for every `"input"` message from a client |
-| `broadcast(type, payload)` | Send a message to all clients in the room |
-| `teardown()` | Called when the room closes; clean up timers here |
+- Add `GameMeta` to `GAME_REGISTRY` in `client/shared/types.ts`.
+- Create phone (`games/player/<Game>.svelte` + `<Game>.instructions.json`) and TV (`games/viewer/<Game>TV.svelte`) components and register lazy loaders in `games/player/registry.ts` and `games/viewer/registry.ts`.
+- Add the game mark (`mark-<slug>` in `lib/icons.ts`), card theme (`lib/gameCardThemes.ts`), animated card art (`components/GameCardArt.svelte`), and Web Audio SFX (`games/shared/<slug>Fx.ts`).
+- Add unit tests in `server/tests/` (and `ALL_GAMES` in `server/tests/game-loader.test.ts`), a playthrough driver in `e2e/playthrough/drivers/`, and a design doc in `docs/registry/` indexed in `docs/registry.md`.
 
-### 3. Register the game
-
-Add an entry to `docs/registry.md` (or the equivalent runtime registry if one exists) with the game's slug and display name.
-
-### 4. Write tests
-
-Add a `server/tests/<slug>.test.ts` covering any non-trivial utilities your game introduces (collision, scoring logic, etc.).
-
-### 5. Verify
+### 3. Verify
 
 ```bash
-npm run dev          # check it loads without errors
-npm run test         # run the unit suite
+npm run dev          # manual smoke test
+npm test             # run server + client unit suites
+npm run build        # verify server + client builds
 ```
 
 ---

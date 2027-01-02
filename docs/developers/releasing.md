@@ -34,6 +34,7 @@ by hand.
 | `fix: …` | patch | Bug Fixes |
 | `perf: …` | patch | Performance |
 | `revert: …` | patch | Reverts |
+| `deps: …` | patch | Dependencies |
 | `feat!: …` or a `BREAKING CHANGE:` footer | major | flagged as breaking |
 | `docs:`, `refactor:`, `test:`, `build:`, `ci:`, `chore:`, `style:` | none | hidden |
 
@@ -53,8 +54,8 @@ Configured in `release-please-config.json` (the current version lives in
 - `server/package.json` (the server reports this to the app for the version
   handshake, `client/shared/version.ts`) and `client/app/package.json`, with
   their `package-lock.json` entries
-- `helm/gamma-operator/Chart.yaml` `version` (the line marked
-  `# x-release-please-version`)
+- `helm/gamma-operator/Chart.yaml` `version` (updated via release-please's
+  built-in Helm updater from `extra-files`)
 - `CHANGELOG.md`
 
 If you add a file that carries the release version, add it to `extra-files`.
@@ -62,6 +63,13 @@ If you add a file that carries the release version, add it to `extra-files`.
 
 `client/app/package.json` is also the app's own version: Vite bakes it in as
 `__APP_VERSION__` and the app sends it with every join as `clientVersion`.
+Native Android/iOS build metadata (`versionName`, `CFBundleShortVersionString`,
+and build number from `git rev-list --count HEAD`) is stamped at build time by
+`mobile/scripts/bump-mobile-version.mjs` rather than tracked by release-please.
+iOS releases are built on macOS with `VERSION=vX.Y.Z make ios-build` and
+uploaded to the private deploy repo (`docs/deploy-repo/README.md`,
+`docs/mobile/README.md`).
+
 To make old store builds update, set the server's `MIN_CLIENT_VERSION` to the
 new release (and `APP_STORE_URL` / `PLAY_STORE_URL`) — only once that build
 is live in both stores, or players are told to update before they can.

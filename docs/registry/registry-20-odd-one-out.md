@@ -12,7 +12,7 @@ Subtle odd-one-out social deduction: everyone gets a secret micro-action, the od
 
 ## Long Description
 
-The game starts and every player looks at their phone. Each phone shows the same face-down card; holding it flips it over to show the player's role (`Normal` or `Odd one out`) and their secret action. Every player then taps `Got it!` (the round moves on after 15 s regardless).
+The game starts and every player looks at their phone. Each phone shows the same face-down card; holding it flips it over to show the player's role (`Normal` or `Odd one out`) and their secret action. Every player then taps `Got it!` (the round moves on after 20 s regardless, scaled `1.5×` by `relaxedTimers`).
 
 Everyone gets an action from the same family. The normal players all share one action and the odd player(s) get a related but different one, so the deduction is "who did something slightly different". Example pairs (the server picks one per round, never repeating until all are used — see `PROMPT_PAIRS` in `server/src/games/registry-20-odd-one-out/index.ts`):
 
@@ -28,7 +28,7 @@ The round runs three 10-second observation windows with a 3 s pause between them
 
 **Replay of the last window.** There is no video capture; the replay is the window's self-report timeline. When a window ends, the server sends when each player tapped `I did it` in it (`window_replay`; never live, only once the window is over). In the pause the TV replays it: a playhead sweeps the window in 2 s and each face in the line-up lights up, with its time ("3.2 s"), at the moment that player tapped. Players who never tapped show "no tap". The point is recall: "Sam tapped at 3 s — what did I see Sam do then?" It also makes the self-report public, so a player who claims a window without visibly doing anything can be called out. The last-chance vote loops every finished window the same way (5 s per window). On the phone, `Replay window n` opens a sheet that plays the same timeline as a list in tap order, with a tab per finished window. It works without a TV too. A new window closes the sheet so eyes go back up.
 
-Voting opens when window 1 ends (so nobody can bank a blind guess) and stays open until a final 20 s "last chance" window. Everyone votes, including the odd player(s), whose vote is a decoy so a phone that never votes isn't a tell. The live vote count on the TV and phones is anonymous and counts every player. Once every player has voted (or passed) the round skips to the reveal at the next window boundary.
+Voting opens when window 1 ends (so nobody can bank a blind guess) and stays open until a final 30 s "last chance" window (scaled `1.5×` by `relaxedTimers`). Everyone votes, including the odd player(s), whose vote is a decoy so a phone that never votes isn't a tell. The live vote count on the TV and phones is anonymous and counts every player. Once every player has voted (or passed) the round skips to the reveal at the next window boundary.
 
 **Pass / Skip (penalized).** The vote list ends with `Not sure? Pass`. A pass locks your ballot without accusing anyone and costs 20 points. Not voting at all counts as a pass ("auto-skip") and costs the same, so idling is never cheaper than pressing Pass. A pass is an abstention: the odd ones are judged only by the normal players who accused someone. A wrong vote counts as a voter fooled; a pass doesn't. So when you can't tell, passing costs you 20 but hands the odd one nothing. Passes count as "in" on the anonymous vote count, and the odd ones see the same option (it costs them the same), so a pass is no tell.
 
@@ -91,18 +91,18 @@ Rounds need at least 3 active players; with fewer the round is skipped (with 2, 
 
 1. Lobby: players join and set display names (same-room play, 3–12 players)
 2. Instructions: rules slides, `Got it`
-3. Round start: everyone holds their secret card to peek, then taps `Got it!`
+3. Round start: everyone holds their secret card to peek, then taps `Got it!` (20 s timeout, scaled by `relaxedTimers`)
 4. Observation windows: three 10 s windows — do the action once, tap `I did it`, watch everyone; voting (or passing) opens after window 1
 5. Pauses (3 s): the TV replays the window that just ended; phones can open `Replay window n` at any time after it
-6. Last chance: a 20 s vote if anyone hasn't voted; the TV loops the replays
-7. Results (8 s): TV unmasks the odd one(s), shows accusation arcs, signed points (a pass shows its icon and -20) and accuracy; phones show a personal outcome card
+6. Last chance: a 30 s vote (scaled by `relaxedTimers`) if anyone hasn't voted; the TV loops the replays
+7. Results (8 s): TV unmasks the odd one(s), shows accusation arcs, signed points (a pass shows its icon and -20) and accuracy; phones show a personal outcome card (or streamlined view when TV is connected)
 
 ## State Machine
 
 - Room phases: `instructions` -> `countdown` -> `in_round` -> `round_end` (repeat per round) -> `scoreboard` -> `game_over`
 - `in_round` sub-phases (server `subPhase`): `prompt` -> `observing` (window 1, voting locked) -> `paused` (replay of the window) -> `observing` (windows 2–3, voting open) -> `voting_final` (only if ballots are missing; replays loop) -> `results`; or `skipped` with fewer than 3 players
 
-Transitions: allAcknowledged or 15 s, windowExpired, allVotesIn (checked at window boundaries and during the final vote), 20 s final-vote timeout
+Transitions: allAcknowledged or 20 s, windowExpired, allVotesIn (checked at window boundaries and during the final vote), 30 s final-vote timeout (both scaled `1.5×` by `relaxedTimers`)
 
 ## Data Structures
 
@@ -122,7 +122,7 @@ Transitions: allAcknowledged or 15 s, windowExpired, allVotesIn (checked at wind
 
 ## Failure Modes & Recovery
 
-- Late/missing votes: a 20 s last-chance window; then a missing vote counts as a pass ("auto-skip"): -20 for anyone the vote was still waiting on, and an abstention for the odd ones' survival
+- Late/missing votes: a 30 s last-chance window (scaled by `relaxedTimers`); then a missing vote counts as a pass ("auto-skip"): -20 for anyone the vote was still waiting on, and an abstention for the odd ones' survival
 - Player disconnects mid-round: they stop blocking waits after the wait tolerance; if their slot is removed their own vote goes, but their role and the votes against them stand (a correct accusation of an odd player who left still scores)
 - Misreports (claiming actions not done): `I did it` is self-report; careful prompt design (visible/audible actions) lets the room call it out. Survival points scale with confirmed windows, so an odd player who skips their action earns nothing
 

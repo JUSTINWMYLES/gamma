@@ -1,11 +1,14 @@
 # Gamma Mobile App — Implementation Plan (Android + iOS)
 
-**Status:** Partly implemented. The Capacitor shell, native plugins, icons and splash, deep links, back button, share sheet and CI build check are in the repo; store accounts, signing, App Links / Universal Links verification and device testing are still open. See [`mobile/README.md`](mobile/README.md) for how to build and what remains. The plan text below is kept as written.
-**Date:** 2026-08-09
-**Scope:** Turn the Gamma web client (Svelte 4 + Vite 5 SPA, Colyseus server) into native iOS + Android applications, end to end: architecture, repo changes, native configuration, CI/CD, store submission.
-**Prepared by:** Claude Code (research + repo audit; no code changed).
+**Status:** Phases 0–4 and most of Phase 6 are implemented. The `mobile/` Capacitor 8 workspace (8 plugins, iOS SwiftPM + Android), audio pruning (`VITE_MOBILE_BUILD=1`, 4 phone SFX), icons/splash generator, deep links & `/.well-known/*` runtime config, `4013` minimum app version enforcement (`UpdateRequiredScreen`), `privacy.html`, `mobile-ci.yml`, `mobile-release.yml` (invoked automatically by `release.yml`), and `make ios-build` are all in the repo. Store accounts, release signing in `gamma-deploy`, App Links / Universal Links verification, and real-device QA remain open. See [`mobile/README.md`](mobile/README.md) for the current build/release guide.
 
-> ⚠️ This document was written as a **plan**. Phase 0 lists prerequisite changes to the existing repo (several are genuine bugs). For what has been built since, see the Status line above and [`mobile/README.md`](mobile/README.md).
+**Date:** 2026-08-09 (original plan; kept below for rationale and §14/§15 compliance reference)
+
+> **Key divergences from the original plan text below:**
+> - Repo has **22 implemented games** (not 27), workspaces are `["server", "client/app", "mobile"]`, and `audio/` is ~45 MB (pruned to 4 phone SFX under `VITE_MOBILE_BUILD=1`).
+> - `mobile/package.json` installs **8 plugins** (adding `@capacitor/app`, `@capacitor/keyboard`, `@capacitor/share`, `@capacitor/splash-screen`, `@capacitor/screen-orientation`, plus Capacitor 8's `SystemBars`).
+> - iOS uses **Swift Package Manager** (`App.xcodeproj`, no CocoaPods) and includes `NSAllowsLocalNetworking` + `NSLocalNetworkUsageDescription`; Android uses opt-in `GAMMA_MOBILE_ALLOW_CLEARTEXT=1` for local dev.
+> - `release.yml` calls `mobile-release.yml` automatically on every release tag (manual dispatch is only for rebuilds); `ServerSettingsScreen` is reached from "Change server" on connection/version error panels rather than a landing footer button; Klipy GIFs are used by Audio Overlay, News Broadcast, and Dream Pitch (plus MapLibre/Mapillary for Street Match & Dream Pitch); News Broadcast scripts are typed on **phones** (not the TV); `createRoom()` is used (not `hostRoom()`).
 
 ---
 
@@ -663,7 +666,7 @@ With all app-store users pointed at the centrally-hosted server, the app and ser
 
 ## 16. Phased Implementation Plan (start → finish)
 
-Each phase is independently shippable and reviewable. **No phase has been implemented.**
+Each phase is independently shippable and reviewable. *(Status: Phases 0–4 and most of Phase 6 are implemented; Phases 5 and 7 — on-device QA, signing/store setup, and submission — remain open. See [`mobile/README.md`](mobile/README.md).)*
 
 ### Phase 0 — Prerequisite repo fixes (web-safe, ship to web first)
 - P0 §8.1 MediaRecorder codec fallback + container-agnostic recording (SoundReplication, AudioOverlay, FireMatchBlowShake).

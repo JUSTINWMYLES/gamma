@@ -14,10 +14,10 @@ Single `GammaRoom` class. Games are plugins (classes extending `BaseGame`) loade
 ## Rationale
 
 - A single room means players only ever join one room type. The 4-char room code is enough to distinguish rooms.
-- Game plugins can be added, removed, or hotloaded without changing the room registration.
+- Game plugins can be added or removed without changing the room registration: they are auto-discovered from `server/src/games/registry-NN-slug/` at startup.
 - The host can switch games in the lobby without players needing to leave and re-join.
 
 ## Consequences
 
-- All game-specific Schema fields live on `RoomState` (annotated per-game). Games that are not running have their fields at default/empty values — these travel over the wire even when unused. Accepted trade-off given the small number of fields.
+- Synced game state hangs off the single `RoomState` schema (a shared `GameConfig`, `BracketState`, and the few game-specific schemas such as Don't Get Caught's guards/players). Fields of games that are not running sit at default/empty values and still exist in the schema. Most games keep their detailed state server-side and push per-phase data to clients with targeted messages instead of Schema fields, which keeps this trade-off small.
 - The `gameLoader.ts` validates the plugin interface at load time, failing loudly if a plugin is missing required statics or methods.
